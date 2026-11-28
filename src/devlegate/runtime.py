@@ -5716,7 +5716,10 @@ class ServiceEngine:
         self._refresh_published_status()
         try:
             binding = self._require_checkpoint_authority()
-            binding.begin_operation("checkpoint", {"before": workspace.head})
+            start_head = self._require_worker_start(
+                binding, self._state.get("execution_start_head")
+            )
+            binding.begin_operation("checkpoint", {"before": start_head})
             checkpoint = manager.checkpoint(
                 workspace,
                 execution_id,
@@ -9911,6 +9914,21 @@ class ServiceEngine:
             return False
         return not workspace.dirty
 
+    def _require_worker_start(
+        self, binding: ResourceBinding, expected: str | None = None
+    ) -> str:
+        """Read the admitted worker's start from its own receipt, not from HEAD."""
+        start = binding.operation_receipt("worker").get("start")
+        if not isinstance(start, str) or not _is_object_id(start):
+            raise ExecutionWorkspaceError(
+                "independent worker start is missing or invalid"
+            )
+        if expected is not None and start != expected:
+            raise ExecutionWorkspaceError(
+                "execution start HEAD differs from independent worker start"
+            )
+        return start
+
     def _require_checkpoint_authority(
         self,
         report: ExecutionReport | None = None,
@@ -9970,6 +9988,7 @@ class ServiceEngine:
                 "independent admission intent"
             )
         binding.require_worker_retirement()
+        self._require_worker_start(binding, self._state.get("execution_start_head"))
         stage = self._state.get("execution_stage")
         if checkpoint_head is None and stage == "checkpointing":
             if report.workspace_head is not None:
@@ -10005,11 +10024,9 @@ class ServiceEngine:
             raise ExecutionWorkspaceError(
                 "publication checkpoint differs from the bound report"
             )
-        start_head = self._state.get("execution_start_head")
-        if not isinstance(start_head, str) or not _is_object_id(start_head):
-            raise ExecutionWorkspaceError(
-                "execution start HEAD is missing or invalid at publication"
-            )
+        start_head = self._require_worker_start(
+            binding, self._state.get("execution_start_head")
+        )
         binding.require_checkpoint_result(checkpoint_head, before=start_head)
         if self.recovery_has_pending_publication():
             binding.require_checkpoint_for_publication(checkpoint_head)
@@ -10044,7 +10061,10 @@ class ServiceEngine:
 
     def recovery_checkpoint(self, workspace, report: ExecutionReport):
         binding = self._require_checkpoint_authority(report, observe_remote=False)
-        binding.begin_operation("checkpoint", {"before": workspace.head})
+        start_head = self._require_worker_start(
+            binding, self._state.get("execution_start_head")
+        )
+        binding.begin_operation("checkpoint", {"before": start_head})
         checkpoint = self.recovery_workspace_manager(report.ticket_id).checkpoint(
             workspace, report.execution_id,
             title=self.recovery_ticket_title(report.ticket_id),
@@ -13001,6 +13021,8 @@ class ServiceEngine:
         self._require_report_generation_identity(report)
         self._report_matches_execution_binding(report)
         binding.require_worker_retirement()
+        start_head = self._require_worker_start(binding)
+        binding.require_checkpoint_result(checkpoint, before=start_head)
         manager = binding.manager
         if (
             report.workspace_head != checkpoint
@@ -13078,7 +13100,7 @@ class ServiceEngine:
             selected_ticket_id=ticket_id,
             selected_ticket_body=ticket.body,
             execution_remote_head=predecessor,
-            execution_start_head=original_base,
+            execution_start_head=start_head,
             execution_stage="post-publication" if published else "post-checkpoint",
             pending_execution_report=report.as_dict(),
             worker_identity=None,
