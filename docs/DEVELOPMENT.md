@@ -140,7 +140,10 @@ Install matching CLI and daemon artifacts at a quiescent boundary:
    or external effect. Preserve the runtime SQLite/WAL, generation and operation
    receipts, refs/pins, reports and reviews. Resolve uncertain effects with their
    normal observe-first recovery, not by deleting evidence or replaying a push
-   by hand. No state conversion is required or authorized by this change.
+   by hand. No state conversion is required or authorized by this change. An
+   active state, IPC view or evidence store lacking one matching current
+   generation refuses checkpoint and publication before any Git effect; there is
+   no legacy conversion route into live authority.
 3. Verify the installed CLI and service executable are from the same validated
    artifact, then use the existing mode's startup command. Require the startup
    report and a fresh `ping` instance with `ready=true` under the expected owner
