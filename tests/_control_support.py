@@ -341,6 +341,24 @@ def bind_checkpoint(engine, binding, workspace):
     )
     return checkpoint
 
+def prepare_pending_publication(engine, binding, workspace, checkpoint):
+    """Model the WAL and pin durable before an atomic publication effect."""
+    from devlegate.abandonment_refs import create_pin
+    from devlegate.resource_binding import _publish_once
+
+    marker = f"refs/devlegate/publication/T-1/{binding.intent['execution_id']}"
+    pin = binding.directory / "pins" / hashlib.sha256(marker.encode()).hexdigest()
+    create_pin(binding, marker, checkpoint, replay=True)
+    _publish_once(pin / "remote-intent.json", {
+        "generation": binding.intent["generation"], "ref": marker,
+        "before": None, "after": checkpoint,
+    })
+    binding.begin_operation("publication", {
+        "before": None, "after": checkpoint, "acknowledgement": marker,
+    })
+    return marker, pin
+
+
 def control_fixture(tmp_path):
     state = tmp_path / "state"
     world = clone_world(

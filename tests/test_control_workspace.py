@@ -2860,12 +2860,15 @@ def test_bound_publication_requires_checkpoint_receipt_for_unchanged_head(
     with pytest.raises(DevlegateError, match="checkpoint outcome is unproven"):
         engine._publish_execution_branch(workspace, checkpoint, None)
 
-    assert not any(args[0] in {"push", "update-ref"} for args in trace)
+    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
     assert resolve_commit(engine.repo, marker) is None
     assert not git(working, "ls-remote", "origin", marker).stdout.strip()
     directory = binding.directory
     assert not (directory / "publication-intent.json").exists()
     assert not (directory / "publication-receipt.json").exists()
+    assert not (
+        directory / "pins" / hashlib.sha256(marker.encode()).hexdigest()
+    ).exists()
     control = next((state / "worktrees").glob("*/control"))
     assert not list((control / "executions").glob("T-1/*.json"))
 
@@ -2913,11 +2916,14 @@ def test_bound_publication_wrong_predecessor_refused_before_pin(
     with pytest.raises(DevlegateError, match="publication predecessor is unproven"):
         engine._publish_execution_branch(workspace, checkpoint, binding.intent["base"])
 
-    assert not any(args[0] in {"push", "update-ref"} for args in trace)
+    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
     assert resolve_commit(engine.repo, marker) is None
     assert not git(working, "ls-remote", "origin", marker).stdout.strip()
     assert not (binding.directory / "publication-intent.json").exists()
     assert not (binding.directory / "publication-receipt.json").exists()
+    assert not (
+        binding.directory / "pins" / hashlib.sha256(marker.encode()).hexdigest()
+    ).exists()
     control = next((state / "worktrees").glob("*/control"))
     assert not list((control / "executions").glob("T-1/*.json"))
 
@@ -2950,15 +2956,137 @@ def test_bound_publication_pending_contradiction_refused_before_pin(
             "generation": binding.intent["generation"], "ref": marker,
             "before": None, "after": "1" * 40,
         }))
+    evidence = {
+        path.relative_to(binding.directory).as_posix(): path.read_bytes()
+        for path in binding.directory.rglob("*") if path.is_file()
+    }
     trace = _trace_git(monkeypatch)
 
     with pytest.raises(DevlegateError, match="publication|acknowledgement"):
         engine._publish_execution_branch(workspace, checkpoint, None)
 
-    assert not any(args[0] in {"push", "update-ref"} for args in trace)
+    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
+    assert evidence == {
+        path.relative_to(binding.directory).as_posix(): path.read_bytes()
+        for path in binding.directory.rglob("*") if path.is_file()
+    }
     assert resolve_commit(engine.repo, marker) is None
     assert not git(working, "ls-remote", "origin", marker).stdout.strip()
     assert not (binding.directory / "publication-receipt.json").exists()
+    control = next((state / "worktrees").glob("*/control"))
+    assert not list((control / "executions").glob("T-1/*.json"))
+
+
+@pytest.mark.parametrize("pair", ["ack-only", "branch-only", "foreign-branch"])
+def test_bound_publication_pending_remote_pair_refused_before_pin(
+    tmp_path, monkeypatch, pair
+):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    engine = Devlegate(config)
+    binding, workspace = prepare_bound_publication(engine)
+    (workspace.path / "change.txt").write_text("change\n")
+    git(workspace.path, "add", "change.txt")
+    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
+    marker, pin = prepare_pending_publication(engine, binding, workspace, checkpoint)
+    if pair == "ack-only":
+        git(workspace.path, "push", "origin", f"{checkpoint}:{marker}")
+    else:
+        target = binding.intent["base"] if pair == "foreign-branch" else checkpoint
+        git(
+            workspace.path, "push", "origin",
+            f"{target}:refs/heads/{binding.manager.branch}",
+        )
+    evidence = {
+        path.relative_to(pin).as_posix(): path.read_bytes()
+        for path in pin.rglob("*") if path.is_file()
+    }
+    trace = _trace_git(monkeypatch)
+
+    with pytest.raises(
+        DevlegateError, match="pending publication remote state is contradictory"
+    ):
+        engine._publish_execution_branch(workspace, checkpoint, None)
+
+    assert not any(
+        args[0] in {"fetch", "push", "update-ref"} for args in trace
+    )
+    assert evidence == {
+        path.relative_to(pin).as_posix(): path.read_bytes()
+        for path in pin.rglob("*") if path.is_file()
+    }
+    assert resolve_commit(engine.repo, marker) == checkpoint
+    assert not (binding.directory / "publication-receipt.json").exists()
+    control = next((state / "worktrees").glob("*/control"))
+    assert not list((control / "executions").glob("T-1/*.json"))
+
+
+@pytest.mark.parametrize("after_effect", [False, True])
+def test_bound_publication_pending_settles_exact_effect_once(
+    tmp_path, monkeypatch, after_effect
+):
+    working, config, _state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    engine = Devlegate(config)
+    binding, workspace = prepare_bound_publication(engine)
+    (workspace.path / "change.txt").write_text("change\n")
+    git(workspace.path, "add", "change.txt")
+    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
+    marker, pin = prepare_pending_publication(engine, binding, workspace, checkpoint)
+    if after_effect:
+        git(
+            workspace.path, "push", "--atomic", "origin",
+            f"{checkpoint}:refs/heads/{binding.manager.branch}",
+            f"{checkpoint}:{marker}",
+        )
+    trace = _trace_git(monkeypatch)
+
+    engine._publish_execution_branch(workspace, checkpoint, None)
+
+    publication = binding.operation_receipt("publication")
+    assert (publication["before"], publication["after"]) == (None, checkpoint)
+    assert publication["acknowledgement"] == marker
+    assert (pin / "remote.json").is_file()
+    pushes = [args for args in trace if args[0] == "push"]
+    assert len(pushes) == (0 if after_effect else 1)
+    if not after_effect:
+        assert "--atomic" in pushes[0]
+    for ref in (f"refs/heads/{binding.manager.branch}", marker):
+        assert git(working, "ls-remote", "origin", ref).stdout.split()[0] == checkpoint
+    assert git(
+        workspace.path, "log", "--all", "--format=%s"
+    ).stdout.splitlines().count("T-1: Control ticket") == 1
+
+
+def test_bound_publication_fresh_contradictory_marker_intent_refuses_before_pin(
+    tmp_path, monkeypatch
+):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    engine = Devlegate(config)
+    binding, workspace = prepare_bound_publication(engine)
+    (workspace.path / "change.txt").write_text("change\n")
+    git(workspace.path, "add", "change.txt")
+    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
+    marker = _publication_marker(binding)
+    pin = binding.directory / "pins" / hashlib.sha256(marker.encode()).hexdigest()
+    pin.mkdir(parents=True, exist_ok=True)
+    intent = pin / "remote-intent.json"
+    intent.write_text(json.dumps({
+        "generation": binding.intent["generation"], "ref": marker,
+        "before": None, "after": "1" * 40,
+    }) + "\n")
+    evidence = {path.name: path.read_bytes() for path in pin.iterdir()}
+    trace = _trace_git(monkeypatch)
+
+    with pytest.raises(DevlegateError, match="acknowledgement intent differs"):
+        engine._publish_execution_branch(workspace, checkpoint, None)
+
+    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
+    assert {path.name: path.read_bytes() for path in pin.iterdir()} == evidence
+    assert not (pin / "local.json").exists()
+    assert resolve_commit(engine.repo, marker) is None
+    assert not (binding.directory / "publication-intent.json").exists()
     control = next((state / "worktrees").glob("*/control"))
     assert not list((control / "executions").glob("T-1/*.json"))
 
@@ -2997,11 +3125,59 @@ def test_bound_publication_requires_matching_acknowledgement(tmp_path, monkeypat
     ):
         engine._publish_execution_branch(workspace, checkpoint, None)
 
-    assert not any(args[0] in {"push", "update-ref"} for args in trace)
+    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
     assert resolve_commit(engine.repo, marker) is None
     assert not (binding.directory / "publication-receipt.json").exists()
+    assert not (
+        binding.directory / "pins" / hashlib.sha256(marker.encode()).hexdigest()
+    ).exists()
     control = next((state / "worktrees").glob("*/control"))
     assert not list((control / "executions").glob("T-1/*.json"))
+
+
+@pytest.mark.parametrize("tamper", ["missing", "contradictory"])
+def test_handoff_authority_requires_predecessor_worker_retirement(
+    tmp_path, monkeypatch, tamper
+):
+    working, config, _state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    engine = Devlegate(config)
+    binding, _workspace, predecessor = (
+        prepare_bound_publication_with_predecessor(engine)
+    )
+    prior = ResourceBinding.for_execution(binding.manager, "publication-predecessor")
+    retirement = next(prior.directory.glob("worker-retired.*.json"))
+    if tamper == "missing":
+        retirement.unlink()
+    else:
+        payload = json.loads(retirement.read_text())
+        payload["worker"]["identity"]["pid"] = 999
+        retirement.write_text(json.dumps(payload) + "\n")
+    trace = _trace_git(monkeypatch)
+
+    with pytest.raises(ExecutionWorkspaceError, match="worker"):
+        binding.abandonment_remote_authority()
+
+    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
+    assert prior.intent["generation"] == binding.intent["predecessor_generation"]
+    assert retirement.exists() == (tamper == "contradictory")
+
+
+def test_normal_handoff_authority_keeps_predecessor_retirement(
+    tmp_path, monkeypatch
+):
+    working, config, _state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    engine = Devlegate(config)
+    binding, _workspace, predecessor = (
+        prepare_bound_publication_with_predecessor(engine)
+    )
+    prior = ResourceBinding.for_execution(binding.manager, "publication-predecessor")
+    prior.require_worker_retirement()
+    trace = _trace_git(monkeypatch)
+
+    assert binding.abandonment_remote_authority() == predecessor
+    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
 
 
 def test_zero_delta_product_drift_preserves_old_report_and_admits_fresh_execution(

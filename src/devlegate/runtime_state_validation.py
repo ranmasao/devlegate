@@ -692,6 +692,10 @@ def validate_state_invariant(state: dict[str, object]) -> None:
             raise DevlegateError(
                 f"invalid {stage} state: checkpoint identity is missing"
             )
+        if not _is_git_identity(state.get("execution_start_head")):
+            raise DevlegateError(
+                f"invalid {stage} state: execution start HEAD is missing or invalid"
+            )
     execution_fields = (
         "execution_ticket_id",
         "execution_base_head",
