@@ -89,15 +89,15 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
     expected = state.get("execution_remote_head")
     if expected is not None and not isinstance(expected, str):
         raise WorkflowRecoveryError("execution remote identity is invalid")
+    start_head = state.get("execution_start_head")
+    if not isinstance(start_head, str) or not start_head:
+        raise WorkflowRecoveryError("execution start HEAD is unavailable")
     if owner.recovery_has_pending_publication():
         if not report.workspace_head:
             raise WorkflowRecoveryError("pending publication checkpoint is missing")
         owner.recovery_publish_execution(workspace, report.workspace_head, expected)
         owner.recovery_save_state("agent_running", execution_stage="post-publication")
         stage = "post-publication"
-    start_head = state.get("execution_start_head")
-    if not isinstance(start_head, str) or not start_head:
-        raise WorkflowRecoveryError("execution start HEAD is unavailable")
     if stage == "checkpointing":
         if workspace.head == start_head and not workspace.dirty:
             product = owner.recovery_product(report.code_base_head)

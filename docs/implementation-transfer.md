@@ -172,11 +172,14 @@ does not schedule a worker against a stale target.
 Checkpoint publication uses an atomic Git push of the leased execution ref and
 an exclusive `refs/devlegate/publication/<ticket>/<execution>` acknowledgement.
 Normal publication and crash replay share one authority guard over the current
-generation, retired worker, report identity, checkpoint result receipt and
-handoff-proved upstream predecessor. The pin is created only after those proofs
-and the fresh remote observation succeed. A pending publication repeats the
-exact intent and the durable marker acknowledgement intent before replay. If the
-current generation already has a receipted publication, recovery recognizes that
+generation, valid durable start HEAD, retired workers on every launched handoff
+generation, report identity, checkpoint result receipt and handoff-proved
+upstream predecessor. An installed transfer that never launched a worker proves
+its install instead. The pin is created only after those proofs and the fresh
+remote observation succeed. A pending publication repeats the exact intent and
+the durable marker acknowledgement intent, and the observed remote pair is
+classified before replay. If the current generation already has a receipted
+publication, recovery recognizes that
 exact checkpoint from the receipt and proceeds to lifecycle without another push.
 A lost local receipt can be recovered only from the independent records and both
 remote refs, not from a matching branch SHA alone. The guard observes upstream

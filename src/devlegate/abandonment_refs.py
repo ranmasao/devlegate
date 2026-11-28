@@ -241,9 +241,13 @@ def publish_checkpoint(binding, head, predecessor):
         binding.require_publication_predecessor(predecessor)
         if not marker_intent.is_file() or _read(marker_intent) != remote_intent:
             raise EvidenceError("checkpoint publication acknowledgement intent differs")
+        if (current, ack) not in {(predecessor, None), (head, head)}:
+            raise EvidenceError("pending publication remote state is contradictory")
     else:
-        if current != predecessor or ack is not None:
+        if (current, ack) != (predecessor, None):
             raise EvidenceError("execution remote changed before publication")
+        if marker_intent.exists() and _read(marker_intent) != remote_intent:
+            raise EvidenceError("checkpoint publication acknowledgement intent differs")
         binding.require_publication_predecessor(predecessor)
     create_pin(binding, marker, head, replay=True)
     if not binding.operation_pending("publication"):

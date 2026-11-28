@@ -266,6 +266,9 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         report = next(r for r in new_reports if r.execution_id == final_execution)
         assert binding.abandonment_remote_authority() == report.workspace_head
         intermediate = ResourceBinding(binding.manager, intent)
+        assert intermediate.is_unlaunched_transfer()
+        intermediate.require_unlaunched_install()
+        assert not list(intermediate.directory.glob("worker-retired.*.json"))
         with pytest.raises(ExecutionWorkspaceError, match="worker outcome is unknown"):
             intermediate.require_worker_retirement()
         release = binding.manager.root / "transfers" / (

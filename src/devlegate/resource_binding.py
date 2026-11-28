@@ -736,11 +736,13 @@ class ResourceBinding:
         attempts = self._attempts()
         if self.is_unlaunched_transfer():
             self.require_unlaunched_install()
-        elif self.operation_pending("publication"):
-            for _sequence, _operation, path in attempts[:-1]:
-                self._receipt(path)
         else:
-            self._require_settled()
+            self.require_worker_retirement()
+            if self.operation_pending("publication"):
+                for _sequence, _operation, path in attempts[:-1]:
+                    self._receipt(path)
+            else:
+                self._require_settled()
         seen = set() if seen is None else set(seen)
         token = str(self.intent["generation"])
         if token in seen:

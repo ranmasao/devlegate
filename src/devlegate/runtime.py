@@ -117,6 +117,7 @@ from devlegate.git import (
     GitAncestryError,
     GitObservationError,
     GitRunner,
+    _is_object_id,
     add_all,
     ahead_behind,
     branch_name,
@@ -10005,10 +10006,11 @@ class ServiceEngine:
                 "publication checkpoint differs from the bound report"
             )
         start_head = self._state.get("execution_start_head")
-        binding.require_checkpoint_result(
-            checkpoint_head,
-            before=start_head if isinstance(start_head, str) else None,
-        )
+        if not isinstance(start_head, str) or not _is_object_id(start_head):
+            raise ExecutionWorkspaceError(
+                "execution start HEAD is missing or invalid at publication"
+            )
+        binding.require_checkpoint_result(checkpoint_head, before=start_head)
         if self.recovery_has_pending_publication():
             binding.require_checkpoint_for_publication(checkpoint_head)
             binding.require_publication_predecessor(
