@@ -95,6 +95,63 @@ contracts, not implementation history.
    statistics, timings, ticket references or old report tables in the
    current product tree.
 
+## Timing independence and portability of behavioral proof
+
+Functional correctness must not depend on CPU architecture, execution speed,
+scheduler interleaving, or transient host load, within the supported Linux,
+Python and required kernel/filesystem capability envelope. Do not equate this
+principle with an assertion that every hardware/OS combination is supported or
+that resource exhaustion cannot prevent operation.
+
+Extend the whole-suite inventory to identify and classify timing dependencies
+in tests and shared fixtures:
+
+- Fixed sleeps used to presume that another process/thread reached a state;
+  polling/readiness conditions with real causal evidence versus time-based guesses.
+- Negative assertions based only on a short wait (for example, an operation
+  has not completed after sleeping), which can pass because a thread was never
+  scheduled. Establish that the contender reached the relevant boundary first;
+  use explicit handshakes, barriers, pipes, controlled locks or fault cuts and
+  assertions on observable state/effects to prove ordering.
+- Real elapsed-time assertions and short deadlines that implicitly require
+  a particular host performance; distinguish genuine product latency contracts,
+  performance measurements, test watchdogs, and functional correctness.
+- Tests of actual clock-dependent policy (timeouts, retry/backoff, expiry):
+  prefer locally injectable monotonic clocks or deterministic time advancement
+  for semantic boundary tests, retaining representative real-clock/process
+  coverage where it proves a distinct contract. Do not require a global clock
+  framework or weaken actual product deadlines.
+- Races, shutdown, retirement, IPC, Git and SQLite tests that use timing
+  assumptions instead of proving the relevant causal interleaving. Preserve
+  independent real-process/kernel/Git proof where needed; a mock passing is
+  not a substitute for the actual boundary.
+
+For each important finding record the exact test/fixture, property under test,
+timing assumption, possible false-positive and false-negative outcomes,
+observed reproduction versus static inference, and a proposed causal proof.
+Distinguish a watchdog expiry (no proof obtained within the test budget,
+requiring diagnosis) from a demonstrated invariant violation; neither is
+a passing test. Keep finite, defensible watchdogs and cleanup so hangs cannot
+stall the suite indefinitely. Do not hide failures with blanket timeout
+inflation, unconditional reruns, skips, or assertions weakened to match
+implementation. Where useful, propose a bounded disposable comparison under
+controlled CPU/I/O contention or constrained scheduling; no stress on actual
+self-hosted resources. Record limitations of platforms not exercised and
+separate environment capability failures from semantic failures.
+
+Motivating evidence: during TASK-207 rework the worker reported timing-sensitive
+daemon recovery failures under heavy host package-build/I/O load on 2026-11-28;
+the operator independently confirmed a concurrent long-running Wine build.
+This establishes a plausible confounder, not causation for a specific failed
+test or permission to disregard red CI. Rebaseline against the integrated
+suite and identify concrete affected cases rather than treating all timeouts
+as flakes.
+
+Include a timing/causal-proof classification and prioritized bounded remediation
+recommendations in the audit deliverable, with explicit PASS / FAIL / UNKNOWN
+where proof is incomplete. TASK-013 and any separately approved follow-ups
+consume the inventory; this audit does not authorize a wholesale test rewrite.
+
 ## Evidence and deliverables
 
 Publish a substantive, durable **execution report in the control plane**
