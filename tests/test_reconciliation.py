@@ -322,16 +322,20 @@ def test_stopped_execution_cannot_publish_another_branch(tmp_path, monkeypatch):
         engine._publish_execution_branch(workspace, "checkpoint", None)
 
 
-def test_checkpoint_ambiguous_push_reobserves_remote(tmp_path, monkeypatch):
+def test_legacy_checkpoint_publication_without_generation_refuses(
+    tmp_path, monkeypatch
+):
     engine = ServiceEngine.__new__(ServiceEngine)
     engine.repo = tmp_path
     engine.remote_name = "origin"
     engine._host_owner_thread_id = None
     engine._stop_event = None
+    engine._state = {}
     workspace = SimpleNamespace(path=tmp_path, branch="work")
     monkeypatch.setattr(engine, "_resolve_commit_runtime", lambda *_: "checkpoint")
-    observations = iter([None, "checkpoint"])
-    monkeypatch.setattr(engine, "_execution_remote_head", lambda *_: next(observations))
+    monkeypatch.setattr(
+        engine, "_execution_remote_head", lambda *_: pytest.fail("remote observed")
+    )
     calls = []
 
     def failed_push(repo, *args, check=False):
@@ -339,12 +343,12 @@ def test_checkpoint_ambiguous_push_reobserves_remote(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(args, 1, "", "connection lost")
 
     monkeypatch.setattr("devlegate.runtime._git", failed_push)
-    engine._publish_execution_branch(workspace, "checkpoint", None)
-    assert len(calls) == 1
-    assert calls[0][0] == "push"
+    with pytest.raises(DevlegateError, match="no independent generation intent"):
+        engine._publish_execution_branch(workspace, "checkpoint", None)
+    assert calls == []
 
 
-def test_admitted_checkpoint_stop_during_ambiguous_push_reobserves(
+def test_admitted_checkpoint_stop_refuses_legacy_without_generation(
     tmp_path, monkeypatch
 ):
     engine = ServiceEngine.__new__(ServiceEngine)
@@ -355,8 +359,9 @@ def test_admitted_checkpoint_stop_during_ambiguous_push_reobserves(
     engine._state = {"phase": "agent_running", "execution_branch": "work"}
     workspace = SimpleNamespace(path=tmp_path, branch="work")
     monkeypatch.setattr(engine, "_resolve_commit_runtime", lambda *_: "checkpoint")
-    observations = iter([None, "checkpoint"])
-    monkeypatch.setattr(engine, "_execution_remote_head", lambda *_: next(observations))
+    monkeypatch.setattr(
+        engine, "_execution_remote_head", lambda *_: pytest.fail("remote observed")
+    )
     calls = []
 
     def interrupted_push(repo, *args, check=False):
@@ -365,10 +370,9 @@ def test_admitted_checkpoint_stop_during_ambiguous_push_reobserves(
         return subprocess.CompletedProcess(args, 1, "", "connection lost")
 
     monkeypatch.setattr(runtime, "_git", interrupted_push)
-    engine._publish_execution_branch(workspace, "checkpoint", None)
-    assert len(calls) == 1
-    assert calls[0][0] == "push"
-    assert next(observations, "exhausted") == "exhausted"
+    with pytest.raises(DevlegateError, match="no independent generation intent"):
+        engine._publish_execution_branch(workspace, "checkpoint", None)
+    assert calls == []
 
 
 @pytest.mark.parametrize("shutdown", [False, True])
