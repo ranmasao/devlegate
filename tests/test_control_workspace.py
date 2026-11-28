@@ -2684,52 +2684,17 @@ def test_unexpected_execution_remote_creation_blocks_publication(tmp_path, monke
     assert not list((control / "executions").glob("T-1/*.json"))
 
 
-@pytest.mark.parametrize("expected_absent", [False, True])
-def test_execution_publication_lease_rejects_intervening_remote_generation(
-    tmp_path, monkeypatch, expected_absent
+def test_bound_publication_lease_rejects_intervening_remote_generation(
+    tmp_path, monkeypatch
 ):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    manager = ExecutionWorkspaceManager(
-        devlegate.repo, devlegate.execution_worktree_root, "T-1"
-    )
-    base = git(working, "rev-parse", "HEAD").stdout.strip()
-    workspace = manager.prepare(base)
-    (workspace.path / "implementation.txt").write_text("predecessor\n")
-    git(workspace.path, "add", "implementation.txt")
-    git(workspace.path, "commit", "-m", "predecessor")
-    predecessor = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-    if not expected_absent:
-        git(
-            workspace.path,
-            "push",
-            "origin",
-            f"{predecessor}:refs/heads/{manager.branch}",
-        )
-    expected = None if expected_absent else predecessor
-    tree = git(workspace.path, "rev-parse", f"{predecessor}^{{tree}}").stdout.strip()
-    external = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(workspace.path),
-            "commit-tree",
-            tree,
-            "-p",
-            predecessor,
-        ],
-        input="external\n",
-        text=True,
-        capture_output=True,
-        check=True,
-    ).stdout.strip()
-    git(workspace.path, "reset", "--hard", external)
+    binding, workspace = prepare_bound_publication(devlegate)
     (workspace.path / "implementation.txt").write_text("worker\n")
     git(workspace.path, "add", "implementation.txt")
-    git(workspace.path, "commit", "-m", "checkpoint")
-    checkpoint = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
+    checkpoint = bind_checkpoint(devlegate, binding, workspace).after_head
     original_git = runtime._git
     raced = False
 
@@ -2738,73 +2703,74 @@ def test_execution_publication_lease_rejects_intervening_remote_generation(
         if (
             not raced
             and args[:1] == ("push",)
-            and any(f"refs/heads/{manager.branch}" in arg for arg in args)
+            and "--atomic" in args
+            and any(f"refs/heads/{binding.manager.branch}" in arg for arg in args)
         ):
             raced = True
             git(
                 workspace.path,
                 "push",
                 "origin",
-                f"{external}:refs/heads/{manager.branch}",
+                f"{binding.intent['base']}:refs/heads/{binding.manager.branch}",
             )
         return original_git(repo, *args, check=check)
 
     monkeypatch.setattr(runtime, "_git", racing_git)
     with pytest.raises(DevlegateError, match="remote changed during publication"):
-        devlegate._publish_execution_branch(workspace, checkpoint, expected)
+        devlegate._publish_execution_branch(workspace, checkpoint, None)
     assert raced
     assert (
         git(
-            workspace.path, "ls-remote", "origin", f"refs/heads/{manager.branch}"
+            workspace.path, "ls-remote", "origin",
+            f"refs/heads/{binding.manager.branch}",
         ).stdout.split()[0]
-        == external
+        == binding.intent["base"]
     )
+    control = next((state / "worktrees").glob("*/control"))
+    assert not list((control / "executions").glob("T-1/*.json"))
 
 
-def test_execution_publication_rejects_wrong_remote_identity(tmp_path, monkeypatch):
+def test_bound_publication_rejects_wrong_remote_identity(tmp_path, monkeypatch):
     working, config, _state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
-    manager = ExecutionWorkspaceManager(
-        engine.repo, engine.execution_worktree_root, "T-1"
+    binding, workspace = prepare_bound_publication(engine)
+    (workspace.path / "change.txt").write_text("change\n")
+    git(workspace.path, "add", "change.txt")
+    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
+    ref = f"refs/heads/{binding.manager.branch}"
+    marker = (
+        f"refs/devlegate/publication/T-1/{binding.intent['execution_id']}"
     )
-    base = git(working, "rev-parse", "HEAD").stdout.strip()
-    workspace = manager.prepare(base)
-    ref = f"refs/heads/{manager.branch}"
-    git(working, "push", "origin", f"{base}:{ref}")
     original = runtime_module._git
     calls = []
 
     def wrong_identity(repo, *args, check=True):
         calls.append(args)
-        if args == ("ls-remote", "origin", ref):
+        if args == ("ls-remote", "origin", ref, marker):
             return subprocess.CompletedProcess(
-                args, 0, f"{base}\trefs/heads/other\n", ""
+                args, 0, f"{binding.intent['base']}\trefs/heads/other\n", ""
             )
         return original(repo, *args, check=check)
 
     monkeypatch.setattr(runtime_module, "_git", wrong_identity)
-    with pytest.raises(DevlegateError, match="identity"):
-        engine._publish_execution_branch(workspace, base, base)
-    assert ("ls-remote", "origin", ref) in calls
+    with pytest.raises(DevlegateError, match="malformed checkpoint publication refs"):
+        engine._publish_execution_branch(workspace, checkpoint, None)
     assert not any(args[0] == "push" for args in calls)
-    assert git(working, "ls-remote", "origin", ref).stdout.split()[0] == base
+    assert not git(
+        working, "ls-remote", "origin", marker
+    ).stdout.strip()
 
 
-def test_execution_publication_real_git_trace(tmp_path, monkeypatch):
+def test_bound_publication_real_git_trace(tmp_path, monkeypatch):
     working, config, _state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     engine = Devlegate(config)
-    manager = ExecutionWorkspaceManager(
-        engine.repo, engine.execution_worktree_root, "T-1"
-    )
-    base = git(working, "rev-parse", "HEAD").stdout.strip()
-    workspace = manager.prepare(base)
+    binding, workspace = prepare_bound_publication(engine)
     (workspace.path / "change.txt").write_text("change\n")
     git(workspace.path, "add", "change.txt")
-    git(workspace.path, "commit", "-m", "checkpoint")
-    checkpoint = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
+    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
     trace = []
     original = runtime_module._git
 
@@ -2826,19 +2792,23 @@ def test_execution_publication_real_git_trace(tmp_path, monkeypatch):
         and "receive-pack" in " ".join(e.get("argv", []))
         for e in events
     )
-    assert trace == [
-        ("rev-parse", "--verify", "HEAD^{commit}"),
-        ("ls-remote", "origin", f"refs/heads/{manager.branch}"),
-        (
-            "push", f"--force-with-lease=refs/heads/{manager.branch}:", "origin",
-            f"{checkpoint}:refs/heads/{manager.branch}",
-        ),
-    ]
+    pushes = [args for args in trace if args[0] == "push"]
+    assert len(pushes) == 1
+    assert "--atomic" in pushes[0]
     assert (
-        git(workspace.path, "ls-remote", "origin", f"refs/heads/{manager.branch}")
-        .stdout.split()[0]
-        == checkpoint
+        f"--force-with-lease=refs/heads/{binding.manager.branch}:"
+    ) in pushes[0]
+    marker = (
+        "refs/devlegate/publication/T-1/" + binding.intent["execution_id"]
     )
+    assert f"--force-with-lease={marker}:" in pushes[0]
+    assert f"{checkpoint}:refs/heads/{binding.manager.branch}" in pushes[0]
+    assert f"{checkpoint}:{marker}" in pushes[0]
+    for ref in (f"refs/heads/{binding.manager.branch}", marker):
+        assert (
+            git(workspace.path, "ls-remote", "origin", ref).stdout.split()[0]
+            == checkpoint
+        )
 
 
 def test_zero_delta_product_drift_preserves_old_report_and_admits_fresh_execution(

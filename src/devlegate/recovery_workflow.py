@@ -23,6 +23,9 @@ class WorkflowRecoveryError(Exception):
 
 class WorkflowRecoveryCapabilities(Protocol):
     def recovery_state(self) -> dict[str, object]: ...
+    def recovery_require_checkpoint_authority(
+        self, report: ExecutionReport
+    ) -> None: ...
     def recovery_report_matches_binding(self, report: ExecutionReport) -> None: ...
     def recovery_report_matches_state(self, report: ExecutionReport) -> None: ...
     def recovery_workspace(self) -> Any: ...
@@ -80,6 +83,7 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
         raise WorkflowRecoveryError(
             "pending execution report is invalid; recovery is ambiguous"
         ) from error
+    owner.recovery_require_checkpoint_authority(report)
     owner.recovery_report_matches_binding(report)
     workspace = owner.recovery_workspace()
     expected = state.get("execution_remote_head")

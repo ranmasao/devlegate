@@ -12,6 +12,8 @@ helpers only and is not itself a pytest collection target.
 
 import copy
 
+import dataclasses
+
 import hashlib
 
 import json
@@ -179,6 +181,90 @@ def persist_agent_running(
             "identity": devlegate._state["worker_identity"],
         })
     return workspace, control
+
+def prepare_bound_publication(engine, *, execution_id="publication-proof"):
+    """Create a live, retired-worker generation ready for one checkpoint publication."""
+    from devlegate.resource_binding import ResourceBinding
+
+    manager = ExecutionWorkspaceManager(
+        engine.repo, engine.execution_worktree_root, "T-1"
+    )
+    base = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
+    control_head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    ticket_blob = git(
+        engine.control_worktree, "rev-parse", "HEAD:kanban/todo/T-1.md"
+    ).stdout.strip()
+    binding = ResourceBinding.plan(
+        manager, execution_id=execution_id, base=base, control=control_head,
+        ticket_blob=ticket_blob, remote="origin", remote_head=None,
+    )
+    binding.record_intent()
+    workspace = binding.prepare(remote_head=None)
+    binding.begin_operation("worker", {"start": workspace.head})
+    identity = {
+        "execution_id": execution_id, "pid": 1, "pgid": 1, "sid": 1,
+        "boot_id": "test-publication-boot", "start_time": 0,
+    }
+    binding.finish_operation("worker", {"identity": identity})
+    binding.record_worker_retirement()
+    report = dataclasses.replace(
+        build_execution_report(
+            execution_id=execution_id, ticket_id="T-1", code_base_head=base,
+            control_head=control_head, execution_branch=workspace.branch,
+            execution_path=str(workspace.path), workspace_head=workspace.head,
+            run=WorkerRunResult(
+                0, None, WorkerClaim("completed", "done", (), ()), None
+            ),
+        ),
+        resource_generation=binding.intent["generation"],
+    )
+    engine._save_state(
+        "agent_running",
+        execution_ticket_id="T-1",
+        execution_id=execution_id,
+        execution_base_head=base,
+        execution_control_head=control_head,
+        execution_branch=workspace.branch,
+        execution_path=str(workspace.path),
+        execution_resource_binding=binding.intent,
+        execution_remote_head=None,
+        local_head=workspace.head,
+        remote_head=base,
+        changed_paths="implementation.txt",
+        selected_ticket_id="T-1",
+        selected_ticket_body="Bound publication proof",
+        control_head=control_head,
+        execution_stage="post-worker",
+        pending_execution_report=report.as_dict(),
+    )
+    return binding, workspace
+
+def bind_checkpoint(engine, binding, workspace):
+    """Record the one checkpoint operation and advance to publishing."""
+    binding.begin_operation("checkpoint", {"before": workspace.head})
+    manager = ExecutionWorkspaceManager(
+        engine.repo, engine.execution_worktree_root, "T-1"
+    )
+    observed = dataclasses.replace(
+        workspace,
+        head=git(workspace.path, "rev-parse", "HEAD").stdout.strip(),
+    )
+    checkpoint = manager.checkpoint(
+        observed, binding.intent["execution_id"], title="Control ticket",
+        summary="bound publication proof",
+    )
+    binding.finish_operation("checkpoint", {
+        "before": checkpoint.before_head, "after": checkpoint.after_head,
+    })
+    report = dataclasses.replace(
+        ExecutionReport.from_dict(engine._state["pending_execution_report"]),
+        workspace_head=checkpoint.after_head,
+    )
+    engine._save_state(
+        "agent_running", execution_stage="publishing",
+        pending_execution_report=report.as_dict(),
+    )
+    return checkpoint
 
 def control_fixture(tmp_path):
     state = tmp_path / "state"

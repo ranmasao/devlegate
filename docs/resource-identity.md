@@ -156,9 +156,15 @@ alone does not identify the bootstrap's code.
 
 Checkpoint and publication retain the same generation. They require fresh
 identity observations in addition to the existing exact-HEAD, cleanliness,
-submodule, lease and provenance checks. Accepted integration and automatic
-cleanup retain their existing authority and policy. Evidence files are retained
-after cleanup; they do not authorize rebuilding a retired generation.
+submodule, lease and provenance checks. There is no unbound live fallback:
+normal and recovered effects must first bind the durable state, pending report
+token, independent intent, worker retirement, and current generation journal to
+one admitted authority. A missing or mismatched report token, retirement receipt,
+checkpoint receipt, or upstream predecessor refuses before any fetch, push,
+worker replay, or report fabrication. A matching remote SHA never supplies that
+authority. Accepted integration and automatic cleanup retain their existing
+authority and policy. Evidence files are retained after cleanup; they do not
+authorize rebuilding a retired generation.
 New immutable execution reports carry the generation token, so accepted
 integration and cleanup can revalidate the original local resource generation.
 Existing report bytes and their acceptance/review provenance are not rewritten.
