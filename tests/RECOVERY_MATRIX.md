@@ -29,6 +29,13 @@ repositories, and worktrees.
 | accepted control push effect | ticket + H + R durable; remote=R--C | Recognize exact C as already published and clear intent | N/A | No | Remote contradiction blocks |
 | mutable receipt after ACK | Receipt is admission evidence only | Preserve receipt; do not dispatch it | N/A | No | New request id is required for liveness |
 
+The `checkpointing` and `publishing` rows have no unbound live implementation.
+Normal execution and replay first prove the one current generation, retired
+worker, independent intent, report token, checkpoint receipt and upstream
+predecessor. A legacy active state without that authority refuses before any
+fetch or push; it is resolved only at the quiescent upgrade boundary, never by
+SHA inference or state conversion.
+
 ## Rework Preparation Replay
 
 Every newly admitted execution also has the independent generation evidence

@@ -891,7 +891,8 @@ def test_publishing_recovery_pushes_checkpoint_without_worker(tmp_path, monkeypa
     assert {
         name: counts[name] for name in ("fetch", "ls-remote", "push", "add", "commit")
     } == {
-        "fetch": 4, "ls-remote": 7, "push": 2, "add": 1, "commit": 1,
+            "fetch": 4, "ls-remote": 9, "push": 2, "add": 1, "commit": 1,
+
     }
     assert any(
         e.get("event") == "child_start"
