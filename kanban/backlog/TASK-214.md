@@ -1,0 +1,44 @@
+---
+"type": "devlegate.ticket"
+"title": "Persist OpenCode execution and step telemetry for operational analysis and Devlegate Lab"
+"depends_on": ["TASK-012"]
+---
+
+## Milestone
+
+Execution observability and groundwork for Devlegate Lab. Backlog until explicitly scheduled. Independent of the architecture-debt epic; not a requirement to implement Lab itself.
+
+## Goal
+
+Capture attributable execution statistics at the OpenCode adapter and process-supervision boundaries, persist them in a queryable local database outside Git, and expose reliable per-execution and per-step observations for comparing models, rework cost and eventual parallel throughput. Capture measured/reported values, not estimates presented as facts.
+
+## Context
+
+OpenCode behavior currently lives inside WorkerSupervisor; TASK-012 owns its explicit adapter extraction, generic process supervision remains separate. The adapter receives structured JSON events (including step_start, step_finish, tool_use, text/error and reporting events); the current egress parser validates the reserved WorkerClaim, and operational logging renders selected content. TASK-191 handles log follow, not metrics. ExecutionReport is durable semantic/provenance evidence on control; it is not a time-series or cost ledger. Recent TASK-207 mixed model attempts, quota failure, premature report and infrastructure contention illustrate why measuring only the final successful execution is misleading.
+
+Inspect the actual supported OpenCode event format, installed versions, model/provider configuration and available stable identities before selecting exact metrics. Do not assume all events expose timestamps, token usage, cost or tool start times. Use existing documented/observed payloads and disposable fixtures; no speculative provider API or generic tracing framework.
+
+## Required behavior
+
+- Attribute each admitted attempt by project/runtime identity, ticket and execution ID, generation and admitted code/control/prompt identity where already available, adapter/harness version and configured/resolved provider/model/variant where observable. Distinguish configured identity from actual reported identity and unknown. Keep separate records for failed, interrupted, quota-exhausted, invalid/missing report, retried and successful attempts; do not overwrite prior attempts on retry or assume a completed claim is accepted.
+- Record wall start/end timestamps for correlation and local monotonic elapsed time for actual execution duration, with explicit observation boundaries (admission/launch, worker process, drain/exit, report event as available). Do not invent timing across process/boot loss; interrupted or partial data remains marked as such. Queue/review/CI/integration time is a distinct metric only if attributable from existing evidence, not model execution time.
+- Record tool calls by tool name and stable available invocation/step identity, status and duration where actual start/end or reported timing exists. Count logical calls rather than repeated state events; distinguish error/completed/unknown and reserved report tool ordering. Do not count nested fixture text or tool output as real outer adapter events. No default capture of argument/result bodies, prompts, reasoning or secrets. Keep tool duration distinct from wall/step time; parallel calls may overlap.
+- Record per-execution and per-step input/output, reasoning, cache read/write and other token categories only when exposed by the actual event contract. Preserve units, reported source and field semantics; distinguish step delta from cumulative counters, missing from zero, and avoid double-counting cached/reasoning tokens included in provider totals. Capture provider-reported cost/currency if available, not subscription/quota economics inferred from token totals; no invented pricing or token counts. Record provider errors/limit outcomes where deterministically attributable. Include step boundaries, tool/time attribution and detailed token usage where available; do not promise model inference versus tool latency decomposition where events cannot prove it.
+- Use a dedicated queryable SQLite telemetry schema/store outside the product/control Git trees (stdlib sqlite3; prefer separate local telemetry DB to avoid contention with authoritative runtime WAL). Exact tables/keys/retention design justified by access patterns; normalized attempts/steps/tool observations or equivalent typed data, stable identity and bounded idempotent writes, incremental recording so partial failed runs remain useful. Avoid unbounded raw event retention. No telemetry in canonical ExecutionReport JSON/MD, no new authoritative workflow fields or evidence synthesis. Telemetry is observational; storage failure/backpressure/corruption is explicitly diagnosable and must not block worker pipe draining, lifecycle admission, retirement, semantic egress or valid integration; never turn missing metrics into permission. Define bounded buffering/loss indicators and flush/close behavior without a second workflow mutation owner or new daemon. No network export by default.
+- Provide a minimal documented query/read interface (SQL or small read-only command as justified) for per-attempt, per-step, per-tool and aggregate model usage/duration, including incomplete samples and retry chains; stable enough for later Lab collection/export. Do not build dashboard, benchmark controller, billing service, distributed telemetry ingestion or policy routing in this ticket. State how multi-host samples can later be attributed without assuming a centralized database today.
+- Maintain generic process supervision and semantic egress contracts, privacy, worker control-plane isolation and supported packaging; no new third-party runtime dependency. Establish actual measured overhead and bounded resource behavior, not timing-dependent functional assertions. No migration/backfill of historical reports; record telemetry only from new executions and use separate explicitly scoped one-shot scripts if later importing independently available historical data.
+
+## Acceptance criteria
+
+- On a disposable real or faithfully recorded OpenCode session, independently compare observed event inputs with persisted execution, step and tool counts, durations and usage; exact matching semantics, explicit unavailable values and no double counting. Report measured versus provider-reported versus unknown fields and actual supported event/version limitations.
+- SQLite contains durable attributed data for multiple attempts including failed and incomplete/aborted ones; can query total observed tokens/time across retries by ticket/model and per-step/tool breakdown where supported. Semantic execution outcomes and review/integration acceptance remain separate.
+- Telemetry write/read/flush failure or heavy event traffic cannot alter workflow authority, report validity, safe drain/retirement or unrelated state; missing/partial metrics visible. Demonstrate recovery of existing database after process loss without invented completion and no unnecessary authoritative WAL writes.
+- Document database location/schema and query examples, privacy/retention policy, overhead and upgrade boundary. Existing supported hosting and packaged artifacts remain usable; focused regressions, Ruff, diff check, exact-checkpoint hosted CI. No new migration machinery or external dependencies.
+
+## Required regressions
+
+1. Multi-step structured event fixture with multiple tools, repeated state updates, successful/error calls, step usage deltas/cumulative counters where actually supported, cache/reasoning categories and final report; verify exact counts/attribution, missing vs zero, no duplicate counters, no tool output mistaken for event.
+2. Multiple attempts of same ticket with model change, quota/error, invalid or absent report, manual stop and successful retry; independently attributable retained rows, partial flags and aggregate only known metrics. No inference that completed means accepted.
+3. Missing/unknown fields, malformed optional telemetry, clock wall jump, process/boot loss and overlapping tools; explicit unknown/partial, monotonic elapsed where valid, no fabricated latency/cost/usage. Existing transport and egress validation rules unchanged.
+4. Inject SQLite busy/unavailable/write failure and bounded event burst while worker runs/drains; lifecycle and reporting remain correct, telemetry loss surfaced, no unsafe mutation or deadlock. Verify concurrent read-only query and shutdown.
+5. Read actual packaged adapter resource and replay representative supported OpenCode event capture through real parser/collector and SQLite; inspect query results, tool identities, version constraints and privacy. If real OpenCode/provider session unavailable document limitation, do not claim unsupported metrics. Preserve all TASK-012 adapter/supervision/egress regressions.
