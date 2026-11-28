@@ -83,8 +83,8 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
         raise WorkflowRecoveryError(
             "pending execution report is invalid; recovery is ambiguous"
         ) from error
-    owner.recovery_require_checkpoint_authority(report)
     owner.recovery_report_matches_binding(report)
+    owner.recovery_require_checkpoint_authority(report)
     workspace = owner.recovery_workspace()
     expected = state.get("execution_remote_head")
     if expected is not None and not isinstance(expected, str):
