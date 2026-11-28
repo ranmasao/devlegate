@@ -159,18 +159,24 @@ identity observations in addition to the existing exact-HEAD, cleanliness,
 submodule, lease and provenance checks. There is no unbound live fallback:
 normal and recovered effects must first bind the durable state, pending report
 token, independent intent, worker retirement, and current generation journal to
-one admitted authority. Only the generation taking the effect must prove its
-own worker retirement; earlier handoff generations are proved from their settled
-receipts. A publication already receipted by the current generation can be
-replayed from that receipt without re-pushing. The report check compares
+one admitted authority. Every launched generation on the handoff path, including
+historical generations, must prove its own worker retirement; an installed
+transfer that never launched a worker proves its completed install instead. A
+publication already receipted by the current generation can be replayed from
+that receipt without re-pushing. The report check compares
 execution identity, ticket, base/control heads, branch, path and generation to
 the independent intent; a recovered report may change only its checkpoint
-field. The checkpoint guard
+field. Recovery validates the durable start HEAD before replaying a pending
+publication. The checkpoint guard
 requires a settled checkpoint-family receipt whose `after` matches the reported
-head and whose `before` matches the durable start head when present. The
+head and whose `before` matches the durable start HEAD; a missing, malformed or
+contradictory start HEAD refuses before any effect. The
 publication guard requires the predecessor proved through the generation handoff
 chain, not inferred from a matching SHA; a pending publication must also repeat
-its exact intent and the durable marker acknowledgement intent. Missing or
+its exact intent and the durable marker acknowledgement intent. The observed
+remote pair must be exactly `(predecessor, absent acknowledgement)` before the
+effect or `(reported head, reported head)` after a lost local receipt; any other
+combination is contradictory and refuses before pin creation. Missing or
 mismatched evidence refuses before any fetch, push, worker replay, or report
 fabrication. The removed alternatives are unbound live workspace adoption,
 checkpoint-by-SHA inference, pending-lease-only authority, stale report reuse,

@@ -582,10 +582,13 @@ the token. Recovery (`recovery_workflow.py`) deserializes and replaces only the
 checkpoint field; the owner verifies the token against the independent intent
 before immutable lifecycle publication, including recovered reports. At the
 checkpoint/publication boundary the same guard also requires exact report and
-durable-state identity, the independent worker-retirement receipt, a settled
-checkpoint receipt for the reported head, and a publication predecessor proved
-through the generation handoff chain. A pending publication repeats its exact
-intent and marker acknowledgement intent before any pin or push. Missing or
+durable-state identity, a valid durable start HEAD, the independent
+worker-retirement receipt, a settled checkpoint receipt whose `before` is that
+start HEAD, and a publication predecessor proved through the generation handoff
+chain. Every launched generation on that chain proves its own retirement; an
+unlaunched installed transfer proves its install instead. A pending publication
+repeats its exact intent and marker acknowledgement intent, and its remote
+branch/acknowledgement pair is classified before any pin or push. Missing or
 mismatched tokens and receipts are refused, not synthesized. This applies
 equally to completed, incomplete and blocked claims. Normal owner integration
 and cleanup retire resources without changing the committed report.

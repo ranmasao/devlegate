@@ -30,10 +30,12 @@ repositories, and worktrees.
 | mutable receipt after ACK | Receipt is admission evidence only | Preserve receipt; do not dispatch it | N/A | No | New request id is required for liveness |
 
 The `checkpointing` and `publishing` rows have no unbound live implementation.
-Normal execution and replay first prove the one current generation, retired
-worker, report identity, independent intent, settled checkpoint result receipt,
-handoff-proved upstream predecessor and, when pending, the exact publication and
-marker acknowledgement intents. No pin, push or report write precedes those
+Normal execution and replay first prove the one current generation, valid
+durable start HEAD, retirement of every launched handoff generation (or install
+proof for an unlaunched transfer), report identity, independent intent, settled
+checkpoint result receipt, handoff-proved upstream predecessor and, when
+pending, the exact publication and marker acknowledgement intents plus a valid
+remote branch/acknowledgement pair. No pin, push or report write precedes those
 proofs. A legacy active state without that authority refuses before any fetch or
 push; it is resolved only at the quiescent upgrade boundary, never by SHA
 inference or state conversion.
