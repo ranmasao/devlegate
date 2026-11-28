@@ -1,0 +1,30 @@
+{
+  "code_base_head": "68a2cda41d87f39735db52c0f1119aa7fe30f91a",
+  "conclusion": "completed",
+  "control_head": "2284551a348fc726533ee01d2f8ee977b3e3dd0c",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-208",
+  "execution_id": "b5fc453e4dbd4a43a97c5bbb74ea7c9a",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-208",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": null,
+  "report_sha256": null,
+  "resource_generation": "378bd3abe9517febf3e13ea72473caa7cc96f21493b61e04a69dd253b005fc3d",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-208",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": null,
+    "summary": "Added independent worker-start validation to checkpoint/publication authority and retained-rework continuation, using the worker receipt rather than the product base or workspace head. Converted synthetic positive fixtures to bound current generations and added fail-closed regressions for contradictory start evidence before checkpointing and replay."
+  },
+  "workspace_head": "876aff60942eb507fcf2d65daf7162f8286fd193"
+}
