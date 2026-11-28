@@ -14,7 +14,7 @@ import pytest
 from _control_support import Devlegate, control_fixture, git, invoke
 from runtime_helpers import run_test_iteration
 
-from devlegate.execution_result import ExecutionReportStore
+from devlegate.execution_result import ExecutionReport, ExecutionReportStore
 from devlegate.execution_workspace import ExecutionWorkspaceError
 from devlegate.implementation_transfer import source_resolution_digest
 from devlegate.resource_binding import ResourceBinding
@@ -102,6 +102,63 @@ def test_settled_task_199_rework_keeps_predecessor_authority(multi_commit_rework
         assert binding.abandonment_remote_authority() == report.workspace_head
         assert historical.read_bytes() == evidence
         assert not record.exists()
+
+
+def test_same_base_retained_rework_keeps_independent_worker_start(
+    multi_commit_rework, monkeypatch,
+):
+    owner, _config, rework_report = multi_commit_rework
+    repo = owner.repo
+    base = git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert rework_report.code_base_head == base
+    start = rework_report.workspace_head
+    assert start != base
+
+    before_reports = ExecutionReportStore(owner.control_worktree).list("T-1")
+    calls = []
+
+    def work(workspace, _prompt, **_kwargs):
+        calls.append(workspace.head)
+        (workspace.path / "third.txt").write_text("retained rework\n")
+        (repo / "operator-edit.txt").write_text("temporary drift\n")
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", work)
+    assert run_test_iteration(owner) == 1
+    assert calls == [start]
+    reconciliation = owner._state["reconciliation"]
+    assert reconciliation["original_base"] == base
+    assert reconciliation["worker_checkpoint"] != start
+    reports = ExecutionReportStore(owner.control_worktree).list("T-1")
+    assert len(reports) == len(before_reports)
+    current = ExecutionReport.from_dict(reconciliation["execution_report"])
+    checkpoint = current.workspace_head
+    assert checkpoint != start
+    assert reconciliation["worker_checkpoint"] == checkpoint
+    binding = ResourceBinding.for_execution(
+        owner.recovery_workspace_manager("T-1"), reconciliation["execution_id"]
+    )
+    assert binding.operation_receipt("worker")["start"] == start
+    binding.require_checkpoint_result(checkpoint, before=start)
+
+    (repo / "operator-edit.txt").unlink()
+    assert run_test_iteration(owner) == 0
+    assert calls == [start]
+    settled = owner._execution_generation_binding()
+    operations = [name for _sequence, name, _path in settled._attempts()]
+    assert operations.count("checkpoint") == 1
+    assert operations.count("publication") == 1
+    assert owner._state["reconciliation"]["status"] == "resolved"
+    review = owner.control_worktree / "kanban/review/T-1.md"
+    assert review.is_file()
+    branch = f"refs/heads/{reconciliation['execution_branch']}"
+    assert git(repo, "ls-remote", "origin", branch).stdout.split()[0] == checkpoint
+    published = ExecutionReportStore(owner.control_worktree).list("T-1")
+    assert len(published) == len(reports) + 1
+    settled_report = ExecutionReportStore(owner.control_worktree).read(
+        "T-1", current.execution_id
+    )
+    assert settled_report.workspace_head == checkpoint
 
 
 @pytest.mark.parametrize("boundary", [
@@ -1004,6 +1061,7 @@ def test_rework_process_loss_replays_same_admitted_handoff(
     interrupted_rework, monkeypatch, boundary,
 ):
     owner, config, prior, review = interrupted_rework
+    prior.record_worker_retirement()
     old_head = git(prior.manager.path, "rev-parse", "HEAD").stdout.strip()
     original_record = ResourceBinding.record_intent
     original_handoff = ResourceBinding.prepare_handoff
@@ -1032,7 +1090,7 @@ def test_rework_process_loss_replays_same_admitted_handoff(
     assert resumed._state["phase"] == "agent_pending"
     assert resumed._state["rework_provenance"] == review
     assert git(prior.manager.path, "rev-parse", "HEAD").stdout.strip() == old_head
-    assert not list(prior.directory.glob("worker-retired.*.json"))
+    assert len(list(prior.directory.glob("worker-retired.*.json"))) == 1
     monkeypatch.setattr(ResourceBinding, "record_intent", original_record)
     monkeypatch.setattr(ResourceBinding, "prepare_handoff", original_handoff)
 
