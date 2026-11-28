@@ -22,7 +22,13 @@ from devlegate.project_registry import (
 )
 from devlegate.runtime_locator import RuntimeLocator
 from devlegate.runtime_store import SQLiteRuntimeStore
-from devlegate.systemd_supervisor import SystemdSupervisor, render_unit, unit_path
+from devlegate.systemd_supervisor import (
+    MANAGED_MARKER,
+    SystemdSupervisor,
+    render_unit,
+    transient_unit_path,
+    unit_path,
+)
 
 
 def test_project_rename_preserves_runtime_identity(
@@ -263,7 +269,9 @@ class LifecycleSupervisor:
 
     def lifecycle_state(self, name):
         self.calls.append(("lifecycle_state", name))
-        return dict(self.fields)
+        return {**self.fields, "FragmentPath": str(
+            unit_path(self.locator, self.unit_directory, name=name)
+        )}
 
     def observe_unit(self, name):
         self.calls.append(("observe_unit", name))
@@ -358,6 +366,57 @@ def _install_lifecycle_request(monkeypatch, supervisor: LifecycleSupervisor) -> 
 
     monkeypatch.setattr(cli, "request", request)
     return calls
+
+
+def _managed_registration(locator: RuntimeLocator) -> Path:
+    path = unit_path(locator)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"{MANAGED_MARKER}\n# state_key={locator.state_key}\n[Service]\n"
+    )
+    return path
+
+
+def _observation(
+    locator: RuntimeLocator, unit: str, *, active: bool = True,
+    pid: int = OLD_PID, fragment: Path | str | None = None, job: str = "0",
+) -> str:
+    selected = unit_path(locator, name=unit) if fragment is None else fragment
+    fields = {
+        "LoadState": "loaded",
+        "ActiveState": "active" if active else "inactive",
+        "MainPID": str(pid),
+        "Job": job,
+        "FragmentPath": str(selected),
+        "DropInPaths": "",
+        "NeedDaemonReload": "no",
+        "ExecStart": "/usr/bin/true",
+        "KillMode": "mixed",
+        "KillSignal": "SIGTERM",
+        "TimeoutStopUSec": "infinity",
+        "Restart": "no",
+    }
+    return "\n".join(f"{key}={value}" for key, value in fields.items())
+
+
+def _manager_environment(command: list[str], value: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(command, 0, value, "")
+
+
+def _real_lifecycle_supervisor(
+    monkeypatch, observation, calls: list[list[str]],
+) -> SystemdSupervisor:
+    def runner(command, **kwargs):
+        calls.append(command[2:])
+        if command[2] == "show-environment":
+            return _manager_environment(command)
+        if command[2] == "show":
+            return subprocess.CompletedProcess(command, 0, observation(), "")
+        raise AssertionError(f"unexpected manager action: {command}")
+
+    supervisor = SystemdSupervisor(runner=runner)
+    monkeypatch.setattr(cli, "SystemdSupervisor", lambda: supervisor)
+    return supervisor
 
 
 def lifecycle_over_persisted_unit(
@@ -605,26 +664,342 @@ def test_managed_restart_refuses_foreign_manager_unit(
     assert ("restart", unit) not in supervisor.calls
 
 
-def test_managed_systemd_owner_rejects_foreign_fragment(
-    tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("stale", ["pid", "fragment"])
+def test_systemd_stop_refuses_stale_manager_observation_without_signal(
+    tmp_path, monkeypatch, capsys, stale
 ) -> None:
-    env = project(tmp_path, "foreign-fragment")
+    env = project(tmp_path, f"stale-{stale}")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    target = ProjectRegistry().register("fragment", env)
-    unit = f"devlegate-{target.locator.state_key[:8]}.service"
+    ProjectRegistry().register(stale, env)
+    locator = RuntimeLocator.from_env(env)
+    unit = cli.unit_name(locator)
     _persist_lifecycle_authority(env, unit)
-    locator, supervisor = _lifecycle_support(env, unit, monkeypatch)
+    _managed_registration(locator)
+    calls: list[list[str]] = []
+    shows = {"count": 0}
+    fragment = unit_path(locator, name=unit)
     foreign = tmp_path / "units" / unit
-    supervisor.lifecycle_state = lambda name: {
-        **supervisor.fields, "FragmentPath": str(foreign),
-    }
+
+    def runner(command, **kwargs):
+        calls.append(command[2:])
+        if command[2] == "show-environment":
+            return _manager_environment(command)
+        if command[2] == "show":
+            shows["count"] += 1
+            if shows["count"] == 1:
+                return subprocess.CompletedProcess(
+                    command, 0, _observation(locator, unit, fragment=fragment), "",
+                )
+            pid = 777 if stale == "pid" else OLD_PID
+            selected = foreign if stale == "fragment" else fragment
+            return subprocess.CompletedProcess(
+                command, 0, _observation(
+                    locator, unit, pid=pid, fragment=selected,
+                ),
+                "",
+            )
+        raise AssertionError(f"manager signal after stale observation: {command}")
+
+    supervisor = SystemdSupervisor(runner=runner)
+    monkeypatch.setattr(cli, "SystemdSupervisor", lambda: supervisor)
     monkeypatch.setattr(
-        sys, "argv", ["devlegate", "--env", str(env), "restart"]
+        cli, "request",
+        lambda *_args, **_kwargs: {
+            "accepted": True,
+            "request_id": LIFECYCLE_REQUEST,
+            "instance_id": OLD_INSTANCE,
+            "pid": OLD_PID,
+            "workers": {"active": 0},
+        },
     )
+    monkeypatch.setattr(sys, "argv", ["devlegate", "--env", str(env), "stop"])
 
     assert cli.main() == 1
-    assert f"points at {foreign}" in capsys.readouterr().err
-    assert ("restart", unit) not in supervisor.calls
+    captured = capsys.readouterr()
+    assert f"admitted ({LIFECYCLE_REQUEST})" in captured.err
+    assert "systemd outcome uncertain" in captured.err
+    assert "service stopped" not in captured.out
+    assert not any(call[0] in {"stop", "--no-block"} for call in calls)
+
+
+def test_idle_registered_unit_uses_live_direct_owner_without_manager_signal(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    env = project(tmp_path, "idle-direct-owner")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    ProjectRegistry().register("idle-direct", env)
+    locator = RuntimeLocator.from_env(env)
+    unit = cli.unit_name(locator)
+    _persist_lifecycle_authority(env, unit)
+    _managed_registration(locator)
+    locator.socket_path.parent.mkdir(parents=True, exist_ok=True)
+    locator.socket_path.touch()
+    calls: list[list[str]] = []
+
+    def observation():
+        return _observation(
+            locator, unit, active=False, pid=0,
+            fragment=unit_path(locator, name=unit),
+        )
+
+    _real_lifecycle_supervisor(monkeypatch, observation, calls)
+    monkeypatch.setattr(
+        cli.RuntimeLocator, "daemon_authority_present", lambda _self: True,
+    )
+    waited = []
+    monkeypatch.setattr(
+        cli, "_wait_for_service_stop",
+        lambda _locator, request_id, instance_id: waited.append(
+            (request_id, instance_id)
+        ),
+    )
+    monkeypatch.setattr(
+        cli, "request",
+        lambda *_args, **_kwargs: {
+            "accepted": True,
+            "request_id": LIFECYCLE_REQUEST,
+            "instance_id": OLD_INSTANCE,
+            "pid": 999,
+            "workers": {"active": 0},
+        },
+    )
+    monkeypatch.setattr(sys, "argv", ["devlegate", "--env", str(env), "stop"])
+
+    assert cli.main() == 0
+    assert capsys.readouterr().out == "service stopped\n"
+    assert waited == [(LIFECYCLE_REQUEST, OLD_INSTANCE)]
+    assert not any(
+        call[0] in {"restart", "stop", "--no-block"} for call in calls
+    )
+
+
+@pytest.mark.parametrize("identity", ["foreign", "unavailable"])
+def test_managed_systemd_owner_requires_loaded_identity_from_real_manager(
+    tmp_path, monkeypatch, capsys, identity
+) -> None:
+    env = project(tmp_path, f"real-{identity}")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    ProjectRegistry().register(identity, env)
+    locator = RuntimeLocator.from_env(env)
+    unit = cli.unit_name(locator)
+    _persist_lifecycle_authority(env, unit)
+    _managed_registration(locator)
+    fragment = tmp_path / "units" / unit if identity == "foreign" else ""
+    calls: list[list[str]] = []
+
+    def observation():
+        return _observation(locator, unit, fragment=fragment)
+
+    _real_lifecycle_supervisor(monkeypatch, observation, calls)
+    monkeypatch.setattr(
+        cli, "request",
+        lambda *_args, **_kwargs: pytest.fail("lifecycle admitted without identity"),
+    )
+    monkeypatch.setattr(sys, "argv", ["devlegate", "--env", str(env), "restart"])
+
+    assert cli.main() == 1
+    captured = capsys.readouterr()
+    if identity == "foreign":
+        assert f"points at {fragment}" in captured.err
+    else:
+        assert "not a verified live unit" in captured.err
+    assert "Traceback" not in captured.err
+    assert not any(
+        call[0] in {"restart", "stop", "--no-block"} for call in calls
+    )
+
+
+def test_managed_live_restart_reports_admitted_uncertainty_after_real_observation(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    env = project(tmp_path, "real-live-restart")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    ProjectRegistry().register("live-restart", env)
+    locator = RuntimeLocator.from_env(env)
+    unit = cli.unit_name(locator)
+    _persist_lifecycle_authority(env, unit)
+    _managed_registration(locator)
+    calls: list[list[str]] = []
+    admitted = {"value": False}
+
+    def runner(command, **kwargs):
+        calls.append(command[2:])
+        if command[2] == "show-environment":
+            return _manager_environment(command)
+        if command[2] == "show":
+            if admitted["value"]:
+                raise subprocess.TimeoutExpired(command, kwargs.get("timeout", 5))
+            return subprocess.CompletedProcess(
+                command, 0,
+                _observation(locator, unit, pid=OLD_PID, fragment=unit_path(
+                    locator, name=unit,
+                )),
+                "",
+            )
+        raise AssertionError(f"unexpected manager action: {command}")
+
+    supervisor = SystemdSupervisor(runner=runner)
+    monkeypatch.setattr(cli, "SystemdSupervisor", lambda: supervisor)
+    monkeypatch.setattr(
+        cli.RuntimeLocator, "daemon_authority_present", lambda _self: True,
+    )
+
+    def lifecycle_request(_path, method, *_args, **_kwargs):
+        if method == "restart":
+            admitted["value"] = True
+            write_lifecycle_receipt(locator, {
+                "request_id": LIFECYCLE_REQUEST,
+                "instance_id": OLD_INSTANCE,
+                "action": "restart",
+                "state": "retired",
+            })
+            return {
+                "accepted": True,
+                "request_id": LIFECYCLE_REQUEST,
+                "instance_id": OLD_INSTANCE,
+                "pid": OLD_PID,
+            }
+        assert method == "ping"
+        return {
+            "service": "devlegate", "instance_id": NEW_INSTANCE,
+            "pid": NEW_PID, "ready": True,
+        }
+
+    monkeypatch.setattr(cli, "request", lifecycle_request)
+    monkeypatch.setattr(sys, "argv", ["devlegate", "--env", str(env), "restart"])
+
+    assert cli.main() == 1
+    captured = capsys.readouterr()
+    assert f"admitted ({LIFECYCLE_REQUEST})" in captured.err
+    assert "systemd outcome uncertain" in captured.err
+    assert "Traceback" not in captured.err
+    assert "service restarted" not in captured.out
+    assert not any(
+        call[0] in {"restart", "stop", "--no-block"} for call in calls
+    )
+
+
+def test_managed_live_restart_accepts_exact_transient_identity(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    env = project(tmp_path, "transient-restart")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
+    ProjectRegistry().register("transient", env)
+    locator = RuntimeLocator.from_env(env)
+    unit = cli.unit_name(locator)
+    transient = transient_unit_path(unit)
+    assert transient is not None
+    _persist_lifecycle_authority(env, unit)
+    _managed_registration(locator)
+    calls: list[list[str]] = []
+    admitted = {"value": False}
+
+    def runner(command, **kwargs):
+        calls.append(command[2:])
+        if command[2] == "show-environment":
+            return _manager_environment(command)
+        if command[2] == "show":
+            pid = NEW_PID if admitted["value"] else OLD_PID
+            return subprocess.CompletedProcess(
+                command, 0, _observation(
+                    locator, unit, pid=pid, fragment=transient,
+                ),
+                "",
+            )
+        raise AssertionError(f"unexpected manager action: {command}")
+
+    supervisor = SystemdSupervisor(runner=runner)
+    monkeypatch.setattr(cli, "SystemdSupervisor", lambda: supervisor)
+    monkeypatch.setattr(
+        cli.RuntimeLocator, "daemon_authority_present", lambda _self: True,
+    )
+
+    def lifecycle_request(_path, method, *_args, **_kwargs):
+        if method == "restart":
+            admitted["value"] = True
+            write_lifecycle_receipt(locator, {
+                "request_id": LIFECYCLE_REQUEST,
+                "instance_id": OLD_INSTANCE,
+                "action": "restart",
+                "state": "retired",
+            })
+            return {
+                "accepted": True,
+                "request_id": LIFECYCLE_REQUEST,
+                "instance_id": OLD_INSTANCE,
+                "pid": OLD_PID,
+            }
+        assert method == "ping"
+        return {
+            "service": "devlegate", "instance_id": NEW_INSTANCE,
+            "pid": NEW_PID, "ready": True,
+        }
+
+    monkeypatch.setattr(cli, "request", lifecycle_request)
+    monkeypatch.setattr(sys, "argv", ["devlegate", "--env", str(env), "restart"])
+
+    assert cli.main() == 0
+    assert capsys.readouterr().out == "service restarted\n"
+    assert not any(
+        call[0] in {"restart", "stop", "--no-block"} for call in calls
+    )
+
+
+def test_managed_quiescent_restart_reports_uncertainty_after_real_submission(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    env = project(tmp_path, "real-quiescent-restart")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    ProjectRegistry().register("quiescent", env)
+    locator = RuntimeLocator.from_env(env)
+    unit = cli.unit_name(locator)
+    _persist_lifecycle_authority(env, unit)
+    _managed_registration(locator)
+    calls: list[list[str]] = []
+    submitted = {"value": False}
+
+    def runner(command, **kwargs):
+        calls.append(command[2:])
+        if command[2] == "show-environment":
+            return _manager_environment(command)
+        if command[2] == "show":
+            if submitted["value"]:
+                raise subprocess.TimeoutExpired(command, kwargs.get("timeout", 5))
+            return subprocess.CompletedProcess(
+                command, 0, _observation(
+                    locator, unit, active=False, pid=0,
+                    fragment=unit_path(locator, name=unit),
+                ),
+                "",
+            )
+        if command[2] == "restart":
+            submitted["value"] = True
+            return subprocess.CompletedProcess(command, 0, "", "")
+        raise AssertionError(f"unexpected manager action: {command}")
+
+    supervisor = SystemdSupervisor(runner=runner)
+    supervisor.wait_ready = lambda *_args, **_kwargs: None
+    monkeypatch.setattr(cli, "SystemdSupervisor", lambda: supervisor)
+    monkeypatch.setattr(
+        cli.RuntimeLocator, "daemon_authority_present", lambda _self: False,
+    )
+    monkeypatch.setattr(
+        cli, "request",
+        lambda *_args, **_kwargs: {
+            "service": "devlegate", "instance_id": NEW_INSTANCE,
+            "pid": NEW_PID, "ready": True,
+        },
+    )
+    monkeypatch.setattr(sys, "argv", ["devlegate", "--env", str(env), "restart"])
+
+    assert cli.main() == 1
+    captured = capsys.readouterr()
+    assert "service restart systemd outcome uncertain" in captured.err
+    assert "admitted" not in captured.err
+    assert "Traceback" not in captured.err
+    assert "service restarted" not in captured.out
+    assert [call for call in calls if call[0] == "restart"] == [["restart", unit]]
 
 @pytest.mark.parametrize(
     ("error", "expected"),

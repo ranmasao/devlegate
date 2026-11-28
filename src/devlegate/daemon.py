@@ -19,7 +19,11 @@ from devlegate.platform_support import HOSTED_RUNTIME_ERROR, hosted_runtime_supp
 from devlegate.runtime import DevlegateError
 from devlegate.service import ServiceEngine
 from devlegate.service_diagnostics import clear, create, write
-from devlegate.systemd_supervisor import SystemdSupervisor, SystemdSupervisorError
+from devlegate.systemd_supervisor import (
+    SystemdSupervisor,
+    SystemdSupervisorError,
+    loaded_unit_identity,
+)
 
 
 class ShutdownIntent:
@@ -231,7 +235,16 @@ class ServiceHost:
                         supervisor, unit = managed_restart
                         try:
                             fields = supervisor.lifecycle_state(unit)
-                            if fields["MainPID"] != str(os.getpid()):
+                            if fields["MainPID"] != str(os.getpid()) or (
+                                loaded_unit_identity(
+                                    self.engine._locator,
+                                    supervisor.unit_directory,
+                                    unit,
+                                    fields,
+                                    pid=os.getpid(),
+                                )
+                                is None
+                            ):
                                 raise SystemdSupervisorError(
                                     "systemd owner identity changed"
                                 )

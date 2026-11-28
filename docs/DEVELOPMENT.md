@@ -104,11 +104,21 @@ replacement's readiness. A managed restart submits a bounded nonblocking job
 from the proved retiring owner, then the CLI checks the old `retired` outcome
 and a different ready instance matching the manager's new main process.
 Neither a manager job nor an empty Python worker registry is a retirement proof.
+The manager's `lifecycle_state` observation includes `LoadState` and
+`FragmentPath`; a live unit is verified only by a loaded exact installed
+fragment or, for disposable transient managers, the exact runtime transient
+fragment bound to the observed main process. A missing, unloaded, inactive or
+foreign fragment is not a live-owner proof and admits no manager action.
 A managed restart without service IPC is allowed only when the exact registered
-unit is quiescent (`MainPID=0`, no job, matching `FragmentPath`), no authority
-or socket remains, and the replacement becomes ready as that unit's new main
-process. A live owner without IPC, a busy or deactivating owner, a foreign unit,
-or an active socket is refused without signalling the manager. Worker identity
+unit is quiescent (`LoadState=loaded`, `MainPID=0`, no job, matching installed
+`FragmentPath`), no authority or socket remains, and the replacement becomes
+ready as that unit's new main process. That branch starts an inactive service;
+it is not a receipt that a previous execution retired. A live owner without IPC,
+a busy or deactivating owner, a foreign unit, or an active socket is refused
+without signalling the manager. An idle registered unit with a live IPC owner
+is not a managed owner: the direct/internal contract handles that lifecycle,
+and an uncertain manager observation refuses before admission. A stale manager
+observation after submission cannot authorize a signal. Worker identity
 used for retirement is bound to the current generation's receipt and launch
 containment; a mismatched identity is refused.
 
@@ -147,7 +157,10 @@ remaining Git/effect latency after admission. A timed-out IPC acknowledgement
 can still be uncertain; inspect the live lifecycle and durable evidence.
 
 The fake-manager no-reply case tests the submission timeout and CLI refusal,
-not systemd or kernel signal behavior. To exercise the real manager and
+not systemd or kernel signal behavior. Runner-level observations exercise the
+real `SystemdSupervisor` query and `FragmentPath` parsing at the CLI boundary,
+but a fake runner still does not prove manager, cgroup or kernel behavior.
+To exercise the real manager and
 delegation, run `DEVLEGATE_TEST_REAL_SYSTEMD=1 ./dev test -q
 tests/test_cli_topology.py::test_real_systemd_lifecycle_escalation` on Linux with
 a user manager and writable cgroup v2 delegation. This uses uniquely named

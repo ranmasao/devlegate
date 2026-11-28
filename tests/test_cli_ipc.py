@@ -87,7 +87,9 @@ def test_systemd_no_reply_reports_uncertainty_after_force_admission(
         if command[2] == "show":
             return subprocess.CompletedProcess(
                 command, 0,
-                "LoadState=loaded\nActiveState=active\nMainPID=123\nJob=\n", "",
+                "LoadState=loaded\nActiveState=active\nMainPID=123\nJob=\n"
+                f"FragmentPath={cli.unit_path(locator)}\n",
+                "",
             )
         if command[2] == "--no-block":
             assert kwargs["timeout"] == 5

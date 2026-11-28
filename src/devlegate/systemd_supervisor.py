@@ -54,6 +54,43 @@ def _validate_unit_name(name: str) -> str:
     return name
 
 
+def transient_unit_path(
+    name: str, environment: dict[str, str] | None = None
+) -> Path | None:
+    values = os.environ if environment is None else environment
+    runtime = values.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        return None
+    return Path(runtime) / "systemd" / "transient" / _validate_unit_name(name)
+
+
+def loaded_unit_identity(
+    locator: RuntimeLocator,
+    unit_directory: Path,
+    name: str,
+    fields: dict[str, str],
+    *,
+    pid: int | str | None = None,
+) -> str | None:
+    """Classify a manager observation as an installed or disposable live unit."""
+    if fields.get("LoadState") != "loaded":
+        return None
+    fragment = fields.get("FragmentPath")
+    if not fragment:
+        return None
+    path = Path(fragment)
+    if path == unit_path(locator, unit_directory, name=name):
+        return "installed"
+    transient = transient_unit_path(name)
+    if (
+        transient is not None
+        and path == transient
+        and (pid is None or fields.get("MainPID") == str(pid))
+    ):
+        return "transient"
+    return None
+
+
 def unit_path(
     locator: RuntimeLocator,
     directory: Path | None = None,
@@ -434,8 +471,11 @@ class SystemdSupervisor:
         return self._observe(name, properties)
 
     def lifecycle_state(self, name: str) -> dict[str, str]:
-        """Observe manager authority even after an inactive unit is unloaded."""
-        return self._observe(name, ("LoadState", "ActiveState", "MainPID", "Job"))
+        """Observe manager authority and the loaded unit's exact identity."""
+        return self._observe(
+            name,
+            ("LoadState", "ActiveState", "MainPID", "Job", "FragmentPath"),
+        )
 
     def _observe(self, name: str, properties: tuple[str, ...]) -> dict[str, str]:
         self.probe_user_manager()

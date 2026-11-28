@@ -430,6 +430,49 @@ def test_stop_submission_times_out_without_bypassing_manager(tmp_path: Path) -> 
     assert calls == [["show-environment"], ["--no-block", "stop", unit_name(item)]]
 
 
+def test_lifecycle_state_requests_and_parses_loaded_identity(tmp_path: Path) -> None:
+    item = locator(tmp_path)
+    name = unit_name(item)
+    fragment = tmp_path / "units" / name
+    calls: list[list[str]] = []
+    properties = "--property=LoadState,ActiveState,MainPID,Job,FragmentPath"
+
+    def runner(command, **kwargs):
+        calls.append(command[2:])
+        if command[2] == "show-environment":
+            return subprocess.CompletedProcess(command, 0, "", "")
+        assert command[2] == "show"
+        assert properties in command
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            f"LoadState=loaded\nActiveState=active\nMainPID=42\nJob=0\n"
+            f"FragmentPath={fragment}\n",
+            "",
+        )
+
+    state = SystemdSupervisor(runner=runner).lifecycle_state(name)
+
+    assert state["FragmentPath"] == str(fragment)
+    assert calls == [
+        ["show-environment"],
+        ["show", "--all", "--no-pager", properties, name],
+    ]
+
+
+def test_lifecycle_state_refuses_incomplete_identity(tmp_path: Path) -> None:
+    def runner(command, **kwargs):
+        if command[2] == "show-environment":
+            return subprocess.CompletedProcess(command, 0, "", "")
+        return subprocess.CompletedProcess(
+            command, 0,
+            "LoadState=loaded\nActiveState=active\nMainPID=42\nJob=0\n", "",
+        )
+
+    with pytest.raises(SystemdSupervisorError, match="incomplete"):
+        SystemdSupervisor(runner=runner).lifecycle_state(unit_name(locator(tmp_path)))
+
+
 def test_remove_cannot_cross_project_provenance(tmp_path: Path) -> None:
     project_a, project_b = locator_pair(tmp_path)
     unit_directory = tmp_path / "units"
