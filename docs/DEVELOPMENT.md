@@ -580,10 +580,15 @@ After worker group retirement, `runtime.py` adds that exact token to the report
 before saving the `checkpointing` WAL stage. Adding `workspace_head` preserves
 the token. Recovery (`recovery_workflow.py`) deserializes and replaces only the
 checkpoint field; the owner verifies the token against the independent intent
-before immutable lifecycle publication, including recovered reports. Missing or mismatched
-tokens are refused, not synthesized. This applies equally to completed,
-incomplete and blocked claims. Normal owner integration and cleanup retire
-resources without changing the committed report.
+before immutable lifecycle publication, including recovered reports. At the
+checkpoint/publication boundary the same guard also requires exact report and
+durable-state identity, the independent worker-retirement receipt, a settled
+checkpoint receipt for the reported head, and a publication predecessor proved
+through the generation handoff chain. A pending publication repeats its exact
+intent and marker acknowledgement intent before any pin or push. Missing or
+mismatched tokens and receipts are refused, not synthesized. This applies
+equally to completed, incomplete and blocked claims. Normal owner integration
+and cleanup retire resources without changing the committed report.
 
 For a suspected stale runtime, distinguish the executable used by the service
 from the developer checkout: record its executable hash, `devlegate version`,
