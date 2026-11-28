@@ -1,0 +1,30 @@
+{
+  "code_base_head": "fb135883ef3ec584f456fddedc8daf7f723f2553",
+  "conclusion": "completed",
+  "control_head": "e92f45502ba2c42454b7ff728f785bae5fb7c0c9",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-207",
+  "execution_id": "4c8d59b272ba40fbba546551447c1a72",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-207",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-207/4c8d59b272ba40fbba546551447c1a72.md",
+  "report_sha256": "b59b26854c40cf047df7503ccb4775d59f809314e69e2021c12f87355f18ff8d",
+  "resource_generation": "53dd7feed68bfe5f9702aa6bf56ba16a3da30740f92ef838515dc1ae2b8c12ea",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-207",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Focused lifecycle/IPC/systemd regressions, Ruff over src tests tools, and git diff --check pass locally. The opt-in real user-manager/cgroup topology test remains unavailable locally and is not claimed as proof; fake-runner tests cover the real SystemdSupervisor query/parser and CLI boundary only. Hosted exact-checkpoint CI is externally reviewed and was not rerun here.",
+    "summary": "Hardened managed-systemd lifecycle identity so live stop/restart/readiness require the manager-reported loaded unit fragment, with a narrow exact-transient allowance and fail-closed stale/foreign/unavailable observations. Fixed the restart uncertainty path to report the admitted canonical request ID (or omit admission when none occurred), and routed idle registered units with a live direct owner away from the manager. Added real-adapter runner regressions, transient identity coverage, stale-observation refusal, and documentation of the proof boundaries."
+  },
+  "workspace_head": "78b35c5d095820770e5afc8dc577514b960ca61c"
+}
