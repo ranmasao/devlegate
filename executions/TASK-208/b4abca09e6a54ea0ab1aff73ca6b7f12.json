@@ -1,0 +1,34 @@
+{
+  "code_base_head": "68a2cda41d87f39735db52c0f1119aa7fe30f91a",
+  "conclusion": "completed",
+  "control_head": "a141a5ece9352945169b6d90a50d31385a2edcf2",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-208",
+  "execution_id": "b4abca09e6a54ea0ab1aff73ca6b7f12",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-208",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Hosted exact-checkpoint CI has not been run in this environment; Devlegate must run it before integration."
+  ],
+  "report_artifact": null,
+  "report_sha256": null,
+  "resource_generation": "4c9c54e49cba7fcfb4da7685cb942907536636c18998be234d32bb967a634969",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-208",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [
+      "Hosted exact-checkpoint CI has not been run in this environment; Devlegate must run it before integration."
+    ],
+    "report": null,
+    "summary": "Removed unbound live checkpoint/publication authority; normal execution and replay now require one current bound generation, retired worker, report token, checkpoint receipt, and upstream proof before any Git effect. Updated contracts, recovery matrix, and synthetic publication fixtures to exercise bound authority and legacy fail-closed behavior."
+  },
+  "workspace_head": "a40486654dd69a5762d3bb4cdc8f11927317498f"
+}
