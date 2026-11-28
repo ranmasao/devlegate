@@ -107,12 +107,23 @@ def test_systemd_no_reply_reports_uncertainty_after_force_admission(
         }),
     )
 
-    def admit(path, action, *, payload, **kwargs):
-        assert path == locator.socket_path and action == "stop" and kwargs["mutable"]
-        assert payload == {"force": True}
+    def admit(path, action, *, payload=None, **kwargs):
+        assert path == locator.socket_path
+        if action == "ping":
+            assert not kwargs.get("mutable")
+            return {
+                "service": "devlegate", "protocol_version": 1,
+                "instance_id": "observer", "pid": 123, "ready": True,
+            }
+        assert action == "stop" and kwargs["mutable"]
+        assert payload == {
+            "force": True,
+            "expected_instance_id": "observer",
+            "expected_pid": 123,
+        }
         assert not calls
         return {
-            "accepted": True, "request_id": "canonical", "instance_id": "old",
+            "accepted": True, "request_id": "canonical", "instance_id": "observer",
             "pid": 123, "workers": {"active": 1}, "force": True,
         }
 

@@ -117,8 +117,14 @@ it is not a receipt that a previous execution retired. A live owner without IPC,
 a busy or deactivating owner, a foreign unit, or an active socket is refused
 without signalling the manager. An idle registered unit with a live IPC owner
 is not a managed owner: the direct/internal contract handles that lifecycle,
-and an uncertain manager observation refuses before admission. A stale manager
-observation after submission cannot authorize a signal. Worker identity
+and an uncertain manager observation refuses before admission. A managed
+lifecycle first binds its recipient to the exact `ping` instance and main
+process; the mutable `stop`/`restart` payload repeats that identity, and the
+service refuses a changed recipient at IPC admission before invoking the
+lifecycle callback. Direct/internal lifecycle payloads keep their existing
+form; no unguarded fallback converts a managed identity mismatch into force
+permission or a manager job. A stale manager observation after submission
+cannot authorize a signal. Worker identity
 used for retirement is bound to the current generation's receipt and launch
 containment; a mismatched identity is refused.
 

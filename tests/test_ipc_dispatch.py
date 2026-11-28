@@ -54,6 +54,87 @@ def test_force_restart_dispatch_requests_service_lifecycle(running_server):
     assert response["accepted"] is True
     assert called == [("restart", "id", True)]
 
+def test_lifecycle_dispatch_accepts_exact_recipient_identity(running_server):
+    engine, _state, _server = running_server
+    identity = dispatch_read_only(engine, _request("ping"))
+    called = []
+    response = dispatch_mutation(
+        engine,
+        _request("stop", {
+            "expected_instance_id": identity["instance_id"],
+            "expected_pid": identity["pid"],
+        }),
+        lifecycle=lambda intent, request_id, force: called.append(
+            (intent, request_id, force)
+        )
+        or {"phase": "draining", "request_id": request_id},
+    )
+
+    assert response["accepted"] is True
+    assert response["instance_id"] == identity["instance_id"]
+    assert response["pid"] == identity["pid"]
+    assert called == [("stop", "id", False)]
+
+
+@pytest.mark.parametrize("method", ["stop", "restart"])
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("mismatch", ["instance", "pid"])
+def test_lifecycle_dispatch_refuses_recipient_mismatch_before_callback(
+    running_server, method, force, mismatch
+):
+    engine, _state, _server = running_server
+    identity = dispatch_read_only(engine, _request("ping"))
+    expected_pid = identity["pid"] + 1 if mismatch == "pid" else identity["pid"]
+    expected_instance = (
+        "another-instance" if mismatch == "instance" else identity["instance_id"]
+    )
+    payload = {
+        "expected_instance_id": expected_instance,
+        "expected_pid": expected_pid,
+    }
+    if force:
+        payload["force"] = True
+    called = []
+
+    with pytest.raises(IPCProtocolError) as error:
+        dispatch_mutation(
+            engine,
+            _request(method, payload),
+            lifecycle=lambda intent, request_id, force: called.append(
+                (intent, request_id, force)
+            )
+            or {"phase": "draining", "request_id": request_id},
+        )
+
+    assert error.value.code == "recipient_mismatch"
+    assert called == []
+
+
+@pytest.mark.parametrize("payload", [
+    {"expected_instance_id": "x"},
+    {"expected_pid": 1},
+    {"expected_instance_id": "", "expected_pid": 1},
+    {"expected_instance_id": "x", "expected_pid": True},
+    {"expected_instance_id": 1, "expected_pid": 1},
+])
+def test_lifecycle_dispatch_rejects_malformed_recipient(running_server, payload):
+    engine, _state, _server = running_server
+    called = []
+
+    with pytest.raises(IPCProtocolError) as error:
+        dispatch_mutation(
+            engine,
+            _request("stop", payload),
+            lifecycle=lambda intent, request_id, force: called.append(
+                (intent, request_id, force)
+            )
+            or {"phase": "draining", "request_id": request_id},
+        )
+
+    assert error.value.code == "invalid_request"
+    assert called == []
+
+
 def test_control_reconciliation_dispatch_preserves_both_identities(running_server):
     engine, _state, _server = running_server
     from_head = "a" * 40

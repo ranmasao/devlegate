@@ -1276,6 +1276,28 @@ def _managed_systemd_owner(locator: RuntimeLocator) -> ManagedSystemdOwner | Non
     return ManagedSystemdOwner(supervisor, name, state)
 
 
+def _managed_lifecycle_recipient(
+    locator: RuntimeLocator, owner: ManagedSystemdOwner,
+) -> dict[str, object]:
+    try:
+        response = request(locator.socket_path, "ping")
+    except IPCClientError as error:
+        raise DevlegateError(str(error)) from error
+    pid = response.get("pid")
+    instance_id = response.get("instance_id")
+    if (
+        response.get("service") != "devlegate"
+        or response.get("protocol_version") != 1
+        or not isinstance(instance_id, str)
+        or not instance_id
+        or type(pid) is not int
+    ):
+        raise DevlegateError("managed service owner IPC identity is invalid")
+    if owner.state["MainPID"] != str(pid):
+        raise DevlegateError("managed unit is not the live service owner")
+    return {"expected_instance_id": instance_id, "expected_pid": pid}
+
+
 def _force_payload_rejected(error: IPCClientError) -> bool:
     """Identify the old daemon response for the newly added force field."""
     return error.code == "invalid_request" and (
@@ -1476,10 +1498,11 @@ def _restart_managed_owner(
             f"managed service owner state is {state}; restart refused"
         )
     if locator.daemon_authority_present() or locator.socket_path.exists():
-        response = _request_lifecycle(locator, "restart", force=force)
+        recipient = _managed_lifecycle_recipient(locator, owner)
+        response = _request_lifecycle(
+            locator, "restart", force=force, recipient=recipient,
+        )
         request_id, instance_id = _lifecycle_identity(response, "restart")
-        if owner.state["MainPID"] != str(response.get("pid")):
-            raise DevlegateError("managed unit is not the live service owner")
         try:
             _wait_for_service_restart(locator, request_id, instance_id, manager=owner)
         except SystemdSupervisorError as error:
@@ -1507,7 +1530,10 @@ def _lifecycle_service(
             if intent == "restart":
                 _restart_managed_owner(locator, owner, force=force)
             else:
-                response = _request_lifecycle(locator, "stop", force=force)
+                recipient = _managed_lifecycle_recipient(locator, owner)
+                response = _request_lifecycle(
+                    locator, "stop", force=force, recipient=recipient,
+                )
                 request_id, instance_id = _lifecycle_identity(response, "stop")
                 _submit_systemd_stop(locator, owner, request_id, instance_id, response)
                 if _announce_pending_stop(response, force=force):
@@ -1572,16 +1598,24 @@ def _stop_runtime(locator: RuntimeLocator, *, force: bool = False) -> dict[str, 
 
 def _request_lifecycle(
     locator: RuntimeLocator, action: str, *, force: bool,
+    recipient: dict[str, object] | None = None,
 ) -> dict[str, object]:
+    payload: dict[str, object] = dict(recipient or {})
+    if force:
+        payload["force"] = True
     try:
         return request(
             locator.socket_path,
             action,
-            payload={"force": True} if force else None,
+            payload=payload or None,
             mutable=True,
             request_id=uuid.uuid4().hex,
         )
     except IPCClientError as error:
+        if error.code == "recipient_mismatch":
+            raise DevlegateError(
+                f"managed {action} refused: service owner changed before admission"
+            ) from error
         if force and _force_payload_rejected(error):
             raise DevlegateError(
                 f"forced {action} is unsupported by the running service; "

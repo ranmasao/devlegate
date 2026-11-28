@@ -37,6 +37,33 @@ _SOCKET_MODE = 0o600
 _PEER_CREDENTIALS = struct.Struct("3i")
 _FALLBACK_DIRECTORY_PREFIX = f".devlegate-sockets-{os.getuid()}-"
 _INSTANCE_ID = uuid.uuid4().hex
+_LIFECYCLE_RECIPIENT_FIELDS = {"expected_instance_id", "expected_pid"}
+
+
+def _validate_lifecycle_recipient(request: IPCRequest) -> None:
+    """Refuse a lifecycle request not bound to the exact receiving instance."""
+    expected = set(request.payload) & _LIFECYCLE_RECIPIENT_FIELDS
+    if not expected:
+        return
+    if expected != _LIFECYCLE_RECIPIENT_FIELDS:
+        raise IPCProtocolError(
+            "invalid_request", f"{request.method} expected recipient is incomplete"
+        )
+    instance_id = request.payload["expected_instance_id"]
+    pid = request.payload["expected_pid"]
+    if (
+        not isinstance(instance_id, str)
+        or not instance_id
+        or type(pid) is not int
+    ):
+        raise IPCProtocolError(
+            "invalid_request", f"{request.method} expected recipient is invalid"
+        )
+    if instance_id != _INSTANCE_ID or pid != os.getpid():
+        raise IPCProtocolError(
+            "recipient_mismatch",
+            f"{request.method} recipient identity changed before admission",
+        )
 
 
 def _service_identity(engine: object | None = None) -> dict[str, object]:
@@ -136,7 +163,7 @@ def dispatch_mutation(
             )
         return engine.submit_reset(ticket_id, request_id=request.request_id)
     if request.method in {"stop", "restart"}:
-        allowed = {"force"}
+        allowed = {"force", *_LIFECYCLE_RECIPIENT_FIELDS}
         if set(request.payload) - allowed:
             raise IPCProtocolError(
                 "invalid_request", f"{request.method} payload fields are invalid"
@@ -150,6 +177,7 @@ def dispatch_mutation(
             raise IPCProtocolError(
                 "invalid_request", f"{request.method} force must be boolean"
             )
+        _validate_lifecycle_recipient(request)
         lifecycle_result = lifecycle(request.method, request.request_id, force)
         return {
             "accepted": True,

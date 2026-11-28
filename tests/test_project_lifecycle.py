@@ -14,7 +14,12 @@ from _project_support import project
 
 import devlegate.cli as cli
 from devlegate.ipc_client import IPCClientError
-from devlegate.lifecycle_receipt import write as write_lifecycle_receipt
+from devlegate.lifecycle_receipt import (
+    read as read_lifecycle_receipt,
+)
+from devlegate.lifecycle_receipt import (
+    write as write_lifecycle_receipt,
+)
 from devlegate.project_registry import (
     ProjectRegistry,
     ProjectRegistryError,
@@ -348,7 +353,7 @@ def _install_lifecycle_request(monkeypatch, supervisor: LifecycleSupervisor) -> 
                 "instance_id": OLD_INSTANCE,
                 "pid": OLD_PID,
                 "workers": {"active": 0},
-                "force": payload == {"force": True},
+                "force": payload.get("force") is True,
             }
             if supervisor.failure == "restart":
                 supervisor._write("failed", error="systemctl restart failed")
@@ -356,11 +361,12 @@ def _install_lifecycle_request(monkeypatch, supervisor: LifecycleSupervisor) -> 
                 supervisor.submit_restart(supervisor.unit)
             return result
         assert method == "ping"
+        manager_pid = int(supervisor.fields["MainPID"])
         return {
             "service": "devlegate",
             "protocol_version": 1,
-            "instance_id": NEW_INSTANCE,
-            "pid": NEW_PID,
+            "instance_id": OLD_INSTANCE if manager_pid == OLD_PID else NEW_INSTANCE,
+            "pid": manager_pid or NEW_PID,
             "ready": True,
         }
 
@@ -560,7 +566,11 @@ def test_forced_managed_restart_admits_then_restarts_exact_unit(
     )
 
     assert cli.main() == 0
-    assert ("restart", {"force": True}) in ipc_calls
+    assert ("restart", {
+        "force": True,
+        "expected_instance_id": OLD_INSTANCE,
+        "expected_pid": OLD_PID,
+    }) in ipc_calls
     assert supervisor.calls == [
         ("inspect", unit),
         ("lifecycle_state", unit),
@@ -706,6 +716,8 @@ def test_systemd_stop_refuses_stale_manager_observation_without_signal(
         cli, "request",
         lambda *_args, **_kwargs: {
             "accepted": True,
+            "service": "devlegate",
+            "protocol_version": 1,
             "request_id": LIFECYCLE_REQUEST,
             "instance_id": OLD_INSTANCE,
             "pid": OLD_PID,
@@ -720,6 +732,99 @@ def test_systemd_stop_refuses_stale_manager_observation_without_signal(
     assert "systemd outcome uncertain" in captured.err
     assert "service stopped" not in captured.out
     assert not any(call[0] in {"stop", "--no-block"} for call in calls)
+
+
+@pytest.mark.parametrize("action", ["stop", "restart"])
+@pytest.mark.parametrize("force", [False, True])
+def test_managed_lifecycle_refuses_wrong_ipc_recipient_before_mutation(
+    tmp_path, monkeypatch, capsys, action, force
+):
+    env = project(tmp_path, f"wrong-recipient-{action}-{force}")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    ProjectRegistry().register(action, env)
+    locator = RuntimeLocator.from_env(env)
+    unit = cli.unit_name(locator)
+    _persist_lifecycle_authority(env, unit)
+    _locator, supervisor = _lifecycle_support(env, unit, monkeypatch)
+    ipc_calls = []
+
+    def request(_path, method, payload=None, **_kwargs):
+        ipc_calls.append((method, payload))
+        assert method == "ping"
+        return {
+            "service": "devlegate",
+            "protocol_version": 1,
+            "instance_id": NEW_INSTANCE,
+            "pid": 777,
+            "ready": True,
+        }
+
+    monkeypatch.setattr(cli, "request", request)
+    argv = ["devlegate", "--env", str(env), action]
+    if force:
+        argv.append("--force")
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert cli.main() == 1
+    captured = capsys.readouterr()
+    assert "not the live service owner" in captured.err
+    assert "Traceback" not in captured.err
+    assert [method for method, _payload in ipc_calls] == ["ping"]
+    assert not any(
+        call[0] in {"stop", "restart", "submit_restart"} for call in supervisor.calls
+    )
+
+
+def test_managed_lifecycle_binds_exact_recipient_and_keeps_canonical_request(
+    tmp_path, monkeypatch, capsys
+):
+    env = project(tmp_path, "bound-recipient")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    ProjectRegistry().register("bound", env)
+    locator = RuntimeLocator.from_env(env)
+    unit = cli.unit_name(locator)
+    _persist_lifecycle_authority(env, unit)
+    _locator, supervisor = _lifecycle_support(env, unit, monkeypatch)
+    ipc_calls = []
+
+    def request(_path, method, payload=None, **_kwargs):
+        ipc_calls.append((method, payload))
+        if method == "ping":
+            return {
+                "service": "devlegate",
+                "protocol_version": 1,
+                "instance_id": OLD_INSTANCE,
+                "pid": OLD_PID,
+                "ready": True,
+            }
+        assert method == "stop"
+        return {
+            "accepted": True,
+            "request_id": LIFECYCLE_REQUEST,
+            "instance_id": OLD_INSTANCE,
+            "pid": OLD_PID,
+            "workers": {"active": 0},
+            "force": True,
+        }
+
+    monkeypatch.setattr(cli, "request", request)
+    monkeypatch.setattr(sys, "argv", ["devlegate", "--env", str(env), "stop", "--force"])
+
+    assert cli.main() == 0
+    assert capsys.readouterr().out == "service stopped\n"
+    assert ipc_calls == [
+        ("ping", None),
+        ("stop", {
+            "force": True,
+            "expected_instance_id": OLD_INSTANCE,
+            "expected_pid": OLD_PID,
+        }),
+    ]
+    assert ("stop", unit) in supervisor.calls
+    receipt = read_lifecycle_receipt(
+        locator, instance_id=OLD_INSTANCE, request_id=LIFECYCLE_REQUEST,
+    )
+    assert receipt["state"] == "completed"
 
 
 def test_idle_registered_unit_uses_live_direct_owner_without_manager_signal(
@@ -861,8 +966,11 @@ def test_managed_live_restart_reports_admitted_uncertainty_after_real_observatio
             }
         assert method == "ping"
         return {
-            "service": "devlegate", "instance_id": NEW_INSTANCE,
-            "pid": NEW_PID, "ready": True,
+            "service": "devlegate",
+            "protocol_version": 1,
+            "instance_id": NEW_INSTANCE if admitted["value"] else OLD_INSTANCE,
+            "pid": NEW_PID if admitted["value"] else OLD_PID,
+            "ready": True,
         }
 
     monkeypatch.setattr(cli, "request", lifecycle_request)
@@ -932,8 +1040,11 @@ def test_managed_live_restart_accepts_exact_transient_identity(
             }
         assert method == "ping"
         return {
-            "service": "devlegate", "instance_id": NEW_INSTANCE,
-            "pid": NEW_PID, "ready": True,
+            "service": "devlegate",
+            "protocol_version": 1,
+            "instance_id": NEW_INSTANCE if admitted["value"] else OLD_INSTANCE,
+            "pid": NEW_PID if admitted["value"] else OLD_PID,
+            "ready": True,
         }
 
     monkeypatch.setattr(cli, "request", lifecycle_request)
@@ -1031,9 +1142,18 @@ def test_forced_managed_restart_reports_skew_without_kill_fallback(
     unit = f"devlegate-{target.locator.state_key[:8]}.service"
     _persist_lifecycle_authority(env, unit)
     _locator, supervisor = _lifecycle_support(env, unit, monkeypatch)
-    monkeypatch.setattr(
-        cli, "request", lambda *_args, **_kwargs: (_ for _ in ()).throw(error)
-    )
+    def reject_lifecycle(_path, method, *_args, **_kwargs):
+        if method == "ping":
+            return {
+                "service": "devlegate",
+                "protocol_version": 1,
+                "instance_id": OLD_INSTANCE,
+                "pid": OLD_PID,
+                "ready": True,
+            }
+        raise error
+
+    monkeypatch.setattr(cli, "request", reject_lifecycle)
     monkeypatch.setattr(
         sys, "argv", ["devlegate", "--env", str(env), "restart", "--force"]
     )

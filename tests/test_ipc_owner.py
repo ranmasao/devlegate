@@ -23,6 +23,7 @@ from _ipc_support import (
     daemon,
     dispatch_mutation,
     git,
+    ipc_server,
     json,
     make_engine,
     persist_agent_running,
@@ -287,6 +288,88 @@ def test_force_write_failure_never_grants_signal_permission(
     after = engine._runtime_store.load()
     assert after["execution_id"] == before["execution_id"]
     assert (after.get("manual_retry_required") is not None) is committed
+
+
+@pytest.mark.parametrize("intent", ["stop", "restart"])
+@pytest.mark.parametrize("force", [False, True])
+def test_lifecycle_recipient_mismatch_refuses_owner_mutation(
+    tmp_path, monkeypatch, short_state_dir, intent, force,
+):
+    engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
+    persist_agent_running(
+        engine, short_state_dir, execution_id="held-recipient", record_start=True,
+    )
+    engine._save_state("agent_running", execution_stage="worker-running")
+    before = engine._runtime_store.load()
+    called = []
+    server = UnixIPCServer(
+        engine,
+        engine.ipc_socket_path,
+        lifecycle=lambda action, request_id, requested_force: called.append(
+            (action, request_id, requested_force)
+        )
+        or engine.request_lifecycle(action, request_id, force=requested_force),
+    )
+    server.start()
+    try:
+        identity = request(engine.ipc_socket_path, "observe", "ping").result
+        payload = {
+            "expected_instance_id": "not-the-observer",
+            "expected_pid": identity["pid"],
+        }
+        if force:
+            payload["force"] = True
+        response = request(engine.ipc_socket_path, "mismatch", intent, payload)
+
+        assert not response.ok
+        assert response.error["code"] == "recipient_mismatch"
+        assert called == []
+        status = engine.lifecycle_status_payload()
+        assert status["intent"] == "none"
+        assert status["force"] is False
+        after = engine._runtime_store.load()
+        assert after["execution_id"] == before["execution_id"]
+        assert after.get("manual_retry_required") is None
+    finally:
+        server.stop()
+
+
+def test_lifecycle_owner_replacement_after_ping_refuses_owner_mutation(
+    tmp_path, monkeypatch, short_state_dir,
+):
+    engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
+    persist_agent_running(
+        engine, short_state_dir, execution_id="replaced-owner", record_start=True,
+    )
+    engine._save_state("agent_running", execution_stage="worker-running")
+    called = []
+    server = UnixIPCServer(
+        engine,
+        engine.ipc_socket_path,
+        lifecycle=lambda action, request_id, force: called.append(
+            (action, request_id, force)
+        )
+        or engine.request_lifecycle(action, request_id, force=force),
+    )
+    server.start()
+    try:
+        identity = request(engine.ipc_socket_path, "observe", "ping").result
+        monkeypatch.setattr(ipc_server, "_INSTANCE_ID", "replacement-instance")
+        response = request(engine.ipc_socket_path, "replaced", "stop", {
+            "expected_instance_id": identity["instance_id"],
+            "expected_pid": identity["pid"],
+            "force": True,
+        })
+
+        assert not response.ok
+        assert response.error["code"] == "recipient_mismatch"
+        assert called == []
+        status = engine.lifecycle_status_payload()
+        assert status["intent"] == "none"
+        assert status["force"] is False
+        assert engine._runtime_store.load().get("manual_retry_required") is None
+    finally:
+        server.stop()
 
 
 def test_force_admitted_during_scheduler_git_but_cannot_finish_before_git(
