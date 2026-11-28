@@ -99,7 +99,10 @@ def test_systemd_no_reply_reports_uncertainty_after_force_admission(
     supervisor = cli.SystemdSupervisor(runner=runner)
     monkeypatch.setattr(
         cli, "_managed_systemd_owner",
-        lambda _: cli.ManagedSystemdOwner(supervisor, name),
+        lambda _: cli.ManagedSystemdOwner(supervisor, name, {
+            "LoadState": "loaded", "ActiveState": "active",
+            "MainPID": "123", "Job": "",
+        }),
     )
 
     def admit(path, action, *, payload, **kwargs):

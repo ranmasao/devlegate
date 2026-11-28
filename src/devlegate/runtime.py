@@ -1024,6 +1024,19 @@ class ServiceEngine:
             if identity is not None:
                 if identity.containment_id is None:
                     raise DevlegateError("worker retirement is unproven")
+                if self._state.get("execution_resource_binding") is not None:
+                    binding = self._execution_generation_binding()
+                    receipt = binding.operation_receipt("worker")
+                    launch = self._workers.launch_evidence(identity.execution_id)
+                    if (
+                        receipt.get("identity") != identity.as_dict()
+                        or not isinstance(launch, dict)
+                        or launch.get("containment") != identity.containment_id
+                    ):
+                        raise DevlegateError(
+                            "worker retirement is unproven: identity differs from "
+                            "the current generation"
+                        )
                 deadline = time.monotonic() + 2
                 while True:
                     retired = (

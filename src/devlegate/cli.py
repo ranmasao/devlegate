@@ -1108,10 +1108,11 @@ def _wait_for_service_stop(
 
 @dataclasses.dataclass(frozen=True)
 class ManagedSystemdOwner:
-    """The verified managed systemd unit and the supervisor that operates it."""
+    """The verified managed systemd unit and the manager's observed authority."""
 
     supervisor: SystemdSupervisor
     unit: str
+    state: dict[str, str]
 
 
 def _wait_for_service_restart(
@@ -1176,10 +1177,18 @@ def _wait_for_service_restart(
                     return
             else:
                 fields = manager.supervisor.lifecycle_state(manager.unit)
+                fragment = fields.get("FragmentPath")
                 if (
                     fields["ActiveState"] == "active"
                     and fields["MainPID"] == str(response.get("pid"))
                     and fields["Job"] in {"", "0"}
+                    and (
+                        not fragment
+                        or Path(fragment) == unit_path(
+                            locator, manager.supervisor.unit_directory,
+                            name=manager.unit,
+                        )
+                    )
                     and locator.daemon_authority_present()
                 ):
                     return
@@ -1230,15 +1239,23 @@ def _managed_systemd_owner(locator: RuntimeLocator) -> ManagedSystemdOwner | Non
         if name is None:
             existing = supervisor.managed_unit_for(locator)
             name = existing.name if existing is not None else None
-        # Manager queries can stall. Route from local registration and admit
-        # through the live IPC owner before consulting the manager.
         if name is None or not supervisor.inspect(
             locator, name=name, allow_legacy=authority is not None,
         ):
             return None
+        # A bounded manager observation proves that this exact unit is the
+        # authority being addressed, including when it is installed but idle.
+        state = supervisor.lifecycle_state(name)
+        fragment = state.get("FragmentPath")
+        if fragment and Path(fragment) != unit_path(
+            locator, supervisor.unit_directory, name=name,
+        ):
+            raise DevlegateError(
+                f"systemd manager authority for {name} points at {fragment}"
+            )
     except (RuntimeStoreError, SystemdSupervisorError) as error:
         raise DevlegateError(str(error)) from error
-    return ManagedSystemdOwner(supervisor, name)
+    return ManagedSystemdOwner(supervisor, name, state)
 
 
 def _force_payload_rejected(error: IPCClientError) -> bool:
@@ -1349,6 +1366,111 @@ def _known_systemd_name(
     return existing.name if existing is not None else None
 
 
+def _managed_owner_state(fields: dict[str, str]) -> str:
+    """Classify the manager's authority before any lifecycle submission."""
+    if fields["Job"] not in {"", "0"}:
+        return "busy"
+    if fields["ActiveState"] in {"active", "activating", "deactivating", "reloading"}:
+        return "live"
+    if fields["MainPID"] != "0":
+        return "uncertain"
+    return "idle"
+
+
+def _manager_only_restart_proven(
+    locator: RuntimeLocator, owner: ManagedSystemdOwner,
+) -> bool:
+    """Prove a quiescent exact unit is the only possible restart owner."""
+    if locator.daemon_authority_present() or locator.socket_path.exists():
+        return False
+    try:
+        fields = owner.supervisor.observe_unit(owner.unit)
+    except SystemdSupervisorError as error:
+        raise DevlegateError(
+            f"managed restart owner identity is uncertain: {error}"
+        ) from error
+    fragment = fields.get("FragmentPath")
+    return (
+        fields.get("ActiveState") in {"inactive", "failed"}
+        and fields.get("MainPID") == "0"
+        and fields.get("Job") in {"", "0"}
+        and fragment is not None
+        and Path(fragment) == unit_path(
+            locator, owner.supervisor.unit_directory, name=owner.unit,
+        )
+    )
+
+
+def _wait_for_manager_owned_ready(
+    locator: RuntimeLocator, owner: ManagedSystemdOwner,
+) -> None:
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            response = request(locator.socket_path, "ping", timeout=0.5)
+        except IPCClientError:
+            response = None
+        if (
+            isinstance(response, dict)
+            and response.get("service") == "devlegate"
+            and response.get("ready") is True
+            and isinstance(response.get("instance_id"), str)
+            and response["instance_id"]
+        ):
+            fields = owner.supervisor.lifecycle_state(owner.unit)
+            fragment = fields.get("FragmentPath")
+            if (
+                fields["ActiveState"] == "active"
+                and fields["MainPID"] == str(response.get("pid"))
+                and fields["Job"] in {"", "0"}
+                and (
+                    not fragment
+                    or Path(fragment) == unit_path(
+                        locator, owner.supervisor.unit_directory,
+                        name=owner.unit,
+                    )
+                )
+                and locator.daemon_authority_present()
+            ):
+                return
+        if time.monotonic() >= deadline:
+            raise DevlegateError("managed restart readiness is unproven")
+        time.sleep(0.05)
+
+
+def _restart_managed_owner(
+    locator: RuntimeLocator, owner: ManagedSystemdOwner, *, force: bool,
+) -> None:
+    state = _managed_owner_state(owner.state)
+    if state == "idle":
+        if not _manager_only_restart_proven(locator, owner):
+            raise DevlegateError(
+                "managed service owner is not proved quiescent; restart refused"
+            )
+        try:
+            owner.supervisor.restart(locator, name=owner.unit)
+        except SystemdSupervisorError as error:
+            raise DevlegateError(
+                f"managed restart outcome uncertain: {error}"
+            ) from error
+        _wait_for_manager_owned_ready(locator, owner)
+        return
+    if state != "live":
+        raise DevlegateError(
+            f"managed service owner state is {state}; restart refused"
+        )
+    if locator.daemon_authority_present() or locator.socket_path.exists():
+        response = _request_lifecycle(locator, "restart", force=force)
+        request_id, instance_id = _lifecycle_identity(response, "restart")
+        if owner.state["MainPID"] != str(response.get("pid")):
+            raise DevlegateError("managed unit is not the live service owner")
+        _wait_for_service_restart(locator, request_id, instance_id, manager=owner)
+        return
+    raise DevlegateError(
+        "managed service owner IPC is unavailable; retirement is unproven"
+    )
+
+
 def _lifecycle_service(
     env_file: Path, output_format: str, intent: str, *, force: bool = False
 ) -> int:
@@ -1358,14 +1480,12 @@ def _lifecycle_service(
         raise DevlegateError(str(error)) from error
     owner = _managed_systemd_owner(locator)
     if owner is not None:
-        response = _request_lifecycle(locator, intent, force=force)
-        request_id, instance_id = _lifecycle_identity(response, intent)
         try:
             if intent == "restart":
-                _wait_for_service_restart(
-                    locator, request_id, instance_id, manager=owner,
-                )
+                _restart_managed_owner(locator, owner, force=force)
             else:
+                response = _request_lifecycle(locator, "stop", force=force)
+                request_id, instance_id = _lifecycle_identity(response, "stop")
                 _submit_systemd_stop(locator, owner, request_id, instance_id, response)
                 if _announce_pending_stop(response, force=force):
                     return 0
