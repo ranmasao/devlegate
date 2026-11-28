@@ -10,6 +10,7 @@ from devlegate.host_installation import HostInstallation
 from devlegate.launcher import LaunchCommand, product_launcher
 from devlegate.project_registry import ProjectTarget
 from devlegate.runtime_locator import RuntimeLocator
+from devlegate.runtime_store import SQLiteRuntimeStore
 
 
 def test_current_python_launcher_keeps_source_invocation(monkeypatch):
@@ -100,6 +101,13 @@ def test_unmanaged_systemd_unit_is_normal_cli_error_for_stop_and_restart(
 ):
     locator = RuntimeLocator(tmp_path, tmp_path / "state", "a" * 64)
     target = ProjectTarget("foo", tmp_path / ".env", tmp_path, locator)
+    store = SQLiteRuntimeStore(locator.state_dir, locator.state_key)
+    store.establish_systemd_authority(
+        unit_name=cli.unit_name(locator),
+        state_key=locator.state_key,
+        env_file=target.env_file,
+        repository=target.repo,
+    )
     calls: list[str] = []
 
     class UnmanagedSupervisor:

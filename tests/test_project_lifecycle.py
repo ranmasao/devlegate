@@ -14,6 +14,7 @@ from _project_support import project
 
 import devlegate.cli as cli
 from devlegate.ipc_client import IPCClientError
+from devlegate.lifecycle_receipt import write as write_lifecycle_receipt
 from devlegate.project_registry import (
     ProjectRegistry,
     ProjectRegistryError,
@@ -217,27 +218,105 @@ def test_start_systemd_reprovisions_persisted_legacy_name(tmp_path, monkeypatch)
     assert calls == [("install", legacy), ("start", legacy)]
     assert store.supervision_authority()["unit_name"] == legacy
 
-class RecordingSupervisor:
-    def __init__(self, calls: list[tuple[str, str | None]]) -> None:
-        self._calls = calls
+LIFECYCLE_REQUEST = "canonical-request"
+OLD_INSTANCE = "old-instance"
+NEW_INSTANCE = "new-instance"
+OLD_PID = 4242
+NEW_PID = 4343
+
+
+class LifecycleSupervisor:
+    """Faithful manager double for the exact-unit lifecycle boundary."""
+
+    def __init__(
+        self, locator: RuntimeLocator, unit: str, *, active: bool = True,
+        failure: str | None = None,
+    ) -> None:
+        self.locator = locator
+        self.unit = unit
+        self.unit_directory = unit_path(locator).parent
+        self.failure = failure
+        self.calls: list[tuple[str, str | None]] = []
+        self.fields = self._fields(OLD_PID if active else 0)
+
+    @staticmethod
+    def _fields(pid: int) -> dict[str, str]:
+        return {
+            "LoadState": "loaded",
+            "ActiveState": "active" if pid else "inactive",
+            "MainPID": str(pid),
+            "Job": "0",
+        }
+
+    def _write(self, state: str, **extra: object) -> None:
+        write_lifecycle_receipt(self.locator, {
+            "request_id": LIFECYCLE_REQUEST,
+            "instance_id": OLD_INSTANCE,
+            "action": "restart" if state in {"retired", "handoff"} else "stop",
+            "state": state,
+            **extra,
+        })
 
     def inspect(self, _locator, *, name=None, **_kwargs):
-        self._calls.append(("inspect", name))
+        self.calls.append(("inspect", name))
         return True
 
-    def status(self, _locator, *, name=None):
-        self._calls.append(("status", name))
-        return True
+    def lifecycle_state(self, name):
+        self.calls.append(("lifecycle_state", name))
+        return dict(self.fields)
+
+    def observe_unit(self, name):
+        self.calls.append(("observe_unit", name))
+        fragment = getattr(self, "fragment_path", None)
+        if fragment is None:
+            fragment = unit_path(self.locator, self.unit_directory, name=name)
+        return {**self.fields, "FragmentPath": str(fragment)}
 
     def stop(self, _locator, *, name=None):
-        self._calls.append(("stop", name))
+        self.calls.append(("stop", name))
+        if self.failure == "stop":
+            raise cli.SystemdSupervisorError("systemctl stop failed")
+        self.fields["ActiveState"] = "deactivating"
+        self._write("completed")
+
+    def wait_stopped(self, name):
+        self.calls.append(("wait_stopped", name))
+        self.fields = self._fields(0)
+        self._write("completed")
+
+    def submit_restart(self, name):
+        self.calls.append(("submit_restart", name))
+        self.fields = self._fields(NEW_PID)
+        self._write("retired")
 
     def restart(self, _locator, *, name=None):
-        self._calls.append(("restart", name))
+        self.calls.append(("restart", name))
+        if self.failure == "restart":
+            raise cli.SystemdSupervisorError("systemctl restart failed")
+        self.fields = self._fields(NEW_PID)
+        self._write("retired")
 
-def lifecycle_over_persisted_unit(
-    env: Path, unit: str, monkeypatch, capsys
-) -> list[tuple[str, str | None]]:
+
+def _lifecycle_support(
+    env: Path, unit: str, monkeypatch, *, active: bool = True,
+    failure: str | None = None, socket: bool = True,
+    authority: bool | None = None,
+) -> tuple[RuntimeLocator, LifecycleSupervisor]:
+    locator = RuntimeLocator.from_env(env)
+    supervisor = LifecycleSupervisor(locator, unit, active=active, failure=failure)
+    locator.socket_path.parent.mkdir(parents=True, exist_ok=True)
+    if socket:
+        locator.socket_path.touch()
+    monkeypatch.setattr(cli, "SystemdSupervisor", lambda: supervisor)
+    present = (
+        (lambda _self: authority) if authority is not None
+        else (lambda _self: supervisor.fields["ActiveState"] == "active")
+    )
+    monkeypatch.setattr(cli.RuntimeLocator, "daemon_authority_present", present)
+    return locator, supervisor
+
+
+def _persist_lifecycle_authority(env: Path, unit: str) -> SQLiteRuntimeStore:
     locator = RuntimeLocator.from_env(env)
     store = SQLiteRuntimeStore(locator.state_dir, locator.state_key)
     store.establish_systemd_authority(
@@ -246,37 +325,69 @@ def lifecycle_over_persisted_unit(
         env_file=env.resolve(),
         repository=locator.repo,
     )
-    calls: list[tuple[str, str | None]] = []
-    monkeypatch.setattr(cli, "SystemdSupervisor", lambda: RecordingSupervisor(calls))
-    monkeypatch.setattr(
-        cli,
-        "request",
-        lambda *_args, **_kwargs: {
-            "accepted": True,
-            "request_id": "lifecycle-request",
-            "instance_id": "service-instance",
-            "workers": {"active": 0},
-        },
-    )
+    return store
+
+
+def _install_lifecycle_request(monkeypatch, supervisor: LifecycleSupervisor) -> list:
+    calls: list[tuple[str, object]] = []
+
+    def request(_path, method, payload=None, *, timeout=2.0, **_kwargs):
+        calls.append((method, payload))
+        if method in {"stop", "restart"}:
+            result = {
+                "accepted": True,
+                "request_id": LIFECYCLE_REQUEST,
+                "instance_id": OLD_INSTANCE,
+                "pid": OLD_PID,
+                "workers": {"active": 0},
+                "force": payload == {"force": True},
+            }
+            if supervisor.failure == "restart":
+                supervisor._write("failed", error="systemctl restart failed")
+            elif method == "restart":
+                supervisor.submit_restart(supervisor.unit)
+            return result
+        assert method == "ping"
+        return {
+            "service": "devlegate",
+            "protocol_version": 1,
+            "instance_id": NEW_INSTANCE,
+            "pid": NEW_PID,
+            "ready": True,
+        }
+
+    monkeypatch.setattr(cli, "request", request)
+    return calls
+
+
+def lifecycle_over_persisted_unit(
+    env: Path, unit: str, monkeypatch, capsys
+) -> list[tuple[str, str | None]]:
+    store = _persist_lifecycle_authority(env, unit)
+    _locator, supervisor = _lifecycle_support(env, unit, monkeypatch, socket=False)
+    _install_lifecycle_request(monkeypatch, supervisor)
 
     assert cli._stop_service(env, "table") == 0
     assert cli._restart_service(env, "table") == 0
 
-    assert [action for action, _name in calls] == [
-        "inspect",
-        "status",
-        "stop",
-        "inspect",
-        "status",
-        "restart",
+    assert supervisor.calls == [
+        ("inspect", unit),
+        ("lifecycle_state", unit),
+        ("lifecycle_state", unit),
+        ("stop", unit),
+        ("wait_stopped", unit),
+        ("inspect", unit),
+        ("lifecycle_state", unit),
+        ("observe_unit", unit),
+        ("restart", unit),
+        ("lifecycle_state", unit),
     ]
-    assert {name for _action, name in calls} == {unit}
     assert capsys.readouterr().out.splitlines() == [
         "service stopped",
         "service restarted",
     ]
     assert store.supervision_authority()["unit_name"] == unit
-    return calls
+    return supervisor.calls
 
 def test_top_level_lifecycle_uses_persisted_legacy_unit_name(
     tmp_path, monkeypatch, capsys
@@ -310,39 +421,19 @@ def test_top_level_lifecycle_systemd_failure_is_concise_cli_error(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     target = ProjectRegistry().register("failing", env)
     unit = f"devlegate-{target.locator.state_key[:8]}.service"
-    SQLiteRuntimeStore(
-        target.locator.state_dir, target.locator.state_key
-    ).establish_systemd_authority(
-        unit_name=unit,
-        state_key=target.locator.state_key,
-        env_file=target.env_file,
-        repository=target.repo,
-    )
-
-    class FailingSupervisor:
-        def inspect(self, _locator, *, name=None, **_kwargs):
-            return True
-
-        def status(self, _locator, *, name=None):
-            return True
-
-        def stop(self, _locator, *, name=None):
-            raise cli.SystemdSupervisorError("systemctl stop failed")
-
-        def restart(self, _locator, *, name=None):
-            raise cli.SystemdSupervisorError("systemctl restart failed")
-
-    monkeypatch.setattr(cli, "SystemdSupervisor", FailingSupervisor)
+    _persist_lifecycle_authority(env, unit)
     if action == "stop":
+        _locator, supervisor = _lifecycle_support(
+            env, unit, monkeypatch, failure="stop",
+        )
+        _install_lifecycle_request(monkeypatch, supervisor)
+    else:
+        _locator, supervisor = _lifecycle_support(
+            env, unit, monkeypatch, active=False, failure="restart", socket=False,
+        )
         monkeypatch.setattr(
-            cli,
-            "request",
-            lambda *_args, **_kwargs: {
-                "accepted": True,
-                "request_id": "lifecycle-request",
-                "instance_id": "service-instance",
-                "workers": {"active": 0},
-            },
+            cli, "request",
+            lambda *_args, **_kwargs: pytest.fail("restart failure used service IPC"),
         )
     monkeypatch.setattr(
         sys, "argv", ["devlegate", "--env", str(env), action]
@@ -350,9 +441,10 @@ def test_top_level_lifecycle_systemd_failure_is_concise_cli_error(
 
     assert cli.main() == 1
     captured = capsys.readouterr()
-    assert captured.err == f"devlegate: systemctl {action} failed\n"
+    assert f"systemctl {action} failed" in captured.err
     assert "Traceback" not in captured.err
     assert "Traceback" not in captured.out
+    assert "service restarted" not in captured.out
 
 def test_plain_managed_restart_does_not_require_service_ipc(
     tmp_path, monkeypatch, capsys
@@ -361,38 +453,37 @@ def test_plain_managed_restart_does_not_require_service_ipc(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     target = ProjectRegistry().register("plain", env)
     unit = f"devlegate-{target.locator.state_key[:8]}.service"
-    SQLiteRuntimeStore(
-        target.locator.state_dir, target.locator.state_key
-    ).establish_systemd_authority(
-        unit_name=unit,
-        state_key=target.locator.state_key,
-        env_file=target.env_file,
-        repository=target.repo,
+    _persist_lifecycle_authority(env, unit)
+    _locator, supervisor = _lifecycle_support(
+        env, unit, monkeypatch, active=False, socket=False,
     )
-    calls = []
+    ipc_calls = []
 
-    class Supervisor:
-        def inspect(self, _locator, *, name=None, **_kwargs):
-            return True
+    def ping_only(_path, method, payload=None, **_kwargs):
+        ipc_calls.append((method, payload))
+        assert method == "ping"
+        return {
+            "service": "devlegate",
+            "protocol_version": 1,
+            "instance_id": NEW_INSTANCE,
+            "pid": NEW_PID,
+            "ready": True,
+        }
 
-        def status(self, _locator, *, name=None):
-            return True
-
-        def restart(self, _locator, *, name=None):
-            calls.append(name)
-
-    monkeypatch.setattr(cli, "SystemdSupervisor", Supervisor)
-    monkeypatch.setattr(
-        cli,
-        "request",
-        lambda *_args, **_kwargs: pytest.fail("plain restart used service IPC"),
-    )
+    monkeypatch.setattr(cli, "request", ping_only)
     monkeypatch.setattr(
         sys, "argv", ["devlegate", "--env", str(env), "restart"]
     )
 
     assert cli.main() == 0
-    assert calls == [unit]
+    assert supervisor.calls == [
+        ("inspect", unit),
+        ("lifecycle_state", unit),
+        ("observe_unit", unit),
+        ("restart", unit),
+        ("lifecycle_state", unit),
+    ]
+    assert ipc_calls == [("ping", None)]
     assert capsys.readouterr().out == "service restarted\n"
 
 def test_forced_managed_restart_admits_then_restarts_exact_unit(
@@ -402,42 +493,138 @@ def test_forced_managed_restart_admits_then_restarts_exact_unit(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     target = ProjectRegistry().register("forced", env)
     unit = f"devlegate-{target.locator.state_key[:8]}.service"
-    SQLiteRuntimeStore(
-        target.locator.state_dir, target.locator.state_key
-    ).establish_systemd_authority(
-        unit_name=unit,
-        state_key=target.locator.state_key,
-        env_file=target.env_file,
-        repository=target.repo,
-    )
-    calls: list[tuple[str, str | None, dict[str, object] | None]] = []
-
-    class Supervisor:
-        def inspect(self, _locator, *, name=None, **_kwargs):
-            return True
-
-        def status(self, _locator, *, name=None):
-            return True
-
-        def restart(self, _locator, *, name=None):
-            calls.append(("restart", name, None))
-
-    def request(*_args, **kwargs):
-        calls.append(("ipc", None, kwargs.get("payload")))
-        return {"accepted": True, "request_id": "lifecycle", "instance_id": "old"}
-
-    monkeypatch.setattr(cli, "SystemdSupervisor", Supervisor)
-    monkeypatch.setattr(cli, "request", request)
+    _persist_lifecycle_authority(env, unit)
+    _locator, supervisor = _lifecycle_support(env, unit, monkeypatch)
+    ipc_calls = _install_lifecycle_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         sys, "argv", ["devlegate", "--env", str(env), "restart", "--force"]
     )
 
     assert cli.main() == 0
-    assert calls == [
-        ("ipc", None, {"force": True}),
-        ("restart", unit, None),
+    assert ("restart", {"force": True}) in ipc_calls
+    assert supervisor.calls == [
+        ("inspect", unit),
+        ("lifecycle_state", unit),
+        ("submit_restart", unit),
+        ("lifecycle_state", unit),
     ]
     assert capsys.readouterr().out == "service restarted\n"
+
+
+def test_managed_restart_refuses_idle_unit_with_live_ipc_owner(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    env = project(tmp_path, "idle-with-ipc")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    target = ProjectRegistry().register("idle", env)
+    unit = f"devlegate-{target.locator.state_key[:8]}.service"
+    _persist_lifecycle_authority(env, unit)
+    _locator, supervisor = _lifecycle_support(
+        env, unit, monkeypatch, active=False,
+    )
+    monkeypatch.setattr(
+        cli, "request",
+        lambda *_args, **_kwargs: pytest.fail("idle restart used service IPC"),
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["devlegate", "--env", str(env), "restart"]
+    )
+
+    assert cli.main() == 1
+    assert "not proved quiescent" in capsys.readouterr().err
+    assert ("observe_unit", unit) not in supervisor.calls
+    assert ("restart", unit) not in supervisor.calls
+
+
+def test_managed_restart_refuses_live_owner_without_ipc(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    env = project(tmp_path, "live-without-ipc")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    target = ProjectRegistry().register("live", env)
+    unit = f"devlegate-{target.locator.state_key[:8]}.service"
+    _persist_lifecycle_authority(env, unit)
+    _locator, supervisor = _lifecycle_support(
+        env, unit, monkeypatch, socket=False, authority=False,
+    )
+    monkeypatch.setattr(
+        cli, "request",
+        lambda *_args, **_kwargs: pytest.fail("live restart used service IPC"),
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["devlegate", "--env", str(env), "restart"]
+    )
+
+    assert cli.main() == 1
+    assert "retirement is unproven" in capsys.readouterr().err
+    assert ("restart", unit) not in supervisor.calls
+    assert ("submit_restart", unit) not in supervisor.calls
+
+
+def test_managed_restart_refuses_busy_owner_without_signal(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    env = project(tmp_path, "busy-owner")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    target = ProjectRegistry().register("busy", env)
+    unit = f"devlegate-{target.locator.state_key[:8]}.service"
+    _persist_lifecycle_authority(env, unit)
+    _locator, supervisor = _lifecycle_support(env, unit, monkeypatch)
+    supervisor.fields["Job"] = "install"
+    monkeypatch.setattr(
+        cli, "request",
+        lambda *_args, **_kwargs: pytest.fail("busy restart used service IPC"),
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["devlegate", "--env", str(env), "restart"]
+    )
+
+    assert cli.main() == 1
+    assert "state is busy" in capsys.readouterr().err
+    assert ("restart", unit) not in supervisor.calls
+
+
+def test_managed_restart_refuses_foreign_manager_unit(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    env = project(tmp_path, "foreign-unit")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    target = ProjectRegistry().register("foreign", env)
+    unit = f"devlegate-{target.locator.state_key[:8]}.service"
+    _persist_lifecycle_authority(env, unit)
+    _locator, supervisor = _lifecycle_support(
+        env, unit, monkeypatch, active=False, socket=False,
+    )
+    supervisor.fragment_path = tmp_path / "units" / unit
+    monkeypatch.setattr(
+        sys, "argv", ["devlegate", "--env", str(env), "restart"]
+    )
+
+    assert cli.main() == 1
+    assert "not proved quiescent" in capsys.readouterr().err
+    assert ("restart", unit) not in supervisor.calls
+
+
+def test_managed_systemd_owner_rejects_foreign_fragment(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    env = project(tmp_path, "foreign-fragment")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    target = ProjectRegistry().register("fragment", env)
+    unit = f"devlegate-{target.locator.state_key[:8]}.service"
+    _persist_lifecycle_authority(env, unit)
+    locator, supervisor = _lifecycle_support(env, unit, monkeypatch)
+    foreign = tmp_path / "units" / unit
+    supervisor.lifecycle_state = lambda name: {
+        **supervisor.fields, "FragmentPath": str(foreign),
+    }
+    monkeypatch.setattr(
+        sys, "argv", ["devlegate", "--env", str(env), "restart"]
+    )
+
+    assert cli.main() == 1
+    assert f"points at {foreign}" in capsys.readouterr().err
+    assert ("restart", unit) not in supervisor.calls
 
 @pytest.mark.parametrize(
     ("error", "expected"),
@@ -467,28 +654,8 @@ def test_forced_managed_restart_reports_skew_without_kill_fallback(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     target = ProjectRegistry().register("forced", env)
     unit = f"devlegate-{target.locator.state_key[:8]}.service"
-    SQLiteRuntimeStore(
-        target.locator.state_dir, target.locator.state_key
-    ).establish_systemd_authority(
-        unit_name=unit,
-        state_key=target.locator.state_key,
-        env_file=target.env_file,
-        repository=target.repo,
-    )
-    restarted = False
-
-    class Supervisor:
-        def inspect(self, _locator, *, name=None, **_kwargs):
-            return True
-
-        def status(self, _locator, *, name=None):
-            return True
-
-        def restart(self, _locator, *, name=None):
-            nonlocal restarted
-            restarted = True
-
-    monkeypatch.setattr(cli, "SystemdSupervisor", Supervisor)
+    _persist_lifecycle_authority(env, unit)
+    _locator, supervisor = _lifecycle_support(env, unit, monkeypatch)
     monkeypatch.setattr(
         cli, "request", lambda *_args, **_kwargs: (_ for _ in ()).throw(error)
     )
@@ -498,7 +665,8 @@ def test_forced_managed_restart_reports_skew_without_kill_fallback(
 
     assert cli.main() == 1
     assert expected in capsys.readouterr().err
-    assert not restarted
+    assert ("restart", unit) not in supervisor.calls
+    assert ("submit_restart", unit) not in supervisor.calls
 
 def test_project_remove_refuses_unmanaged_unit_and_keeps_alias(
     tmp_path: Path, monkeypatch

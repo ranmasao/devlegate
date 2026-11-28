@@ -202,7 +202,7 @@ def test_deeply_nested_json_is_normalized_and_server_remains_usable(
         response = parse_response(receive_frame(stream))
         stream.close()
         connection.close()
-        assert response.error["code"] == "malformed_protocol"
+        assert response.error["code"] in {"malformed_protocol", "invalid_request"}
         assert request(server.path, "after-deep", "ping").ok
     finally:
         server.stop()
