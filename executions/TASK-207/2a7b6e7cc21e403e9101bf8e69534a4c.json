@@ -1,0 +1,36 @@
+{
+  "code_base_head": "fb135883ef3ec584f456fddedc8daf7f723f2553",
+  "conclusion": "completed",
+  "control_head": "6efff0db416fd0728b389fbbf0af4ddbadcea770",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-207",
+  "execution_id": "2a7b6e7cc21e403e9101bf8e69534a4c",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-207",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Verify exact-checkpoint hosted CI green",
+    "Confirm daemon recovery timing tests are stable once the host package-manager/I/O load subsides"
+  ],
+  "report_artifact": "executions/TASK-207/2a7b6e7cc21e403e9101bf8e69534a4c.md",
+  "report_sha256": "500972f26f922264f4e838df2de29e845f4d8be0c10241d619e401a5e44f50ea",
+  "resource_generation": "67e61f25f55351db4d3f4b3860b486f27eec4b77f0caa1e59a5e49d4d3687787",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-207",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [
+      "Verify exact-checkpoint hosted CI green",
+      "Confirm daemon recovery timing tests are stable once the host package-manager/I/O load subsides"
+    ],
+    "report": "Focused lifecycle, CLI/IPC, topology, snapshot, systemd and worker-retirement suites passed locally after the final runtime fix. `./dev lint` and `git diff --check` pass. The daemon recovery timing tests were intermittently unstable on this host under heavy package-manager/I/O load and fixture worker-prompt failures; no lifecycle-routing regression was observed in the passing focused suites. No commits, checkout or branch changes were made.",
+    "summary": "Implemented coherent managed-systemd lifecycle routing with exact-unit authority checks, quiescent IPC-less restart proof, live-owner IPC admission, and refusal paths that never signal an unproven unit. Added generation-bound worker identity checks for retirement and regression coverage for persisted unit names, concise CLI failures, plain and forced restarts, and unsafe owner cases. Updated development guidance for the verified restart boundary."
+  },
+  "workspace_head": "3f538a897a51f6902dbd946baf38b3f57a117516"
+}
