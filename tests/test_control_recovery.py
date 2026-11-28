@@ -959,6 +959,145 @@ def test_checkpoint_replay_refuses_tampered_retirement_before_effect(
     assert not list((control / "executions").glob("T-1/*.json"))
 
 
+def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
+    tmp_path, monkeypatch
+):
+    from devlegate.resource_binding import ResourceBinding
+
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    original_begin = ResourceBinding.begin_operation
+    failed = False
+
+    def fail_once(binding, operation, details):
+        nonlocal failed
+        if operation == "checkpoint" and not failed:
+            failed = True
+            raise ExecutionWorkspaceError("simulated checkpoint crash")
+        return original_begin(binding, operation, details)
+
+    monkeypatch.setattr(ResourceBinding, "begin_operation", fail_once)
+
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "partial.txt").write_text("preserve\n")
+        return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
+
+    monkeypatch.setattr(devlegate._workers, "run", worker)
+    with pytest.raises(DevlegateError, match="checkpoint failed"):
+        run_test_iteration(devlegate)
+    assert failed
+
+    generation = state_payload(state)["execution_resource_binding"]["generation"]
+    evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
+    retirement = next(evidence.glob("worker-retired.*.json"))
+    for path in (evidence / "worker-intent.json", evidence / "worker-receipt.json"):
+        payload = json.loads(path.read_text())
+        payload["start"] = "1" * 40
+        path.write_text(json.dumps(payload, indent=2) + "\n")
+    payload = json.loads(retirement.read_text())
+    payload["worker"]["start"] = "1" * 40
+    retirement.write_text(json.dumps(payload, indent=2) + "\n")
+
+    recovered = Devlegate(config)
+    monkeypatch.setattr(
+        recovered._workers,
+        "run",
+        lambda *_args, **_kwargs: pytest.fail("checkpoint recovery reran worker"),
+    )
+    trace = []
+    original_git = runtime_module._git
+
+    def traced(repo, *args, check=True):
+        trace.append(tuple(args))
+        return original_git(repo, *args, check=check)
+
+    monkeypatch.setattr(runtime_module, "_git", traced)
+    with pytest.raises(DevlegateError, match="execution start HEAD differs"):
+        run_test_iteration(recovered)
+    assert not any(
+        args[0] in {"add", "commit", "fetch", "push", "update-ref"} for args in trace
+    )
+    assert not (evidence / "checkpoint-intent.json").exists()
+    assert not (evidence / "checkpoint-receipt.json").exists()
+    assert not list(evidence.glob("pins/**"))
+    execution = next((state / "worktrees").glob("*/work/T-1"))
+    assert (execution / "partial.txt").read_text() == "preserve\n"
+    assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
+        working, "rev-parse", "HEAD"
+    ).stdout.strip()
+    assert not git(
+        execution, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+    ).stdout.strip()
+    control = next((state / "worktrees").glob("*/control"))
+    assert (control / "kanban/todo/T-1.md").exists()
+    assert not list((control / "executions").glob("T-1/*.json"))
+
+
+def test_checkpoint_refuses_contradictory_start_before_checkpoint_intent(
+    tmp_path, monkeypatch
+):
+    from devlegate.resource_binding import ResourceBinding
+
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    original_begin = ResourceBinding.begin_operation
+    original_finish = ResourceBinding.finish_operation
+
+    def wrong_start(binding, operation, details):
+        if operation == "worker":
+            details = {**details, "start": "1" * 40}
+        return original_begin(binding, operation, details)
+
+    def wrong_finish(binding, operation, details):
+        if operation == "worker":
+            details = {**details, "start": "1" * 40}
+        return original_finish(binding, operation, details)
+
+    monkeypatch.setattr(ResourceBinding, "begin_operation", wrong_start)
+    monkeypatch.setattr(ResourceBinding, "finish_operation", wrong_finish)
+    trace = []
+    original_git = runtime_module._git
+
+    def traced(repo, *args, check=True):
+        trace.append(tuple(args))
+        return original_git(repo, *args, check=check)
+
+    monkeypatch.setattr(runtime_module, "_git", traced)
+
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "change.txt").write_text("worker change\n")
+        trace.clear()
+        return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
+
+    monkeypatch.setattr(devlegate._workers, "run", worker)
+    with pytest.raises(DevlegateError, match="execution start HEAD differs"):
+        run_test_iteration(devlegate)
+    effects = {"add", "commit", "fetch", "push", "update-ref"}
+    assert not any(args[0] in effects for args in trace), [
+        args for args in trace if args[0] in effects
+    ]
+    generation = state_payload(state)["execution_resource_binding"]["generation"]
+    evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
+    assert not (evidence / "checkpoint-intent.json").exists()
+    assert not (evidence / "checkpoint-receipt.json").exists()
+    assert not list(evidence.glob("pins/**"))
+    execution = next((state / "worktrees").glob("*/work/T-1"))
+    assert (execution / "change.txt").read_text() == "worker change\n"
+    assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
+        working, "rev-parse", "HEAD"
+    ).stdout.strip()
+    assert not git(
+        execution, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+    ).stdout.strip()
+    control = next((state / "worktrees").glob("*/control"))
+    assert (control / "kanban/todo/T-1.md").exists()
+    assert not list((control / "executions").glob("T-1/*.json"))
+
+
 @pytest.mark.parametrize("dirty_after_checkpoint", [False, True])
 def test_checkpointing_recovery_recognizes_existing_exact_checkpoint(
     tmp_path, monkeypatch, dirty_after_checkpoint
@@ -2751,7 +2890,7 @@ def test_interactive_retry_selection_recovers_agent_running(tmp_path, monkeypatc
     assert seen
     assert devlegate._state["phase"] == "idle"
 
-def test_explicit_retry_recovers_legacy_published_worktree_at_remote_head(
+def test_explicit_retry_recovers_bound_published_worktree_at_remote_head(
     tmp_path, monkeypatch
 ):
     working, config, state = control_fixture(tmp_path)
@@ -2761,7 +2900,11 @@ def test_explicit_retry_recovers_legacy_published_worktree_at_remote_head(
     workspace, _control = persist_agent_running(
         devlegate, state, checkpointed=True, publish=True
     )
-    assert "execution_start_head" not in devlegate._state
+    binding = devlegate._execution_generation_binding()
+    binding.record_worker_retirement()
+    start = binding.operation_receipt("worker")["start"]
+    devlegate._save_state("agent_running", execution_start_head=start)
+    assert devlegate._state["execution_start_head"] == start
     assert devlegate._state["execution_remote_head"] == workspace.head
     monkeypatch.setattr(
         devlegate._workers,
