@@ -1,0 +1,30 @@
+{
+  "code_base_head": "fb135883ef3ec584f456fddedc8daf7f723f2553",
+  "conclusion": "completed",
+  "control_head": "349702e4d9515e185e49900a9b92d3e7db8b005a",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-207",
+  "execution_id": "9ada253cb44a4b33815f8489af990318",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-207",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-207/9ada253cb44a4b33815f8489af990318.md",
+  "report_sha256": "76e7e427cbdfda68b1c6455d46a04587d8160a050e17eb121c92ea2ea866593f",
+  "resource_generation": "9e964a969722acfcb2ebea4cfba42c64753018cad685c567ca0b96d8af2ba689",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-207",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Focused lifecycle, IPC-owner, managed-systemd, real direct/internal topology, daemon, transport and parser checks passed locally, along with Ruff and git diff --check. Exact-checkpoint hosted CI and the optional real user-manager/systemd topology remain external validations; the fake-manager boundary is documented rather than claimed as topology proof.",
+    "summary": "Added an exact recipient guard to lifecycle IPC admission and bound managed stop/restart requests to a read-only ping identity. Mismatched or replaced recipients are refused before the lifecycle callback, WAL/force permission, or manager action; tests and the IPC/upgrade documentation were updated."
+  },
+  "workspace_head": "68a2cda41d87f39735db52c0f1119aa7fe30f91a"
+}
