@@ -772,6 +772,178 @@ def test_checkpointing_recovery_recreates_missing_checkpoint_without_worker(
     execution = next((state / "worktrees").glob("*/work/T-1"))
     assert (execution / "partial.txt").read_text() == "preserve\n"
 
+@pytest.mark.parametrize("retirement", ["missing", "contradictory"])
+def test_checkpoint_refuses_unproven_worker_retirement_without_effects(
+    tmp_path, monkeypatch, retirement
+):
+    from devlegate.resource_binding import ResourceBinding
+
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    original_record = ResourceBinding.record_worker_retirement
+
+    def record(binding):
+        if retirement == "missing":
+            trace.clear()
+            return
+        original_record(binding)
+        path = next(binding.directory.glob("worker-retired.*.json"))
+        payload = json.loads(path.read_text())
+        payload["worker"]["extra"] = "tampered-retirement"
+        path.write_text(json.dumps(payload, indent=2) + "\n")
+        trace.clear()
+
+    monkeypatch.setattr(ResourceBinding, "record_worker_retirement", record)
+    trace = []
+    original_git = runtime_module._git
+
+    def traced(repo, *args, check=True):
+        trace.append(tuple(args))
+        return original_git(repo, *args, check=check)
+
+    monkeypatch.setattr(runtime_module, "_git", traced)
+
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "implementation.txt").write_text("worker change\n")
+        return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
+
+    monkeypatch.setattr(devlegate._workers, "run", worker)
+    with pytest.raises(DevlegateError, match="worker (group )?retirement"):
+        run_test_iteration(devlegate)
+    assert not any(
+        args[0] in {"add", "commit", "push", "update-ref"} for args in trace
+    )
+    execution = next((state / "worktrees").glob("*/work/T-1"))
+    control = next((state / "worktrees").glob("*/control"))
+    base = git(working, "rev-parse", "HEAD").stdout.strip()
+    assert git(execution, "rev-parse", "HEAD").stdout.strip() == base
+    assert not git(
+        execution, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+    ).stdout.strip()
+    assert "T-1: Control ticket" not in git(
+        execution, "log", "--all", "--format=%s"
+    ).stdout
+    assert (control / "kanban/todo/T-1.md").exists()
+    assert not list((control / "executions").glob("T-1/*.json"))
+
+
+def test_checkpoint_refuses_report_identity_drift_without_effects(
+    tmp_path, monkeypatch
+):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    original_save = devlegate._save_state
+    tampered = False
+
+    def save(phase, **fields):
+        nonlocal tampered
+        original_save(phase, **fields)
+        if not tampered and fields.get("execution_stage") == "checkpointing":
+            tampered = True
+            report = dict(devlegate._state["pending_execution_report"])
+            report["control_head"] = "0" * 40
+            original_save(phase, pending_execution_report=report)
+            trace.clear()
+
+    monkeypatch.setattr(devlegate, "_save_state", save)
+    trace = []
+    original_git = runtime_module._git
+
+    def traced(repo, *args, check=True):
+        trace.append(tuple(args))
+        return original_git(repo, *args, check=check)
+
+    monkeypatch.setattr(runtime_module, "_git", traced)
+
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "implementation.txt").write_text("worker change\n")
+        return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
+
+    monkeypatch.setattr(devlegate._workers, "run", worker)
+    with pytest.raises(DevlegateError, match="durable execution binding"):
+        run_test_iteration(devlegate)
+    assert tampered
+    assert not any(
+        args[0] in {"add", "commit", "push", "update-ref"} for args in trace
+    )
+    execution = next((state / "worktrees").glob("*/work/T-1"))
+    control = next((state / "worktrees").glob("*/control"))
+    assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
+        working, "rev-parse", "HEAD"
+    ).stdout.strip()
+    assert not git(
+        execution, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+    ).stdout.strip()
+    assert (control / "kanban/todo/T-1.md").exists()
+    assert not list((control / "executions").glob("T-1/*.json"))
+
+
+def test_checkpoint_replay_refuses_tampered_retirement_before_effect(
+    tmp_path, monkeypatch
+):
+    from devlegate.resource_binding import ResourceBinding
+
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    original_begin = ResourceBinding.begin_operation
+    failed = False
+
+    def fail_once(binding, operation, details):
+        nonlocal failed
+        if operation == "checkpoint" and not failed:
+            failed = True
+            raise ExecutionWorkspaceError("simulated checkpoint crash")
+        return original_begin(binding, operation, details)
+
+    monkeypatch.setattr(ResourceBinding, "begin_operation", fail_once)
+
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "partial.txt").write_text("preserve\n")
+        return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
+
+    monkeypatch.setattr(devlegate._workers, "run", worker)
+    with pytest.raises(DevlegateError, match="checkpoint failed"):
+        run_test_iteration(devlegate)
+    generation = state_payload(state)["execution_resource_binding"]["generation"]
+    retirement = next(
+        (state / "worktrees").glob(f"*/bindings/{generation}/worker-retired.*.json")
+    )
+    retirement.unlink()
+    recovered = Devlegate(config)
+    monkeypatch.setattr(
+        recovered._workers,
+        "run",
+        lambda *_args: pytest.fail("checkpoint recovery reran worker"),
+    )
+    trace = []
+    original_git = runtime_module._git
+
+    def traced(repo, *args, check=True):
+        trace.append(tuple(args))
+        return original_git(repo, *args, check=check)
+
+    monkeypatch.setattr(runtime_module, "_git", traced)
+    with pytest.raises(DevlegateError, match="worker group retirement is unproven"):
+        run_test_iteration(recovered)
+    assert not any(
+        args[0] in {"add", "commit", "push", "update-ref"} for args in trace
+    )
+    execution = next((state / "worktrees").glob("*/work/T-1"))
+    assert (execution / "partial.txt").read_text() == "preserve\n"
+    assert not git(
+        execution, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+    ).stdout.strip()
+    control = next((state / "worktrees").glob("*/control"))
+    assert (control / "kanban/todo/T-1.md").exists()
+    assert not list((control / "executions").glob("T-1/*.json"))
+
+
 @pytest.mark.parametrize("dirty_after_checkpoint", [False, True])
 def test_checkpointing_recovery_recognizes_existing_exact_checkpoint(
     tmp_path, monkeypatch, dirty_after_checkpoint
@@ -886,12 +1058,11 @@ def test_publishing_recovery_pushes_checkpoint_without_worker(tmp_path, monkeypa
     ]
     assert [tuple(e["argv"][3:]) for e in starts] == trace
     counts = Counter(args[0] for args in trace)
-    # Generation reobservation adds reads; preserve exact effect counts below.
     assert len(trace) >= 97
     assert {
         name: counts[name] for name in ("fetch", "ls-remote", "push", "add", "commit")
     } == {
-            "fetch": 4, "ls-remote": 9, "push": 2, "add": 1, "commit": 1,
+            "fetch": 4, "ls-remote": 7, "push": 2, "add": 1, "commit": 1,
 
     }
     assert any(

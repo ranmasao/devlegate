@@ -671,6 +671,35 @@ class ResourceBinding:
         ):
             raise UnprovenResource("installed transfer custody or lineage differs")
 
+    def require_checkpoint_result(
+        self, head: str, *, before: str | None = None
+    ) -> dict[str, object]:
+        """Prove the settled checkpoint outcome instead of inferring it from HEAD."""
+        attempts = self._attempts()
+        if self.operation_pending("publication"):
+            for _sequence, _operation, path in attempts[:-1]:
+                self._receipt(path)
+        else:
+            self._require_settled()
+        results = [
+            self._receipt(path)
+            for _sequence, operation, path in attempts
+            if operation in {"checkpoint", "force-checkpoint", "rewrite", "rollback"}
+        ]
+        if not results:
+            raise UnprovenResource(
+                "checkpoint outcome is unproven: independent receipt missing",
+                local_proved=True,
+            )
+        receipt = results[-1]
+        if receipt.get("after") != head or (
+            before is not None and receipt.get("before") != before
+        ):
+            raise ExecutionWorkspaceError(
+                "checkpoint receipt differs from the reported result"
+            )
+        return receipt
+
     def latest_remote(self, initial: str | None) -> str | None:
         self._require_settled()
         for _sequence, operation, path in reversed(self._attempts()):
@@ -692,12 +721,26 @@ class ResourceBinding:
         matching initial remote observation alone is never creation authority.
         This deliberately does not change normal integration cleanup policy.
         """
+        return self._remote_authority(seen, allow_pending_publication=False)
+
+    def require_publication_predecessor(self, predecessor: str | None) -> None:
+        """Prove the admitted remote position before any publication effect."""
+        self.require_worker_retirement()
+        if self._remote_authority(None, allow_pending_publication=True) != predecessor:
+            raise ExecutionWorkspaceError("publication predecessor is unproven")
+
+    def _remote_authority(
+        self, seen: set[str] | None, *, allow_pending_publication: bool
+    ) -> str | None:
         self._validate_intent()
-        self._require_settled()
+        attempts = self._attempts()
         if self.is_unlaunched_transfer():
             self.require_unlaunched_install()
+        elif self.operation_pending("publication"):
+            for _sequence, _operation, path in attempts[:-1]:
+                self._receipt(path)
         else:
-            self.require_worker_retirement()
+            self._require_settled()
         seen = set() if seen is None else set(seen)
         token = str(self.intent["generation"])
         if token in seen:
@@ -728,7 +771,25 @@ class ResourceBinding:
                 raise ExecutionWorkspaceError("remote predecessor generation differs")
             if prior.abandonment_remote_authority(seen) != current:
                 raise ExecutionWorkspaceError("remote predecessor receipt differs")
-        for _sequence, operation, path in self._attempts():
+        attempts = self._attempts()
+        for index, (_sequence, operation, path) in enumerate(attempts):
+            receipt_path = path.with_name(path.name.replace("-intent", "-receipt"))
+            if not receipt_path.exists():
+                if (
+                    allow_pending_publication
+                    and operation == "publication"
+                    and index == len(attempts) - 1
+                ):
+                    pending = _read(path)
+                    if pending.get("before") != current:
+                        raise ExecutionWorkspaceError(
+                            "pending publication predecessor differs"
+                        )
+                    break
+                raise UnprovenResource(
+                    f"{operation} outcome is unknown: independent receipt missing",
+                    local_proved=True,
+                )
             if operation in {
                 "publication", "predecessor-publication", "rewrite-publication",
             }:
