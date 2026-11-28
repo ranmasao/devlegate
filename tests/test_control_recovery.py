@@ -12,6 +12,7 @@ import json
 import devlegate.runtime as runtime_module
 
 import devlegate.recovery_transactions as recovery_transactions
+from devlegate.git import resolve_commit
 from devlegate.worker_egress import WorkerClaim
 
 
@@ -813,8 +814,13 @@ def test_checkpoint_refuses_unproven_worker_retirement_without_effects(
     with pytest.raises(DevlegateError, match="worker (group )?retirement"):
         run_test_iteration(devlegate)
     assert not any(
-        args[0] in {"add", "commit", "push", "update-ref"} for args in trace
+        args[0] in {"add", "commit", "fetch", "push", "update-ref"}
+        for args in trace
     )
+    generation = state_payload(state)["execution_resource_binding"]["generation"]
+    evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
+    assert not (evidence / "checkpoint-intent.json").exists()
+    assert not (evidence / "checkpoint-receipt.json").exists()
     execution = next((state / "worktrees").glob("*/work/T-1"))
     control = next((state / "worktrees").glob("*/control"))
     base = git(working, "rev-parse", "HEAD").stdout.strip()
@@ -868,8 +874,13 @@ def test_checkpoint_refuses_report_identity_drift_without_effects(
         run_test_iteration(devlegate)
     assert tampered
     assert not any(
-        args[0] in {"add", "commit", "push", "update-ref"} for args in trace
+        args[0] in {"add", "commit", "fetch", "push", "update-ref"}
+        for args in trace
     )
+    generation = state_payload(state)["execution_resource_binding"]["generation"]
+    evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
+    assert not (evidence / "checkpoint-intent.json").exists()
+    assert not (evidence / "checkpoint-receipt.json").exists()
     execution = next((state / "worktrees").glob("*/work/T-1"))
     control = next((state / "worktrees").glob("*/control"))
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
@@ -932,8 +943,12 @@ def test_checkpoint_replay_refuses_tampered_retirement_before_effect(
     with pytest.raises(DevlegateError, match="worker group retirement is unproven"):
         run_test_iteration(recovered)
     assert not any(
-        args[0] in {"add", "commit", "push", "update-ref"} for args in trace
+        args[0] in {"add", "commit", "fetch", "push", "update-ref"}
+        for args in trace
     )
+    evidence = retirement.parent
+    assert not (evidence / "checkpoint-intent.json").exists()
+    assert not (evidence / "checkpoint-receipt.json").exists()
     execution = next((state / "worktrees").glob("*/work/T-1"))
     assert (execution / "partial.txt").read_text() == "preserve\n"
     assert not git(
@@ -1082,6 +1097,59 @@ def test_publishing_recovery_pushes_checkpoint_without_worker(tmp_path, monkeypa
         ).stdout.split()[0]
         == git(execution, "rev-parse", "HEAD").stdout.strip()
     )
+
+@pytest.mark.parametrize("start", ["missing", "empty", "malformed", "contradictory"])
+def test_pending_publication_refuses_invalid_start_before_effect(
+    tmp_path, monkeypatch, start
+):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    engine = Devlegate(config)
+    binding, workspace = prepare_bound_publication(engine)
+    (workspace.path / "change.txt").write_text("worker\n")
+    git(workspace.path, "add", "change.txt")
+    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
+    marker, pin = prepare_pending_publication(engine, binding, workspace, checkpoint)
+    evidence = {
+        path.relative_to(binding.directory).as_posix(): path.read_bytes()
+        for path in binding.directory.rglob("*") if path.is_file()
+    }
+    if start == "missing":
+        engine._state.pop("execution_start_head")
+    else:
+        engine._state["execution_start_head"] = {
+            "empty": "", "malformed": "not-a-head",
+            "contradictory": "1" * 40,
+        }[start]
+    trace = []
+    original_git = runtime_module._git
+
+    def traced(repo, *args, check=True):
+        trace.append(tuple(args))
+        return original_git(repo, *args, check=check)
+
+    monkeypatch.setattr(runtime_module, "_git", traced)
+    monkeypatch.setattr(
+        engine._workers, "run", lambda *_a, **_k: pytest.fail("worker replayed")
+    )
+    with pytest.raises(DevlegateError, match="start HEAD|checkpoint receipt"):
+        run_test_iteration(engine)
+
+    assert not any(
+        args[0] in {"fetch", "push", "update-ref", "add", "commit"} for args in trace
+    )
+    assert evidence == {
+        path.relative_to(binding.directory).as_posix(): path.read_bytes()
+        for path in binding.directory.rglob("*") if path.is_file()
+    }
+    assert resolve_commit(engine.repo, marker) == checkpoint
+    assert pin.is_dir()
+    assert not git(working, "ls-remote", "origin", marker).stdout.strip()
+    control = next((state / "worktrees").glob("*/control"))
+    assert not (control / "kanban/review/T-1.md").exists()
+    assert not list((control / "executions").glob("T-1/*.json"))
+
 
 def test_service_recovers_publication_failure_without_rerunning_worker(
     tmp_path, monkeypatch
