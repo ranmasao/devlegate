@@ -1,0 +1,30 @@
+{
+  "code_base_head": "68a2cda41d87f39735db52c0f1119aa7fe30f91a",
+  "conclusion": "completed",
+  "control_head": "36879ea0fb096a97917ef8c79cc48dbec884cb93",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-208",
+  "execution_id": "660dc042e8634d619384f449c1413fdb",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-208",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-208/660dc042e8634d619384f449c1413fdb.md",
+  "report_sha256": "1561b94eea43da807a49268e0265242a5b04f0d2300dd930e285348e9a7fbf2e",
+  "resource_generation": "3f2707db62dffebd7f79ee76dbef30d3347760768a1339d7536ec823ba44b8af",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-208",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Final worktree changes cover source, tests, and docs. Focused suites, lint, and diff check were all clean.",
+    "summary": "Hardened checkpoint/publication authority to require a valid durable start HEAD before pending replay, classify remote branch/acknowledgement pairs before pin creation, and prove retirement for every launched handoff generation while preserving unlaunched-transfer install proof. Added focused regressions for invalid start identity, contradictory pending and fresh pin states, exact-effect replay, and historical handoff retirement; updated architecture docs to match."
+  },
+  "workspace_head": "6b1cdb57362e7482af354a8942c2678ae8334b2f"
+}
