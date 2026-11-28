@@ -171,9 +171,11 @@ does not schedule a worker against a stale target.
 
 Checkpoint publication uses an atomic Git push of the leased execution ref and
 an exclusive `refs/devlegate/publication/<ticket>/<execution>` acknowledgement.
-A lost local receipt can be recovered only from the exact pending intent and
-both remote refs, not from a matching branch SHA alone. The remote must support
-atomic pushes; partial or contradictory evidence leaves the service blocked.
+Normal publication and crash replay share one authority guard over the current
+generation, retired worker, checkpoint receipt and pending report. A lost local
+receipt can be recovered only from the exact pending intent and both remote refs,
+not from a matching branch SHA alone. The remote must support atomic pushes;
+partial or contradictory evidence leaves the service blocked.
 
 ### Clean upgrade boundary
 
