@@ -5714,10 +5714,8 @@ class ServiceEngine:
         )
         self._refresh_published_status()
         try:
-            self._require_execution_generation(clean=False, remote=True)
-            self._execution_generation_binding().begin_operation(
-                "checkpoint", {"before": workspace.head},
-            )
+            binding = self._require_checkpoint_authority()
+            binding.begin_operation("checkpoint", {"before": workspace.head})
             checkpoint = manager.checkpoint(
                 workspace,
                 execution_id,
@@ -5728,11 +5726,9 @@ class ServiceEngine:
                     else execution_result.result.reason
                 ),
             )
-            self._execution_generation_binding().finish_operation(
-                "checkpoint", {
-                    "before": checkpoint.before_head, "after": checkpoint.after_head,
-                },
-            )
+            binding.finish_operation("checkpoint", {
+                "before": checkpoint.before_head, "after": checkpoint.after_head,
+            })
         except (ExecutionWorkspaceError, OSError) as error:
             raise DevlegateError(f"execution checkpoint failed: {error}") from error
         report = dataclasses.replace(
@@ -7137,9 +7133,10 @@ class ServiceEngine:
             binding = self._require_checkpoint_authority(
                 checkpoint_head=checkpoint_head
             )
+            binding.require_publication_predecessor(expected_remote_head)
             if workspace.branch != binding.manager.branch:
                 raise ExecutionWorkspaceError("publication branch differs")
-        except ExecutionWorkspaceError as error:
+        except (ExecutionWorkspaceError, OSError) as error:
             raise DevlegateError(str(error)) from error
         observed = self._resolve_commit_runtime(workspace.path, "HEAD")
         if observed != checkpoint_head:
@@ -9917,8 +9914,10 @@ class ServiceEngine:
         self,
         report: ExecutionReport | None = None,
         checkpoint_head: str | None = None,
+        *,
+        observe_remote: bool = True,
     ) -> ResourceBinding:
-        """Prove the one current generation before any checkpoint/publication effect."""
+        """Prove the one current generation at a live checkpoint/publication cut."""
         self._assert_repository_owner()
         binding = self._execution_generation_binding()
         binding._validate_intent()
@@ -9932,31 +9931,104 @@ class ServiceEngine:
                 raise ExecutionWorkspaceError(
                     "pending execution report is invalid"
                 ) from error
+        try:
+            self._report_matches_execution_binding(report)
+        except WorkflowBlockedError as error:
+            raise ExecutionWorkspaceError(str(error)) from error
+        state_binding = {
+            "ticket_id": binding.intent["ticket_id"],
+            "execution_id": binding.intent["execution_id"],
+            "code_base_head": binding.intent["base"],
+            "control_head": binding.intent["control"],
+            "execution_path": binding.intent["path"],
+            "execution_branch": str(binding.intent["ref"]).removeprefix("refs/heads/"),
+        }
+        reported_binding = {
+            "ticket_id": report.ticket_id,
+            "execution_id": report.execution_id,
+            "code_base_head": report.code_base_head,
+            "control_head": report.control_head,
+            "execution_path": report.execution_path,
+            "execution_branch": report.execution_branch,
+        }
+        durable_binding = {
+            "ticket_id": self._state.get("execution_ticket_id"),
+            "execution_id": self._state.get("execution_id"),
+            "code_base_head": self._state.get("execution_base_head"),
+            "control_head": self._state.get("execution_control_head"),
+            "execution_path": self._state.get("execution_path"),
+            "execution_branch": self._state.get("execution_branch"),
+        }
+        if reported_binding != state_binding or durable_binding != state_binding:
+            raise ExecutionWorkspaceError(
+                "report, runtime and independent generation identities differ"
+            )
         if report.resource_generation != binding.intent["generation"]:
             raise ExecutionWorkspaceError(
                 "execution report generation is missing or differs from "
                 "independent admission intent"
             )
-        if checkpoint_head is not None and report.workspace_head != checkpoint_head:
+        binding.require_worker_retirement()
+        stage = self._state.get("execution_stage")
+        if checkpoint_head is None and stage == "checkpointing":
+            if report.workspace_head is not None:
+                raise ExecutionWorkspaceError(
+                    "pre-checkpoint report has an asserted checkpoint"
+                )
+            predecessor = binding.abandonment_remote_authority()
+            if self._state.get("execution_remote_head") != predecessor:
+                raise ExecutionWorkspaceError("execution predecessor is unproven")
+            if observe_remote:
+                proof = binding.prove(
+                    runner=self._git_runtime,
+                    expected_remote=predecessor,
+                    clean=False,
+                    read_only=False,
+                )
+                if proof.local_state != "proved" or not proof.upstream_exact:
+                    raise ExecutionWorkspaceError(proof.reason)
+            else:
+                binding.require_local(clean=False)
+            return binding
+        if checkpoint_head is None:
+            checkpoint_head = report.workspace_head
+        if stage not in {"post-checkpoint", "publishing", "post-publication"}:
+            raise ExecutionWorkspaceError(
+                "execution stage has no proven checkpoint publication boundary"
+            )
+        if (
+            not isinstance(checkpoint_head, str)
+            or not checkpoint_head
+            or checkpoint_head != report.workspace_head
+        ):
             raise ExecutionWorkspaceError(
                 "publication checkpoint differs from the bound report"
             )
-        binding.require_worker_retirement()
+        start_head = self._state.get("execution_start_head")
+        binding.require_checkpoint_result(
+            checkpoint_head,
+            before=start_head if isinstance(start_head, str) else None,
+        )
         if self.recovery_has_pending_publication():
-            if not isinstance(report.workspace_head, str) or not report.workspace_head:
-                raise ExecutionWorkspaceError(
-                    "pending publication checkpoint is missing"
-                )
-            binding.require_checkpoint_for_publication(report.workspace_head)
-        else:
-            proof = binding.prove(
-                runner=self._git_runtime,
-                expected_remote=self._state.get("execution_remote_head"),
-                clean=False,
-                read_only=False,
+            binding.require_checkpoint_for_publication(checkpoint_head)
+            binding.require_publication_predecessor(
+                self._state.get("execution_remote_head")
             )
-            if proof.local_state != "proved" or not proof.upstream_exact:
-                raise ExecutionWorkspaceError(proof.reason)
+            return binding
+        if self.recovery_has_recorded_publication():
+            if binding.abandonment_remote_authority() != checkpoint_head:
+                raise ExecutionWorkspaceError(
+                    "recorded publication differs from the bound report"
+                )
+            self.recovery_publication_proved(checkpoint_head)
+            binding.require_local(clean=False)
+            binding.require_checkpoint_for_publication(checkpoint_head)
+            return binding
+        predecessor = binding.abandonment_remote_authority()
+        if self._state.get("execution_remote_head") != predecessor:
+            raise ExecutionWorkspaceError("execution predecessor is unproven")
+        binding.require_local(clean=False)
+        binding.require_checkpoint_for_publication(checkpoint_head)
         return binding
 
     def _recover_checkpoint_publication(self) -> None:
@@ -9969,7 +10041,7 @@ class ServiceEngine:
         self._require_checkpoint_authority(report)
 
     def recovery_checkpoint(self, workspace, report: ExecutionReport):
-        binding = self._require_checkpoint_authority(report)
+        binding = self._require_checkpoint_authority(report, observe_remote=False)
         binding.begin_operation("checkpoint", {"before": workspace.head})
         checkpoint = self.recovery_workspace_manager(report.ticket_id).checkpoint(
             workspace, report.execution_id,

@@ -31,10 +31,12 @@ repositories, and worktrees.
 
 The `checkpointing` and `publishing` rows have no unbound live implementation.
 Normal execution and replay first prove the one current generation, retired
-worker, independent intent, report token, checkpoint receipt and upstream
-predecessor. A legacy active state without that authority refuses before any
-fetch or push; it is resolved only at the quiescent upgrade boundary, never by
-SHA inference or state conversion.
+worker, report identity, independent intent, settled checkpoint result receipt,
+handoff-proved upstream predecessor and, when pending, the exact publication and
+marker acknowledgement intents. No pin, push or report write precedes those
+proofs. A legacy active state without that authority refuses before any fetch or
+push; it is resolved only at the quiescent upgrade boundary, never by SHA
+inference or state conversion.
 
 ## Rework Preparation Replay
 
