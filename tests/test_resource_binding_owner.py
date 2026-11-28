@@ -242,6 +242,52 @@ def test_post_worker_requires_independent_group_retirement(engine, monkeypatch):
     assert git(binding.manager.path, "rev-parse", "HEAD").stdout == head
 
 
+def test_lifecycle_retirement_rejects_generation_identity_mismatch(engine, monkeypatch):
+    owner, _config = engine
+    original_save = owner._save_state
+
+    def crash_after_post_worker(phase, **fields):
+        original_save(phase, **fields)
+        if fields.get("execution_stage") == "post-worker":
+            raise InjectedCrash()
+
+    def worker(_workspace, _prompt, *, execution_id, identity_handler, **_kwargs):
+        identity_handler(WorkerProcessIdentity(
+            execution_id, 11, 11, 11, "test-boot", 1, "test-containment",
+        ))
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "implemented", (), ()), None,
+        )
+
+    monkeypatch.setattr(owner, "_save_state", crash_after_post_worker)
+    monkeypatch.setattr(
+        owner._workers, "launch_evidence",
+        lambda _execution_id: {"containment": "test-containment"},
+    )
+    monkeypatch.setattr(owner._workers, "run", worker)
+    with pytest.raises(InjectedCrash):
+        run_test_iteration(owner)
+    monkeypatch.setattr(owner, "_save_state", original_save)
+    binding = owner._execution_generation_binding()
+    original_identity = dict(binding.operation_receipt("worker")["identity"])
+    altered = dict(original_identity)
+    altered["containment_id"] = "foreign-containment"
+    with owner._lock():
+        original_save(
+            "agent_running", execution_stage="worker-running", worker_identity=altered,
+        )
+    monkeypatch.setattr(owner._workers, "observe", lambda _identity: "absent")
+    monkeypatch.setattr(
+        "devlegate.runtime.observe_worker_identity", lambda *_args, **_kwargs: "absent"
+    )
+
+    with pytest.raises(
+        DevlegateError, match="identity differs from the current generation"
+    ):
+        owner.require_lifecycle_retirement()
+    assert binding.operation_receipt("worker")["identity"] == original_identity
+
+
 def test_admission_preserves_archived_branch_worktree_and_evidence(engine):
     owner, _config = engine
     archived = owner.execution_worktree_root / "work" / "TASK-134"

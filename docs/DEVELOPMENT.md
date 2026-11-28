@@ -104,6 +104,13 @@ replacement's readiness. A managed restart submits a bounded nonblocking job
 from the proved retiring owner, then the CLI checks the old `retired` outcome
 and a different ready instance matching the manager's new main process.
 Neither a manager job nor an empty Python worker registry is a retirement proof.
+A managed restart without service IPC is allowed only when the exact registered
+unit is quiescent (`MainPID=0`, no job, matching `FragmentPath`), no authority
+or socket remains, and the replacement becomes ready as that unit's new main
+process. A live owner without IPC, a busy or deactivating owner, a foreign unit,
+or an active socket is refused without signalling the manager. Worker identity
+used for retirement is bound to the current generation's receipt and launch
+containment; a mismatched identity is refused.
 
 Install matching CLI and daemon artifacts at a quiescent boundary:
 
