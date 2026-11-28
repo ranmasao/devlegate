@@ -1,0 +1,34 @@
+{
+  "code_base_head": "68a2cda41d87f39735db52c0f1119aa7fe30f91a",
+  "conclusion": "completed",
+  "control_head": "87bc19c87669f273cf1856b9a4945d2b5f65b9cc",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-208",
+  "execution_id": "7393798359e4425293a14681b98e327f",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-208",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Devlegate must confirm hosted exact-checkpoint CI for the final checkpoint; no hosted CI evidence was available to the worker."
+  ],
+  "report_artifact": "executions/TASK-208/7393798359e4425293a14681b98e327f.md",
+  "report_sha256": "4166f7896b533734a5c0e4979c8ade4c32818c86a0a6832e2e22b1e2be4b5499",
+  "resource_generation": "7323f068c4b78bff93bb86b8de7859ff42e3eafe70f94b6f8a604b63ab95864c",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-208",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [
+      "Devlegate must confirm hosted exact-checkpoint CI for the final checkpoint; no hosted CI evidence was available to the worker."
+    ],
+    "report": "Inventory: removed unbound live manager.prepare() adoption, checkpoint-by-SHA inference, pending-lease-only authority, stale report reuse, and the publication prove() fallback that derived authority from a receipt after the effect boundary. Effect boundaries: runtime.py first-run checkpoint and _publish_execution_branch, recovery_workflow.py recover_checkpoint_publication, abandonment_refs.py publish_checkpoint. Current-generation worker retirement remains required; historical handoff generations are proved from settled receipts, and a receipted current publication replays to lifecycle without re-pushing. Docs updated in docs/DEVELOPMENT.md, docs/implementation-transfer.md, docs/resource-identity.md, and tests/RECOVERY_MATRIX.md.",
+    "summary": "Hardened first-run and replay checkpoint/publication authority in runtime, resource binding, and abandonment refs to require exact report/state/generation identity, retired worker proof, settled checkpoint receipts, handoff-proved predecessors, and pending intent/marker proofs. Removed unbound live fallbacks and updated tests/docs for the new effect boundaries."
+  },
+  "workspace_head": "968f932d91960ba5396cff199b7bcfaa94c895e8"
+}
