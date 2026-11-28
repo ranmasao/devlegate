@@ -159,10 +159,23 @@ identity observations in addition to the existing exact-HEAD, cleanliness,
 submodule, lease and provenance checks. There is no unbound live fallback:
 normal and recovered effects must first bind the durable state, pending report
 token, independent intent, worker retirement, and current generation journal to
-one admitted authority. A missing or mismatched report token, retirement receipt,
-checkpoint receipt, or upstream predecessor refuses before any fetch, push,
-worker replay, or report fabrication. A matching remote SHA never supplies that
-authority. Accepted integration and automatic cleanup retain their existing
+one admitted authority. Only the generation taking the effect must prove its
+own worker retirement; earlier handoff generations are proved from their settled
+receipts. A publication already receipted by the current generation can be
+replayed from that receipt without re-pushing. The report check compares
+execution identity, ticket, base/control heads, branch, path and generation to
+the independent intent; a recovered report may change only its checkpoint
+field. The checkpoint guard
+requires a settled checkpoint-family receipt whose `after` matches the reported
+head and whose `before` matches the durable start head when present. The
+publication guard requires the predecessor proved through the generation handoff
+chain, not inferred from a matching SHA; a pending publication must also repeat
+its exact intent and the durable marker acknowledgement intent. Missing or
+mismatched evidence refuses before any fetch, push, worker replay, or report
+fabrication. The removed alternatives are unbound live workspace adoption,
+checkpoint-by-SHA inference, pending-lease-only authority, stale report reuse,
+and a publication proof fallback that derived authority from a receipt after the
+effect boundary. Accepted integration and automatic cleanup retain their existing
 authority and policy. Evidence files are retained after cleanup; they do not
 authorize rebuilding a retired generation.
 New immutable execution reports carry the generation token, so accepted

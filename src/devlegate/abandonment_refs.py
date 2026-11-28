@@ -211,7 +211,6 @@ def publish_checkpoint(binding, head, predecessor):
     ref = intent["remote_ref"]
     ticket = binding.manager.ticket_id
     marker = f"refs/devlegate/publication/{ticket}/{intent['execution_id']}"
-    create_pin(binding, marker, head, replay=True)
     directory = _directory(binding, marker)
     runner, repo = binding.manager._runner, binding.manager.repo
     remote = intent["remote"]
@@ -239,12 +238,15 @@ def publish_checkpoint(binding, head, predecessor):
     current, ack = observe()
     if binding.operation_pending("publication"):
         binding.require_pending_operation("publication", details)
-        if _read(marker_intent) != remote_intent:
+        binding.require_publication_predecessor(predecessor)
+        if not marker_intent.is_file() or _read(marker_intent) != remote_intent:
             raise EvidenceError("checkpoint publication acknowledgement intent differs")
     else:
-        if (current != predecessor or ack is not None
-                or binding.latest_remote(intent["prior_remote"]) != predecessor):
+        if current != predecessor or ack is not None:
             raise EvidenceError("execution remote changed before publication")
+        binding.require_publication_predecessor(predecessor)
+    create_pin(binding, marker, head, replay=True)
+    if not binding.operation_pending("publication"):
         _publish_once(marker_intent, remote_intent)
         binding.begin_operation("publication", details)
     failure = None

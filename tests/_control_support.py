@@ -182,7 +182,9 @@ def persist_agent_running(
         })
     return workspace, control
 
-def prepare_bound_publication(engine, *, execution_id="publication-proof"):
+def prepare_bound_publication(
+    engine, *, execution_id="publication-proof", remote_head=None
+):
     """Create a live, retired-worker generation ready for one checkpoint publication."""
     from devlegate.resource_binding import ResourceBinding
 
@@ -196,10 +198,10 @@ def prepare_bound_publication(engine, *, execution_id="publication-proof"):
     ).stdout.strip()
     binding = ResourceBinding.plan(
         manager, execution_id=execution_id, base=base, control=control_head,
-        ticket_blob=ticket_blob, remote="origin", remote_head=None,
+        ticket_blob=ticket_blob, remote="origin", remote_head=remote_head,
     )
     binding.record_intent()
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare(remote_head=remote_head)
     binding.begin_operation("worker", {"start": workspace.head})
     identity = {
         "execution_id": execution_id, "pid": 1, "pgid": 1, "sid": 1,
@@ -227,7 +229,8 @@ def prepare_bound_publication(engine, *, execution_id="publication-proof"):
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
         execution_resource_binding=binding.intent,
-        execution_remote_head=None,
+        execution_remote_head=remote_head,
+        execution_start_head=workspace.head,
         local_head=workspace.head,
         remote_head=base,
         changed_paths="implementation.txt",
@@ -238,6 +241,78 @@ def prepare_bound_publication(engine, *, execution_id="publication-proof"):
         pending_execution_report=report.as_dict(),
     )
     return binding, workspace
+
+
+def prepare_bound_publication_with_predecessor(engine):
+    from devlegate.abandonment_refs import publish_checkpoint
+    from devlegate.resource_binding import ResourceBinding
+
+    prior, workspace = prepare_bound_publication(
+        engine, execution_id="publication-predecessor"
+    )
+    (workspace.path / "prior-change.txt").write_text("prior generation\n")
+    git(workspace.path, "add", "prior-change.txt")
+    predecessor = bind_checkpoint(engine, prior, workspace).after_head
+    publish_checkpoint(prior, predecessor, None)
+
+    manager = prior.manager
+    base = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
+    control_head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    ticket_blob = git(
+        engine.control_worktree, "rev-parse", "HEAD:kanban/todo/T-1.md"
+    ).stdout.strip()
+    binding = ResourceBinding.plan(
+        manager, execution_id="publication-successor", base=base,
+        control=control_head, ticket_blob=ticket_blob, remote="origin",
+        remote_head=predecessor,
+    )
+    binding.intent.update({
+        "predecessor_execution": prior.intent["execution_id"],
+        "predecessor_generation": prior.intent["generation"],
+    })
+    binding.record_intent()
+    workspace = binding.prepare_handoff(prior, remote_head=predecessor)
+    binding.begin_operation("worker", {"start": workspace.head})
+    identity = {
+        "execution_id": binding.intent["execution_id"], "pid": 1, "pgid": 1,
+        "sid": 1, "boot_id": "test-publication-boot", "start_time": 0,
+    }
+    binding.finish_operation("worker", {"identity": identity})
+    binding.record_worker_retirement()
+    report = dataclasses.replace(
+        build_execution_report(
+            execution_id=binding.intent["execution_id"], ticket_id="T-1",
+            code_base_head=base, control_head=control_head,
+            execution_branch=workspace.branch, execution_path=str(workspace.path),
+            workspace_head=workspace.head,
+            run=WorkerRunResult(
+                0, None, WorkerClaim("completed", "done", (), ()), None
+            ),
+        ),
+        resource_generation=binding.intent["generation"],
+    )
+    engine._save_state(
+        "agent_running",
+        execution_ticket_id="T-1",
+        execution_id=binding.intent["execution_id"],
+        execution_base_head=base,
+        execution_control_head=control_head,
+        execution_branch=workspace.branch,
+        execution_path=str(workspace.path),
+        execution_resource_binding=binding.intent,
+        execution_remote_head=predecessor,
+        execution_start_head=workspace.head,
+        local_head=workspace.head,
+        remote_head=base,
+        changed_paths="implementation.txt",
+        selected_ticket_id="T-1",
+        selected_ticket_body="Bound publication proof",
+        control_head=control_head,
+        execution_stage="post-worker",
+        pending_execution_report=report.as_dict(),
+    )
+    return binding, workspace, predecessor
+
 
 def bind_checkpoint(engine, binding, workspace):
     """Record the one checkpoint operation and advance to publishing."""

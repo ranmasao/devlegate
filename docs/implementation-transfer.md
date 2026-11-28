@@ -172,9 +172,16 @@ does not schedule a worker against a stale target.
 Checkpoint publication uses an atomic Git push of the leased execution ref and
 an exclusive `refs/devlegate/publication/<ticket>/<execution>` acknowledgement.
 Normal publication and crash replay share one authority guard over the current
-generation, retired worker, checkpoint receipt and pending report. A lost local
-receipt can be recovered only from the exact pending intent and both remote refs,
-not from a matching branch SHA alone. The remote must support atomic pushes;
+generation, retired worker, report identity, checkpoint result receipt and
+handoff-proved upstream predecessor. The pin is created only after those proofs
+and the fresh remote observation succeed. A pending publication repeats the
+exact intent and the durable marker acknowledgement intent before replay. If the
+current generation already has a receipted publication, recovery recognizes that
+exact checkpoint from the receipt and proceeds to lifecycle without another push.
+A lost local receipt can be recovered only from the independent records and both
+remote refs, not from a matching branch SHA alone. The guard observes upstream
+once at the effect boundary and does not add a second authority `ls-remote`
+after the checkpoint receipt proof. The remote must support atomic pushes;
 partial or contradictory evidence leaves the service blocked.
 
 ### Clean upgrade boundary
