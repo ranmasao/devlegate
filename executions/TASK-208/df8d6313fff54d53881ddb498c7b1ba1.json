@@ -1,0 +1,30 @@
+{
+  "code_base_head": "68a2cda41d87f39735db52c0f1119aa7fe30f91a",
+  "conclusion": "completed",
+  "control_head": "67c3a522b0eaedd5ef870f9251d80db18b96669c",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-208",
+  "execution_id": "df8d6313fff54d53881ddb498c7b1ba1",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-208",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-208/df8d6313fff54d53881ddb498c7b1ba1.md",
+  "report_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "resource_generation": "b3e791b9aca9877d1bfdb8f6d24f81e47e035fefac0878f5331379d7a15371a1",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-208",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "",
+    "summary": "Preserved the bound checkpoint/publication authority, shared generation diagnostic, and early retained-continuation handoff proof. Added fail-closed regressions for missing or contradictory predecessor retirement that verify refusal before continuation fetch, resume WAL, pin, refs or reports."
+  },
+  "workspace_head": "1e09d430f850de188fdc0372a5d18234fec0308f"
+}
