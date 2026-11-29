@@ -9795,12 +9795,15 @@ class ServiceEngine:
                 "published execution checkpoint does not match the execution branch"
             )
 
-    def _require_report_generation_identity(self, report: ExecutionReport) -> None:
+    def _require_report_generation_identity(
+        self, report: ExecutionReport, binding: ResourceBinding | None = None
+    ) -> None:
         # Recovery must preserve the admitted token, never infer one from the
         # checkpoint or execution name. Check the independent intent as well as
         # the WAL before allowing a new immutable lifecycle publication.
-        binding = self._execution_generation_binding()
-        binding._validate_intent()
+        if binding is None:
+            binding = self._execution_generation_binding()
+            binding._validate_intent()
         if report.resource_generation != binding.intent["generation"]:
             raise WorkflowBlockedError(
                 "execution report resource generation is missing or differs "
@@ -9982,13 +9985,14 @@ class ServiceEngine:
             raise ExecutionWorkspaceError(
                 "report, runtime and independent generation identities differ"
             )
-        if report.resource_generation != binding.intent["generation"]:
-            raise ExecutionWorkspaceError(
-                "execution report generation is missing or differs from "
-                "independent admission intent"
-            )
+        self._require_report_generation_identity(report, binding)
         binding.require_worker_retirement()
-        self._require_worker_start(binding, self._state.get("execution_start_head"))
+        worker_start = self._state.get("execution_start_head")
+        if not isinstance(worker_start, str) or not worker_start:
+            raise ExecutionWorkspaceError(
+                "execution start HEAD is missing or invalid at publication"
+            )
+        start_head = self._require_worker_start(binding, worker_start)
         stage = self._state.get("execution_stage")
         if checkpoint_head is None and stage == "checkpointing":
             if report.workspace_head is not None:
@@ -10024,9 +10028,6 @@ class ServiceEngine:
             raise ExecutionWorkspaceError(
                 "publication checkpoint differs from the bound report"
             )
-        start_head = self._require_worker_start(
-            binding, self._state.get("execution_start_head")
-        )
         binding.require_checkpoint_result(checkpoint_head, before=start_head)
         if self.recovery_has_pending_publication():
             binding.require_checkpoint_for_publication(checkpoint_head)
@@ -13049,7 +13050,7 @@ class ServiceEngine:
             ):
                 raise DevlegateError("retained checkpoint publication receipt differs")
         predecessor = checkpoint if published else expected_remote
-        if binding.latest_remote(binding.intent["prior_remote"]) != predecessor:
+        if binding.abandonment_remote_authority() != predecessor:
             raise DevlegateError("reconciliation execution predecessor is unproven")
         if self._execution_remote_head(manager.branch) != predecessor:
             raise DevlegateError("execution remote changed or has divergent lineage")
