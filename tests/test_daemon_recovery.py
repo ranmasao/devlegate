@@ -179,10 +179,9 @@ def test_stale_control_binding_is_a_workspace_preparation_refusal(
 ):
     engine, _config, state = make_engine(tmp_path, monkeypatch)
     base = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(
-        engine.repo, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
-    )
-    workspace = manager.prepare(base)
+    from _control_support import fixture_workspace
+
+    workspace = fixture_workspace(engine, base, "stale-control")
     _persist_pending_execution(engine, state, workspace, base, "stale-control")
     engine._save_state("agent_pending", execution_control_head="stale-control-revision")
     branch_before = git(engine.repo, "rev-parse", workspace.branch).stdout.strip()

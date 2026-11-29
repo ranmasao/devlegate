@@ -537,6 +537,7 @@ def test_persisted_execution_requires_control_revision_identity(
         execution_path=str(devlegate.execution_worktree_root / "work" / "T-1"),
         execution_id="attempt-1",
         execution_remote_head=None,
+        worker_identity=None,
     )
     assert devlegate._state["control_head"] == control_head
 
