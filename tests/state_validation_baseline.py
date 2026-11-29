@@ -505,6 +505,10 @@ def baseline_validate_state_invariant(state: dict[str, object]) -> None:
         raise DevlegateError(
             "invalid state: execution remote revision identity is invalid"
         )
+    if phase == "agent_pending" and "worker_identity" not in state:
+        raise DevlegateError(
+            "agent_pending state requires persisted worker ownership marker"
+        )
     rework = state.get("rework_provenance")
     if rework is not None:
         if not isinstance(rework, dict):

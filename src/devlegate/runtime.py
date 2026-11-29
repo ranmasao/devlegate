@@ -1613,6 +1613,17 @@ class ServiceEngine:
             raise DevlegateError(
                 f"worker ownership is {observation}; forced retry requires absent"
             )
+        try:
+            self._require_execution_generation(clean=False, remote=False)
+            worker_receipt = self._execution_generation_binding().operation_receipt(
+                "worker"
+            )
+        except (ExecutionWorkspaceError, OSError) as error:
+            raise DevlegateError(str(error)) from error
+        if worker_receipt.get("identity") != state.get("worker_identity"):
+            raise DevlegateError(
+                "worker launch evidence does not match runtime process identity"
+            )
         admitted_product = state.get("local_head")
         if not isinstance(admitted_product, str) or not admitted_product:
             raise DevlegateError(
@@ -3828,10 +3839,6 @@ class ServiceEngine:
     ) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         state: dict[str, object] = {**self._state, "phase": phase, **fields}
-        if phase == "agent_pending" and "worker_identity" not in state:
-            # Every newly written pre-worker state carries explicit ownership
-            # absence. Old rows without the marker are never backfilled.
-            state["worker_identity"] = None
         if phase == "idle":
             state.pop("selected_ticket_id", None)
             state.pop("selected_ticket_body", None)
@@ -4112,6 +4119,21 @@ class ServiceEngine:
                 ticket_id, execution_id, observed_head
             )
             return 0
+        if self._state.get("phase") == "agent_pending":
+            pending_intent = self._state.get("execution_resource_binding")
+            if (
+                self._state.get("transfer_progress") is None
+                and (
+                    not isinstance(pending_intent, dict)
+                    or pending_intent.get("execution_id")
+                    != self._state.get("execution_id")
+                    or not isinstance(pending_intent.get("generation"), str)
+                    or not pending_intent["generation"]
+                )
+            ):
+                raise WorkspacePreparationBlockedError(
+                    "agent_pending execution has no current generation authority"
+                )
         branch = self._branch_runtime(self.repo)
         if branch is None:
             raise WorkflowBlockedError(
@@ -13139,20 +13161,32 @@ class ServiceEngine:
                 "persisted interrupted execution binding is incomplete"
             )
         expected_execution_remote = state.get("execution_remote_head")
-        if expected_execution_remote is not None:
-            if not isinstance(expected_execution_remote, str) or (
-                not expected_execution_remote
-            ):
-                raise DevlegateError(
-                    "persisted execution remote identity is incomplete"
+        if (
+            "execution_remote_head" not in state
+            or (
+                expected_execution_remote is not None
+                and (
+                    not isinstance(expected_execution_remote, str)
+                    or not expected_execution_remote
                 )
-            observed_execution_remote = self._execution_remote_head(
-                str(state["execution_branch"])
             )
-            if observed_execution_remote != expected_execution_remote:
-                raise DevlegateError(
-                    "bound execution remote generation changed during recovery"
-                )
+        ):
+            raise DevlegateError("persisted execution remote identity is incomplete")
+        try:
+            authority_remote = binding.latest_remote(binding.intent["prior_remote"])
+        except (ExecutionWorkspaceError, OSError) as error:
+            raise DevlegateError(str(error)) from error
+        if expected_execution_remote != authority_remote:
+            raise DevlegateError(
+                "bound execution remote generation changed during recovery"
+            )
+        observed_execution_remote = self._execution_remote_head(
+            str(state["execution_branch"])
+        )
+        if observed_execution_remote != authority_remote:
+            raise DevlegateError(
+                "bound execution remote generation changed during recovery"
+            )
         self._assert_product_checkout_unchanged(
             self.current_branch, str(state["local_head"])
         )

@@ -373,8 +373,50 @@ def test_worker_gate_clears_bound_state_and_bound_state_requires_control_head(
         execution_path=str(devlegate.execution_worktree_root / "work" / "T-1"),
         execution_id="attempt-1",
         execution_remote_head=None,
+        worker_identity=None,
     )
     assert devlegate._state["control_head"] == control_head
+
+def test_restarted_owner_refuses_pending_state_without_ownership_marker(
+    tmp_path, monkeypatch
+):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    base = git(working, "rev-parse", "HEAD").stdout.strip()
+    workspace = fixture_workspace(devlegate, base, "unmarked-pending")
+    _persist_pending_execution(
+        devlegate, state, workspace, base, "unmarked-pending"
+    )
+    payload = state_payload(state)
+    payload.pop("worker_identity")
+    devlegate._runtime_store.replace(payload)
+    before = state_payload(state)
+    assert "worker_identity" not in before
+
+    def forbidden_fetch(*_args, **_kwargs):
+        raise AssertionError("fetch reached")
+
+    def forbidden_save(*_args, **_kwargs):
+        raise AssertionError("state written")
+
+    from devlegate.worker_supervisor import WorkerSupervisor
+
+    monkeypatch.setattr(runtime_module, "fetch_ref", forbidden_fetch)
+    monkeypatch.setattr(runtime_module.ServiceEngine, "_save_state", forbidden_save)
+    monkeypatch.setattr(
+        WorkerSupervisor,
+        "run",
+        lambda *_args, **_kwargs: pytest.fail("worker launched"),
+    )
+
+    with pytest.raises(
+        DevlegateError,
+        match="agent_pending state requires persisted worker ownership marker",
+    ):
+        Devlegate(config)
+    assert state_payload(state) == before
 
 def test_once_worker_completes_one_lifecycle_attempt(tmp_path):
     working, config, state = control_fixture(tmp_path)
@@ -2980,6 +3022,35 @@ def test_explicit_retry_rejects_legacy_worktree_when_remote_advanced(
 
     assert devlegate._state == before
 
+def test_explicit_retry_rejects_foreign_remote_when_generation_expected_absence(
+    tmp_path, monkeypatch
+):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    workspace, _control = persist_stranded_worker(
+        devlegate, state, checkpointed=True, publish=False
+    )
+    assert devlegate._state["execution_remote_head"] is None
+    before = dict(devlegate._state)
+    recorded_head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
+    (workspace.path / "foreign.txt").write_text("foreign\n")
+    git(workspace.path, "add", "foreign.txt")
+    git(workspace.path, "commit", "-m", "foreign remote")
+    git(workspace.path, "push", "origin", f"HEAD:refs/heads/{workspace.branch}")
+    git(workspace.path, "reset", "--hard", recorded_head)
+    monkeypatch.setattr(
+        devlegate._workers, "run", lambda *_args, **_kwargs: pytest.fail("worker")
+    )
+
+    with pytest.raises(
+        DevlegateError, match="bound execution remote generation changed"
+    ):
+        devlegate.retry("T-1")
+
+    assert devlegate._state == before
+
 def test_explicit_retry_rejects_worktree_advanced_after_execution_start(
     tmp_path, monkeypatch
 ):
@@ -3788,7 +3859,7 @@ def test_legacy_operator_recovery_does_not_invent_generation_for_worker_launch(
         lambda: (git(control, "rev-parse", "HEAD").stdout.strip(),) * 2,
     )
 
-    with pytest.raises(DevlegateError, match="no resource generation intent"):
+    with pytest.raises(DevlegateError, match="no current generation authority"):
         run_test_iteration(devlegate)
     assert worker_ids == []
     execution_remote = git(
@@ -4014,7 +4085,7 @@ def test_automatic_repair_cannot_transfer_unbound_historical_resources(
     before_reports = {
         path.name: path.read_bytes() for path in (control / "executions/T-1").glob("*")
     }
-    with pytest.raises(DevlegateError, match="no resource generation intent"):
+    with pytest.raises(DevlegateError, match="no current generation authority"):
         run_test_iteration(devlegate)
     assert calls == []
     assert devlegate._state["execution_id"] == "current"
