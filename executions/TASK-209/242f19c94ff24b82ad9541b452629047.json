@@ -1,0 +1,34 @@
+{
+  "code_base_head": "720e21eb2b731ad03aba8204bf6e8e4eb01cb377",
+  "conclusion": "completed",
+  "control_head": "a36c882d124c90b706bf63019f77c438f078f192",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-209",
+  "execution_id": "242f19c94ff24b82ad9541b452629047",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-209",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Hosted CI at the exact checkpoint remains for Devlegate to run."
+  ],
+  "report_artifact": "executions/TASK-209/242f19c94ff24b82ad9541b452629047.md",
+  "report_sha256": "e309c7c9c410fe5239f112c16ffc19c7d3f3585dbc61eb407478ae6495ead071",
+  "resource_generation": "12e68da34c5f194d675face5bc6be33da9e6f1baba67f7546136cb803edf78ff",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-209",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [
+      "Hosted CI at the exact checkpoint remains for Devlegate to run."
+    ],
+    "report": "Implemented the TASK-209 recovery hardening across runtime, recovery helpers, tests, and docs. Legacy interrupted-execution admission and state backfill paths are gone; modern normalization now requires exact generation binding, worker receipt, absence or retirement proof, and unchanged execution/product generations. Retry candidates are failed executions only, and wrong-ticket retries are rejected before reconciliation can mutate state. Added fail-closed regressions for stage-less and pre-checkpoint rows, missing worker markers, live workers, conflicting generations, and unsafe workspaces, and updated the recovery matrix and development contract.",
+    "summary": "Removed legacy stage-less/pre-checkpoint retry normalization and pre-worker state migration, leaving one evidence-based stranded/retry path gated by current generation receipts and worker absence or retirement. Updated retry candidate projection, wrong-ticket admission, conflicted remote/workspace fail-closed boundaries, tests, and recovery documentation."
+  },
+  "workspace_head": "c1ef31d296b5991bdda0dfc8317d9c250647cccd"
+}
