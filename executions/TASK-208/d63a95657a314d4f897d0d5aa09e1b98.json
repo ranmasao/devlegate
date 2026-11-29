@@ -1,0 +1,30 @@
+{
+  "code_base_head": "68a2cda41d87f39735db52c0f1119aa7fe30f91a",
+  "conclusion": "completed",
+  "control_head": "99b3c9c9bd93c19fe4558bb7d1e65b3e6edf15c0",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-208",
+  "execution_id": "d63a95657a314d4f897d0d5aa09e1b98",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-208",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-208/d63a95657a314d4f897d0d5aa09e1b98.md",
+  "report_sha256": "2d738a39615547f56e814516a704871bee69a243691c479a616e6ace5f4bfe19",
+  "resource_generation": "af0b7400e0e0e473573eacfaa68e9644e2ce61a37b9624b49fcb932d7fd5cafe",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-208",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Test-only change at tests/test_ipc_cross_layer.py:145. Diagnosis verified: buffered form failed at iteration 9/40 with BrokenPipeError at makefile context exit; unbuffered form passed 100/100 repetitions. Full test_ipc_cross_layer.py (11 passed), full test_control_recovery.py + test_reconciliation.py (181 passed), and 22 selected TASK-208 checkpoint/publication/handoff nodes passed. ./dev lint and git diff --check passed. Hosted exact-checkpoint CI is a Devlegate-owned gate and was not run locally.",
+    "summary": "Fixed the pre-existing wrong-peer IPC test race by making its buffered stream unbuffered, so deferred socket flushes stay inside the existing rejection handler. The production tree and all TASK-208 authority changes are unchanged."
+  },
+  "workspace_head": "720e21eb2b731ad03aba8204bf6e8e4eb01cb377"
+}
