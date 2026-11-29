@@ -4,6 +4,7 @@
 """Reviewed origin and interrupted worker generations are distinct lineages."""
 
 import copy
+import json
 import os
 import signal
 import subprocess
@@ -159,6 +160,78 @@ def test_same_base_retained_rework_keeps_independent_worker_start(
         "T-1", current.execution_id
     )
     assert settled_report.workspace_head == checkpoint
+
+
+@pytest.mark.parametrize("retirement", ["missing", "contradictory"])
+def test_same_base_retained_rework_refuses_unproven_handoff_before_effects(
+    multi_commit_rework, monkeypatch, retirement,
+):
+    owner, _config, _rework_report = multi_commit_rework
+    repo = owner.repo
+
+    def work(workspace, _prompt, **_kwargs):
+        (workspace.path / "third.txt").write_text("retained rework\n")
+        (repo / "operator-edit.txt").write_text("temporary drift\n")
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", work)
+    assert run_test_iteration(owner) == 1
+    reconciliation = copy.deepcopy(owner._state["reconciliation"])
+    manager = owner.recovery_workspace_manager("T-1")
+    current = ResourceBinding.for_execution(manager, reconciliation["execution_id"])
+    handoff = json.loads((current.directory / "transfer-started.json").read_text())
+    previous_intent = json.loads(
+        (current.directory.parent / handoff["predecessor"] / "intent.json").read_text()
+    )
+    predecessor = ResourceBinding.for_execution(
+        manager, previous_intent["execution_id"],
+    )
+    receipt = next(predecessor.directory.glob("worker-retired.*.json"))
+    if retirement == "missing":
+        receipt.unlink()
+    else:
+        payload = json.loads(receipt.read_text())
+        payload["worker"]["start"] = "f" * 40
+        receipt.write_text(json.dumps(payload, indent=2) + "\n")
+    (repo / "operator-edit.txt").unlink()
+
+    observations = []
+    original_observe = owner._observe_product_generation
+
+    def observed_product(*args, **kwargs):
+        observations.append(args)
+        if len(observations) > 1:
+            pytest.fail("unproven continuation fetched the product generation")
+        return original_observe(*args, **kwargs)
+
+    monkeypatch.setattr(owner, "_observe_product_generation", observed_product)
+    writes = []
+    original_save = owner._save_state
+
+    def observed_save(phase, **fields):
+        writes.append((phase, fields))
+        return original_save(phase, **fields)
+
+    monkeypatch.setattr(owner, "_save_state", observed_save)
+    execution_ref = f"refs/heads/{reconciliation['execution_branch']}"
+    product_ref = "refs/heads/main"
+    control_ref = "devlegate/control"
+    execution_remote = git(repo, "ls-remote", "origin", execution_ref).stdout
+    product_remote = git(repo, "ls-remote", "origin", product_ref).stdout
+    control_remote = git(repo, "ls-remote", "origin", control_ref).stdout
+    evidence_pin = git(repo, "show-ref", reconciliation["evidence_ref"]).stdout
+    reports = ExecutionReportStore(owner.control_worktree).list("T-1")
+
+    with pytest.raises(WorkspacePreparationBlockedError, match="retirement"):
+        run_test_iteration(owner)
+    assert len(observations) == 1
+    assert not writes
+    assert owner._state["reconciliation"] == reconciliation
+    assert git(repo, "ls-remote", "origin", execution_ref).stdout == execution_remote
+    assert git(repo, "ls-remote", "origin", product_ref).stdout == product_remote
+    assert git(repo, "ls-remote", "origin", control_ref).stdout == control_remote
+    assert git(repo, "show-ref", reconciliation["evidence_ref"]).stdout == evidence_pin
+    assert ExecutionReportStore(owner.control_worktree).list("T-1") == reports
 
 
 @pytest.mark.parametrize("boundary", [
