@@ -142,7 +142,7 @@ def test_wrong_peer_credential_is_rejected_without_stopping_server(
     try:
         connection.connect(str(server.path))
         connection.settimeout(2)
-        with connection.makefile("rwb") as stream:
+        with connection.makefile("rwb", buffering=0) as stream:
             try:
                 send_frame(stream, encode_request(
                     "untrusted", "reconcile-authorize-product",
