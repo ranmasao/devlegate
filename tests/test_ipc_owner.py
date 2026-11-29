@@ -918,16 +918,16 @@ def test_retry_request_receipt_coalesces_duplicates_and_survives_restart(
     assert not restarted._operator_command_pending()
 
 @pytest.mark.parametrize("interactive", [False, True])
-def test_interrupted_retry_candidate_is_admitted_and_recovered_end_to_end(
+def test_failed_retry_candidate_is_admitted_and_recovered_end_to_end(
     tmp_path, monkeypatch, short_state_dir, capsys, interactive
 ):
     engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    persist_agent_running(engine, engine.state_dir)
-    engine._save_state(
-        "agent_running",
-        execution_stage="pre-checkpoint",
-        worker_identity=None,
+    monkeypatch.setattr(
+        engine._workers,
+        "run",
+        lambda *_args, **_kwargs: WorkerRunResult(1, None, None, None),
     )
+    assert run_test_iteration(engine) == 1
     candidate_response = []
     recovered = threading.Event()
     original_retry_owned = engine._retry_owned
@@ -959,7 +959,7 @@ def test_interrupted_retry_candidate_is_admitted_and_recovered_end_to_end(
         )
         assert candidates.ok
         assert candidates.result["candidates"][0]["id"] == "T-1"
-        assert candidates.result["candidates"][0]["kind"] == "interrupted"
+        assert candidates.result["candidates"][0]["kind"] == "failed"
         if interactive:
             monkeypatch.setattr("devlegate.cli._interactive_terminal", lambda: True)
             monkeypatch.setattr("builtins.input", lambda _prompt: "1")

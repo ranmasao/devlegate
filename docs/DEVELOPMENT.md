@@ -128,6 +128,15 @@ cannot authorize a signal. Worker identity
 used for retirement is bound to the current generation's receipt and launch
 containment; a mismatched identity is refused.
 
+Stranded active execution normalization has one rule: only a current generation
+with a matching worker operation receipt, a proven absent worker for
+`worker-running`, or a recorded retirement for `post-worker` may be normalized.
+Stage-less and `pre-checkpoint` rows are never adapted or migrated into retry
+authority; missing `worker_identity` markers are never backfilled, and retry
+candidates remain failed executions only. Conflicting execution or product
+generations and unproven worker ownership block before state, Git or worker
+effects.
+
 Install matching CLI and daemon artifacts at a quiescent boundary:
 
 1. With the old matched installation, settle any outstanding stop or restart.

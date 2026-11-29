@@ -16,6 +16,13 @@ from devlegate.git import resolve_commit
 from devlegate.worker_egress import WorkerClaim
 
 
+def _replace_raw_state(devlegate, **values):
+    state = dict(devlegate._state)
+    state.update(values)
+    devlegate._runtime_store.replace(state)
+    devlegate._state = devlegate._runtime_store.load()
+
+
 class _ControlLineageOwner:
     def __init__(self):
         self.admissions = 0
@@ -2550,16 +2557,43 @@ def test_stranded_agent_running_without_worker_identity_refuses_retry(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    persist_agent_running(devlegate, state)
-    devlegate._save_state("agent_running", worker_identity=None)
+    persist_stranded_worker(devlegate, state)
+    _replace_raw_state(devlegate, phase="agent_running", worker_identity=None)
     calls = []
     monkeypatch.setattr(
         devlegate._workers, "run", lambda *_args, **_kwargs: calls.append(True)
     )
 
-    with pytest.raises(DevlegateError, match="ownership cannot be proven absent"):
+    with pytest.raises(
+        DevlegateError, match="worker ownership cannot be proven absent"
+    ):
         devlegate.retry("T-1")
     assert calls == []
+
+@pytest.mark.parametrize("stage", [None, "pre-checkpoint"])
+def test_legacy_active_stage_refuses_retry_without_state_migration(
+    tmp_path, monkeypatch, stage
+):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    persist_stranded_worker(devlegate, state)
+    _replace_raw_state(
+        devlegate, phase="agent_running", execution_stage=stage, worker_identity=None
+    )
+    database = next(state.glob("*.sqlite3"))
+    state_before = database.read_bytes()
+    calls = []
+    monkeypatch.setattr(
+        devlegate._workers, "run", lambda *_args, **_kwargs: calls.append(True)
+    )
+
+    with pytest.raises(DevlegateError, match="unsafe execution stage"):
+        devlegate.retry("T-1")
+    assert calls == []
+    assert database.read_bytes() == state_before
+    assert "execution_interruption_kind" not in devlegate._state
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX process groups")
 def test_startup_reconciles_absent_worker_as_process_loss(tmp_path, monkeypatch):
@@ -2570,6 +2604,7 @@ def test_startup_reconciles_absent_worker_as_process_loss(tmp_path, monkeypatch)
     workspace, _control = persist_agent_running(
         devlegate, state, record_start=True, record_handoff=False,
     )
+    devlegate._save_state("agent_running", execution_stage="worker-running")
     (workspace.path / "partial.txt").write_text("preserve\n")
     helper = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"],
@@ -2623,7 +2658,7 @@ def test_startup_launch_window_remains_blocked_without_identity(tmp_path, monkey
     with pytest.raises(DevlegateError, match="unsafe execution stage worker-launch"):
         run_test_iteration(recovered)
     assert recovered._state["phase"] == "agent_running"
-    assert recovered._state["execution_interruption_kind"] == "process_loss"
+    assert "execution_interruption_kind" not in recovered._state
     assert calls == []
 
 def test_startup_post_worker_normalizes_without_worker_launch(tmp_path, monkeypatch):
@@ -2661,7 +2696,7 @@ def test_matching_live_worker_identity_refuses_retry_without_signaling(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    persist_agent_running(devlegate, state)
+    persist_stranded_worker(devlegate, state)
     helper = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"],
         start_new_session=True,
@@ -2674,7 +2709,7 @@ def test_matching_live_worker_identity_refuses_retry_without_signaling(
             devlegate._workers, "run", lambda *_args, **_kwargs: calls.append(True)
         )
 
-        with pytest.raises(DevlegateError, match="worker is still alive"):
+        with pytest.raises(DevlegateError, match="execution worker is still alive"):
             devlegate.retry("T-1")
         assert calls == []
         assert helper.poll() is None
@@ -2735,7 +2770,7 @@ def test_interrupted_recovery_refreshes_stale_product_remote(tmp_path, monkeypat
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    persist_agent_running(devlegate, state)
+    persist_stranded_worker(devlegate, state)
     before = dict(devlegate._state)
     calls = []
     publisher = control_publisher(tmp_path)
@@ -2748,7 +2783,7 @@ def test_interrupted_recovery_refreshes_stale_product_remote(tmp_path, monkeypat
         devlegate._workers, "run", lambda *_args, **_kwargs: calls.append(True)
     )
 
-    with pytest.raises(DevlegateError, match="product remote generation changed"):
+    with pytest.raises(DevlegateError, match="product generation changed"):
         devlegate.retry("T-1")
 
     assert devlegate._state == before
@@ -2762,7 +2797,7 @@ def test_explicit_retry_recovers_agent_running_with_fresh_identity(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    workspace, _control = persist_agent_running(devlegate, state)
+    workspace, _control = persist_stranded_worker(devlegate, state)
     (workspace.path / "useful-change.txt").write_text("keep this\n")
     old_id = devlegate._state["execution_id"]
     seen = []
@@ -2795,7 +2830,7 @@ def test_active_retry_projection_hides_superseded_failure(tmp_path, monkeypatch)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    _workspace, control = persist_agent_running(devlegate, state)
+    _workspace, control = persist_stranded_worker(devlegate, state)
     code_head = git(devlegate.repo, "rev-parse", "HEAD").stdout.strip()
     control_head = git(control, "rev-parse", "HEAD").stdout.strip()
     todo_fingerprint, _count = _todo_fingerprint(control, devlegate.todo_path)
@@ -2843,14 +2878,14 @@ def test_active_retry_projection_hides_superseded_failure(tmp_path, monkeypatch)
         "interrupted-old"
     )
 
-def test_interactive_retry_lists_recoverable_agent_running_without_side_effects(
-    tmp_path, monkeypatch, capsys
+def test_interactive_retry_omits_stranded_agent_running_without_side_effects(
+    tmp_path, monkeypatch
 ):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    persist_agent_running(devlegate, state)
+    persist_stranded_worker(devlegate, state)
     state_before = (next(state.glob("*.sqlite3"))).read_bytes()
     worktrees_before = git(devlegate.repo, "worktree", "list", "--porcelain").stdout
     monkeypatch.setattr(os, "isatty", lambda _fd: True)
@@ -2858,20 +2893,21 @@ def test_interactive_retry_lists_recoverable_agent_running_without_side_effects(
     monkeypatch.setattr(sys.stdout, "fileno", lambda: 1)
     monkeypatch.setattr("builtins.input", lambda _prompt: "")
 
-    assert devlegate.retry() == 0
-    assert "T-1" in capsys.readouterr().out
+    assert devlegate._interactive_retry_candidates() == ()
+    with pytest.raises(DevlegateError, match="no current executions are retryable"):
+        devlegate.retry()
     assert (next(state.glob("*.sqlite3"))).read_bytes() == state_before
     assert git(devlegate.repo, "worktree", "list", "--porcelain").stdout == (
         worktrees_before
     )
     assert devlegate._state["phase"] == "agent_running"
 
-def test_interactive_retry_selection_recovers_agent_running(tmp_path, monkeypatch):
+def test_stranded_retry_selection_requires_explicit_ticket(tmp_path, monkeypatch):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    persist_agent_running(devlegate, state)
+    persist_stranded_worker(devlegate, state)
     seen = []
     monkeypatch.setattr(
         devlegate._workers,
@@ -2881,12 +2917,8 @@ def test_interactive_retry_selection_recovers_agent_running(tmp_path, monkeypatc
             or WorkerRunResult(1, None, None, None)
         ),
     )
-    monkeypatch.setattr(os, "isatty", lambda _fd: True)
-    monkeypatch.setattr(sys.stdin, "fileno", lambda: 0)
-    monkeypatch.setattr(sys.stdout, "fileno", lambda: 1)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "1")
 
-    assert devlegate.retry() == 1
+    assert devlegate.retry("T-1") == 1
     assert seen
     assert devlegate._state["phase"] == "idle"
 
@@ -2897,13 +2929,18 @@ def test_explicit_retry_recovers_bound_published_worktree_at_remote_head(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    workspace, _control = persist_agent_running(
+    workspace, _control = persist_stranded_worker(
         devlegate, state, checkpointed=True, publish=True
     )
     binding = devlegate._execution_generation_binding()
     binding.record_worker_retirement()
     start = binding.operation_receipt("worker")["start"]
-    devlegate._save_state("agent_running", execution_start_head=start)
+    devlegate._save_state(
+        "agent_running",
+        execution_stage="post-worker",
+        execution_start_head=start,
+        worker_identity=None,
+    )
     assert devlegate._state["execution_start_head"] == start
     assert devlegate._state["execution_remote_head"] == workspace.head
     monkeypatch.setattr(
@@ -2922,7 +2959,7 @@ def test_explicit_retry_rejects_legacy_worktree_when_remote_advanced(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    workspace, _control = persist_agent_running(
+    workspace, _control = persist_stranded_worker(
         devlegate, state, checkpointed=True, publish=True
     )
     recorded_remote_head = workspace.head
@@ -2936,7 +2973,9 @@ def test_explicit_retry_rejects_legacy_worktree_when_remote_advanced(
         devlegate._workers, "run", lambda *_args, **_kwargs: pytest.fail("worker")
     )
 
-    with pytest.raises(DevlegateError, match="remote HEAD changed"):
+    with pytest.raises(
+        DevlegateError, match="bound execution remote generation changed"
+    ):
         devlegate.retry("T-1")
 
     assert devlegate._state == before
@@ -2948,7 +2987,7 @@ def test_explicit_retry_rejects_worktree_advanced_after_execution_start(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    workspace, _control = persist_agent_running(
+    workspace, _control = persist_stranded_worker(
         devlegate, state, checkpointed=True, record_start=True
     )
     before = dict(devlegate._state)
@@ -2960,7 +2999,10 @@ def test_explicit_retry_rejects_worktree_advanced_after_execution_start(
         devlegate._workers, "run", lambda *_args, **_kwargs: calls.append(True)
     )
 
-    with pytest.raises(DevlegateError, match="does not match the execution start HEAD"):
+    with pytest.raises(
+        DevlegateError,
+        match="local execution ref differs from independent generation receipt",
+    ):
         devlegate.retry("T-1")
 
     assert devlegate._state == before
@@ -2996,7 +3038,7 @@ def test_publication_failure_remains_ambiguous_not_retryable(tmp_path, monkeypat
     with pytest.raises(DevlegateError, match="publication outcome is unknown"):
         run_test_iteration(devlegate)
     assert devlegate._state["execution_stage"] == "publishing"
-    with pytest.raises(DevlegateError, match="ambiguous post-worker stage"):
+    with pytest.raises(DevlegateError, match="unsafe execution stage publishing"):
         devlegate.retry("T-1")
 
 def test_explicit_retry_rejects_mismatched_agent_running_ticket(tmp_path, monkeypatch):
@@ -3004,7 +3046,7 @@ def test_explicit_retry_rejects_mismatched_agent_running_ticket(tmp_path, monkey
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    persist_agent_running(devlegate, state)
+    persist_stranded_worker(devlegate, state)
     before = dict(devlegate._state)
     calls = []
     monkeypatch.setattr(
@@ -3022,7 +3064,7 @@ def test_explicit_retry_rejects_unsafe_agent_running_workspace(tmp_path, monkeyp
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    workspace, _control = persist_agent_running(devlegate, state)
+    workspace, _control = persist_stranded_worker(devlegate, state)
     before = dict(devlegate._state)
     calls = []
     (workspace.path / "unsafe.txt").write_text("uncommitted dependency change\n")
@@ -3037,7 +3079,7 @@ def test_explicit_retry_rejects_unsafe_agent_running_workspace(tmp_path, monkeyp
         devlegate._workers, "run", lambda *_args, **_kwargs: calls.append(True)
     )
 
-    with pytest.raises(DevlegateError, match="cannot safely recover"):
+    with pytest.raises(DevlegateError, match="submodule T is dirty"):
         devlegate.retry("T-1")
 
     assert devlegate._state == before

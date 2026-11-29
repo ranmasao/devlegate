@@ -173,7 +173,7 @@ from devlegate.reconciliation import (
     has_valid_evidence_identity,
     reconciliation_evidence_ref,
 )
-from devlegate.recovery import classify_stage, has_pre_worker_absence_proof
+from devlegate.recovery import classify_stage
 from devlegate.recovery_transactions import (
     reconcile_control_lineage,
     recover_stranded_execution,
@@ -1562,20 +1562,24 @@ class ServiceEngine:
                     f"ticket {ticket_id} does not match the persisted interrupted "
                     "execution"
                 )
+            stage = self._state.get("execution_stage")
+            if stage not in {"worker-running", "post-worker"}:
+                raise DevlegateError("persisted execution is not currently retryable")
             identity = _worker_identity_from_value(
                 self._state.get("worker_identity"),
                 self._state.get("execution_id"),
             )
+            if stage == "worker-running" and identity is None:
+                raise DevlegateError("service worker ownership cannot be proven absent")
             if identity is not None and self._workers.observe(identity) != "absent":
                 raise DevlegateError("service worker is already running")
-            stage = self._state.get("execution_stage")
-            if stage not in {
-                None,
-                "pre-checkpoint",
-                "worker-running",
-                "post-worker",
-            }:
-                raise DevlegateError("persisted execution is not currently retryable")
+            try:
+                binding = self._execution_generation_binding()
+                binding.operation_receipt("worker")
+                if stage == "post-worker":
+                    binding.require_worker_retirement()
+            except (ExecutionWorkspaceError, OSError) as error:
+                raise DevlegateError(str(error)) from error
             return
         candidate_ids = {
             candidate.ticket_id for candidate in self._interactive_retry_candidates()
@@ -3197,18 +3201,6 @@ class ServiceEngine:
             for failure in snapshot.failed_executions
             if failure.retryable
         ]
-        interrupted = self._interrupted_retry_candidate()
-        if interrupted is not None and all(
-            candidate["id"] != interrupted.ticket_id for candidate in retry_candidates
-        ):
-            retry_candidates.append(
-                {
-                    "id": interrupted.ticket_id,
-                    "title": interrupted.title,
-                    "reason": interrupted.reason,
-                    "kind": interrupted.kind,
-                }
-            )
         live_execution = self.live_execution_evidence()
         self._publish_service_snapshot(
             lifecycle=lifecycle,
@@ -3788,15 +3780,6 @@ class ServiceEngine:
             raise DevlegateError(str(error)) from error
         if not isinstance(state, dict) or not isinstance(state.get("phase"), str):
             raise DevlegateError(f"invalid state file: {self._state_file}")
-        # Migrate only the old, durably pre-launch layout.  A worker is always
-        # preceded by an agent_running write, so this does not turn uncertain
-        # worker ownership into permission to reuse a workspace.
-        if "worker_identity" not in state and has_pre_worker_absence_proof(state):
-            state["worker_identity"] = None
-            try:
-                self._runtime_store.replace(state)
-            except RuntimeStoreError as error:
-                raise DevlegateError(str(error)) from error
         self._validate_state_invariant(state)
         return state
 
@@ -3847,7 +3830,7 @@ class ServiceEngine:
         state: dict[str, object] = {**self._state, "phase": phase, **fields}
         if phase == "agent_pending" and "worker_identity" not in state:
             # Every newly written pre-worker state carries explicit ownership
-            # absence; only _load_state handles the constrained legacy layout.
+            # absence. Old rows without the marker are never backfilled.
             state["worker_identity"] = None
         if phase == "idle":
             state.pop("selected_ticket_id", None)
@@ -12633,41 +12616,11 @@ class ServiceEngine:
                 candidates.append((failure.ticket_id, failure.title, failure.reason))
         return tuple(candidates)
 
-    def _interrupted_retry_candidate(self) -> RetryCandidate | None:
-        state = getattr(self, "_state", {})
-        if not isinstance(state, dict) or state.get("phase") != "agent_running":
-            return None
-        if state.get("execution_stage") not in {None, "pre-checkpoint"}:
-            return None
-        ticket_id = state.get("execution_ticket_id")
-        if not isinstance(ticket_id, str) or not ticket_id:
-            return None
-        ticket_store = self._ticket_store()
-        ticket = ticket_store.by_id.get(ticket_id)
-        if (
-            ticket is None
-            or ticket.state != "todo"
-            or ticket not in ticket_store.runnable
-        ):
-            return None
-        return RetryCandidate(
-            ticket_id=ticket.id,
-            title=ticket.title,
-            reason="interrupted execution; recovery validation required",
-            kind="interrupted",
-        )
-
     def _interactive_retry_candidates(self) -> tuple[RetryCandidate, ...]:
-        candidates = [
+        return tuple(
             RetryCandidate(ticket_id, title, reason, "failed")
             for ticket_id, title, reason in self._retry_candidates()
-        ]
-        interrupted = self._interrupted_retry_candidate()
-        if interrupted is not None and all(
-            candidate.ticket_id != interrupted.ticket_id for candidate in candidates
-        ):
-            candidates.append(interrupted)
-        return tuple(candidates)
+        )
 
     def _retry_interactive_candidate(
         self,
@@ -12677,30 +12630,7 @@ class ServiceEngine:
         if stop_event is not None and stop_event.is_set():
             return 0
         with self._lock():
-            if candidate.kind == "interrupted":
-                self._recover_interrupted_execution(candidate.ticket_id)
             return self._retry_locked(candidate.ticket_id, stop_event)
-
-    def _assert_previous_worker_is_safe(self) -> None:
-        identity = _worker_identity_from_value(
-            self._state.get("worker_identity"), self._state.get("execution_id")
-        )
-        if identity is None:
-            raise DevlegateError(
-                "previous worker ownership cannot be proven absent; duplicate "
-                "launch refused"
-            )
-        observation = self._workers.observe(identity)
-        if observation == "absent":
-            return
-        if observation == "matching-live":
-            raise DevlegateError(
-                "previous execution worker is still alive; duplicate launch refused"
-            )
-        raise DevlegateError(
-            "previous worker ownership cannot be proven absent; duplicate launch "
-            "refused"
-        )
 
     def retry(
         self,
@@ -12724,9 +12654,7 @@ class ServiceEngine:
                 )
             candidates = self._interactive_retry_candidates()
             if not candidates:
-                raise DevlegateError(
-                    "no current executions are retryable or recoverable"
-                )
+                raise DevlegateError("no current executions are retryable")
             print("Retry candidates:")
             for index, candidate in enumerate(candidates, 1):
                 print(f"  {index}) {candidate.ticket_id}  {candidate.title}")
@@ -12755,14 +12683,13 @@ class ServiceEngine:
         if stop_event is not None and stop_event.is_set():
             return 0
         if self._state.get("phase") == "agent_running" and not force:
-            if self._state.get("execution_stage") in {
-                "worker-launch",
-                "worker-running",
-                "post-worker",
-            }:
-                self._reconcile_stranded_execution()
-            else:
-                self._recover_interrupted_execution(ticket_id)
+            execution_ticket = self._state.get("execution_ticket_id")
+            if execution_ticket != ticket_id:
+                raise DevlegateError(
+                    f"ticket {ticket_id} does not match the persisted interrupted "
+                    "execution"
+                )
+            self._reconcile_stranded_execution()
         if force:
             return self._retry_locked(ticket_id, stop_event, True)
         return self._retry_locked(ticket_id, stop_event)
@@ -13127,13 +13054,16 @@ class ServiceEngine:
         )
 
     def _reconcile_stranded_execution(self) -> str | None:
-        """Classify a lost owner and normalize only proven post-worker state."""
+        """Classify a lost owner and normalize only current generation evidence."""
         try:
-            if self._state.get("execution_resource_binding") is not None:
-                self._require_execution_generation(clean=False, remote=False)
-                self._execution_generation_binding().operation_receipt("worker")
-            elif self._state.get("execution_interruption_kind") == "worker_stalled":
-                raise ValueError("worker stall resource binding is missing")
+            stage = self._state.get("execution_stage")
+            if stage in {None, "pre-checkpoint"}:
+                raise ValueError(
+                    f"unsafe execution stage {stage or 'unknown'} requires explicit "
+                    "recovery"
+                )
+            self._require_execution_generation(clean=False, remote=False)
+            self._execution_generation_binding().operation_receipt("worker")
             return recover_stranded_execution(self, self._state)
         except (
             ValueError, ContainmentError, ExecutionWorkspaceError, OSError,
@@ -13169,31 +13099,28 @@ class ServiceEngine:
 
     def _normalize_stranded_execution(self, interruption_kind: str) -> None:
         state = self._state
-        if state.get("execution_resource_binding") is not None:
-            try:
-                self._require_execution_generation(clean=False, remote=False)
-                binding = self._execution_generation_binding()
-                receipt = binding.operation_receipt("worker")
-                if state.get("execution_stage") == "post-worker":
-                    binding.require_worker_retirement()
-                    if interruption_kind == "worker_stalled":
-                        identity = self.recovery_worker_identity(
-                            receipt.get("identity"), state.get("execution_id"),
-                        )
-                        if self._observe_stalled_worker(binding, identity) != "absent":
-                            raise ValueError(
-                                "worker stall retirement is no longer proven"
-                            )
-                observed_identity = receipt.get("identity")
-                if observed_identity is not None and (
-                    state.get("worker_identity") != observed_identity
-                    and state.get("execution_stage") != "post-worker"
-                ):
-                    raise ExecutionWorkspaceError(
-                        "worker handoff receipt differs from runtime process identity"
+        try:
+            self._require_execution_generation(clean=False, remote=False)
+            binding = self._execution_generation_binding()
+            receipt = binding.operation_receipt("worker")
+            if state.get("execution_stage") == "post-worker":
+                binding.require_worker_retirement()
+                if interruption_kind == "worker_stalled":
+                    identity = self.recovery_worker_identity(
+                        receipt.get("identity"), state.get("execution_id"),
                     )
-            except (ExecutionWorkspaceError, OSError) as error:
-                raise DevlegateError(str(error)) from error
+                    if self._observe_stalled_worker(binding, identity) != "absent":
+                        raise ValueError("worker stall retirement is no longer proven")
+            observed_identity = receipt.get("identity")
+            if observed_identity is not None and (
+                state.get("worker_identity") != observed_identity
+                and state.get("execution_stage") != "post-worker"
+            ):
+                raise ExecutionWorkspaceError(
+                    "worker handoff receipt differs from runtime process identity"
+                )
+        except (ExecutionWorkspaceError, OSError) as error:
+            raise DevlegateError(str(error)) from error
         required = (
             "local_head",
             "remote_head",
@@ -13211,6 +13138,21 @@ class ServiceEngine:
             raise DevlegateError(
                 "persisted interrupted execution binding is incomplete"
             )
+        expected_execution_remote = state.get("execution_remote_head")
+        if expected_execution_remote is not None:
+            if not isinstance(expected_execution_remote, str) or (
+                not expected_execution_remote
+            ):
+                raise DevlegateError(
+                    "persisted execution remote identity is incomplete"
+                )
+            observed_execution_remote = self._execution_remote_head(
+                str(state["execution_branch"])
+            )
+            if observed_execution_remote != expected_execution_remote:
+                raise DevlegateError(
+                    "bound execution remote generation changed during recovery"
+                )
         self._assert_product_checkout_unchanged(
             self.current_branch, str(state["local_head"])
         )
@@ -13355,203 +13297,6 @@ class ServiceEngine:
             self._watchdog_view = None
         self._publish_service_snapshot(lifecycle="ready", worker_running=False)
         self._refresh_published_status()
-
-    def _recover_interrupted_execution(self, ticket_id: str) -> None:
-        """Authorize recovery of a stranded post-worker execution only by identity."""
-        state = self._state
-        if state.get("execution_ticket_id") != ticket_id:
-            raise DevlegateError(
-                f"ticket {ticket_id} does not match the persisted interrupted execution"
-            )
-        required = (
-            "local_head",
-            "remote_head",
-            "control_head",
-            "selected_ticket_id",
-            "selected_ticket_body",
-            "execution_base_head",
-            "execution_control_head",
-            "execution_branch",
-            "execution_path",
-            "execution_id",
-        )
-        if not all(
-            isinstance(state.get(field), str) and state[field] for field in required
-        ):
-            raise DevlegateError(
-                "persisted interrupted execution binding is incomplete"
-            )
-        if state.get("execution_stage") not in {None, "pre-checkpoint"}:
-            raise DevlegateError(
-                "persisted execution reached an ambiguous post-worker stage; "
-                "manual operator handling is required"
-            )
-        if state.get("execution_stage") != "pre-checkpoint":
-            self._assert_previous_worker_is_safe()
-        ticket_store = self._ticket_store()
-        ticket = ticket_store.by_id.get(ticket_id)
-        if (
-            ticket is None
-            or ticket.state != "todo"
-            or ticket not in ticket_store.runnable
-            or state["selected_ticket_id"] != ticket_id
-            or state["selected_ticket_body"] != ticket.body
-        ):
-            raise DevlegateError(
-                f"ticket {ticket_id} is not the same managed todo execution"
-            )
-        current_local_head = self._resolve_commit_runtime(self.repo, "HEAD")
-        if current_local_head is None:
-            raise WorkflowBlockedError("product HEAD could not be resolved")
-        if current_local_head != state["local_head"]:
-            raise DevlegateError("product checkout changed since interrupted execution")
-        remote_ref = f"{self.remote_name}/{self.remote_branch}"
-        product_fetch = fetch_ref(
-            self.repo,
-            self.remote_name,
-            self.remote_branch,
-            prune=True,
-            runner=self._git_runtime,
-        )
-        if product_fetch.returncode:
-            raise DevlegateError(
-                "cannot freshly observe product remote before interrupted recovery: "
-                f"{product_fetch.stderr.strip() or 'unknown git error'}"
-            )
-        current_remote = resolve_commit(
-            self.repo,
-            f"refs/remotes/{remote_ref}",
-            runner=self._git_runtime,
-        )
-        if current_remote != state["remote_head"]:
-            raise DevlegateError(
-                "product remote generation changed since interrupted execution"
-            )
-        self._validate_control_worktree()
-        control_fetch = fetch_ref(
-            self.control_worktree,
-            self.remote_name,
-            self.control_branch,
-            prune=True,
-            runner=self._git_runtime,
-        )
-        if control_fetch.returncode:
-            raise DevlegateError(
-                "cannot freshly observe control remote before interrupted recovery: "
-                f"{control_fetch.stderr.strip() or 'unknown git error'}"
-            )
-        control_remote_ref = f"{self.remote_name}/{self.control_branch}"
-        current_control_remote = resolve_commit(
-            self.control_worktree,
-            f"refs/remotes/{control_remote_ref}",
-            runner=self._git_runtime,
-        )
-        if current_control_remote != state["control_head"]:
-            raise DevlegateError(
-                "control remote generation changed since interrupted execution"
-            )
-        current_control_head = resolve_commit(
-            self.control_worktree, "HEAD", runner=self._git_runtime
-        )
-        execution_control_head = state["execution_control_head"]
-        if (
-            current_control_head != state["control_head"]
-            or current_control_head != execution_control_head
-        ):
-            raise DevlegateError(
-                "control generation changed since interrupted execution"
-            )
-        todo_fingerprint, _todo_count = _todo_fingerprint(
-            self.control_worktree, self.todo_path
-        )
-        handled_fingerprint = state.get("handled_todo_fingerprint")
-        if (
-            isinstance(handled_fingerprint, str)
-            and handled_fingerprint
-            and handled_fingerprint != todo_fingerprint
-        ):
-            raise DevlegateError("todo workflow changed since interrupted execution")
-        base_head = state["execution_base_head"]
-        manager = ExecutionWorkspaceManager(
-            self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
-        )
-        if (
-            state["execution_branch"] != manager.branch
-            or Path(state["execution_path"]) != manager.path
-        ):
-            raise DevlegateError("persisted execution workspace binding is invalid")
-        try:
-            manager._validate_base(base_head)
-            manager._validate_branch(base_head)
-            registrations = manager._registrations()
-            workspace = manager._validate_existing(
-                registrations.get(manager.path.resolve()), base_head
-            )
-            execution_start_head = state.get("execution_start_head")
-            execution_remote_head = state.get("execution_remote_head")
-            if execution_start_head is not None and (
-                not isinstance(execution_start_head, str) or not execution_start_head
-            ):
-                raise ExecutionWorkspaceError(
-                    "persisted execution start HEAD is invalid"
-                )
-            if execution_start_head is not None:
-                expected_start_head = execution_start_head
-            elif isinstance(execution_remote_head, str) and execution_remote_head:
-                observed_remote_head = self._execution_remote_head(manager.branch)
-                if observed_remote_head != execution_remote_head:
-                    raise ExecutionWorkspaceError(
-                        "execution worktree remote HEAD changed before recovery"
-                    )
-                expected_start_head = execution_remote_head
-            elif execution_remote_head is None:
-                expected_start_head = base_head
-            else:
-                raise ExecutionWorkspaceError(
-                    "persisted execution remote HEAD is invalid"
-                )
-            if workspace.head != expected_start_head:
-                raise ExecutionWorkspaceError(
-                    "execution worktree HEAD does not match the execution start HEAD"
-                )
-            manager.verify_submodules(workspace)
-        except (ExecutionWorkspaceError, OSError) as error:
-            raise DevlegateError(
-                f"cannot safely recover interrupted execution: {error}"
-            ) from error
-        failed_executions = state.get("failed_executions", {})
-        if not isinstance(failed_executions, dict):
-            failed_executions = {}
-        interruption_kind = state.get("execution_interruption_kind")
-        if interruption_kind not in {
-            "operator_abort",
-            "service_shutdown",
-            "process_loss",
-            "worker_stalled",
-        }:
-            interruption_kind = "process_loss"
-        failed_executions = {
-            **failed_executions,
-            ticket_id: {
-                "execution_id": state["execution_id"],
-                "product_head": state["local_head"],
-                "remote_head": state["remote_head"],
-                "control_head": state["control_head"],
-                "todo_fingerprint": todo_fingerprint,
-                "reason": f"interrupted: {interruption_kind.replace('_', ' ')}",
-                "interrupted": True,
-                "interruption_kind": interruption_kind,
-            },
-        }
-        self._save_state(
-            "idle",
-            handled_remote_head=state["remote_head"],
-            handled_control_head=state["control_head"],
-            handled_todo_fingerprint=todo_fingerprint,
-            execution_control_head=state["execution_control_head"],
-            interrupted_execution_id=state["execution_id"],
-            failed_executions=failed_executions,
-        )
 
     def _agent_render_context(self) -> RenderContext:
         return RenderContext(
