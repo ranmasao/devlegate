@@ -1,0 +1,36 @@
+{
+  "code_base_head": "720e21eb2b731ad03aba8204bf6e8e4eb01cb377",
+  "conclusion": "incomplete",
+  "control_head": "081dd302fb52d15f4daf46194e70ae4dbdb06338",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-209",
+  "execution_id": "130c5d3b0828463bb2128dd21e5e2ee5",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-209",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Run focused pytest coverage for this fix, including `tests/test_control_recovery.py::test_legacy_operator_recovery_does_not_invent_generation_for_worker_launch` and `tests/test_control_recovery.py::test_pending_rework_transfer_missing_binding_refuses_before_effects`.",
+    "Run `./dev lint` across `src tests tools` after restoring the dev environment."
+  ],
+  "report_artifact": "executions/TASK-209/130c5d3b0828463bb2128dd21e5e2ee5.md",
+  "report_sha256": "7bda583c13da57387a32bc9a32771a769e51672f2962969b326efc9d7ee94a6e",
+  "resource_generation": "c5505a548711893d1a36a095463c56731eee6f416b495c96f0253b8b9dd5eafa",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-209",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Run focused pytest coverage for this fix, including `tests/test_control_recovery.py::test_legacy_operator_recovery_does_not_invent_generation_for_worker_launch` and `tests/test_control_recovery.py::test_pending_rework_transfer_missing_binding_refuses_before_effects`.",
+      "Run `./dev lint` across `src tests tools` after restoring the dev environment."
+    ],
+    "report": "Made the minimal guard change in `src/devlegate/runtime.py` and added `test_pending_rework_transfer_missing_binding_refuses_before_effects` in `tests/test_control_recovery.py`. Verified with `python3 -m py_compile src/devlegate/runtime.py tests/test_control_recovery.py` and `git diff --check` (pass). Could not run pytest or `./dev lint` because `.venv`/pytest/ruff are not installed in this workspace environment.",
+    "summary": "Removed the `agent_pending` early-generation guard\u2019s `transfer_progress` exemption so missing execution resource binding is refused before fetch/state writes/worker launch, and added a control-recovery regression covering reviewed transfer progress with missing binding."
+  },
+  "workspace_head": "707c436d7cdfebfee72936fa60b641e1087eea9a"
+}
