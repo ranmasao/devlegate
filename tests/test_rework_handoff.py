@@ -528,6 +528,67 @@ def test_waiting_rework_refuses_stale_or_unowned_handoff(
     assert ExecutionReportStore(owner.control_worktree).list("T-1") == reports
 
 
+def test_waiting_rework_missing_binding_refuses_before_effects(
+    multi_commit_rework, monkeypatch,
+):
+    from devlegate import runtime as runtime_module
+
+    owner, config, _source = multi_commit_rework
+    repo = owner.repo
+    (repo / "first.txt").write_text("product version\n")
+    git(repo, "add", "first.txt")
+    git(repo, "commit", "-m", "conflict with first implementation commit")
+    git(repo, "push", "origin", "HEAD:main")
+
+    def no_launch(*_args, **_kwargs):
+        pytest.fail("a pending rework must never launch a worker")
+
+    monkeypatch.setattr(owner._workers, "run", no_launch)
+    with pytest.raises(WorkspacePreparationBlockedError, match="waiting for source"):
+        run_test_iteration(owner)
+    assert owner._state["rework_provenance"]["review"]["content"]
+    assert owner._state["transfer_progress"]["conflict"]
+    assert owner._state["execution_resource_binding"]["execution_id"] == (
+        owner._state["execution_id"]
+    )
+    with owner._lock():
+        owner._save_state("agent_pending", execution_resource_binding=None)
+
+    restarted = Devlegate(config)
+    assert restarted._state["execution_resource_binding"] is None
+    monkeypatch.setattr(restarted._workers, "run", no_launch)
+
+    def forbidden_fetch(*_args, **_kwargs):
+        pytest.fail("missing binding fetched a generation")
+
+    def forbidden_save(*_args, **_kwargs):
+        pytest.fail("missing binding wrote state")
+
+    monkeypatch.setattr(runtime_module, "fetch_ref", forbidden_fetch)
+    monkeypatch.setattr(runtime_module.ServiceEngine, "_save_state", forbidden_save)
+    persisted = restarted._runtime_store.observe()
+    watched_refs = (
+        "refs/heads/main",
+        "devlegate/control",
+        f"refs/heads/{restarted._state['execution_branch']}",
+    )
+    remote_heads = {
+        ref: git(repo, "ls-remote", "origin", ref).stdout for ref in watched_refs
+    }
+    execution_path = restarted._state["execution_path"]
+    local_head = git(execution_path, "rev-parse", "HEAD").stdout
+
+    with pytest.raises(
+        WorkspacePreparationBlockedError, match="no current generation authority"
+    ):
+        run_test_iteration(restarted)
+    assert restarted._runtime_store.observe() == persisted
+    assert {
+        ref: git(repo, "ls-remote", "origin", ref).stdout for ref in watched_refs
+    } == remote_heads
+    assert git(execution_path, "rev-parse", "HEAD").stdout == local_head
+
+
 @pytest.mark.parametrize("confirmation_recorded", [False, True])
 def test_reset_discards_waiting_rework_without_using_candidate(
     multi_commit_rework, monkeypatch, confirmation_recorded,

@@ -8,7 +8,6 @@ from _control_support import *  # noqa: F403,F405
 
 from contextlib import nullcontext
 from collections import Counter
-import hashlib
 import json
 import devlegate.runtime as runtime_module
 
@@ -3870,81 +3869,6 @@ def test_legacy_operator_recovery_does_not_invent_generation_for_worker_launch(
     assert git(manager.path, "rev-parse", "HEAD").stdout.strip() == new_base
     assert devlegate._state.get("execution_resource_binding") is None
 
-
-def test_pending_rework_transfer_missing_binding_refuses_before_effects(
-    tmp_path, monkeypatch
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    devlegate = Devlegate(config)
-    base = git(working, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(
-        working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
-    )
-    workspace = manager.prepare(base)
-    (workspace.path / "old.txt").write_text("old\n")
-    git(workspace.path, "add", "old.txt")
-    git(workspace.path, "commit", "-m", "old generation")
-    checkpoint = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-    _persist_pending_execution(devlegate, state, workspace, base, "current")
-    control_head = devlegate._state["execution_control_head"]
-    devlegate._save_state(
-        "agent_pending",
-        execution_resource_binding=None,
-        rework_provenance={
-            "previous_execution_id": "old-generation",
-            "previous_report_checkpoint": checkpoint,
-            "previous_control_head": control_head,
-            "previous_base_head": base,
-            "admitted_base_head": base,
-            "admitted_control_head": control_head,
-            "review": {
-                "content": "rework\n",
-                "path": "reviews/T-1/old-generation.md",
-                "publication": control_head,
-                "transition": [control_head],
-                "sha256": hashlib.sha256(b"rework\n").hexdigest(),
-            },
-        },
-        transfer_progress={
-            "conflict": {
-                "path": str(workspace.path),
-                "step": 0,
-                "source_commit": checkpoint,
-                "source_subject": "old generation",
-                "source_files": ["old.txt"],
-                "unmerged": ["100644 " + "a" * 40 + " 1\told.txt"],
-                "identity": {
-                    "owner": "current",
-                    "ticket": "T-1",
-                    "source_generation": "a" * 64,
-                    "target_generation": "b" * 64,
-                    "original_base": base,
-                    "checkpoint": checkpoint,
-                    "target": base,
-                    "attempt": 1,
-                },
-            }
-        },
-    )
-    before = state_payload(state)
-
-    def forbidden_fetch(*_args, **_kwargs):
-        raise AssertionError("fetch reached")
-
-    def forbidden_save(*_args, **_kwargs):
-        raise AssertionError("state written")
-
-    monkeypatch.setattr(runtime_module, "fetch_ref", forbidden_fetch)
-    monkeypatch.setattr(runtime_module.ServiceEngine, "_save_state", forbidden_save)
-    monkeypatch.setattr(
-        devlegate._workers, "run", lambda *_args, **_kwargs: pytest.fail("worker")
-    )
-
-    with pytest.raises(DevlegateError, match="no current generation authority"):
-        run_test_iteration(devlegate)
-    assert state_payload(state) == before
 
 @pytest.mark.parametrize("diverged", [False, True])
 def test_operator_recovery_replays_local_pin_before_remote_evidence(
