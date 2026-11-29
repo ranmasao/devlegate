@@ -1,0 +1,30 @@
+{
+  "code_base_head": "720e21eb2b731ad03aba8204bf6e8e4eb01cb377",
+  "conclusion": "completed",
+  "control_head": "a61a5b20784d6022faf0ceec5b81303932e9014f",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-209",
+  "execution_id": "00e3ac96bd4f4eab8eedd6a3b452657b",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-209",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-209/00e3ac96bd4f4eab8eedd6a3b452657b.md",
+  "report_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "resource_generation": "4b8a4c177a4366836b5baacf73ea63a408b361a72737e56bef895361e342124c",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-209",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "",
+    "summary": "Added fail-closed active-state validation for missing `worker_identity` on `agent_pending`, removed implicit pre-worker marker backfill, and guarded pending-resume generation authority before Git/state effects. Forced-retry admission now proves independent generation and worker evidence before product/control effects; stranded normalization compares persisted, observed, and generation-authoritative remote identity including explicit absence. Updated and added regressions for legacy pending rows, restart refusal, forced-retry binding proof, and remote-drift/absence cases."
+  },
+  "workspace_head": "692117a92b625aa41e3175e1c6670090f67416db"
+}
