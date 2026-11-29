@@ -20,6 +20,7 @@ from _ipc_support import (
     owned_short_state_dir,
     parse_response,
     persist_agent_running,
+    persist_stranded_worker,
     pytest,
     receive_frame,
     request,
@@ -211,12 +212,7 @@ def test_wrong_ticket_is_rejected_for_recoverable_execution(
     tmp_path, monkeypatch, short_state_dir
 ):
     engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    persist_agent_running(engine, engine.state_dir)
-    engine._save_state(
-        "agent_running",
-        execution_stage="pre-checkpoint",
-        worker_identity=None,
-    )
+    persist_stranded_worker(engine, engine.state_dir)
 
     engine.begin_hosted_owner()
     try:

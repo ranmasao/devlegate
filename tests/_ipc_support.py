@@ -22,7 +22,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from _control_support import control_fixture, git, invoke, persist_agent_running
+from _control_support import (
+    control_fixture,
+    git,
+    invoke,
+    persist_agent_running,
+    persist_stranded_worker,
+)
 from resource_helpers import owned_short_state_dir
 from runtime_helpers import run_test_iteration
 
@@ -121,6 +127,7 @@ __all__ = [
     "owned_short_state_dir",
     "parse_response",
     "persist_agent_running",
+    "persist_stranded_worker",
     "pytest",
     "receive_frame",
     "request",

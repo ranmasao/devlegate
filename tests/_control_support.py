@@ -182,6 +182,18 @@ def persist_agent_running(
         })
     return workspace, control
 
+def persist_stranded_worker(
+    devlegate,
+    state,
+    *,
+    stage="worker-running",
+    **kwargs,
+):
+    kwargs.setdefault("record_start", True)
+    workspace, control = persist_agent_running(devlegate, state, **kwargs)
+    devlegate._save_state("agent_running", execution_stage=stage)
+    return workspace, control
+
 def prepare_bound_publication(
     engine, *, execution_id="publication-proof", remote_head=None
 ):

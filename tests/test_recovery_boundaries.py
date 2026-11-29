@@ -4,6 +4,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from devlegate import recovery_workspace
 from devlegate.execution_workspace import WorkspaceInspection
 from devlegate.git import GitAncestryError
@@ -57,16 +59,8 @@ def test_recovery_binding_fails_closed_for_worker_or_result_ownership():
 
     state["worker_identity"] = None
     del state["worker_identity"]
-    # Historical pre-launch records did not serialize worker_identity. The
-    # phase protocol itself proves this narrow layout predates worker handoff.
-    assert validate_execution_binding(state, require_pre_worker=True)[0] == "TASK-1"
-    state["execution_stage"] = "worker-running"
-    try:
+    with pytest.raises(ValueError, match="persisted worker ownership"):
         validate_execution_binding(state, require_pre_worker=True)
-    except ValueError as error:
-        assert "worker ownership" in str(error)
-    else:
-        raise AssertionError("staged state without ownership marker must fail closed")
 
 
 def test_lineage_proofs_reject_merges():
@@ -80,12 +74,8 @@ def test_lineage_proofs_reject_merges():
 class _WorkerRecoveryOwner:
     def __init__(self, observation):
         self.observation = observation
-        self.saved = []
         self.normalized = []
         self.blocked = []
-
-    def recovery_save_state(self, state, **values):
-        self.saved.append((state, values))
 
     def recovery_worker_identity(self, value, execution_id):
         return (value, execution_id)
@@ -131,6 +121,23 @@ def test_stranded_transaction_blocks_live_worker_without_normalization():
         assert "still alive" in str(error)
     else:
         raise AssertionError("live worker must block recovery")
+    assert owner.normalized == []
+    assert owner.blocked
+
+
+@pytest.mark.parametrize("stage", [None, "pre-checkpoint"])
+def test_stranded_transaction_refuses_legacy_stage_without_mutation(stage):
+    owner = _WorkerRecoveryOwner("absent")
+    state = {
+        "phase": "agent_running",
+        "execution_stage": stage,
+        "execution_ticket_id": "TASK-1",
+        "execution_id": "exec-1",
+        "worker_identity": None,
+    }
+
+    with pytest.raises(ValueError, match="unsafe execution stage"):
+        recover_stranded_execution(owner, state)
     assert owner.normalized == []
     assert owner.blocked
 
