@@ -101,19 +101,10 @@ def validate_execution_binding(
 
 
 def has_pre_worker_absence_proof(state: Mapping[str, object]) -> bool:
-    """Return whether durable state proves no worker handoff occurred.
+    """Return whether durable state explicitly proves no worker handoff occurred.
 
-    Versions before ``worker_identity`` was serialized wrote an
-    ``agent_pending`` state immediately before workspace preparation.  The
-    worker protocol durably enters ``agent_running`` before launching a worker,
-    so that exact old layout is a safe migration case.  Do not extend this to
-    staged, reported, or running state: missing ownership is otherwise not a
-    proof of absence.
+    Current pre-worker admission always serializes ``worker_identity: null``.
+    A missing marker is not proof of absence and is never upgraded: old active
+    rows stay blocked at their quiescent boundary.
     """
-    if "worker_identity" in state:
-        return state.get("worker_identity") is None
-    return (
-        state.get("phase") == "agent_pending"
-        and state.get("execution_stage") is None
-        and state.get("pending_execution_report") is None
-    )
+    return "worker_identity" in state and state["worker_identity"] is None
