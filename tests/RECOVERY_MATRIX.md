@@ -95,10 +95,12 @@ admitted commit object once; it cannot follow a tracking ref advanced from B
 to C. The control path has no retry invocation: its interrupted merge is
 propagated, and the next fresh sync re-observes and performs one normal merge.
 
-The `pre-checkpoint` stage is an existing recovery input used by the engine's
-explicit interrupted-execution path; the normal worker path persists
-`post-worker` and then `checkpointing`. Its process-loss behavior remains the
-existing explicit RESUME policy and is covered by the engine recovery tests.
+Stage-less and `pre-checkpoint` active rows are not recovery inputs. They are
+blocked with the current state unchanged and no worker, Git or migration effect;
+the normal worker path persists `worker-running` and then `post-worker`. Only a
+current generation with its matching worker receipt, an absent worker for
+`worker-running`, or a retirement receipt for `post-worker` may be normalized,
+and retry candidates remain failed executions only.
 
 ## Accepted Integration R/H/C Model
 

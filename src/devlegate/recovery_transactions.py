@@ -102,8 +102,6 @@ def reconcile_control_lineage(
 class StrandedRecoveryCapabilities(Protocol):
     """Capabilities needed to normalize a worker after ownership is proven absent."""
 
-    def recovery_save_state(self, state: str, **values: object) -> None: ...
-
     def recovery_worker_observation(self, identity: Any) -> str: ...
 
     def recovery_worker_identity(self, value: object, execution_id: object) -> Any: ...
@@ -125,8 +123,6 @@ def recover_stranded_execution(
         kind = interruption_kind(state)
     except ValueError as error:
         raise ValueError(str(error)) from error
-    if state.get("execution_interruption_kind") is None:
-        owner.recovery_save_state("agent_running", execution_interruption_kind=kind)
     decision = classify_stranded_execution(state)
     stage = state.get("execution_stage")
     identity = owner.recovery_worker_identity(

@@ -416,7 +416,7 @@ def test_persisted_agent_running_still_refuses_ordinary_restart(tmp_path, monkey
     with pytest.raises(DevlegateError, match="unsafe execution stage"):
         run_test_iteration(devlegate)
     assert devlegate._state["phase"] == "agent_running"
-    assert devlegate._state["execution_interruption_kind"] == "process_loss"
+    assert "execution_interruption_kind" not in devlegate._state
 
 def test_check_reports_stranded_runtime_state_not_ready(tmp_path, monkeypatch, capsys):
     working, config, state = control_fixture(tmp_path)
