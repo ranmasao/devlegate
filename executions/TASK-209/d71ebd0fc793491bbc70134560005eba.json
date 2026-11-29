@@ -1,0 +1,30 @@
+{
+  "code_base_head": "720e21eb2b731ad03aba8204bf6e8e4eb01cb377",
+  "conclusion": "completed",
+  "control_head": "d33015604cffcff1dbe7e491a5c06af5dbeda6a3",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-209",
+  "execution_id": "d71ebd0fc793491bbc70134560005eba",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-209",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-209/d71ebd0fc793491bbc70134560005eba.md",
+  "report_sha256": "36aa1ff82496d181b4683f89151fbba175593249a4fae76ede34e7be407e2176",
+  "resource_generation": "8a3b4431ba376016408cb3ff7675444ff0979a2ff04896027e19721ae8ea1a53",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-209",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Restored the disposable environment with ./dev setup. Final focused pytest selection, ./dev lint, and git diff --check passed. Exact-checkpoint hosted CI remains Devlegate-owned.",
+    "summary": "Replaced the synthetic pending-rework missing-binding regression with a contemporary reviewed-transfer scenario built from the multi-commit rework fixture. The new case obtains valid waiting REWORK state, removes only the current resource binding, and verifies refusal before fetch, state write, or worker launch; the obsolete fixture and unused import were removed."
+  },
+  "workspace_head": "4e7fccdcb85133a554d6fa35bc27019a9cc82dad"
+}
