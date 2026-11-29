@@ -4122,14 +4122,11 @@ class ServiceEngine:
         if self._state.get("phase") == "agent_pending":
             pending_intent = self._state.get("execution_resource_binding")
             if (
-                self._state.get("transfer_progress") is None
-                and (
-                    not isinstance(pending_intent, dict)
-                    or pending_intent.get("execution_id")
-                    != self._state.get("execution_id")
-                    or not isinstance(pending_intent.get("generation"), str)
-                    or not pending_intent["generation"]
-                )
+                not isinstance(pending_intent, dict)
+                or pending_intent.get("execution_id")
+                != self._state.get("execution_id")
+                or not isinstance(pending_intent.get("generation"), str)
+                or not pending_intent["generation"]
             ):
                 raise WorkspacePreparationBlockedError(
                     "agent_pending execution has no current generation authority"
