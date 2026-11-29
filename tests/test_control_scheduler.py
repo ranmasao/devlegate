@@ -947,23 +947,26 @@ def test_unbound_preworker_state_cannot_adopt_product_descendant(
     manager = ExecutionWorkspaceManager(
         working, devlegate.execution_worktree_root, "T-1"
     )
-    devlegate._save_state(
-        "agent_pending",
-        local_head=base,
-        remote_head=base,
-        changed_paths="",
-        control_head=control_head,
-        selected_ticket_id="T-1",
-        selected_ticket_body="work\n",
-        execution_ticket_id="T-1",
-        execution_base_head=base,
-        execution_admitted_base_head=base,
-        execution_control_head=control_head,
-        execution_branch=manager.branch,
-        execution_path=str(manager.path),
-        execution_id="pending-transition",
-        execution_remote_head=None,
-    )
+    legacy_state = {
+        **devlegate._state,
+        "phase": "agent_pending",
+        "local_head": base,
+        "remote_head": base,
+        "changed_paths": "",
+        "control_head": control_head,
+        "selected_ticket_id": "T-1",
+        "selected_ticket_body": "work\n",
+        "execution_ticket_id": "T-1",
+        "execution_base_head": base,
+        "execution_admitted_base_head": base,
+        "execution_control_head": control_head,
+        "execution_branch": manager.branch,
+        "execution_path": str(manager.path),
+        "execution_id": "pending-transition",
+        "execution_remote_head": None,
+    }
+    devlegate._runtime_store.replace(legacy_state)
+    devlegate._state = legacy_state
     publisher = tmp_path / "product-publisher"
     origin = git(working, "remote", "get-url", "origin").stdout.strip()
     git(working, "clone", origin, publisher)
@@ -977,7 +980,7 @@ def test_unbound_preworker_state_cannot_adopt_product_descendant(
     descendant = git(publisher, "rev-parse", "HEAD").stdout.strip()
     assert git(working, "fetch", "origin", "main").returncode == 0
     advanced = replace(
-        devlegate.status_view().plan,
+        admitted,
         code=devlegate._git_observation(working, devlegate.remote_branch),
     )
     assert advanced.code is not None
@@ -992,10 +995,11 @@ def test_unbound_preworker_state_cannot_adopt_product_descendant(
     assert git(working, "rev-parse", "HEAD").stdout.strip() == base
     assert not manager.path.exists()
 
-    restarted = Devlegate(config)
-    replay = restarted.status_view().plan
-    with pytest.raises(ExecutionWorkspaceError, match="no resource generation intent"):
-        restarted._prepare_execution_workspace(replay)
+    with pytest.raises(
+        DevlegateError,
+        match="agent_pending state requires persisted worker ownership marker",
+    ):
+        Devlegate(config)
 
     payload = state_payload(state)
     assert payload["execution_id"] == "pending-transition"

@@ -202,6 +202,48 @@ def test_force_retry_rejects_non_absent_worker_without_mutation(
     assert state_payload(state) == before
 
 
+@pytest.mark.parametrize("corruption", ["missing", "execution-id"])
+def test_force_retry_admission_refuses_unproven_generation_before_effects(
+    tmp_path, monkeypatch, corruption
+):
+    engine, workspace, control, _old_control = _prepare_changed_descendant(
+        tmp_path, monkeypatch
+    )
+    if corruption == "missing":
+        engine._state["execution_resource_binding"] = None
+        expected = "independent generation intent"
+    else:
+        engine._state["execution_resource_binding"] = {
+            **engine._state["execution_resource_binding"],
+            "execution_id": "contradictory",
+        }
+        expected = "generation does not match runtime"
+    before = state_payload(engine.state_dir)
+    refs_before = git(workspace.path, "for-each-ref", "refs/devlegate").stdout
+    control_before = git(control, "rev-parse", "HEAD").stdout
+    command = _force_command("unproven-generation")
+
+    monkeypatch.setattr(
+        engine,
+        "_observe_product_generation",
+        lambda *_args, **_kwargs: pytest.fail("product observed"),
+    )
+    monkeypatch.setattr(engine, "_sync_control", lambda: pytest.fail("control synced"))
+    monkeypatch.setattr(
+        runtime,
+        "fetch_ref",
+        lambda *_args, **_kwargs: pytest.fail("fetch reached"),
+    )
+
+    with pytest.raises(DevlegateError, match=expected):
+        engine._admit_operator_command(command)
+
+    assert engine._mutable_receipt(command.request_id) is None
+    assert state_payload(engine.state_dir) == before
+    assert git(workspace.path, "for-each-ref", "refs/devlegate").stdout == refs_before
+    assert git(control, "rev-parse", "HEAD").stdout == control_before
+
+
 def _prepare_changed_descendant(tmp_path, monkeypatch):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
