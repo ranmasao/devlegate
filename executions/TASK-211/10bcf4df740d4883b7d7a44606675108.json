@@ -1,0 +1,36 @@
+{
+  "code_base_head": "c8a6e73ee9de33a6047b43e4f7bf9e0667e81d3d",
+  "conclusion": "incomplete",
+  "control_head": "272b1c2be0ea7bbff100a32b2d839eba3b20c518",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-211",
+  "execution_id": "10bcf4df740d4883b7d7a44606675108",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-211",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the drop acceptance proof by exercising pre-admission authority refusals through real owner IPC and verifying the remaining exact partial-settlement boundaries, then run the final focused regression set.",
+    "Have Devlegate run authoritative hosted CI on the exact durable checkpoint."
+  ],
+  "report_artifact": "executions/TASK-211/10bcf4df740d4883b7d7a44606675108.md",
+  "report_sha256": "0fc8e0cbbb3f2b1b9d97b2ab7dc493323d4c1f6b5bcf4f8ea0e4f6f11ed893c6",
+  "resource_generation": "0f6e35aaad697fabd78b3d847b20beb3142c6df5d7379f7eb18a54ae8e702fc2",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-211",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the drop acceptance proof by exercising pre-admission authority refusals through real owner IPC and verifying the remaining exact partial-settlement boundaries, then run the final focused regression set.",
+      "Have Devlegate run authoritative hosted CI on the exact durable checkpoint."
+    ],
+    "report": "Focused drop, real-service, Git, reset, cleanup, and abandonment checks passed where completed; lint and git diff --check passed. A broader abandonment-publication run timed out, and exact-checkpoint hosted CI and real-IPC refusal coverage remain unverified.",
+    "summary": "Hardened bound-drop settlement to require an exact retained pin and to permit missing resources only after the dropped disposition, while preserving actionable pre-admission refusals. Modernized the bound drop fixture and added restart, authority-refusal, and real-Git ref-race regressions."
+  },
+  "workspace_head": "15ee6e54402105cdcd8e93a0ae03d83726e634f1"
+}
