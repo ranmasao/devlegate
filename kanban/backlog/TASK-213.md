@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013"]
 ---
 
 ## Milestone
@@ -85,6 +85,12 @@ Complete when the obsolete unbound SHA workspace recovery command, backend/recei
 ### L4 — retire unbound active drop (TASK-211)
 
 Complete when active drop requires exact modern generation/disposition authority; no topology-only legacy pin/delete path remains. Already admitted partial retirement retains exact disposition/pin/remaining custody; remote retirement ordering, occupancy and independent proof are preserved. Investigate local check-then-delete race and use exact ref CAS where confirmed; prove lost ACK, process loss, partial absence and foreign replacement refusal. Do not expand into a universal reset/retirement transaction.
+
+**2026-11-30 — L4 delivery:** TASK-211 is done, integrated product/checkpoint `8310136212a9ca3463bda7d3dea81b0d6ff8aedd`, integration control `4283aea7497871bd5265abbad92da4caed933f4f`, acceptance control `8dd3874f0633120b35aeeb0c157e94e5434d1e4c`, execution `25386439ae554c1486b6434706181428`. Exact hosted CI 46508020440 / 142163408830: 2824 passed, 5 skipped, 1 warning, 82% coverage, Ruff green (1710.97 s). Cumulative own production Python +22 LOC, tests +174, documentation +18. Four executions and three REWORKs; current bound drop, exact pin/disposition, partial retirement and local CAS/remote lease verified; no new durable stages or migration. Existing occupancy/ABA limitations remain. This is a bounded safety closure, not an architecture simplification target; generation/pin/receipt-specific implementation and tests are candidates for removal after G0 selection. Local installed artifact/upgrade readiness not independently observed. No new CI tier policy; product-specific QA work deferred. The next cut should predominantly delete obsolete code.
+
+### L5 — remove obsolete staged clean-apply (TASK-216)
+
+Complete when the superseded internal clean-apply admission/replay and sole legacy intent/stages/validation/test positives are removed. Preserve supported ticket reset, inspect/preview and the shared retirement helpers; minimal read-only refusal for unsupported retained legacy state, no migration. Confirm no live writer or replay remains, preserve current retirement proof and scheduler progress, and record actual deletion and exact integrated CI. Independently bounded; no general retirement consolidation or changes to CI policy. L6 follows after review/integration and rebaseline.
 
 ### O1 — independent committed/read-only observation (TASK-206)
 
