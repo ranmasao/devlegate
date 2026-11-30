@@ -7,10 +7,15 @@ import copy
 
 import pytest
 from _control_support import Devlegate, git
-from test_clean_preview import owner  # noqa: F401
+from test_clean_preview import owner as preview_owner  # noqa: F401
 from test_clean_preview import snapshot
 
 from devlegate.runtime_state_validation import DevlegateError
+
+
+@pytest.fixture
+def owner(request):
+    return request.getfixturevalue("preview_owner")
 
 
 @pytest.mark.parametrize("legacy", ["pending", "completed", "receipt"])
