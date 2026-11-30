@@ -182,10 +182,7 @@ from devlegate.recovery_workflow import (
     recover_checkpoint_publication,
     recover_lifecycle_report,
 )
-from devlegate.recovery_workspace import (
-    inspect_bound_workspace,
-    repair_bound_workspace,
-)
+from devlegate.recovery_workspace import inspect_bound_workspace
 from devlegate.resource_binding import ResourceBinding, ResourceProof, UnprovenResource
 from devlegate.review_provenance import (
     ReviewProvenanceError,
@@ -4248,45 +4245,6 @@ class ServiceEngine:
             },
             include_preparation_refusals=True,
         )
-        if (
-            pending_agent_execution
-            and execution_plan.action == "blocked"
-            and execution_plan.reason.startswith(
-                "bound execution workspace is recoverable:"
-            )
-        ):
-            if self._state.get("execution_resource_binding") is None:
-                raise WorkspacePreparationBlockedError(
-                    "historical execution has no resource generation intent; "
-                    "automatic resource repair cannot establish ownership"
-                )
-            self._repair_bound_execution_workspace()
-            execution_plan = self._make_execution_plan(
-                self._state,
-                ticket_store,
-                False,
-                observation={
-                    "code": GitObservation(
-                        self.current_branch,
-                        False,
-                        local_head,
-                        remote_ref,
-                        remote_head,
-                        True,
-                        _status_fingerprint(""),
-                    ),
-                    "control": GitObservation(
-                        self.control_branch,
-                        False,
-                        control_head,
-                        f"{self.remote_name}/{self.control_branch}",
-                        control_remote_head,
-                        True,
-                        _status_fingerprint(""),
-                    ),
-                },
-                include_preparation_refusals=True,
-            )
         self._publish_ticket_projection(
             ticket_store,
             product=execution_plan.code,
@@ -12293,13 +12251,6 @@ class ServiceEngine:
     def _workspace_recovery_ref(ticket_id: str, execution_id: str) -> str:
         return f"refs/devlegate/recovery/workspace/{ticket_id}/{execution_id}"
 
-    def _repair_bound_execution_workspace(self) -> None:
-        """Repair only a pre-worker branch proven to be an older generation."""
-        try:
-            repair_bound_workspace(self, self._state)
-        except ValueError as error:
-            raise DevlegateError(str(error)) from error
-
     def status_view(self) -> StatusSnapshot:
         """Collect a stable, read-only external status view."""
         for _attempt in range(3):
@@ -12609,10 +12560,6 @@ class ServiceEngine:
         return ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
         )
-
-    def recovery_reports(self, ticket_id: str) -> list[ExecutionReport]:
-        self._validate_control_worktree()
-        return ExecutionReportStore(self.control_worktree).list(ticket_id)
 
     def normalize_stranded_execution(self, interruption: str) -> None:
         self._normalize_stranded_execution(interruption)

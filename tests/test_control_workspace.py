@@ -4564,6 +4564,39 @@ def test_pending_workspace_plan_is_reusable_only_for_exact_binding(
     )
 
 
+def test_bound_workspace_with_lost_worktree_is_blocked_without_sha_repair(
+    tmp_path, monkeypatch
+):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    base = git(working, "rev-parse", "HEAD").stdout.strip()
+    workspace = fixture_workspace(devlegate, base, "current")
+    _persist_pending_execution(devlegate, state, workspace, base, "current")
+    branch = f"refs/heads/{workspace.branch}"
+    branch_head = git(working, "rev-parse", branch).stdout.strip()
+    shutil.rmtree(workspace.path)
+    calls = []
+
+    def worker(_workspace, _prompt, **_kwargs):
+        calls.append(True)
+        return WorkerRunResult(1, None, None, None)
+
+    monkeypatch.setattr(devlegate._workers, "run", worker)
+
+    plan = devlegate.status_view().plan
+
+    assert plan.action == "blocked"
+    assert "unsafe" in plan.reason
+    with pytest.raises(DevlegateError, match="unsafe"):
+        run_test_iteration(devlegate)
+    assert calls == []
+    assert not workspace.path.exists()
+    assert git(working, "rev-parse", branch).stdout.strip() == branch_head
+    assert state_payload(state)["execution_id"] == "current"
+
+
 def test_unattributable_pending_branch_is_unsafe_and_untouched(tmp_path, monkeypatch):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
@@ -4593,239 +4626,6 @@ def test_unattributable_pending_branch_is_unsafe_and_untouched(tmp_path, monkeyp
     assert git(working, "rev-parse", "devlegate/work/T-1").stdout.strip() == unrelated
 
 
-def test_prior_generation_is_repaired_with_evidence_and_same_execution_id(
-    tmp_path, monkeypatch
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    old_base = git(working, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(
-        working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
-    )
-    workspace = manager.prepare(old_base)
-    git(workspace.path, "config", "user.email", "test@example.com")
-    git(workspace.path, "config", "user.name", "Test User")
-    (workspace.path / "old.txt").write_text("old\n")
-    git(workspace.path, "add", "old.txt")
-    git(workspace.path, "commit", "-m", "old generation")
-    old_head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-    control = next((state / "worktrees").glob("*/control"))
-    _write_prior_execution_receipt(
-        control,
-        execution_id="old-generation",
-        base=old_base,
-        path=workspace.path,
-        head=old_head,
-    )
-    git(control, "add", "executions/T-1")
-    git(control, "commit", "-m", "retain prior execution receipt")
-    git(control, "push", "origin", "devlegate/control")
-    (working / "new.txt").write_text("new\n")
-    git(working, "add", "new.txt")
-    git(working, "commit", "-m", "new admitted base")
-    new_base = git(working, "rev-parse", "HEAD").stdout.strip()
-    git(working, "push", "origin", "HEAD:main")
-    devlegate = Devlegate(config)
-    _persist_pending_execution(
-        devlegate, state, workspace, new_base, "current", start_head=new_base
-    )
-    calls = []
-
-    def worker(_workspace, _prompt, **_kwargs):
-        calls.append(True)
-        return WorkerRunResult(1, None, None, None)
-
-    monkeypatch.setattr(devlegate._workers, "run", worker)
-    monkeypatch.setattr(
-        devlegate,
-        "_sync_control",
-        lambda: (git(control, "rev-parse", "HEAD").stdout.strip(),) * 2,
-    )
-
-    assert devlegate.status_view().plan.action == "blocked"
-    assert "recoverable" in devlegate.status_view().plan.reason
-    assert [
-        report.workspace_head for report in ExecutionReportStore(control).list("T-1")
-    ] == [old_head]
-    effects = []
-    commands = []
-    evidence = "refs/devlegate/recovery/workspace/T-1/old-generation"
-    real_git = runtime._git
-
-    def observe_effect(repo, *args, **kwargs):
-        # This is deliberately irrelevant to recovery.  The assertions below
-        # must tolerate validation gaining another safe observation.
-        observation = ("rev-parse", "--verify", "HEAD^{commit}")
-        commands.append(observation)
-        real_git(repo, *observation, check=False)
-        commands.append(args)
-        if args[:2] == (
-            "update-ref",
-            "refs/devlegate/recovery/workspace/T-1/old-generation",
-        ):
-            effects.append("evidence")
-        elif (
-            args[:2] == ("rev-parse", "--verify")
-            and args[2].startswith(
-                "refs/devlegate/recovery/workspace/T-1/old-generation"
-            )
-            and "evidence" in effects
-        ):
-            effects.append("evidence-reproved")
-        elif args[:2] == ("update-ref", "refs/heads/devlegate/work/T-1"):
-            effects.append("branch")
-        return real_git(repo, *args, **kwargs)
-
-    monkeypatch.setattr(runtime, "_git", observe_effect)
-    monkeypatch.setattr(recovery_workspace, "run_git", observe_effect)
-    monkeypatch.setattr(execution_workspace_module, "_git", observe_effect)
-    devlegate._repair_bound_execution_workspace()
-    recovery_commands = tuple(commands)
-    assert devlegate.status_view().plan.action == "run-worker"
-    assert effects.index("evidence") < effects.index("branch")
-    assert effects.index("evidence") < effects.index("evidence-reproved")
-    assert effects.index("evidence-reproved") < effects.index("branch")
-    effects = [
-        command
-        for command in recovery_commands
-        if command[0] == "update-ref"
-        or command[:2] in {("worktree", "remove"), ("worktree", "add")}
-        or command[:2] == ("submodule", "update")
-    ]
-    assert effects == [
-        ("update-ref", evidence, old_head, ""),
-        ("worktree", "remove", "--force", str(manager.path)),
-        ("update-ref", f"refs/heads/{manager.branch}", new_base, old_head),
-        ("worktree", "add", str(manager.path), manager.branch),
-        ("submodule", "update", "--init", "--recursive"),
-    ]
-    evidence_created = recovery_commands.index(("update-ref", evidence, old_head, ""))
-    branch_moved = recovery_commands.index(
-        ("update-ref", f"refs/heads/{manager.branch}", new_base, old_head)
-    )
-    assert (
-        "show-ref",
-        "--verify",
-        "--quiet",
-        evidence,
-    ) in recovery_commands[:evidence_created]
-    assert ("show-ref", "--verify", evidence) in recovery_commands[
-        evidence_created + 1 : branch_moved
-    ]
-    assert (
-        "rev-parse",
-        "--verify",
-        f"{evidence}^{{commit}}",
-    ) in recovery_commands[evidence_created + 1 : branch_moved]
-    assert ("worktree", "remove", "--force", str(manager.path)) in recovery_commands[
-        :branch_moved
-    ]
-    assert not any(
-        command[0] in {"fetch", "push", "ls-remote"} for command in recovery_commands
-    )
-    allowed_writes = [
-        ("update-ref", evidence, old_head, ""),
-        ("worktree", "remove", "--force", str(manager.path)),
-        ("update-ref", f"refs/heads/{manager.branch}", new_base, old_head),
-        ("worktree", "add", str(manager.path), manager.branch),
-        ("submodule", "update", "--init", "--recursive"),
-    ]
-    writes = [
-        command
-        for command in recovery_commands
-        if command[0]
-        in {
-            "branch",
-            "checkout",
-            "commit",
-            "merge",
-            "reset",
-            "switch",
-            "update-ref",
-        }
-        or command[:2]
-        in {
-            ("worktree", "add"),
-            ("worktree", "remove"),
-            ("submodule", "update"),
-        }
-    ]
-    assert writes == allowed_writes
-
-    assert git(working, "rev-parse", evidence).stdout.strip() == old_head
-    assert git(working, "rev-parse", "devlegate/work/T-1").stdout.strip() == new_base
-    assert devlegate._state["execution_id"] == "current"
-
-
-@pytest.mark.parametrize("invalid_evidence", ["dangling", "annotated-tag"])
-def test_workspace_repair_invalid_evidence_ref_never_mutates(
-    tmp_path, monkeypatch, invalid_evidence
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    old_base = git(working, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(
-        working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
-    )
-    workspace = manager.prepare(old_base)
-    git(workspace.path, "config", "user.email", "test@example.com")
-    git(workspace.path, "config", "user.name", "Test User")
-    (workspace.path / "old.txt").write_text("old\n")
-    git(workspace.path, "add", "old.txt")
-    git(workspace.path, "commit", "-m", "old generation")
-    old_head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-    control = next((state / "worktrees").glob("*/control"))
-    _write_prior_execution_receipt(
-        control,
-        execution_id="old-generation",
-        base=old_base,
-        path=workspace.path,
-        head=old_head,
-    )
-    git(control, "add", "executions/T-1")
-    git(control, "commit", "-m", "retain prior execution receipt")
-    git(control, "push", "origin", "devlegate/control")
-    (working / "new.txt").write_text("new\n")
-    git(working, "add", "new.txt")
-    git(working, "commit", "-m", "new admitted base")
-    new_base = git(working, "rev-parse", "HEAD").stdout.strip()
-    devlegate = Devlegate(config)
-    _persist_pending_execution(
-        devlegate, state, workspace, new_base, "current", start_head=new_base
-    )
-    evidence = "refs/devlegate/recovery/workspace/T-1/old-generation"
-    git_dir = working / git(working, "rev-parse", "--git-dir").stdout.strip()
-    if invalid_evidence == "dangling":
-        evidence_path = git_dir / evidence
-        evidence_path.parent.mkdir(parents=True)
-        evidence_path.write_text(f"{'1':0>40}\n")
-    else:
-        git(working, "tag", "-a", "invalid-evidence", "-m", "invalid evidence")
-        tag = git(working, "rev-parse", "refs/tags/invalid-evidence").stdout.strip()
-        git(working, "update-ref", evidence, tag)
-    calls = []
-    real_git = recovery_workspace.run_git
-
-    def trace(repo, *args, **kwargs):
-        calls.append(args)
-        return real_git(repo, *args, **kwargs)
-
-    monkeypatch.setattr(recovery_workspace, "run_git", trace)
-    with pytest.raises(
-        DevlegateError, match="cannot observe workspace recovery evidence"
-    ):
-        devlegate._repair_bound_execution_workspace()
-
-    assert not any(call[0] == "update-ref" for call in calls)
-    assert not any(call[:2] == ("worktree", "remove") for call in calls)
-    repaired_head = git(
-        working, "rev-parse", f"refs/heads/{manager.branch}"
-    ).stdout.strip()
-    assert repaired_head == old_head
-
-
 def test_pending_workspace_with_wrong_registered_worktree_is_not_runnable(
     tmp_path, monkeypatch
 ):
@@ -4846,58 +4646,3 @@ def test_pending_workspace_with_wrong_registered_worktree_is_not_runnable(
     assert inspection.classification == "UNSAFE"
     assert devlegate.status_view().plan.action == "blocked"
     assert "unsafe" in devlegate.status_view().plan.reason
-
-
-def test_automatic_repair_refuses_branch_drift_before_cas(tmp_path, monkeypatch):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    old_base = git(working, "rev-parse", "HEAD").stdout.strip()
-    root = state / "worktrees" / next(state.glob("worktrees/*")).name
-    manager = ExecutionWorkspaceManager(working, root, "T-1")
-    workspace = manager.prepare(old_base)
-    git(workspace.path, "config", "user.email", "test@example.com")
-    git(workspace.path, "config", "user.name", "Test User")
-    (workspace.path / "old.txt").write_text("old\n")
-    git(workspace.path, "add", "old.txt")
-    git(workspace.path, "commit", "-m", "old generation")
-    old_head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-    control = next((state / "worktrees").glob("*/control"))
-    _write_prior_execution_receipt(
-        control,
-        execution_id="old-generation",
-        base=old_base,
-        path=workspace.path,
-        head=old_head,
-    )
-    git(control, "add", "executions/T-1")
-    git(control, "commit", "-m", "retain prior execution receipt")
-    git(control, "push", "origin", "devlegate/control")
-    (working / "new.txt").write_text("new\n")
-    git(working, "add", "new.txt")
-    git(working, "commit", "-m", "new admitted base")
-    new_base = git(working, "rev-parse", "HEAD").stdout.strip()
-    devlegate = Devlegate(config)
-    _persist_pending_execution(devlegate, state, workspace, new_base, "current")
-
-    original = ExecutionWorkspaceManager._validate_existing
-    drifted = []
-
-    def drift(registration_manager, registration, base_head):
-        workspace = original(registration_manager, registration, base_head)
-        if not drifted:
-            drifted.append(True)
-            git(
-                working,
-                "update-ref",
-                "refs/heads/devlegate/work/T-1",
-                new_base,
-                old_head,
-            )
-        return workspace
-
-    monkeypatch.setattr(ExecutionWorkspaceManager, "_validate_existing", drift)
-    with pytest.raises(DevlegateError, match="changed"):
-        devlegate._repair_bound_execution_workspace()
-    assert git(working, "rev-parse", "devlegate/work/T-1").stdout.strip() == new_base
-    assert devlegate.status_view().plan.action == "blocked"
