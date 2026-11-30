@@ -155,6 +155,24 @@ exist. Historical refs and reports may remain as immutable evidence. After
 installation, require the fresh `ping` instance, a ready status with no recovery
 blocker, and unchanged receipt/ref/report evidence.
 
+Active drop requires the current SQLite resource intent, matching independent
+generation intent and worker-retirement receipt, and an exact checkpoint report.
+The drop IPC request names the exact ticket and execution; an absent worker field
+alone is not retirement proof. The disposition and execution pin are retained
+evidence, including their independent pin receipt. Before upgrading, settle every
+outstanding or uncertain drop with the runtime that admitted it, and verify that
+no active drop or pending drop receipt remains. Preserve SQLite/WAL, immutable
+reports and reviews, dispositions, pins, and generation and effect proofs. Do
+not manufacture proof or convert uncertain state. Apply the quiescent boundary
+below to matching CLI and daemon artifacts, then check a fresh ready `ping`,
+the intended project's status, and unchanged retained evidence before scheduling.
+
+Local branch deletion uses an expected-old ref transaction, while remote deletion
+uses an exact lease. Git does not atomically combine the local worktree occupancy
+check with ref deletion: a foreign worktree can register between that check and
+the deletion, and the subsequent check can only detect the effect after the fact.
+Ref leases also cannot distinguish an ABA change back to the same object ID.
+
 Install matching CLI and daemon artifacts at a quiescent boundary:
 
 1. With the old matched installation, settle any outstanding stop or restart.
