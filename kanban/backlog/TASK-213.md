@@ -50,6 +50,10 @@ Stage I must distinguish authority to integrate an exact accepted published chec
 
 This direction is mandatory for final epic acceptance. Record actual before/after guarantees, removed proof machinery, and independent relocation/refusal tests; no blanket test expansion. No new implementation child is authorized by this ledger entry alone.
 
+## Revised forward program — 2026-11-30 (A1–A6)
+
+The curator requested reassessment using six independent audits at product 8d2fb20326f1c81d5e0dde0fcd18fd11258f6cbe. The controlling forward order, source inventory, deduplicated finding disposition, evidence limits and product decision gates are in docs/architecture/post-audit-program-2026-11-30.md. It supersedes the earlier planning order/implementation charters wherever inconsistent, not delivered S1/L1–L3 evidence or admitted specifications. TASK-215 remains in review under its existing one-time documentation rule; TASK-211 remains next, bounded L4 unchanged. Then safe dead-layer cuts and early critical proof/availability gaps; minimal conformance plus O1/O-status; mandatory G0 including owner-private Git research and explicit choice BEFORE broad C/I/R/W implementation; selected vertical substitutions; residual O2/W/D/P/S/B and final 165/168/181/013/073 gates. No new tickets promoted or IDs allocated by this revision. TASK-212 and TASK-139 remain backlog pending explicit rescope after architecture selection. No original dependency removed; map new required children only when scoped. No change to approved product behavior by planning alone.
+
 ## Stage ledger and completion criteria
 
 Initial stage status is OPEN unless an explicit disposition below says otherwise. Review the actual integrated source, not merely the ticket status.
@@ -86,25 +90,25 @@ Complete when active drop requires exact modern generation/disposition authority
 
 Complete when committed ticket/execution/prompt and service inspection reads use attributed immutable snapshots and bounded independent scheduling/IPC without taking mutation owner queue or performing fetch/index/write. Cache and cancellation are safe, privacy boundaries preserved, stale-but-attributed commit distinct from unavailable. Prove held worker and long read coexist with priority lifecycle, concurrent control publication/reopen, and actual measured Git/owner costs. No second owner or new read service.
 
-### O2 — residual live workspace reads (TASK-212; depends on TASK-206)
+### O2 — residual live workspace reads (TASK-212; depends on TASK-206; rescope after G0)
 
 Complete when live workspace ls/inspect/prune preview use smallest honest independently scheduled observation, with explicit unavailable/stale results and fresh authoritative re-observation before mutations. Remove redundant observer slot/poll/safe-point machinery only after all consumers are accounted for; passive flock observation must not obstruct owner startup or be interpreted as authority. Demonstrate concurrent owner/recovery/read cancellation and unchanged mutation safety.
 
-### C1 — common bound checkpoint advancement (future child IDs; after L1)
+### C1 — common checkpoint advancement (future child IDs; after G0 selection)
 
-Complete when first execution and replay advance one existing bound operation through reserve/effect/settle, with duplicate inline checkpoint algorithm removed and durable stages retained until reader/authority equivalence proven. No-op H==start with durable receipt differs from never attempted; missing receipt cannot synthesize success. Prove all relevant crash cuts, retired worker, dirty WIP/index/submodule handling, exact H and no duplicate attempt. Publication/lifecycle remain functional without C2/C3.
+Complete when first execution and replay advance one admitted checkpoint operation under the selected logical custody model, with duplicate inline algorithm removed. Preserve sufficient durable intent/result and distinguish proved no-op H==start from never attempted; missing receipt cannot synthesize success, but known failed commit must have a supported safe exit (A1.F1). Retain stage/receipt representation only where necessary. Prove all relevant crash cuts, retired worker, dirty WIP/index/submodule handling, exact H and no duplicate attempt. Publication/lifecycle remain functional without C2/C3.
 
 ### C2 — common post-H publication (future child IDs; after C1)
 
-Complete when normal, replay and same-base continuation share exact post-H classification/advancement, not separate orchestration. Fresh admission requires current product policy while already admitted intent settles its exact effect by paired branch/ack marker and lease; retain H across drift/abort and never repush ambiguous effects blindly. Prove before/after-admission product drift, lost ACK, unknown remote, same-base and graceful/forced drain/manual retry priority. Existing lifecycle remains usable without C3.
+Complete when normal, replay and same-base continuation share exact post-H classification/advancement, not separate orchestration. Fresh admission requires current product policy while already admitted intent settles its exact effect by exact conditional publication and independently proved effect (paired branch/ack until a sufficient selected replacement is proven); retain H across drift/abort and never repush ambiguous effects blindly. Prove before/after-admission product drift, lost ACK, unknown remote, same-base and graceful/forced drain/manual retry priority. Existing lifecycle remains usable without C3.
 
 ### C3 — common lifecycle gate and control completion (future child IDs; after C2)
 
 Complete when normal/replay share lifecycle gate, exact control publication and completion finalization. Curator explicitly resolves freshness semantics for normal versus replay and zero delta (exact H==base, not equal tree); preserve independent control proof, immutable report, eligible linear drift and no new worker for a proved no-op. Prove before/after intent/effect/lifecycle cuts, control drift, partial report/move, lost ACK and abort. Remove stage markers only after all readers/authority consumers are proven equivalent; do not merge distinct SQLite and remote proofs.
 
-### I — accepted integration convergence (future child IDs; independent)
+### I — accepted integration convergence (future child IDs; after G0 selection for broad changes)
 
-Complete when normal and replay accepted integration use one shared effect core/settlement and persist the actual proved final control HEAD, not an earlier sampled HEAD. Preserve fast-forward or eligible reviewed non-FF merge, distinct product acknowledgement and control completion rooted in proved predecessor, exact ticket/report/dependencies, compatible control adoption, benign later advance or explicit reopen. Prove product/control crash cuts, concurrent control advancement and cleanup, no extra worker or product mutation. No fictitious cross-ref atomic transaction.
+Complete when normal and replay accepted integration use one shared effect core/settlement and persist the actual proved final control HEAD, not an earlier sampled HEAD. Preserve current integration behavior until explicit curator policy resolves the A1.F4/A5.U6 discrepancy; preferred exact-reviewed fast-forward requires decision. Preserve distinct product acknowledgement and control completion rooted in proved predecessor, exact ticket/report/dependencies, compatible control adoption, benign later advance or explicit reopen. Prove product/control crash cuts, concurrent control advancement and cleanup, no extra worker or product mutation. No fictitious cross-ref atomic transaction.
 
 ### D — diagnostic cleanup inventory separation (future child IDs; independent)
 
@@ -114,17 +118,17 @@ Complete when diagnostic-only cleanup inventory/timestamps no longer cause autho
 
 Complete when planner outcomes use typed semantics rather than human reason string/prefix parsing and duplicated classification, while current observation attribution and freshness remain explicit. Share only pure decisions from the same sample, reobserve at effects, preserve all scheduler/blocked/runnable semantics. Prove reason wording changes do not alter routing and stale samples cannot authorize mutation. No new planner state/protocol.
 
-### G0 — resource identity/lifetime decision (future research child IDs)
+### G0 — resource identity/lifetime and owner-private Git decision (mandatory research before broad C/I/R/W)
 
-Complete when disposable experiments and actual custody/effect inventories compare T (ticket-scoped reused resources), G (unique per generation), and H (resource-generation/attempt separation), with quantified removed handoff/rewrite/install/retirement proofs versus retained independent proofs, dirty WIP/index/untracked/submodule/attribute transfer, retention/ref counts and scan costs. Distinguish resource lifetime from execution/report/worker lifetime; no mutable alias as second authority. Curator selects or retains a model based on evidence. If a change is selected, add bounded implementation children and require vertical tested custody/retirement substitution before epic closure. No layout-only migration or mandatory redesign; G0 does not gate L/C/I/O.
+Complete when disposable experiments and actual custody/effect inventories compare T (ticket-scoped reused resources), G (unique per generation), and H (resource-generation/attempt separation), with quantified removed handoff/rewrite/install/retirement proofs versus retained independent proofs, dirty WIP/index/untracked/submodule/attribute transfer, retention/ref counts and scan costs. Distinguish resource lifetime from execution/report/worker lifetime; no mutable alias as second authority. Curator selects or retains a model based on evidence. If a change is selected, add bounded implementation children and require vertical tested custody/retirement substitution before epic closure. No layout-only migration or mandatory redesign; G0 gates broad C/I/R/W substitutions under the revised program; does not gate bounded L4, independent safe deletions, urgent correctness fixes or O1/O-status.
 
 ### R — narrow reset observation/classification convergence (future child IDs)
 
-Complete when clean reset and ticket reset share only proved common exact observation/next-step mechanics, with distinct clean/discard admission and terminal disposition policies retained. Resolve TASK-189 reset destination policy explicitly before changing that behavior. Check zero-delta/drop same-ref/worktree replacement concerns separately, reproduce before fixing. Prove partial effects, exact leases/CAS/occupancy, no unwanted deletion, no premature admission. No general retirement transaction. May precede G0 only if no broad custody model change.
+Complete when obsolete staged clean-apply is removed (L5) and surviving retirement paths share only necessary exact observation/effect mechanics under the selected G0 model, retaining distinct admission and terminal disposition policies. Resolve TASK-189 reset destination policy explicitly before changing that behavior. Check zero-delta/drop same-ref/worktree replacement concerns separately, reproduce before fixing. Prove partial effects, exact leases/CAS/occupancy, no unwanted deletion, no premature admission. No general retirement transaction. Broad R follows G0; narrow proven safety fixes can precede it.
 
-### W — ordinary failed execution continuation (TASK-139; after L2/C2 as planning order)
+### W — ordinary failed execution continuation (TASK-139; rescope after G0/C2)
 
-Complete when modern owned failed H plus authentic prior review can requeue using exact first-parent history, no unnecessary transfer on same base and one shared transfer on eligible advanced base. Preserve WIP, source/report/retirement identity and drift refusal. No historical adoption, old native rebase path or additional CLI. TASK-140–144 remain frozen until formal reviewed abandonment or explicit curator-approved new disposition; do not silently reactivate or treat them as dependencies.
+Complete when modern owned failed H plus authentic prior review can requeue using exact first-parent history, no unnecessary transfer on same base and one selected continuation/transfer mechanism on eligible advanced base. Preserve WIP, source/report/retirement identity and drift refusal. No historical adoption, old native rebase path or additional CLI. TASK-140–144 remain frozen until formal reviewed abandonment or explicit curator-approved new disposition; do not silently reactivate or treat them as dependencies.
 
 ### H0 — handled fingerprint simplification (conditional after L2/O1)
 
