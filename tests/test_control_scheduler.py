@@ -1008,6 +1008,50 @@ def test_unbound_preworker_state_cannot_adopt_product_descendant(
     assert "execution_product_transition" not in payload
 
 
+def test_bound_pending_product_advance_keeps_admitted_base(tmp_path, monkeypatch):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    base = git(working, "rev-parse", "HEAD").stdout.strip()
+    publisher = tmp_path / "product-publisher"
+    origin = git(working, "remote", "get-url", "origin").stdout.strip()
+    git(working, "clone", "-b", "main", origin, publisher)
+    git(publisher, "config", "user.email", "test@example.com")
+    git(publisher, "config", "user.name", "Test User")
+    prepare = devlegate._prepare_execution_workspace
+
+    def advance_then_prepare(plan):
+        assert devlegate._state["execution_resource_binding"] is not None
+        (publisher / "parallel.txt").write_text("parallel\n")
+        git(publisher, "add", "parallel.txt")
+        git(publisher, "commit", "-m", "parallel product advance")
+        git(publisher, "push", "origin", "main")
+        git(working, "fetch", "origin", "main")
+        plan = replace(plan, code=devlegate._git_observation(working, "main"))
+        assert plan.code.remote_head != base
+        workspace = prepare(plan)
+        assert workspace.base_head == base
+        assert devlegate._state["execution_base_head"] == base
+        assert devlegate._state["execution_admitted_base_head"] == base
+        assert git(working, "rev-parse", "HEAD").stdout.strip() == base
+        return workspace
+
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "implementation.txt").write_text("worker\n")
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "implemented", (), ()), None
+        )
+
+    monkeypatch.setattr(devlegate, "_prepare_execution_workspace", advance_then_prepare)
+    monkeypatch.setattr(devlegate._workers, "run", worker)
+    assert run_test_iteration(devlegate) == 1
+    payload = state_payload(state)
+    assert payload["execution_base_head"] == base
+    assert payload["execution_admitted_base_head"] == base
+    assert payload["reconciliation"]
+
+
 def test_running_worker_revalidates_on_clean_product_descendant(
     tmp_path, monkeypatch
 ):

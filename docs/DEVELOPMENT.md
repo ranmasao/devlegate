@@ -180,6 +180,17 @@ evidence. After installing matching CLI and daemon artifacts, require a fresh
 ready ping and status and verify the supported ticket reset and inspect contract
 before resuming scheduling.
 
+The removed pre-launch product transition is not replayed. Before upgrading,
+settle any retained `execution_product_transition` intent with the admitting
+runtime. An `admitted` or otherwise unsettled transition blocks startup before
+effects; an `adopted` record is settled historical evidence and the old
+`execution_product_predecessor` and `execution_validated_product_head` fields
+are inert. Preserve them and all resources rather than clearing uncertain state.
+`execution_admitted_base_head` remains worker-context provenance, distinct from
+the resource-bound execution base. Apply the quiescent upgrade boundary below;
+any repair requires separate authorization, established settlement, backup,
+dry run and validation. Require a fresh ready ping and status before scheduling.
+
 Local branch deletion uses an expected-old ref transaction, while remote deletion
 uses an exact lease. Git does not atomically combine the local worktree occupancy
 check with ref deletion: a foreign worktree can register between that check and
