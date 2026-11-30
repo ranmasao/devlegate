@@ -167,6 +167,19 @@ not manufacture proof or convert uncertain state. Apply the quiescent boundary
 below to matching CLI and daemon artifacts, then check a fresh ready `ping`,
 the intended project's status, and unchanged retained evidence before scheduling.
 
+The obsolete staged clean-apply operation cannot be admitted or replayed. Before
+upgrading, settle it with the admitting runtime and require both a null or absent
+`clean_reset_intent` and no retained `clean-apply` mutable receipt. Even a
+completed intent is refused: it does not prove a settled upgrade boundary. Keep
+SQLite/WAL, WIP, immutable reports and reviews, dispositions, pins, and current
+independent resource proofs intact; do not clear or convert uncertain state. If
+incompatible state remains, stop at this boundary and establish the prior effects
+with the admitting runtime. Any one-shot repair requires separate authorization,
+proven settlement, a backup and dry run, and validation of unchanged resources and
+evidence. After installing matching CLI and daemon artifacts, require a fresh
+ready ping and status and verify the supported ticket reset and inspect contract
+before resuming scheduling.
+
 Local branch deletion uses an expected-old ref transaction, while remote deletion
 uses an exact lease. Git does not atomically combine the local worktree occupancy
 check with ref deletion: a foreign worktree can register between that check and
