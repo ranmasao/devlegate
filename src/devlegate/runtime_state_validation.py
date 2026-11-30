@@ -7,7 +7,6 @@ import re
 
 from devlegate.abandonment_admission import AbandonmentAdmission
 from devlegate.abandonment_evidence import EvidenceError
-from devlegate.clean_reset import validate_reset_intent
 from devlegate.execution_result import ExecutionReport, ExecutionReportError
 from devlegate.reconciliation import has_valid_evidence_identity
 from devlegate.review_provenance import ReviewProvenanceError, restore_review_binding
@@ -95,8 +94,18 @@ def validate_state_invariant(state: dict[str, object]) -> None:
         raise DevlegateError(
             "pending operator recovery cannot be replayed; settle it before upgrading"
         )
+    receipts = state.get("mutable_receipts", {})
+    if state.get("clean_reset_intent") is not None or (
+        isinstance(receipts, dict) and any(
+            isinstance(receipt, dict) and receipt.get("method") == "clean-apply"
+            for receipt in receipts.values()
+        )
+    ):
+        raise DevlegateError(
+            "obsolete clean reset state cannot be replayed; settle it with the "
+            "admitting runtime before upgrading, preserving state and resources"
+        )
     try:
-        validate_reset_intent(state)
         validate_ticket_reset(state)
     except ValueError as error:
         raise DevlegateError(str(error)) from error
