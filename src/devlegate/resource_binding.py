@@ -346,8 +346,8 @@ class ResourceBinding:
         if any(path.name != "intent.json" for path in self.directory.iterdir()):
             raise UnprovenResource(
                 "creation effect is uncertain: receipt missing; preserve the "
-                "worktree and independent evidence for operator recovery; "
-                "do not admit another generation"
+                "worktree and independent evidence; do not infer a generation "
+                "or admit another one"
             )
         if (
             self.manager.path.exists() != self.intent["prior_path_exists"]
@@ -1125,8 +1125,7 @@ class ResourceBinding:
         if (self.directory / "handoff-intent.json").exists():
             raise UnprovenResource(
                 "interrupted retry handoff has no receipt; preserve the worktree "
-                "and independent evidence for operator recovery; do not retry "
-                "with another generation"
+                "and independent evidence; do not retry with another generation"
             )
         if not self.creation_pending():
             raise ExecutionWorkspaceError("retry creation is not pending")

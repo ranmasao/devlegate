@@ -571,54 +571,5 @@ def _write_prior_execution_receipt(control, *, execution_id, base, path, head):
     )
     ExecutionReportStore(control).write(report)
 
-def _operator_recovery_fixture(tmp_path, monkeypatch, *, remote=False):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    old_base = git(working, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(
-        working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
-    )
-    workspace = manager.prepare(old_base)
-    git(workspace.path, "config", "user.email", "test@example.com")
-    git(workspace.path, "config", "user.name", "Test User")
-    (workspace.path / "old.txt").write_text("old\n")
-    git(workspace.path, "add", "old.txt")
-    git(workspace.path, "commit", "-m", "old generation")
-    old_head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-    if remote:
-        git(working, "push", "origin", f"{old_head}:refs/heads/{manager.branch}")
-        control = next((state / "worktrees").glob("*/control"))
-        _write_prior_execution_receipt(
-            control,
-            execution_id="old-generation",
-            base=old_base,
-            path=workspace.path,
-            head=old_head,
-        )
-        git(control, "add", "executions/T-1")
-        git(control, "commit", "-m", "retain prior execution receipt")
-        git(control, "push", "origin", "devlegate/control")
-    (working / "new.txt").write_text("new\n")
-    git(working, "add", "new.txt")
-    git(working, "commit", "-m", "new admitted base")
-    base = git(working, "rev-parse", "HEAD").stdout.strip()
-    git(working, "push", "origin", "HEAD:main")
-    devlegate = Devlegate(config)
-    _persist_pending_execution(
-        devlegate, state, workspace, base, "current", start_head=old_head
-    )
-    if remote:
-        devlegate._save_state("agent_pending", execution_remote_head=old_head)
-    devlegate._save_state(
-        "agent_pending",
-        operator_recovery={
-            "ticket_id": "T-1",
-            "execution_id": "current",
-            "observed_head": old_head,
-        },
-    )
-    return working, config, state, devlegate, manager, old_head, base
-
 # Export all support names, including private helper functions used by domain tests.
 __all__ = [name for name in globals() if not name.startswith("__")]

@@ -4,8 +4,9 @@ Recovery has four separate decisions. Observation reads Git, worktrees, runtime
 state, and worker containment without changing them. Validation proves the
 immutable admission and the side effect at the current WAL boundary. Resolution
 performs one lease- or CAS-guarded repair only after validation. Final
-disposition is resume, complete, quarantine, or operator recovery. A failed
-observation is not a final disposition when a later validation can resolve it.
+disposition is resume, complete, quarantine, or fail-closed investigation; there
+is no unbound operator repair route. A failed observation is not a final
+disposition when a later validation can resolve it.
 
 ## Durable Boundaries
 
@@ -20,6 +21,13 @@ observation is not a final disposition when a later validation can resolve it.
 | Checkpoint/publication | Bound report, exact checkpoint, clean workspace, expected remote generation | Create/recognize checkpoint then publish under lease | Preserve state for reconciliation; no ref rewrite |
 | `lifecycle` | Bound report plus product and control lineage | Apply or recognize the exact lifecycle effect | Offer drop only after exact evidence and absent worker proof |
 | Accepted integration | R/H/P intent and exact control/product topology | Create, publish, or recognize exact C | Reject divergent or intervening history |
+
+The only live repair backend is `repair_bound_workspace` in
+`recovery_workspace.py`. Its exact caller is the automatic bound pre-worker
+branch in `ServiceEngine.run_iteration`, which invokes it only when the plan
+reports a recoverable bound workspace and the state carries a current
+`execution_resource_binding`. No CLI, IPC or startup route calls that backend
+with an operator-supplied SHA.
 
 Immutable admission identity includes the admitted control revision, ticket
 meaning, execution id, product base, branch, and worktree path. Mutable
@@ -39,13 +47,13 @@ do not prove that a currently observed worktree or ref is still owned by that
 execution: a ref can be deleted and recreated at the same object ID. A clean
 worktree and matching remote SHA alone do not establish that missing ownership.
 
-The runtime currently refuses automatic continuation when a failed execution
-follows an earlier potentially reviewed generation. Preserve both reports,
-review artifacts, checkpoints, refs and worktrees for investigation. Resuming
-such a historical execution requires generation-bound ownership evidence or a
-durable, identity-bound operator authorization and fencing protocol; neither
-can be inferred from the old report alone. The existing ordinary rework
-preparation must not be used to replace the failed generation on that basis.
+The runtime refuses automatic continuation when a failed execution follows an
+earlier potentially reviewed generation. Preserve both reports, review
+artifacts, checkpoints, refs and worktrees for investigation. Resuming such a
+historical execution requires generation-bound ownership evidence; a matching
+path, ref or SHA and a historical operator receipt cannot create it. The
+ordinary rework preparation and the automatic bound pre-worker repair must not
+be used to replace the failed generation on that basis.
 
 ## Blocking And Isolation
 

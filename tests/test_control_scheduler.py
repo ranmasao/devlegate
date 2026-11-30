@@ -1367,57 +1367,19 @@ def test_descendant_integration_push_outcomes_preserve_exact_publication_proof(
         assert (control / "kanban/done/T-1.md").is_file()
 
 
-def test_public_recover_owner_admission_reaches_exact_matching_operation(
+def test_removed_recover_owner_command_fails_closed_before_state_effects(
     tmp_path, monkeypatch
 ):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
-    devlegate = Devlegate(config)
-    base = git(working, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(
-        working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
-    )
-    workspace = manager.prepare(base)
-    _persist_pending_execution(
-        devlegate, state, workspace, base, "current", start_head="f" * 40
-    )
-    observed_head = workspace.head
-    calls = []
-    monkeypatch.setattr(
-        devlegate,
-        "_recover_unsafe_bound_execution_workspace",
-        lambda ticket, execution, head: calls.append((ticket, execution, head)),
-    )
-    result = []
+    devlegate = runtime.ServiceEngine(config)
+    before = copy.deepcopy(devlegate._state)
+    command = runtime.OperatorCommand("obsolete", "recover", "fingerprint", "T-1")
 
-    def submit():
-        result.append(
-            devlegate.submit_recover(
-                "T-1", "current", observed_head, request_id="recover-boundary"
-            )
-        )
-
-    thread = threading.Thread(target=submit)
-    thread.start()
-    deadline = time.monotonic() + 2
-    while (
-        not devlegate._operator_command_pending()
-        and time.monotonic() < deadline
+    with pytest.raises(
+        runtime.DevlegateError, match="unsupported operator command: recover"
     ):
-        time.sleep(0.01)
-    command = devlegate._take_operator_command()
-    assert command is not None
-    devlegate._admit_operator_command(command)
-    devlegate._dispatch_operator_command(command, None)
-    thread.join(timeout=2)
-
-    assert result == [
-        {
-            "accepted": True,
-            "ticket_id": "T-1",
-            "execution_id": "current",
-            "observed_head": observed_head,
-        }
-    ]
-    assert calls == [("T-1", "current", observed_head)]
+        devlegate._admit_operator_command(command)
+    assert devlegate._state == before
+    assert not devlegate._operator_command_pending()

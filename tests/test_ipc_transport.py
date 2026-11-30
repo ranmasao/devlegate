@@ -74,13 +74,19 @@ def test_ping_and_status_work_and_plan_is_rejected_over_unix_socket(running_serv
     assert plan.error["code"] == "unknown_method"
 
 @pytest.mark.parametrize("method", [
-    "reconcile-auto", "reconcile-update-base", "reconcile-resume",
+    "reconcile-auto", "reconcile-update-base", "reconcile-resume", "recover",
 ])
-def test_removed_reconciliation_methods_are_unknown(running_server, method):
-    _engine, _state, server = running_server
-    response = request(server.path, "removed", method, {"ticket_id": "LAB-111"})
+def test_removed_methods_are_unknown(running_server, method):
+    engine, _state, server = running_server
+    before_state = dict(engine._state)
+    before_receipts = before_state.get("mutable_receipts")
+    response = request(server.path, "removed", method, {
+        "ticket_id": "LAB-111", "execution_id": "current", "observed_head": "a" * 40,
+    })
     assert not response.ok
     assert response.error["code"] == "unknown_method"
+    assert engine._state == before_state
+    assert engine._state.get("mutable_receipts") == before_receipts
 
 
 def test_reconcile_resolve_routes_exact_confirmation_over_live_socket(running_server):

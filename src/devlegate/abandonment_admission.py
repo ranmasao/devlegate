@@ -38,8 +38,8 @@ def require_quiescence(state: dict[str, object], active_count: int) -> None:
         raise EvidenceError("abandonment requires an idle owner with no active worker")
     if state.get("worker_identity") is not None:
         raise EvidenceError("abandonment worker ownership is not proven absent")
-    # Even resolved recovery records can pin resources for a later replay. The
-    # operator must finish/clear that lifecycle using its existing owner command.
+    # A retained recovery record can pin resources for a later replay. It has no
+    # live clearing route; quiescent upgrade must reject such active state.
     for field in (
         "accepted_integration", "reconciliation", "operator_recovery",
         "automatic_retry", "force_retry_authorization", "resume_required",

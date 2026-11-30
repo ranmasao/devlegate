@@ -310,13 +310,13 @@ retaining its checkpoint. A refusal preserves the checkpoint and candidate. See 
 | Situation | Previous operator surface | Current action |
 | --- | --- | --- |
 | Clean transfer or REWORK | Automatic; manual stage commands also exposed | None. Check `status` or `inspect` for progress. |
-| Restart or interrupted transfer | Automatic replay; a manual resume command also exposed | None for proved replay. Explicit `retry` releases an operator-abort hold; `recover` remains for an exact unsafe pre-worker workspace binding. |
+| Restart or interrupted transfer | Automatic replay; a manual resume command also exposed | None for proved replay. Explicit `retry` releases an operator-abort hold. An unproven pre-worker workspace stays blocked; only an exactly attributable older generation is repaired automatically. |
 | Transfer conflict | Source edits, then the candidate-confirmation form of resume | Source edits, then one `reconcile resolve` against the displayed candidate. |
 | Exceptional product or control lineage | Manual transfer with optional published rewrite authority; separate control acknowledgement | One exact product authorization after synchronization, or one exact control acknowledgement. |
 
 These commands acknowledge recorded decisions, not completed effects. Use
-`status` to see the result. `retry`, `reset`, `drop`, `recover`, and force forms
-retain their separate intent and safety checks.
+`status` to see the result. `retry`, `reset`, `drop`, and force forms retain
+their separate intent and safety checks.
 
 `devlegate stop --force` is the only lifecycle command that persists an
 execution-scoped manual-retry barrier. It records explicit operator intent for

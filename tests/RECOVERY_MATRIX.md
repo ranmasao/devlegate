@@ -70,7 +70,8 @@ registered at the deterministic execution path, has the persisted published
 predecessor HEAD, has validated rework provenance, and has the explicit durable
 pre-worker `worker_identity: null` marker. The edits are preserved; no reset, clean,
 or replacement occurs. All other dirty or ambiguous workspace states remain
-unsafe and require operator recovery.
+unsafe and blocked for investigation; a path, ref or SHA match is not repair
+authority.
 
 ## Interrupted Fast-Forward Command Traces
 
