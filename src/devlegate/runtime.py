@@ -125,7 +125,6 @@ from devlegate.git import (
     commit_parents,
     commit_range,
     create_ref_if_absent,
-    delete_branch,
     delete_branch_if_unoccupied,
     fetch_ref,
     file_history_commit,
@@ -9125,8 +9124,9 @@ class ServiceEngine:
         if local_head is not None and local_head != expected:
             raise DevlegateError("local execution branch changed before drop")
         if local_head is not None:
-            removed = delete_branch(
-                self.repo, report.execution_branch, runner=self._git_runtime
+            removed = delete_branch_if_unoccupied(
+                self.repo, report.execution_branch, expected_head=expected,
+                runner=self._git_runtime,
             )
             if removed.returncode:
                 raise DevlegateError(
