@@ -1802,7 +1802,7 @@ class ServiceEngine:
 
     def _validate_drop_admission(
         self, ticket_id: str, execution_id: str | None
-    ) -> None:
+    ) -> tuple[ExecutionReport, ExecutionWorkspace] | None:
         if not isinstance(execution_id, str) or not execution_id:
             raise DevlegateError("drop requires an exact execution identity")
         if self._drop_already_completed(ticket_id, execution_id):
@@ -1827,7 +1827,10 @@ class ServiceEngine:
             raise DevlegateError(
                 "drop is unsafe while reconciliation or accepted integration is pending"
             )
-        self._validate_drop_evidence(ticket_id, execution_id)
+        try:
+            return self._validate_drop_evidence(ticket_id, execution_id)
+        except (ExecutionWorkspaceError, EvidenceError, OSError) as error:
+            raise DevlegateError(f"drop authority refused: {error}") from error
 
     def _drop_candidate_from_state(self) -> tuple[dict[str, str], ...]:
         state = self._state
@@ -8924,6 +8927,10 @@ class ServiceEngine:
         self._require_report_generation_identity(report, binding)
         try:
             create_pin(binding, evidence_ref, checkpoint, replay=True)
+            if resolve_ref_commit(
+                self.repo, evidence_ref, runner=self._git_runtime
+            ) != checkpoint:
+                raise EvidenceError("drop checkpoint pin is missing or changed")
         except (EvidenceError, ExecutionWorkspaceError, OSError) as error:
             raise DevlegateError(f"drop pin ownership refused: {error}") from error
         payload = self._drop_disposition_payload(report, checkpoint)
@@ -9012,10 +9019,16 @@ class ServiceEngine:
                     "ref": self._drop_evidence_ref(ticket_id, execution_id),
                     "head": report.workspace_head,
                 })
-            except FileNotFoundError:
-                pass
+            except FileNotFoundError as error:
+                if error.filename is None or Path(error.filename).name != "local.json":
+                    raise
             else:
-                allow_missing_remote = True
+                if resolve_ref_commit(
+                    self.repo, self._drop_evidence_ref(ticket_id, execution_id),
+                    runner=self._git_runtime,
+                ) != report.workspace_head:
+                    raise DevlegateError("drop checkpoint pin is missing or changed")
+                allow_missing_remote = existing.get("disposition") == "dropped"
         workspace = self._drop_workspace_from_state(report)
         if workspace.head != report.workspace_head:
             raise DevlegateError("execution worktree does not match its checkpoint")
@@ -9146,8 +9159,9 @@ class ServiceEngine:
             raise DevlegateError("drop requires an exact execution identity")
         if self._drop_already_completed(ticket_id, execution_id):
             return
-        self._validate_drop_admission(ticket_id, execution_id)
-        report, workspace = self._validate_drop_evidence(ticket_id, execution_id)
+        validated = self._validate_drop_admission(ticket_id, execution_id)
+        assert validated is not None
+        report, workspace = validated
         self._persist_drop_intent(report)
         self._pin_drop_evidence(report)
         self._retire_drop_workspace(report, workspace)

@@ -40,6 +40,8 @@ from _control_support import (
     git,
     invoke,
     persist_agent_running,
+    prepare_bound_publication,
+    bind_checkpoint,
 )
 
 import devlegate.cli as cli
@@ -77,52 +79,23 @@ def make_engine(tmp_path, monkeypatch):
     return ServiceEngine(config), config, state
 
 def _prepare_drop_owner_command(tmp_path, monkeypatch):
-    engine, config, state = make_engine(tmp_path, monkeypatch)
-    workspace, control = persist_agent_running(
-        engine,
-        state,
-        execution_id="drop-final-boundary",
-        checkpointed=True,
-        record_start=True,
-        publish=True,
+    from devlegate.abandonment_refs import publish_checkpoint
+
+    engine, config, _state = make_engine(tmp_path, monkeypatch)
+    control = engine.control_worktree
+    binding, workspace = prepare_bound_publication(
+        engine, execution_id="drop-final-boundary"
     )
-    git(
-        workspace.path,
-        "commit",
-        "--amend",
-        "-m",
-        "Devlegate checkpoint T-1 drop-final-boundary",
-    )
-    checkpoint = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-    git(
-        workspace.path,
-        "push",
-        "--force",
-        "origin",
-        f"HEAD:refs/heads/{workspace.branch}",
-    )
-    workspace = ExecutionWorkspaceManager(
-        engine.repo, engine.execution_worktree_root, "T-1"
-    ).prepare(workspace.base_head)
-    report = build_execution_report(
-        execution_id="drop-final-boundary",
-        ticket_id="T-1",
-        code_base_head=workspace.base_head,
-        control_head=engine._state["execution_control_head"],
-        execution_branch=workspace.branch,
-        execution_path=str(workspace.path),
-        workspace_head=workspace.head,
-        run=WorkerRunResult(
-            0, None, WorkerClaim("completed", "done", (), ()), None
-        ),
-    )
+    (workspace.path / "drop-change.txt").write_text("drop checkpoint\n")
+    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
+    publish_checkpoint(binding, checkpoint, None)
+    workspace = binding.require_local(clean=True, read_only=True)
     engine._save_state(
         "agent_running",
         execution_stage="lifecycle",
         worker_identity=None,
         execution_start_head=workspace.base_head,
         execution_remote_head=checkpoint,
-        pending_execution_report=report.as_dict(),
     )
     command = OperatorCommand(
         request_id="drop-final-boundary-request",

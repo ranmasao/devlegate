@@ -452,6 +452,139 @@ def test_drop_rejects_live_or_ambiguous_execution_state(tmp_path, monkeypatch):
     with pytest.raises(DevlegateError, match="limited to blocked lifecycle"):
         engine._validate_drop_admission("T-1", "execution-1")
 
+
+@pytest.mark.parametrize("missing", ["remote", "workspace", "pin", "foreign-pin"])
+def test_drop_pin_before_disposition_requires_present_authority(
+    tmp_path, monkeypatch, missing
+):
+    engine, _config, _control, workspace, command = _prepare_drop_owner_command(
+        tmp_path, monkeypatch
+    )
+    report, _ = engine._validate_drop_admission(command.ticket_id, command.execution_id)
+    engine._persist_drop_intent(report)
+    runtime.create_pin(
+        engine._execution_generation_binding(),
+        engine._drop_evidence_ref(command.ticket_id, command.execution_id),
+        workspace.head, replay=True,
+    )
+    if missing == "remote":
+        git(engine.repo, "push", "origin", f":refs/heads/{workspace.branch}")
+    elif missing == "workspace":
+        ExecutionWorkspaceManager(
+            engine.repo, engine.execution_worktree_root, command.ticket_id
+        ).retire(workspace, workspace.head)
+    elif missing == "pin":
+        git(engine.repo, "update-ref", "-d", engine._drop_evidence_ref(
+            command.ticket_id, command.execution_id
+        ))
+    else:
+        git(engine.repo, "update-ref", engine._drop_evidence_ref(
+            command.ticket_id, command.execution_id
+        ), workspace.base_head)
+    with pytest.raises(DevlegateError):
+        engine._admit_operator_command(command)
+    assert command.admission_error is not None
+    assert "outcome is unknown" not in str(command.admission_error)
+    assert engine._mutable_receipt(command.request_id) is None
+    assert engine._read_drop_disposition(command.ticket_id, command.execution_id)[
+        "disposition"
+    ] == "dropping"
+
+
+@pytest.mark.parametrize(
+    "defect", ["generation", "generation-mismatch", "retirement",
+               "retirement-mismatch", "dirty", "disposition"]
+)
+def test_drop_owner_refuses_unproven_live_authority(tmp_path, monkeypatch, defect):
+    engine, _config, _control, workspace, command = _prepare_drop_owner_command(
+        tmp_path, monkeypatch
+    )
+    if defect == "generation":
+        engine._state.pop("execution_resource_binding")
+    elif defect == "generation-mismatch":
+        engine._state["pending_execution_report"]["resource_generation"] = "foreign"
+    elif defect in {"retirement", "retirement-mismatch"}:
+        binding = engine._execution_generation_binding()
+        receipt = next(binding.directory.glob("worker-retired.*.json"))
+        if defect == "retirement":
+            receipt.unlink()
+        else:
+            receipt.write_text('{}\n')
+    elif defect == "dirty":
+        (workspace.path / "untracked").write_text("unsafe\n")
+    else:
+        report, _ = engine._validate_drop_admission(
+            command.ticket_id, command.execution_id
+        )
+        payload = engine._drop_disposition_payload_for(
+            report, workspace.base_head, disposition="dropping"
+        )
+        blob = runtime.hash_object(engine.repo, json.dumps(payload))
+        git(engine.repo, "update-ref", engine._drop_disposition_ref(
+            command.ticket_id, command.execution_id
+        ), blob.stdout.strip())
+    with pytest.raises(DevlegateError):
+        engine._admit_operator_command(command)
+    assert command.admission_error is not None
+    assert "outcome is unknown" not in str(command.admission_error)
+    assert engine._mutable_receipt(command.request_id) is None
+    disposition = engine._read_drop_disposition(command.ticket_id, command.execution_id)
+    assert (disposition is None) == (defect != "disposition")
+    assert workspace.path.exists()
+    assert git(
+        engine.repo, "ls-remote", "origin", f"refs/heads/{workspace.branch}"
+    ).stdout
+
+
+@pytest.mark.parametrize("location", ["local", "remote"])
+def test_drop_preserves_ref_moved_at_delete(tmp_path, monkeypatch, location):
+    engine, _config, _control, workspace, command = _prepare_drop_owner_command(
+        tmp_path, monkeypatch
+    )
+    ref = f"refs/heads/{workspace.branch}"
+    remote = git(engine.repo, "config", "--get", "remote.origin.url").stdout.strip()
+    original = engine._git_runtime
+    moved = False
+
+    def race(repo, *args, **kwargs):
+        nonlocal moved
+        local_delete = args[:2] == ("update-ref", "-d") and ref in args
+        remote_delete = args[:1] == ("push",) and f":{ref}" in args
+        if not moved and (local_delete if location == "local" else remote_delete):
+            git(engine.repo if location == "local" else remote, "update-ref", ref,
+                workspace.base_head)
+            moved = True
+        return original(repo, *args, **kwargs)
+
+    monkeypatch.setattr(engine, "_git_runtime", race)
+    with pytest.raises(DevlegateError):
+        engine._drop_owned(command.ticket_id, command.execution_id)
+    assert moved
+    observed = git(engine.repo if location == "local" else remote, "rev-parse", ref)
+    assert observed.stdout.strip() == workspace.base_head
+
+
+def test_drop_replay_refuses_replaced_local_ref_after_worktree_removal(
+    tmp_path, monkeypatch
+):
+    engine, _config, _control, workspace, command = _prepare_drop_owner_command(
+        tmp_path, monkeypatch
+    )
+    report, _ = engine._validate_drop_admission(command.ticket_id, command.execution_id)
+    engine._persist_drop_intent(report)
+    engine._pin_drop_evidence(report)
+    git(engine.repo, "push", "origin", f":refs/heads/{workspace.branch}")
+    ExecutionWorkspaceManager(
+        engine.repo, engine.execution_worktree_root, command.ticket_id
+    ).retire(workspace, workspace.head)
+    ref = f"refs/heads/{workspace.branch}"
+    git(engine.repo, "update-ref", ref, workspace.base_head)
+    with pytest.raises(DevlegateError):
+        engine._drop_owned(command.ticket_id, command.execution_id)
+    assert git(engine.repo, "rev-parse", ref).stdout.strip() == workspace.base_head
+    assert not workspace.path.exists()
+
+
 def test_iteration_body_does_not_reenter_scheduler():
     source = inspect.getsource(ServiceEngine._run_iteration_body)
     assert "run_iteration(" not in source
