@@ -204,8 +204,7 @@ def inspect_bound_workspace(
     if len(prior) != 1:
         return WorkspaceInspection(
             "UNSAFE",
-            "conflicting execution branch ownership cannot be proven; "
-            "operator recovery required",
+            "conflicting execution branch ownership cannot be proven",
         )
     return WorkspaceInspection(
         "RECOVERABLE",
@@ -269,8 +268,7 @@ def repair_bound_workspace(
         return
     if len(prior) != 1:
         raise ValueError(
-            "conflicting execution branch ownership cannot be proven; "
-            "operator recovery required"
+            "conflicting execution branch ownership cannot be proven"
         )
     evidence_ref = (
         f"refs/devlegate/recovery/workspace/{ticket_id}/{prior[0].execution_id}"

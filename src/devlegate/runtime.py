@@ -124,7 +124,6 @@ from devlegate.git import (
     commit_changes,
     commit_parents,
     commit_range,
-    compare_and_swap_ref,
     create_ref_if_absent,
     delete_branch,
     delete_branch_if_unoccupied,
@@ -142,7 +141,6 @@ from devlegate.git import (
     read_path,
     remote_exists,
     remote_ref,
-    remove_worktree,
     reset_hard,
     resolve_commit,
     resolve_object,
@@ -605,19 +603,6 @@ def _retry_request_fingerprint(ticket_id: str, force: bool = False) -> str:
 def _drop_request_fingerprint(ticket_id: str, execution_id: str) -> str:
     return _mutation_fingerprint(
         "drop", {"ticket_id": ticket_id, "execution_id": execution_id}
-    )
-
-
-def _recover_request_fingerprint(
-    ticket_id: str, execution_id: str, observed_head: str
-) -> str:
-    return _mutation_fingerprint(
-        "recover",
-        {
-            "ticket_id": ticket_id,
-            "execution_id": execution_id,
-            "observed_head": observed_head,
-        },
     )
 
 
@@ -1166,21 +1151,6 @@ class ServiceEngine:
             execution_id=execution_id,
             request_id=request_id,
             fingerprint=_drop_request_fingerprint(ticket_id, execution_id),
-        )
-
-    def submit_recover(
-        self, ticket_id: str, execution_id: str, observed_head: str, *, request_id: str
-    ) -> dict[str, object]:
-        """Submit an exact, operator-authorized pre-worker workspace recovery."""
-        return self._submit_operator_command(
-            method="recover",
-            ticket_id=ticket_id,
-            execution_id=execution_id,
-            onto=observed_head,
-            request_id=request_id,
-            fingerprint=_recover_request_fingerprint(
-                ticket_id, execution_id, observed_head
-            ),
         )
 
     def submit_abandonment_recover(
@@ -1869,227 +1839,6 @@ class ServiceEngine:
             ),
         )
 
-    def _validate_recover_admission(
-        self, ticket_id: str, execution_id: str, observed_head: str
-    ) -> None:
-        state = self._state
-        if state.get("phase") != "agent_pending":
-            raise DevlegateError("workspace recovery requires pre-worker state")
-        if state.get("execution_ticket_id") != ticket_id:
-            raise DevlegateError("requested ticket does not match the active execution")
-        if state.get("execution_id") != execution_id:
-            raise DevlegateError("requested execution is no longer active")
-        if state.get("worker_identity") is not None:
-            raise DevlegateError("cannot recover an execution with worker ownership")
-        if state.get("pending_execution_report") is not None:
-            raise DevlegateError("cannot recover an execution with a durable result")
-        if not _is_git_identity(observed_head):
-            raise DevlegateError("observed branch HEAD is not a Git identity")
-        inspection = self._inspect_bound_execution_workspace(state)
-        if inspection.classification != "UNSAFE":
-            raise DevlegateError(
-                "explicit recovery is allowed only for an UNSAFE workspace binding"
-            )
-        branch = state.get("execution_branch")
-        if not isinstance(branch, str) or not branch:
-            raise DevlegateError("persisted execution branch identity is incomplete")
-        current = resolve_commit(
-            self.repo, f"refs/heads/{branch}", runner=self._git_runtime
-        )
-        evidence_ref = f"refs/devlegate/recovery/operator/{ticket_id}/{execution_id}"
-        evidence = resolve_commit(self.repo, evidence_ref, runner=self._git_runtime)
-        replay = evidence == observed_head and current == state.get(
-            "execution_base_head"
-        )
-        if current is None or (current != observed_head and not replay):
-            raise DevlegateError("execution branch does not match the authorized HEAD")
-
-    def _recover_unsafe_bound_execution_workspace(
-        self, ticket_id: str, execution_id: str, observed_head: str
-    ) -> None:
-        state = self._state
-        if state.get("execution_resource_binding") is not None:
-            raise DevlegateError(
-                "generation-bound resources require exact independent proof; "
-                "operator SHA recovery cannot recreate their identity"
-            )
-        base_head = state.get("execution_base_head")
-        branch = state.get("execution_branch")
-        path = state.get("execution_path")
-        if not all(
-            isinstance(value, str) and value for value in (base_head, branch, path)
-        ):
-            raise DevlegateError("persisted execution workspace identity is incomplete")
-        manager = ExecutionWorkspaceManager(
-            self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
-        )
-        if branch != manager.branch or Path(path) != manager.path:
-            raise DevlegateError("persisted execution workspace binding is invalid")
-        branch_ref = f"refs/heads/{branch}"
-        evidence_ref = f"refs/devlegate/recovery/operator/{ticket_id}/{execution_id}"
-        current_head = resolve_commit(self.repo, branch_ref, runner=self._git_runtime)
-        existing = resolve_commit(self.repo, evidence_ref, runner=self._git_runtime)
-        authorized_replay = existing == observed_head and current_head == str(base_head)
-        if current_head is None or (
-            current_head != observed_head and not authorized_replay
-        ):
-            raise DevlegateError("execution branch changed before explicit recovery")
-        if existing is not None and existing != observed_head:
-            raise DevlegateError("operator recovery evidence has conflicting identity")
-        if existing is None:
-            pinned = create_ref_if_absent(
-                self.repo, evidence_ref, observed_head, runner=self._git_runtime
-            )
-            if pinned.returncode:
-                raise DevlegateError("cannot preserve the authorized branch HEAD")
-        # Reconcile the conventional remote branch as a separate, leased effect.
-        # A reused branch name is not evidence that its remote tip belongs to
-        # this execution generation.
-        remote_head = self._execution_remote_head(branch)
-        if remote_head is not None and remote_head != str(base_head):
-            remote_evidence = evidence_ref
-            try:
-                prior_reports = ExecutionReportStore(self.control_worktree).list(
-                    ticket_id
-                )
-            except (ExecutionReportError, OSError, WorkflowBlockedError) as error:
-                raise DevlegateError(
-                    f"cannot prove prior remote branch ownership: {error}"
-                ) from error
-            prior = [
-                report
-                for report in prior_reports
-                if report.execution_id != execution_id
-                and report.execution_branch == branch
-                and report.workspace_head == remote_head
-            ]
-            if len(prior) == 1:
-                remote_evidence = self._workspace_recovery_ref(
-                    ticket_id, prior[0].execution_id
-                )
-            remote_existing = resolve_commit(
-                self.repo, remote_evidence, runner=self._git_runtime
-            )
-            if remote_existing is not None and remote_existing != remote_head:
-                raise DevlegateError(
-                    "operator recovery evidence has conflicting identity"
-                )
-            if remote_existing is None:
-                preserved = create_ref_if_absent(
-                    self.repo, remote_evidence, remote_head, runner=self._git_runtime
-                )
-                if preserved.returncode:
-                    raise DevlegateError("cannot preserve the remote branch HEAD")
-            published_head = self._execution_remote_head(remote_evidence)
-            if published_head not in {None, remote_head}:
-                raise DevlegateError(
-                    "remote recovery evidence has conflicting identity"
-                )
-            if published_head is None:
-                published = push_refs(
-                    self.repo,
-                    self.remote_name,
-                    f"{remote_head}:{remote_evidence}",
-                    options=(f"--force-with-lease={remote_evidence}:",),
-                    runner=self._git_runtime,
-                )
-                if (
-                    published.returncode
-                    and self._execution_remote_head(remote_evidence) != remote_head
-                ):
-                    raise DevlegateError("cannot publish remote recovery evidence")
-            if self._execution_remote_head(remote_evidence) != remote_head:
-                raise DevlegateError("cannot verify remote recovery evidence")
-            remote_again = self._execution_remote_head(branch)
-            if remote_again != remote_head:
-                raise DevlegateError(
-                    "execution remote branch changed before recovery CAS"
-                )
-            retired = push_refs(
-                self.repo,
-                self.remote_name,
-                f"{base_head}:refs/heads/{branch}",
-                options=(f"--force-with-lease=refs/heads/{branch}:{remote_head}",),
-                runner=self._git_runtime,
-            )
-            if retired.returncode:
-                raise DevlegateError(
-                    "execution remote branch changed before recovery CAS"
-                )
-        registrations = manager._registrations()
-        registration = registrations.get(manager.path.resolve())
-        branch_path = next(
-            (
-                item_path
-                for item_path, item in registrations.items()
-                if item.get("branch") == branch
-            ),
-            None,
-        )
-        if branch_path is not None and branch_path != manager.path.resolve():
-            raise DevlegateError(
-                "execution branch is attached to an unexpected worktree"
-            )
-        if manager.path.exists() and registration is None:
-            raise DevlegateError("execution worktree path is not safely registered")
-        if registration is not None:
-            # Validate the authorized conflicting checkout by its observed old
-            # generation; the new admitted base is intentionally unrelated.
-            expected_worktree_head = (
-                str(base_head) if authorized_replay else observed_head
-            )
-            workspace = manager._validate_existing(registration, expected_worktree_head)
-            if workspace.head != expected_worktree_head or workspace.dirty:
-                raise DevlegateError("authorized execution worktree is not clean")
-            removed = remove_worktree(
-                self.repo, manager.path, force=True, runner=self._git_runtime
-            )
-            if removed.returncode:
-                raise DevlegateError("cannot remove authorized execution worktree")
-        current_head = resolve_commit(self.repo, branch_ref, runner=self._git_runtime)
-        if current_head is None or (
-            current_head != observed_head
-            and not (authorized_replay and current_head == str(base_head))
-        ):
-            raise DevlegateError("execution branch changed during explicit recovery")
-        if current_head == observed_head:
-            moved = compare_and_swap_ref(
-                self.repo,
-                branch_ref,
-                str(base_head),
-                observed_head,
-                runner=self._git_runtime,
-            )
-            if moved.returncode:
-                raise DevlegateError(
-                    "execution branch changed before explicit recovery CAS"
-                )
-        repaired = manager.prepare(str(base_head))
-        final = manager.inspect(str(base_head), repaired.head)
-        if final.classification != "REUSABLE":
-            raise DevlegateError(
-                f"recovered execution workspace is not reusable: {final.reason}"
-            )
-        current_remote_head = self._execution_remote_head(branch)
-        if current_remote_head not in {None, str(base_head)}:
-            raise DevlegateError(
-                "execution remote branch changed during explicit recovery"
-            )
-        # A pre-worker generation owns no lifecycle stage or worker start head.
-        # Explicit recovery starts a new coherent pending generation while
-        # retaining the exact execution identity and binding.
-        self._save_state(
-            "agent_pending",
-            clear_pre_worker_generation=True,
-            clear_operator_recovery=True,
-            # The leased reconciliation above deliberately leaves a current
-            # generation predecessor at base_head.  Preserve that exact
-            # observed value so normal checkpoint publication can lease from it.
-            execution_remote_head=current_remote_head,
-            worker_identity=None,
-        )
-        self._workspace_preparation_blocker = None
-
     def _drop_candidate_from_state(self) -> tuple[dict[str, str], ...]:
         state = self._state
         ticket_id = state.get("execution_ticket_id")
@@ -2379,15 +2128,6 @@ class ServiceEngine:
         if command.method == "drop":
             self._validate_drop_admission(command.ticket_id, command.execution_id)
             return
-        if command.method == "recover":
-            if command.execution_id is None or command.onto is None:
-                raise DevlegateError(
-                    "recover requires an exact execution and observed branch HEAD"
-                )
-            self._validate_recover_admission(
-                command.ticket_id, command.execution_id, command.onto
-            )
-            return
         if command.method == "reconcile-authorize-product":
             command.transfer_plan = self._plan_product_authorization(command)
             return
@@ -2439,10 +2179,10 @@ class ServiceEngine:
                 "ticket_id": ticket_id,
                 "execution_id": execution_id,
             }
-        if method in {"recover", "abandonment-recover"}:
+        if method == "abandonment-recover":
             if execution_id is None or onto is None:
                 raise DevlegateError(
-                    "recover requires an exact execution and observed branch HEAD"
+                    "abandonment recovery requires an exact execution and head"
                 )
             return {
                 "accepted": True,
@@ -2635,17 +2375,6 @@ class ServiceEngine:
                 **({"reconciliation": {
                     **self._state["reconciliation"], "retry_authorized": True,
                 }} if command.retry_retained else {}),
-                **(
-                    {
-                        "operator_recovery": {
-                            "ticket_id": command.ticket_id,
-                            "execution_id": command.execution_id,
-                            "observed_head": command.onto,
-                        }
-                    }
-                    if command.method == "recover"
-                    else {}
-                ),
                 **({"transfer_progress": transfer_progress} if transfer_progress
                    else {}),
             )
@@ -3803,7 +3532,6 @@ class ServiceEngine:
         clear_execution: bool = False,
         preserve_resume_required: bool = False,
         clear_pre_worker_generation: bool = False,
-        clear_operator_recovery: bool = False,
         **fields: object,
     ) -> None:
         if getattr(self._state_write_active, "saving", False):
@@ -3820,7 +3548,6 @@ class ServiceEngine:
                     clear_execution=clear_execution,
                     preserve_resume_required=preserve_resume_required,
                     clear_pre_worker_generation=clear_pre_worker_generation,
-                    clear_operator_recovery=clear_operator_recovery,
                     **fields,
                 )
             finally:
@@ -3833,7 +3560,6 @@ class ServiceEngine:
         clear_execution: bool,
         preserve_resume_required: bool,
         clear_pre_worker_generation: bool,
-        clear_operator_recovery: bool,
         expected_store_revision: str | None = None,
         **fields: object,
     ) -> None:
@@ -3883,8 +3609,6 @@ class ServiceEngine:
                 "resume_required",
             ):
                 state.pop(field, None)
-        if clear_operator_recovery:
-            state.pop("operator_recovery", None)
         # A completion prepared before the abort must not turn an accepted
         # forced interruption into a normal completion. Recovery after restart
         # can resolve the persisted interruption using its usual evidence.
@@ -4103,22 +3827,6 @@ class ServiceEngine:
         if self._stop_requested() and self._state.get("phase") != "merge_pending":
             return 0
         self._workflow_validation_succeeded = False
-        recovery = self._state.get("operator_recovery")
-        if self._state.get("phase") == "agent_pending" and isinstance(recovery, dict):
-            ticket_id = recovery.get("ticket_id")
-            execution_id = recovery.get("execution_id")
-            observed_head = recovery.get("observed_head")
-            if not all(
-                isinstance(value, str) and value
-                for value in (ticket_id, execution_id, observed_head)
-            ):
-                raise DevlegateError(
-                    "persisted operator recovery identity is incomplete"
-                )
-            self._recover_unsafe_bound_execution_workspace(
-                ticket_id, execution_id, observed_head
-            )
-            return 0
         if self._state.get("phase") == "agent_pending":
             pending_intent = self._state.get("execution_resource_binding")
             if (
@@ -10510,8 +10218,8 @@ class ServiceEngine:
             "execution_stage"
         ) in {"worker-launch", "worker-running"}
 
-    def _has_operator_recovery_required(self) -> bool:
-        """Keep IPC recovery available for an unsafe pending workspace."""
+    def _has_unsafe_pre_worker_workspace(self) -> bool:
+        """Keep an unsafe pending workspace visibly blocked."""
         if self._state.get("phase") != "agent_pending":
             return False
         try:
@@ -10544,13 +10252,6 @@ class ServiceEngine:
                 return self._retry_owned(command.ticket_id, stop_event, True)
             return self._retry_owned(command.ticket_id, stop_event)
         if command.method == "drop":
-            return 0
-        if command.method == "recover":
-            if command.execution_id is None or command.onto is None:
-                raise DevlegateError("recover identity is incomplete")
-            self._recover_unsafe_bound_execution_workspace(
-                command.ticket_id, command.execution_id, command.onto
-            )
             return 0
         if command.method in {"reconcile-resolve", "reconcile-authorize-product"}:
             self._workspace_preparation_blocker = None
@@ -10703,7 +10404,7 @@ class ServiceEngine:
                         elif not once and (
                             self._has_recoverable_execution_stage()
                             or self._has_blocked_execution_stage()
-                            or self._has_operator_recovery_required()
+                            or self._has_unsafe_pre_worker_workspace()
                         ):
                             workflow_blocked = True
                             message = str(error)
