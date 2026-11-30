@@ -1,0 +1,36 @@
+{
+  "code_base_head": "8310136212a9ca3463bda7d3dea81b0d6ff8aedd",
+  "conclusion": "incomplete",
+  "control_head": "54780144af3a22564e3eb9fb2ee0c37d16848052",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-216",
+  "execution_id": "40fc9f4224124c22a0339e012ad09f81",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-216",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the primary deletion of legacy preparation, intent validation, replay and preview-only branches in clean_reset.py and related modules while preserving shared ticket retirement; then document the upgrade boundary and reference inventory.",
+    "Run the final focused reset, preview, retirement and scheduler regressions and complete the required checks after the remaining edits."
+  ],
+  "report_artifact": "executions/TASK-216/40fc9f4224124c22a0339e012ad09f81.md",
+  "report_sha256": "cfc50be771b5701cc191774f1f2f121de3d3acd34ed6a9a9f95ba63f62fd6959",
+  "resource_generation": "a4382a63d81743838e9a5845ce0aa7519f45e7b4e1451671bca8ff31e698506e",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-216",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the primary deletion of legacy preparation, intent validation, replay and preview-only branches in clean_reset.py and related modules while preserving shared ticket retirement; then document the upgrade boundary and reference inventory.",
+      "Run the final focused reset, preview, retirement and scheduler regressions and complete the required checks after the remaining edits."
+    ],
+    "report": "The obsolete clean_reset.py replay implementation remains, so the assignment is not complete. The combined focused run timed out after 120 seconds; the four isolated IPC/startup tests, lint, and git diff --check passed.",
+    "summary": "Removed obsolete clean-apply routing and command fields, replaced the obsolete staged-effect tests with a public IPC refusal regression, and preserved the startup refusal tests."
+  },
+  "workspace_head": "25c76ab6bc5c03bb071e928c76b065c53a5767e3"
+}
