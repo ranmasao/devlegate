@@ -1,0 +1,38 @@
+{
+  "code_base_head": "8310136212a9ca3463bda7d3dea81b0d6ff8aedd",
+  "conclusion": "incomplete",
+  "control_head": "a8d65127b86dafe5dfbf243062d57c50871630a6",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-216",
+  "execution_id": "9e6b9979f9514057b39beed10d919168",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-216",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete deletion of the obsolete clean-reset preparation, validator, replay and preview-only machinery, along with remaining legacy fields and guards; verify no private live route remains.",
+    "Replace obsolete staged clean-apply tests, preserve supported retirement coverage, document the upgrade boundary and inventory remaining references.",
+    "Provision the project development environment, run focused reset/IPC/retirement/preview regressions and ./dev lint, and address any failures."
+  ],
+  "report_artifact": "executions/TASK-216/9e6b9979f9514057b39beed10d919168.md",
+  "report_sha256": "63ae65b9b9316ec4fa9ba392490987f6013ea0310ee8b22a6b9f2f153181667e",
+  "resource_generation": "0afac9a082f8a1604420e0028d8e9ef7edf2894e0a4aeb16b123ecb1f5aff605",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-216",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete deletion of the obsolete clean-reset preparation, validator, replay and preview-only machinery, along with remaining legacy fields and guards; verify no private live route remains.",
+      "Replace obsolete staged clean-apply tests, preserve supported retirement coverage, document the upgrade boundary and inventory remaining references.",
+      "Provision the project development environment, run focused reset/IPC/retirement/preview regressions and ./dev lint, and address any failures."
+    ],
+    "report": "The checkout has no .venv and system Python has no pytest, so focused tests and lint could not run. Existing staged clean-apply success tests still target the removed submission path and must be removed or narrowly ported. git diff --check and Python compilation passed; this partial implementation is not ready for integration.",
+    "summary": "Added fail-closed validation for retained clean-reset intents and receipts, and removed the public submission and scheduler advancement branches. Added startup refusal regression cases covering retained state and Git resources."
+  },
+  "workspace_head": "cee6f6d8d2270fc8e2545163cb9243864aea8c5b"
+}
