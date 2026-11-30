@@ -91,6 +91,10 @@ def _worker_identity_from_value(
 
 
 def validate_state_invariant(state: dict[str, object]) -> None:
+    if "operator_recovery" in state:
+        raise DevlegateError(
+            "pending operator recovery cannot be replayed; settle it before upgrading"
+        )
     try:
         validate_reset_intent(state)
         validate_ticket_reset(state)

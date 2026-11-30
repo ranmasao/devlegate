@@ -1076,47 +1076,19 @@ def test_matching_live_worker_rejects_retry_without_queueing(
         engine.end_hosted_owner()
     assert not engine._operator_command_pending()
 
-def test_recover_mutation_forwards_exact_identity_to_owner():
-    calls = []
-
+def test_removed_recover_mutation_has_no_owner_route():
     class FakeEngine:
-        def submit_recover(self, ticket_id, execution_id, observed_head, *, request_id):
-            calls.append((ticket_id, execution_id, observed_head, request_id))
-            return {
-                "accepted": True,
-                "ticket_id": ticket_id,
-                "execution_id": execution_id,
-                "observed_head": observed_head,
-            }
+        def __getattr__(self, name):
+            pytest.fail(f"removed recover reached owner method {name}")
 
-    result = dispatch_mutation(
-        FakeEngine(),
-        _request(
-            "recover",
-            {
-                "ticket_id": "T-1",
-                "execution_id": "execution-1",
+    with pytest.raises(IPCProtocolError, match="unsupported method"):
+        dispatch_mutation(
+            FakeEngine(),
+            _request("recover", {
+                "ticket_id": "T-1", "execution_id": "execution-1",
                 "observed_head": "a" * 40,
-            },
-        ),
-    )
-
-    assert result["accepted"] is True
-    assert calls == [("T-1", "execution-1", "a" * 40, "id")]
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"ticket_id": "T-1", "execution_id": "execution-1", "observed_head": ""},
-    ],
-)
-def test_recover_mutation_rejects_non_exact_identity(payload):
-    class FakeEngine:
-        def submit_recover(self, *_args, **_kwargs):
-            pytest.fail("invalid recovery identity was queued")
-
-    with pytest.raises(IPCProtocolError):
-        dispatch_mutation(FakeEngine(), _request("recover", payload))
+            }),
+        )
 
 def test_workspace_ls_uses_live_owner_without_receipt_or_git_mutation(
     tmp_path, monkeypatch

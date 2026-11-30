@@ -305,7 +305,9 @@ def test_retry_handoff_interruption_requires_independent_creation_receipt(
             reused = restarted.prepare_handoff(previous, remote_head=None)
             assert reused.head == workspace.head
         else:
-            with pytest.raises(ExecutionWorkspaceError, match="operator recovery"):
+            with pytest.raises(
+                ExecutionWorkspaceError, match="no receipt; preserve the worktree"
+            ):
                 restarted.prepare_handoff(previous, remote_head=None)
         assert snapshot(previous.manager.root.parent) == before
 

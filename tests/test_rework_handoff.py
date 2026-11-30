@@ -1392,7 +1392,8 @@ def test_uncertain_rework_handoff_never_admits_another_generation(
             pending._workers, "run", lambda *_a, **_k: pytest.fail("launch")
         )
         with pytest.raises(
-            (DevlegateError, ExecutionWorkspaceError), match="operator recovery"
+            (DevlegateError, ExecutionWorkspaceError),
+            match="receipt missing; preserve the worktree",
         ):
             run_test_iteration(pending)
         assert pending._state["execution_resource_binding"] == admitted

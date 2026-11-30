@@ -415,7 +415,9 @@ def test_actual_unrelated_execution_branch_keeps_hosted_service_available(
         assert time.monotonic() < deadline
         time.sleep(0.01)
     snapshot = engine.service_snapshot()
-    assert "operator recovery required" in snapshot.blocked_reason
+    assert "conflicting execution branch ownership cannot be proven" in (
+        snapshot.blocked_reason
+    )
     assert thread.is_alive()
     assert not (workspace.path / "unrelated.txt").exists()
     stop_event.set()

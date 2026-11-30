@@ -621,10 +621,10 @@ def test_retry_fails_closed_when_authority_exists_but_socket_is_unavailable(
     finally:
         authority.close()
 
-@pytest.mark.parametrize("command", ["recover", "abandonment-recover"])
-def test_recover_cli_forwards_ticket_execution_and_observed_head(
-    cli_daemon, git_fixture, monkeypatch, capsys, command,
+def test_abandonment_recover_cli_forwards_ticket_execution_and_observed_head(
+    cli_daemon, git_fixture, monkeypatch, capsys,
 ):
+    command = "abandonment-recover"
     observed_head = "a" * 40
     calls = []
     monkeypatch.setattr(
@@ -663,6 +663,21 @@ def test_recover_cli_forwards_ticket_execution_and_observed_head(
         {"terminate": True} if command == "abandonment-recover" else {}
     )
     assert "recovery accepted: T-1" in capsys.readouterr().out
+
+def test_removed_recover_cli_fails_before_ipc_or_effects(
+    git_fixture, monkeypatch, capsys
+):
+    monkeypatch.chdir(git_fixture["working"])
+    monkeypatch.setattr(cli, "request", pytest.fail)
+    monkeypatch.setattr(sys, "argv", [
+        "devlegate", "--env", str(_short_runtime_config(git_fixture)),
+        "recover", "T-1", "execution-1", "--observed-head", "a" * 40,
+    ])
+
+    with pytest.raises(SystemExit) as caught:
+        main()
+    assert caught.value.code == 2
+    assert "unknown command 'recover'" in capsys.readouterr().err
 
 def test_retry_interactive_candidates_are_rendered_and_selected_locally(
     cli_daemon, git_fixture, monkeypatch, capsys
