@@ -1,0 +1,30 @@
+{
+  "code_base_head": "81b8e4d51026761374d59380c13bfa39feb5ca5c",
+  "conclusion": "completed",
+  "control_head": "a091137fb459aa9243d829305890f4999c3da71b",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-217",
+  "execution_id": "18e9555075f345e3b4418f50d9c19c7c",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-217",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": null,
+  "report_sha256": null,
+  "resource_generation": "a2b21ae702cea9bd4a4530f455f46943df52b32685c5c1d8973be2228b2ee5ef",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-217",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": null,
+    "summary": "Removed unreachable pre-launch product descendant adoption and obsolete transition writers while retaining admitted-base provenance. Startup now refuses unsettled legacy transition intents and preserves settled evidence; added focused regression coverage and upgrade guidance."
+  },
+  "workspace_head": "6e2d27f12d3a8281ecebe72e611d90ed3afb4013"
+}
