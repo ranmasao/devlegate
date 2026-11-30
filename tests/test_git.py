@@ -10,6 +10,37 @@ import pytest
 from devlegate import git
 
 
+def test_branch_delete_race_and_guarded_expected_old(tmp_path):
+    def command(*args):
+        return git.run_git(tmp_path, *args, check=True).stdout.strip()
+
+    command("init")
+    command("config", "user.name", "Test")
+    command("config", "user.email", "test@example.com")
+    command("commit", "--allow-empty", "-m", "first")
+    first = command("rev-parse", "HEAD")
+    command("commit", "--allow-empty", "-m", "second")
+    second = command("rev-parse", "HEAD")
+    command("branch", "victim", first)
+    assert command("rev-parse", "victim") == first
+    command("update-ref", "refs/heads/victim", second, first)
+    command("branch", "-D", "victim")
+    assert git.resolve_commit(tmp_path, "refs/heads/victim") is None
+
+    command("branch", "victim", first)
+
+    def race(cwd, *args, **kwargs):
+        if args[:2] == ("update-ref", "-d"):
+            command("update-ref", "refs/heads/victim", second, first)
+        return git.run_git(cwd, *args, **kwargs)
+
+    result = git.delete_branch_if_unoccupied(
+        tmp_path, "victim", expected_head=first, runner=race
+    )
+    assert result.returncode != 0
+    assert command("rev-parse", "victim") == second
+
+
 def test_run_git_preserves_command_and_result_options(monkeypatch, tmp_path):
     captured = {}
     expected = subprocess.CompletedProcess([], 0, "output\n", "")
