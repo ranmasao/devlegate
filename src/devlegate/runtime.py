@@ -9022,6 +9022,10 @@ class ServiceEngine:
             except FileNotFoundError as error:
                 if error.filename is None or Path(error.filename).name != "local.json":
                     raise
+                if existing.get("disposition") == "dropped":
+                    raise DevlegateError(
+                        "dropped execution pin receipt is missing"
+                    ) from error
             else:
                 if resolve_ref_commit(
                     self.repo, self._drop_evidence_ref(ticket_id, execution_id),

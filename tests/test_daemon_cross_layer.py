@@ -4,12 +4,16 @@
 # ruff: noqa: F403, F405, I001
 """Daemon tests outside host, lifecycle, and worker-loss ownership."""
 
+import hashlib
 import json
 import os
 import threading
 
+from devlegate.ipc_server import UnixIPCServer
+
 from _daemon_support import *  # noqa: F403,F405
 from _control_support import fresh_control_fixture
+from _ipc_support import request as ipc_request
 
 
 def test_explicit_retry_intent_cannot_leak_to_next_iteration(tmp_path, monkeypatch):
@@ -489,6 +493,81 @@ def test_drop_pin_before_disposition_requires_present_authority(
     assert engine._read_drop_disposition(command.ticket_id, command.execution_id)[
         "disposition"
     ] == "dropping"
+
+
+def test_dropped_disposition_refuses_missing_settled_pin_receipt(tmp_path, monkeypatch):
+    engine, _config, _control, workspace, command = _prepare_drop_owner_command(
+        tmp_path, monkeypatch
+    )
+    report, _ = engine._validate_drop_admission(command.ticket_id, command.execution_id)
+    engine._persist_drop_intent(report)
+    engine._pin_drop_evidence(report)
+    binding = engine._execution_generation_binding()
+    pin = engine._drop_evidence_ref(command.ticket_id, command.execution_id)
+    receipt = binding.directory / "pins" / hashlib.sha256(pin.encode()).hexdigest()
+    receipt = receipt / "local.json"
+    receipt.unlink()
+    disposition = engine._read_drop_disposition(command.ticket_id, command.execution_id)
+    assert disposition["disposition"] == "dropped"
+    with pytest.raises(DevlegateError, match="pin receipt is missing"):
+        engine._admit_operator_command(command)
+    assert not receipt.exists()
+    assert engine._mutable_receipt(command.request_id) is None
+    assert engine._read_drop_disposition(
+        command.ticket_id, command.execution_id
+    ) == disposition
+    assert git(engine.repo, "rev-parse", pin).stdout.strip() == workspace.head
+    assert workspace.path.exists()
+    ref = f"refs/heads/{workspace.branch}"
+    assert git(engine.repo, "rev-parse", ref).stdout.strip() == workspace.head
+    assert git(
+        engine.repo, "ls-remote", "origin", ref
+    ).stdout.split()[0] == workspace.head
+
+
+def test_drop_ipc_refuses_missing_retirement_and_owner_remains_usable(
+    tmp_path, monkeypatch, short_state_dir
+):
+    engine, _config, _control, workspace, command = _prepare_drop_owner_command(
+        tmp_path, monkeypatch
+    )
+    binding = engine._execution_generation_binding()
+    next(binding.directory.glob("worker-retired.*.json")).unlink()
+    socket_path = short_state_dir / "drop.sock"
+    server = UnixIPCServer(engine, socket_path)
+    stop_event = threading.Event()
+    engine.poll_interval = "1"
+    owner = threading.Thread(target=engine.serve, args=(stop_event,), daemon=True)
+    server.start()
+    owner.start()
+    try:
+        response = ipc_request(socket_path, command.request_id, "drop", {
+            "ticket_id": command.ticket_id, "execution_id": command.execution_id,
+        })
+        assert not response.ok
+        assert "retire" in str(response.error).lower()
+        assert "outcome is unknown" not in str(response.error)
+        assert ipc_request(socket_path, "after-refusal", "ping").ok
+        assert engine._mutable_receipt(command.request_id) is None
+        for ref in (
+            engine._drop_disposition_ref(command.ticket_id, command.execution_id),
+            engine._drop_evidence_ref(command.ticket_id, command.execution_id),
+        ):
+            assert not git(
+                engine.repo, "for-each-ref", "--format=%(refname)", ref
+            ).stdout
+        assert workspace.path.exists()
+        ref = f"refs/heads/{workspace.branch}"
+        assert git(engine.repo, "rev-parse", ref).stdout.strip() == workspace.head
+        assert git(
+            engine.repo, "ls-remote", "origin", ref
+        ).stdout.split()[0] == workspace.head
+    finally:
+        stop_event.set()
+        engine.wake()
+        owner.join(timeout=5)
+        server.stop()
+    assert not owner.is_alive()
 
 
 @pytest.mark.parametrize(

@@ -181,6 +181,15 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
     assert restarted._state["phase"] == "idle"
     assert "execution_id" not in restarted._state
     assert not workspace.path.exists()
+    assert git(
+        restarted.repo, "rev-parse", evidence_ref
+    ).stdout.strip() == workspace.head
+    assert restarted._read_drop_disposition("T-1", "drop-final-boundary")[
+        "disposition"
+    ] == "dropped"
+    ref = f"refs/heads/{workspace.branch}"
+    assert not git(restarted.repo, "for-each-ref", "--format=%(refname)", ref).stdout
+    assert not git(restarted.repo, "ls-remote", "origin", ref).stdout
     assert not list((control / "executions").glob("**/*.json"))
     output = capsys.readouterr().out
     assert "recovering dropped execution T-1 (drop-final-b)" in output
