@@ -568,7 +568,6 @@ class OperatorCommand:
     generation: str | None = None
     include_prompt: bool = False
     observation_deadline: float | None = None
-    reset_intent: dict[str, object] | None = None
     transfer_plan: dict | None = None
     retry_retained: bool = False
     admission_event: threading.Event = dataclasses.field(
@@ -1291,19 +1290,6 @@ class ServiceEngine:
             mutable=False, include_prompt=include_prompt,
         )
 
-    def submit_clean_apply(
-        self, ticket_id: str, plan_digest: str, generation: str, *, request_id: str,
-    ) -> dict:
-        """Explicit operator confirmation, serialized with scheduler admission."""
-        return self._submit_operator_command(
-            method="clean-apply", ticket_id=ticket_id, request_id=request_id,
-            plan_digest=plan_digest, generation=generation,
-            fingerprint=_mutation_fingerprint("clean-apply", {
-                "ticket_id": ticket_id, "plan_digest": plan_digest,
-                "generation": generation,
-            }),
-        )
-
     def submit_reset(self, ticket_id: str, *, request_id: str) -> dict:
         """Submit a canonical ticket identity; transport IDs confer no authority."""
         return self._submit_operator_command(
@@ -1392,7 +1378,7 @@ class ServiceEngine:
                     raise DevlegateError(
                         f"request id collision: {method} request semantics differ"
                     )
-                if method in {"cleanup-workspaces", "clean-apply"} and isinstance(
+                if method == "cleanup-workspaces" and isinstance(
                     receipt.get("result"), dict
                 ):
                     return dict(receipt["result"])
@@ -2061,21 +2047,6 @@ class ServiceEngine:
 
         if reset_active(self):
             raise DevlegateError("ticket reset is in progress")
-        if self._state.get("clean_reset_intent") is not None:
-            raise DevlegateError(
-                "clean reset intent is held at the pre-effect boundary"
-            )
-        if command.method == "clean-apply":
-            from devlegate.clean_reset import prepare_reset
-
-            try:
-                command.reset_intent = prepare_reset(
-                    self, command.ticket_id, command.plan_digest, command.generation,
-                )
-            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError,
-                    ExecutionWorkspaceError) as error:
-                raise DevlegateError(str(error)) from error
-            return
         if command.method == "abandonment-recover":
             try:
                 self._validate_abandonment_recovery(command)
@@ -2265,31 +2236,6 @@ class ServiceEngine:
 
     def _record_operator_admission(self, command: OperatorCommand) -> None:
         if not command.mutable:
-            return
-        if command.method == "clean-apply":
-            from devlegate.clean_reset import reset_ack
-
-            if command.reset_intent is None:
-                raise DevlegateError("clean reset authorization is missing")
-            intent = {
-                **command.reset_intent, "request_id": command.request_id,
-                "fingerprint": command.fingerprint,
-            }
-            result = reset_ack(intent)
-            with self._receipt_lock:
-                receipts = self._state.get("mutable_receipts", {})
-                if not isinstance(receipts, dict):
-                    raise DevlegateError("invalid mutable request receipt state")
-                updated = {**receipts, command.request_id: {
-                    "method": command.method, "fingerprint": command.fingerprint,
-                    "ticket_id": command.ticket_id, "accepted": True,
-                    "result": result,
-                }}
-                self._save_state(
-                    "idle", clean_reset_intent=intent, mutable_receipts=updated,
-                    expected_store_revision=intent["runtime_revision"],
-                )
-            command.admission_result = result
             return
         if command.method == "drop":
             self._drop_owned(command.ticket_id, command.execution_id)
@@ -2619,8 +2565,6 @@ class ServiceEngine:
                     )
                 recording = True
                 self._record_operator_admission(command)
-                if command.method == "clean-apply":
-                    return
                 if command.method == "cleanup-workspaces":
                     assert command.onto is not None
                     result = self.cleanup_workspaces(
@@ -3752,15 +3696,6 @@ class ServiceEngine:
             except (ValueError, RuntimeError, OSError, subprocess.SubprocessError,
                     ExecutionWorkspaceError, WorkerSupervisionError) as error:
                 raise WorkflowBlockedError(f"ticket reset blocked: {error}") from error
-            return 0
-        if self._state.get("clean_reset_intent") is not None:
-            from devlegate.clean_reset import advance_reset
-
-            try:
-                advance_reset(self)
-            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError,
-                    ExecutionWorkspaceError) as error:
-                raise WorkflowBlockedError(f"clean reset blocked: {error}") from error
             return 0
         intent = intent or IterationIntent()
         authorization = (
