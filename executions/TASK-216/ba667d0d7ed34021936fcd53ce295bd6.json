@@ -1,0 +1,30 @@
+{
+  "code_base_head": "8310136212a9ca3463bda7d3dea81b0d6ff8aedd",
+  "conclusion": "completed",
+  "control_head": "db9580b8a670e80fdee9aab6f2c42f99f5b086a3",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-216",
+  "execution_id": "ba667d0d7ed34021936fcd53ce295bd6",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-216",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-216/ba667d0d7ed34021936fcd53ce295bd6.md",
+  "report_sha256": "abdbc405afd532dc635aaec2ef99974ed929ac37bbfb1652a37dcf8aba3186e5",
+  "resource_generation": "cd59d6738d5195293b46da000e7f1ce5bcd057430d56a9bf51929b95a89f1e94",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-216",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Focused tests passed: unsupported IPC and three obsolete-state startup refusals (4); reset effect acknowledgement loss and replacement refusals (10); submodule safety and idle scheduling (5); reset requeue/dirty restart (4) and live reset (2); read-only previews (6), held-worker inspection (2), drop (1), cleanup (2), and abandonment (2). The full preview-file command exceeded its 120-second budget after 22 cases, without a reported failure; targeted cases passed. ./dev lint and git diff --check passed. Relative to 8310136212a9ca3463bda7d3dea81b0d6ff8aedd source is +18/-391 lines (net -373), tests +52/-598 (net -546). Remaining exact legacy literals: runtime_state_validation.py refuses clean_reset_intent and clean-apply receipts; test_obsolete_clean_reset.py constructs refusal cases; test_clean_reset.py asserts unsupported IPC; docs/DEVELOPMENT.md explains upgrade refusal. The surviving clean_reset module is imported by ticket_reset.py for retire_ticket_generation and by its submodule safety test; its submodule, discardability and exact-ref retirement helpers remain live. Historical documentation has no other exact clean-apply or clean_reset_intent references. Hosted exact-checkpoint CI remains the integration gate.",
+    "summary": "Removed obsolete clean-apply admission and replay machinery and its legacy-only preview path while retaining ticket-reset retirement and read-only startup refusal. Documented the quiescent upgrade boundary and preserved supported reset, inspection, and independent retirement behavior."
+  },
+  "workspace_head": "81b8e4d51026761374d59380c13bfa39feb5ca5c"
+}
