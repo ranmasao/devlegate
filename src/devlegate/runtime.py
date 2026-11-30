@@ -1827,13 +1827,7 @@ class ServiceEngine:
             raise DevlegateError(
                 "drop is unsafe while reconciliation or accepted integration is pending"
             )
-        self._validate_drop_evidence(
-            ticket_id,
-            execution_id,
-            allow_missing_remote=(
-                self._read_drop_disposition(ticket_id, execution_id) is not None
-            ),
-        )
+        self._validate_drop_evidence(ticket_id, execution_id)
 
     def _drop_candidate_from_state(self) -> tuple[dict[str, str], ...]:
         state = self._state
@@ -8926,30 +8920,12 @@ class ServiceEngine:
         if not isinstance(checkpoint, str) or not checkpoint:
             raise DevlegateError("drop execution checkpoint identity is missing")
         evidence_ref = self._drop_evidence_ref(report.ticket_id, report.execution_id)
-        if report.resource_generation is not None:
-            manager = ExecutionWorkspaceManager(
-                self.repo, self.execution_worktree_root, report.ticket_id,
-                runner=self._git_runtime,
-            )
-            binding = ResourceBinding.for_execution(manager, report.execution_id)
-            if binding.intent["generation"] != report.resource_generation:
-                raise DevlegateError(
-                    "drop pin generation differs from execution report"
-                )
-            self._receipt_code_pin(binding, evidence_ref, checkpoint)
-        observed = resolve_commit(self.repo, evidence_ref, runner=self._git_runtime)
-        if observed is not None and observed != checkpoint:
-            raise DevlegateError("drop execution evidence ref is inconsistent")
-        if observed is None:
-            pinned = update_ref(
-                self.repo, evidence_ref, checkpoint, runner=self._git_runtime
-            )
-            if pinned.returncode:
-                reread = resolve_commit(
-                    self.repo, evidence_ref, runner=self._git_runtime
-                )
-                if reread != checkpoint:
-                    raise DevlegateError("cannot pin drop execution evidence")
+        binding = self._execution_generation_binding()
+        self._require_report_generation_identity(report, binding)
+        try:
+            create_pin(binding, evidence_ref, checkpoint, replay=True)
+        except (EvidenceError, ExecutionWorkspaceError, OSError) as error:
+            raise DevlegateError(f"drop pin ownership refused: {error}") from error
         payload = self._drop_disposition_payload(report, checkpoint)
         existing = self._read_drop_disposition(report.ticket_id, report.execution_id)
         if existing is not None:
@@ -8998,7 +8974,7 @@ class ServiceEngine:
         )
 
     def _validate_drop_evidence(
-        self, ticket_id: str, execution_id: str, *, allow_missing_remote: bool = False
+        self, ticket_id: str, execution_id: str
     ) -> tuple[ExecutionReport, ExecutionWorkspace]:
         pending = self._state.get("pending_execution_report")
         try:
@@ -9012,6 +8988,34 @@ class ServiceEngine:
         self._report_matches_execution_binding(report)
         if report.workspace_head is None:
             raise DevlegateError("drop requires a checkpoint identity")
+        binding = self._execution_generation_binding()
+        binding._validate_intent()
+        self._require_report_generation_identity(report, binding)
+        binding.require_worker_retirement()
+        if binding.abandonment_remote_authority() != report.workspace_head:
+            raise DevlegateError("drop remote generation authority is unproven")
+        existing = self._read_drop_disposition(ticket_id, execution_id)
+        if existing is not None and existing not in (
+            self._drop_disposition_payload_for(
+                report, report.workspace_head, disposition="dropping"
+            ),
+            self._drop_disposition_payload(report, report.workspace_head),
+        ):
+            raise DevlegateError("drop disposition does not match the active execution")
+        # A disposition alone does not establish that the checkpoint was pinned.
+        # Only the independently receipted pin permits replay after resource loss.
+        allow_missing_remote = False
+        if existing is not None:
+            try:
+                require_pin(binding, {
+                    "location": "local",
+                    "ref": self._drop_evidence_ref(ticket_id, execution_id),
+                    "head": report.workspace_head,
+                })
+            except FileNotFoundError:
+                pass
+            else:
+                allow_missing_remote = True
         workspace = self._drop_workspace_from_state(report)
         if workspace.head != report.workspace_head:
             raise DevlegateError("execution worktree does not match its checkpoint")
@@ -9019,6 +9023,9 @@ class ServiceEngine:
         if not isinstance(start_head, str) or not start_head:
             raise DevlegateError("drop execution start identity is incomplete")
         if workspace.path.exists():
+            proven = binding.require_local(clean=True, read_only=True)
+            if proven.head != report.workspace_head:
+                raise DevlegateError("drop generation checkpoint is inconsistent")
             if not self._checkpoint_commit_is_exact(
                 workspace, report.workspace_head, start_head
             ):
@@ -9026,6 +9033,7 @@ class ServiceEngine:
         elif not allow_missing_remote:
             raise DevlegateError("execution worktree is missing")
         else:
+            binding.require_ref(report.workspace_head)
             evidence = resolve_commit(
                 self.repo,
                 self._drop_evidence_ref(ticket_id, execution_id),
@@ -9138,12 +9146,8 @@ class ServiceEngine:
             raise DevlegateError("drop requires an exact execution identity")
         if self._drop_already_completed(ticket_id, execution_id):
             return
-        existing = self._read_drop_disposition(ticket_id, execution_id)
-        report, workspace = self._validate_drop_evidence(
-            ticket_id,
-            execution_id,
-            allow_missing_remote=existing is not None,
-        )
+        self._validate_drop_admission(ticket_id, execution_id)
+        report, workspace = self._validate_drop_evidence(ticket_id, execution_id)
         self._persist_drop_intent(report)
         self._pin_drop_evidence(report)
         self._retire_drop_workspace(report, workspace)
