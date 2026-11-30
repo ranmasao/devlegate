@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013"]
 ---
 
 ## Milestone
@@ -91,6 +91,10 @@ Complete when active drop requires exact modern generation/disposition authority
 ### L5 — remove obsolete staged clean-apply (TASK-216)
 
 Complete when the superseded internal clean-apply admission/replay and sole legacy intent/stages/validation/test positives are removed. Preserve supported ticket reset, inspect/preview and the shared retirement helpers; minimal read-only refusal for unsupported retained legacy state, no migration. Confirm no live writer or replay remains, preserve current retirement proof and scheduler progress, and record actual deletion and exact integrated CI. Independently bounded; no general retirement consolidation or changes to CI policy. L6 follows after review/integration and rebaseline.
+
+### L6a — remove unreachable pre-launch product descendant adoption (TASK-217)
+
+Scoped and promoted by curator on 2026-12-01 while TASK-216 remains in review. Remove the unreachable adoption intent/effect/replay after confirming all actual current callers and state consumers; preserve admitted base and worker context provenance, current drift, control adoption and accepted integration. No broader L6 deletion sweep or new policy. No artificial dependency on L5: existing serial workflow orders review/integration before new admission. Additional L6 candidates require separate current reachability evidence and scope. Stage remains OPEN until reviewed integration and exact CI.
 
 ### O1 — independent committed/read-only observation (TASK-206)
 
