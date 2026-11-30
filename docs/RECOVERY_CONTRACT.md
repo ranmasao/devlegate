@@ -13,7 +13,7 @@ disposition when a later validation can resolve it.
 | Phase / completed effect | Minimum proof for continuation | Resolution | Unsafe result |
 | --- | --- | --- | --- |
 | `idle`, `merge_pending` | Exact recorded product/control coordinates and clean owner checkout | Complete or replay the exact fast-forward | Stop before another merge |
-| `agent_pending` | Ticket id, title, body, dependencies, immutable control admission, base, execution binding, registered worktree, and explicit `worker_identity: null` | Adopt only an ancestor-descendant control update with unchanged ticket meaning; reuse or repair only an exactly owned workspace | Keep evidence and require recovery; never launch a worker |
+| `agent_pending` | Ticket id, title, body, dependencies, immutable control admission, base, execution binding, registered worktree, and explicit `worker_identity: null` | Adopt only an ancestor-descendant control update with unchanged ticket meaning; prepare or reuse only an exactly bound generation | Keep evidence and stay blocked; never launch a worker |
 | Rework preparation before predecessor publication | Valid review binding and previous checkpoint | Repeat only the missing preparation action | Reject foreign or missing predecessor evidence |
 | Rework `remote_predecessor_installed` | Registered workspace, exact published predecessor, valid review binding, explicit pre-worker marker | Preserve a dirty workspace and continue preparation | Do not clean, reset, remove, or replace dirty files |
 | `worker-launch`, `worker-running` | Exact persisted worker identity and an absent containment/process observation | Normalize only after absence proof, then apply retry policy | Quarantine while live or indeterminate; no duplicate launch |
@@ -22,12 +22,13 @@ disposition when a later validation can resolve it.
 | `lifecycle` | Bound report plus product and control lineage | Apply or recognize the exact lifecycle effect | Offer drop only after exact evidence and absent worker proof |
 | Accepted integration | R/H/P intent and exact control/product topology | Create, publish, or recognize exact C | Reject divergent or intervening history |
 
-The only live repair backend is `repair_bound_workspace` in
-`recovery_workspace.py`. Its exact caller is the automatic bound pre-worker
-branch in `ServiceEngine.run_iteration`, which invokes it only when the plan
-reports a recoverable bound workspace and the state carries a current
-`execution_resource_binding`. No CLI, IPC or startup route calls that backend
-with an operator-supplied SHA.
+There is no live workspace-repair backend and no automatic SHA repair.
+`recovery_workspace.py` only inspects a persisted pre-worker binding read-only;
+a topology that cannot be proved reusable is reported as `UNSAFE` and blocked.
+The only current bound preparation is `ResourceBinding.prepare`/`prepare_handoff`
+and `ReworkTransfer` in `ServiceEngine._prepare_execution_workspace`, each driven
+by independent generation intent and receipts. No CLI, IPC, startup route,
+matching path, ref, or SHA creates generation authority.
 
 Immutable admission identity includes the admitted control revision, ticket
 meaning, execution id, product base, branch, and worktree path. Mutable
@@ -52,8 +53,8 @@ earlier potentially reviewed generation. Preserve both reports, review
 artifacts, checkpoints, refs and worktrees for investigation. Resuming such a
 historical execution requires generation-bound ownership evidence; a matching
 path, ref or SHA and a historical operator receipt cannot create it. The
-ordinary rework preparation and the automatic bound pre-worker repair must not
-be used to replace the failed generation on that basis.
+ordinary rework preparation and bound pre-worker preparation must not be used
+to replace the failed generation on that basis.
 
 ## Blocking And Isolation
 

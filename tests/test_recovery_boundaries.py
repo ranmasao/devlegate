@@ -6,9 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from devlegate import recovery_workspace
 from devlegate.execution_workspace import WorkspaceInspection
-from devlegate.git import GitAncestryError
 from devlegate.reconciliation import (
     prove_linear_lineage,
     same_parent_replacement,
@@ -177,25 +175,11 @@ class _WorkspaceManager:
 
 
 class _WorkspaceOwner:
-    repo = Path("/tmp/repo")
-
     def recovery_workspace_manager(self, _ticket_id):
         return _WorkspaceManager()
 
-    def recovery_git(self, _cwd, *_args, check=False):
-        class Result:
-            returncode = 1
-            stdout = ""
 
-        return Result()
-
-    def recovery_reports(self, _ticket_id):
-        return []
-
-
-def test_workspace_inspection_allows_only_unattached_missing_branch_rebuild(
-    monkeypatch,
-):
+def test_workspace_inspection_refuses_historical_rebuild():
     state = {
         "phase": "agent_pending",
         "execution_ticket_id": "TASK-1",
@@ -207,60 +191,7 @@ def test_workspace_inspection_allows_only_unattached_missing_branch_rebuild(
         "pending_execution_report": None,
     }
 
-    monkeypatch.setattr(
-        recovery_workspace, "run_git", _WorkspaceOwner().recovery_git
-    )
     result = inspect_bound_workspace(_WorkspaceOwner(), state)
 
-    assert result.classification == "RECOVERABLE"
-
-
-def test_workspace_inspection_fails_closed_when_ancestry_cannot_be_observed(
-    monkeypatch,
-):
-    class ExistingBranchManager(_WorkspaceManager):
-        def inspect(self, _base, _expected):
-            return WorkspaceInspection("UNSAFE", "execution worktree is missing")
-
-    class ExistingBranchOwner(_WorkspaceOwner):
-        def recovery_workspace_manager(self, _ticket_id):
-            return ExistingBranchManager()
-
-        def recovery_git(self, _cwd, *args, check=False):
-            class Result:
-                returncode = 0
-                stdout = ""
-                stderr = ""
-
-            result = Result()
-            reference = "refs/heads/devlegate/TASK-1"
-            if args == ("show-ref", "--verify", reference):
-                result.stdout = f"{'a' * 40} {reference}\n"
-            elif args == ("rev-parse", "--verify", f"{reference}^{{commit}}"):
-                result.stdout = "a" * 40 + "\n"
-            return result
-
-    state = {
-        "phase": "agent_pending",
-        "execution_ticket_id": "TASK-1",
-        "execution_id": "exec-1",
-        "execution_base_head": "base",
-        "execution_branch": "devlegate/TASK-1",
-        "execution_path": "/tmp/execution",
-        "worker_identity": None,
-        "pending_execution_report": None,
-    }
-
-    monkeypatch.setattr(
-        recovery_workspace, "run_git", ExistingBranchOwner().recovery_git
-    )
-    monkeypatch.setattr(
-        recovery_workspace,
-        "is_ancestor",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(GitAncestryError("unreadable")),
-    )
-
-    result = inspect_bound_workspace(ExistingBranchOwner(), state)
-
     assert result.classification == "UNSAFE"
-    assert "cannot prove" in result.reason
+    assert "historical workspace reconstruction is unsupported" in result.reason

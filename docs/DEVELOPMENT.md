@@ -139,18 +139,21 @@ effects.
 
 Unbound operator workspace recovery has no live authority. The `recover` CLI
 verb, its IPC method, owner admission/receipt/replay, and path/ref/SHA repair
-backend are removed. The retained `repair_bound_workspace` backend is called
-only by the automatic bound pre-worker branch of `ServiceEngine.run_iteration`,
-after a current `execution_resource_binding` proves generation ownership. A
-matching path, branch ref, or checkpoint SHA never creates that identity.
-Unsupported `operator_recovery` state is refused at startup before effects;
-there is no synthetic repair, state conversion, or accepted receipt. Upgrade
-only after the owner is quiescent by the boundary below and the active state has
-no `operator_recovery` key, no `mutable_receipts` from a removed recovery
-method, and no pending `refs/devlegate/recovery/operator/*` authorization. Those
-historical refs and reports may remain as immutable evidence, but are not
-authority. After installation, require the fresh `ping` instance, a ready
-status with no recovery blocker, and unchanged receipt/ref/report evidence.
+backend are removed. Current pre-worker preparation is only the generation-bound
+`ResourceBinding.prepare`/`prepare_handoff` and `ReworkTransfer` path in
+`ServiceEngine._prepare_execution_workspace`; an admitted workspace whose
+generation receipt cannot be proved is blocked, not rebuilt. A matching path,
+branch ref, or checkpoint SHA never creates generation identity. Unsupported
+`operator_recovery` state is refused at startup before effects; there is no
+synthetic repair, state conversion, or accepted receipt. Upgrade only after the
+owner is quiescent by the boundary below and the active state has no
+`operator_recovery` key and no pending `refs/devlegate/recovery/operator/*`
+authorization. Settled historical `recover` receipts, including any
+`mutable_receipts` left by the removed method, are inert evidence, not active
+repair authority; do not erase them or require a migration solely because they
+exist. Historical refs and reports may remain as immutable evidence. After
+installation, require the fresh `ping` instance, a ready status with no recovery
+blocker, and unchanged receipt/ref/report evidence.
 
 Install matching CLI and daemon artifacts at a quiescent boundary:
 
