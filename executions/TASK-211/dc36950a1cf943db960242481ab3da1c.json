@@ -1,0 +1,38 @@
+{
+  "code_base_head": "c8a6e73ee9de33a6047b43e4f7bf9e0667e81d3d",
+  "conclusion": "incomplete",
+  "control_head": "df7d771b6518a301cfd52be014c3ecd16248e594",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-211",
+  "execution_id": "dc36950a1cf943db960242481ab3da1c",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-211",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Implement current-generation, exact-worker-retirement and present-resource authorization before new live drop, while preserving exact admitted-partial replay and historical receipts.",
+    "Add the required bound-drop fault-cut, missing-authority, remote lease, IPC, worker and distinct retirement-path regressions; document the quiescent upgrade contract and readiness checks.",
+    "Run the final focused assignment tests, ./dev lint and git diff --check; obtain exact-checkpoint hosted CI through integration."
+  ],
+  "report_artifact": "executions/TASK-211/dc36950a1cf943db960242481ab3da1c.md",
+  "report_sha256": "6ad14e7fb6618983098426fe134289be64d417f348042df08b82051613fb07ec",
+  "resource_generation": "bc8583d1f7c1a12fb6eab16e0606e1fc1393129b9b3683163e0c7d218fab9569",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-211",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Implement current-generation, exact-worker-retirement and present-resource authorization before new live drop, while preserving exact admitted-partial replay and historical receipts.",
+      "Add the required bound-drop fault-cut, missing-authority, remote lease, IPC, worker and distinct retirement-path regressions; document the quiescent upgrade contract and readiness checks.",
+      "Run the final focused assignment tests, ./dev lint and git diff --check; obtain exact-checkpoint hosted CI through integration."
+    ],
+    "report": "The principal generation/retirement authorization and partial-drop replay changes remain unresolved; the local CAS change alone does not meet the assignment. The real-Git race regression and existing disposition restart cases passed using an available external virtual environment; Ruff passed directly, and git diff --check passed. ./dev test and ./dev lint were unavailable because the repository .venv is missing. The existing guarded lease helper documents a separate worktree-occupancy race: Git cannot atomically combine occupancy with expected-old deletion, and an unsynchronized registration after its post-check is outside that helper's threat model.",
+    "summary": "Guarded active-drop local branch deletion with the existing expected-old ref lease and worktree occupancy checks. Added a real-Git regression reproducing the original check/delete race and verifying that a moved ref survives the guarded deletion."
+  },
+  "workspace_head": "5c26f053d433ee966147ee4248cd0efd36c2f273"
+}
