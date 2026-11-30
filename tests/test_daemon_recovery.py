@@ -415,9 +415,11 @@ def test_actual_unrelated_execution_branch_keeps_hosted_service_available(
         assert time.monotonic() < deadline
         time.sleep(0.01)
     snapshot = engine.service_snapshot()
-    assert "conflicting execution branch ownership cannot be proven" in (
+    assert "bound execution workspace is unsafe" in snapshot.blocked_reason
+    assert "historical workspace reconstruction is unsupported" in (
         snapshot.blocked_reason
     )
+    assert "unrelated to planned code revision" in snapshot.blocked_reason
     assert thread.is_alive()
     assert not (workspace.path / "unrelated.txt").exists()
     stop_event.set()
