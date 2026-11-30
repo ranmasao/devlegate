@@ -1,0 +1,30 @@
+{
+  "code_base_head": "4e7fccdcb85133a554d6fa35bc27019a9cc82dad",
+  "conclusion": "completed",
+  "control_head": "817630148e5514e5516d946ad4b2fb9d3e278888",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-210",
+  "execution_id": "1d497493736346aeafc79283623a2279",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-210",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-210/1d497493736346aeafc79283623a2279.md",
+  "report_sha256": "25aa0fd42db1d35d07899c88da7b96b7d9e968c24189e658372074ea394d436b",
+  "resource_generation": "d58b94fd6453291e92e5e3ae3db3fca69f8588068c4407d2f28e15cc7da7a02b",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-210",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Removed the historical unbound recover command, IPC method, runtime admission/dispatch/state plumbing, and startup replay. Legacy operator_recovery state now refuses before effects, while automatic bound repair remains available. Diagnostics, upgrade documentation, and regression coverage now describe the single supported authority model.",
+    "summary": "Removed the unbound recover CLI/IPC/runtime route and legacy operator-recovery replay, and added fail-closed startup rejection for residual operator_recovery state. Preserved automatic generation-bound pre-worker repair and updated diagnostics, docs, and tests to reflect the removed protocol."
+  },
+  "workspace_head": "9b51e9a0a6bcffaef1341da95f7a34aa781256e7"
+}
