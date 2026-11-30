@@ -527,7 +527,6 @@ class ReworkTransfer(TransferTransaction):
             local_head=target, remote_head=target,
             rework_provenance=provenance, execution_id=intent["execution_id"],
             execution_base_head=target, execution_admitted_base_head=target,
-            execution_validated_product_head=target,
             execution_resource_binding=intent, execution_remote_head=remote,
             worker_identity=None,
         )

@@ -90,6 +90,15 @@ def _worker_identity_from_value(
 
 
 def validate_state_invariant(state: dict[str, object]) -> None:
+    transition = state.get("execution_product_transition")
+    if transition is not None and (
+        not isinstance(transition, dict) or transition.get("status") != "adopted"
+    ):
+        raise DevlegateError(
+            "unsettled obsolete product transition cannot be replayed; settle it "
+            "with the admitting runtime before upgrading, preserving state "
+            "and resources"
+        )
     if "operator_recovery" in state:
         raise DevlegateError(
             "pending operator recovery cannot be replayed; settle it before upgrading"

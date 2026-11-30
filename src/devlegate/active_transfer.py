@@ -184,7 +184,6 @@ class ActiveTransfer(TransferTransaction):
             selected_ticket_dependencies=list(ticket.depends_on),
             execution_ticket_id=ticket.id, execution_base_head=target,
             execution_admitted_base_head=target,
-            execution_validated_product_head=target,
             execution_control_head=binding.intent["control"],
             execution_validated_control_head=binding.intent["control"],
             execution_branch=workspace.branch, execution_path=str(workspace.path),
