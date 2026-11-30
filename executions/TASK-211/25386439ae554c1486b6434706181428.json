@@ -1,0 +1,30 @@
+{
+  "code_base_head": "c8a6e73ee9de33a6047b43e4f7bf9e0667e81d3d",
+  "conclusion": "completed",
+  "control_head": "bdedbe6d6a3687f345b481fd5a83c0213a7f10ed",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-211",
+  "execution_id": "25386439ae554c1486b6434706181428",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-211",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": null,
+  "report_sha256": null,
+  "resource_generation": "df08f16e23c37d4548da35985c22dd834bb6baabf6d555224be24cb62a5a8493",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-211",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": null,
+    "summary": "Hardened active drop authority and exact replay, including refusal when a settled dropped disposition loses its independent pin receipt. Added real IPC refusal coverage and strengthened restart outcome checks while preserving existing retirement paths and upgrade guidance."
+  },
+  "workspace_head": "8310136212a9ca3463bda7d3dea81b0d6ff8aedd"
+}
