@@ -1,0 +1,30 @@
+{
+  "code_base_head": "8d2fb20326f1c81d5e0dde0fcd18fd11258f6cbe",
+  "conclusion": "completed",
+  "control_head": "c6ca99800d31f92cee61c6224f64e8153db30504",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-215",
+  "execution_id": "07f08f5bd4904cd39f25674b3a1168e8",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-215",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-215/07f08f5bd4904cd39f25674b3a1168e8.md",
+  "report_sha256": "f78e9f439e7bdf5aae208ec615460821592a3bca7fd5640e165f45d391a11531",
+  "resource_generation": "8843a87aec8ac7d1f4eae187a702214908f4139d4fc606192dcb8ed50dcbb6b8",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-215",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Documentation-only change limited to CHANGELOG.md. The supplied draft was checked against the pinned integrated snapshot and documentation; no factual corrections were needed. Focused changelog structure/preservation checks, ./dev lint, and git diff --check passed.",
+    "summary": "Populated the 0.5.8 (Unreleased) section with the prepared release-level Added/Changed/Fixed/Removed summary. Preserved the heading, version, and all earlier release entries."
+  },
+  "workspace_head": "c8a6e73ee9de33a6047b43e4f7bf9e0667e81d3d"
+}
