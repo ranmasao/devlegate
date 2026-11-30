@@ -1,0 +1,30 @@
+{
+  "code_base_head": "4e7fccdcb85133a554d6fa35bc27019a9cc82dad",
+  "conclusion": "completed",
+  "control_head": "5b49144b810d81b013a6bd4552adfe9b9befb9aa",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-210",
+  "execution_id": "d29f7ea753be43d09f5504cea6d159a1",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-210",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-210/d29f7ea753be43d09f5504cea6d159a1.md",
+  "report_sha256": "9383ad140fef701bf2ee297ece601eac2b00d43b745b1708d57512e6dd1b26ca",
+  "resource_generation": "4365c357d1c13848de75544e03dd2c83e634cfa8137c9b0f33762480e02d2bdc",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-210",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Focused regressions covering fail-closed CLI/IPC/owner/startup refusal, historical refusal, bound preparation, launch/report/reset, exceptional reconciliation, and abandonment recovery passed; ./dev lint and git diff --check passed.",
+    "summary": "Removed the obsolete bound-workspace repair backend, scheduler replan branch, and dead repair-only owner capability; pre-worker inspection now reports unsupported historical reconstruction as UNSAFE. Documentation now describes the actual generation-bound preparation path and treats settled historical recover receipts as inert evidence."
+  },
+  "workspace_head": "2578e3f89225e731b8ef2f22d61eac595db699fc"
+}
