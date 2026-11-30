@@ -1,0 +1,36 @@
+{
+  "code_base_head": "c8a6e73ee9de33a6047b43e4f7bf9e0667e81d3d",
+  "conclusion": "incomplete",
+  "control_head": "f419dc58d0228c723136ba8e7a45d8d0caf144ec",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-211",
+  "execution_id": "61497fe84a724a5085b3571780c4c60b",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-211",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete and verify the active-drop admission and partial-settlement contract: build modern bound fault-cut fixtures and prove exact replay at disposition, pin, each destructive effect, state clear, lost acknowledgement and restart.",
+    "Add active-drop moved-local-ref and remote-lease regressions, missing and mismatched authority and unsafe workspace owner-path regressions, and run the required distinct retirement-path checks and exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-211/61497fe84a724a5085b3571780c4c60b.md",
+  "report_sha256": "8775e18122ea7fd63a5d9848367d85ca87b843acb0ed759f109082ba59448be7",
+  "resource_generation": "4299eabdc2b11dee68922bc7276e49c9a1b302a5da10f6ac23d9ea101ed57845",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-211",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete and verify the active-drop admission and partial-settlement contract: build modern bound fault-cut fixtures and prove exact replay at disposition, pin, each destructive effect, state clear, lost acknowledgement and restart.",
+      "Add active-drop moved-local-ref and remote-lease regressions, missing and mismatched authority and unsafe workspace owner-path regressions, and run the required distinct retirement-path checks and exact-checkpoint hosted CI."
+    ],
+    "report": "The existing five fault-cut replay tests fail because their synthetic reports omit resource generation; they do not prove the revised bound replay path. The real-service drop, ambiguous-state refusal and Git tests passed, as did ./dev lint and git diff --check; the complete required focused regression set has not been established.",
+    "summary": "Hardened active drop checks around the bound resource generation, worker retirement, remote authority, workspace custody and exact disposition, and replaced fallback pin writes with independently receipted replayable pins. Retained the local expected-old ref deletion and documented the quiescent upgrade boundary and residual Git occupancy race."
+  },
+  "workspace_head": "f69a27440994e63c4aa4efdd1aa322efbdc745c8"
+}
