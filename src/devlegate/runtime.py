@@ -565,7 +565,6 @@ class OperatorCommand:
     force: bool = False
     mutable: bool = True
     plan_digest: str | None = None
-    generation: str | None = None
     include_prompt: bool = False
     observation_deadline: float | None = None
     transfer_plan: dict | None = None
@@ -1343,7 +1342,6 @@ class ServiceEngine:
         force: bool = False,
         mutable: bool = True,
         plan_digest: str | None = None,
-        generation: str | None = None,
         include_prompt: bool = False,
     ) -> dict[str, object]:
         if not mutable:
@@ -1431,7 +1429,6 @@ class ServiceEngine:
                     execution_id=execution_id,
                     force=force,
                     plan_digest=plan_digest,
-                    generation=generation,
                 )
                 self._operator_command = command
                 new_command = True
@@ -7973,10 +7970,6 @@ class ServiceEngine:
         completed_only: bool = False,
     ) -> dict[str, object]:
         """List, or apply, a bounded cleanup of proven done-ticket worktrees."""
-        if apply and self._state.get("clean_reset_intent") is not None:
-            raise WorkflowBlockedError(
-                "clean reset intent is held at the pre-effect boundary"
-            )
         if limit < 1:
             raise ValueError("workspace cleanup limit must be positive")
         registrations = ExecutionWorkspaceManager(
@@ -10258,7 +10251,6 @@ class ServiceEngine:
                             0
                             if operator_command.method in {
                                 "cleanup-workspaces",
-                                "clean-apply",
                                 "reset",
                             }
                             else self._dispatch_operator_command(
