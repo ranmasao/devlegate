@@ -1,0 +1,30 @@
+{
+  "code_base_head": "4e7fccdcb85133a554d6fa35bc27019a9cc82dad",
+  "conclusion": "completed",
+  "control_head": "93fe82c640de11f6818cbb0d833fbd94643ed69b",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-210",
+  "execution_id": "493b8e20bcc44afabeaa3205795c63bc",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-210",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-210/493b8e20bcc44afabeaa3205795c63bc.md",
+  "report_sha256": "4401d8fcd245a6ad3fa2deb7e38a86ce9a2117b1208cc683b4ed4fb10bbde2e9",
+  "resource_generation": "75270e145e6f1cc8286cfab29e859d4c5eaa4a98ee1c3801031a3394cd4211a0",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-210",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Checks run: exact failed node ID tests/test_daemon_recovery.py::test_actual_unrelated_execution_branch_keeps_hosted_service_available passes (1 passed); ./dev lint passes; git diff --check clean. Full-module run showed two pre-existing timing-sensitive shutdown assertions flake under load (3s join) but both pass in isolation and are unrelated to this change. Exact-checkpoint hosted CI remains mandatory.",
+    "summary": "Updated the stale blocked-reason assertion in test_actual_unrelated_execution_branch_keeps_hosted_service_available to check the current bound-workspace diagnostic fragments (unsafe / historical reconstruction unsupported / unrelated to planned code revision). Preserved the blocked lifecycle, service liveness, no workspace reconstruction, and shutdown assertions; no production code changed."
+  },
+  "workspace_head": "8d2fb20326f1c81d5e0dde0fcd18fd11258f6cbe"
+}
