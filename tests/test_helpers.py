@@ -1,72 +1,117 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
+import os
 import shutil
 import subprocess
+import sys
+import venv
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
 
 
-def make_dev_checkout(tmp_path: Path, *, cli: bool = True) -> Path:
-    checkout = tmp_path / "devlegate"
-    checkout.mkdir()
-    shutil.copy2(ROOT / "dev", checkout / "dev")
-    (checkout / ".venv/bin").mkdir(parents=True)
-    python = checkout / ".venv/bin/python"
-    python.write_text("#!/bin/sh\nexit 0\n")
-    python.chmod(0o755)
-    if cli:
-        installed = checkout / ".venv/bin/devlegate"
-        installed.write_text(
-            "#!/bin/sh\n"
-            "printf 'cwd=%s\\n' \"$PWD\"\n"
-            "for arg do printf 'arg=%s\\n' \"$arg\"; done\n"
-        )
-        installed.chmod(0o755)
-    return checkout
+def checkout(tmp_path):
+    project = tmp_path / "checkout"
+    project.mkdir()
+    shutil.copy2(ROOT / "dev", project / "dev")
+    return project
 
 
-def test_dev_preserves_cwd_and_arguments(tmp_path):
-    checkout = make_dev_checkout(tmp_path)
-    target = tmp_path / "target project"
-    target.mkdir()
-    command = [
-        str(checkout / "dev"),
-        "run",
-        "once",
-        "--env",
-        "file with spaces",
-    ]
-
-    result = subprocess.run(
-        command,
-        cwd=target,
-        text=True,
-        capture_output=True,
-        check=False,
+def invoke(project, *args, env=None, cwd=None):
+    return subprocess.run(
+        [str(project / "dev"), *args], cwd=cwd or project,
+        env=env, text=True, capture_output=True,
     )
 
-    assert result.returncode == 0
-    assert result.stdout.splitlines() == [
-        f"cwd={target}",
-        "arg=once",
-        "arg=--env",
-        "arg=file with spaces",
-    ]
 
-
-def test_dev_explains_setup_when_cli_is_missing(tmp_path):
-    checkout = make_dev_checkout(tmp_path, cli=False)
-    command = [str(checkout / "dev"), "run"]
-
-    result = subprocess.run(
-        command,
-        cwd=tmp_path,
-        text=True,
-        capture_output=True,
-        check=False,
+def test_run_uses_checkout_and_preserves_cwd_and_arguments(tmp_path):
+    project = checkout(tmp_path)
+    source = project / "src/devlegate"
+    source.mkdir(parents=True)
+    (source / "__init__.py").write_text("")
+    (source / "__main__.py").write_text(
+        "import os, sys\nprint(os.getcwd())\nprint(*sys.argv[1:], sep='\\n')\n"
     )
+    hostile = tmp_path / "hostile/devlegate"
+    hostile.mkdir(parents=True)
+    (hostile / "__init__.py").write_text("raise RuntimeError('wrong source')\n")
+    env = {
+        **os.environ, "PYTHON_BIN": sys.executable, "PYTHONPATH": str(hostile.parent),
+    }
+    result = invoke(project, "run", "once", "file with spaces", env=env, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [str(tmp_path), "once", "file with spaces"]
+    assert not (project / ".venv").exists()
 
-    assert result.returncode == 1
-    assert "run ./dev setup first" in result.stderr
+
+def test_command_routing_and_venv_precedence(tmp_path):
+    project = checkout(tmp_path)
+    binary = project / ".venv/bin/python"
+    binary.parent.mkdir(parents=True)
+    log = tmp_path / "calls"
+    binary.write_text(
+        f'#!/bin/sh\nif [ "$1" = "-c" ]; then exec "{sys.executable}" "$@"; fi\n'
+        f'printf "%s\\n" "$*" >> "{log}"\n'
+        'case "$*" in *fail*) exit 7;; esac\n'
+    )
+    binary.chmod(0o755)
+    env = {key: value for key, value in os.environ.items() if key != "PYTHON_BIN"}
+    for args in (("test", "-q"), ("test-parallel", "-q"), ("lint", "--quiet"),
+                 ("check",), ("coverage", "-q")):
+        result = invoke(project, *args, env=env)
+        assert result.returncode == 0, result.stderr
+    result = invoke(project, "test", "fail", env=env)
+    assert result.returncode == 7
+    calls = log.read_text()
+    assert "-m pytest -n 4 --dist=worksteal -q" in calls
+    assert "-m ruff check src tests tools --quiet" in calls
+    assert "-m coverage run -m pytest -q" in calls
+    assert "-m coverage json" in calls
+    env["PYTHON_BIN"] = str(tmp_path / "missing")
+    assert invoke(project, "test", env=env).returncode != 0
+
+
+def test_selection_and_missing_tools(tmp_path):
+    project = checkout(tmp_path)
+    env = {**os.environ, "PYTHON_BIN": str(tmp_path / "missing")}
+    result = invoke(project, "run", env=env)
+    assert result.returncode != 0
+    assert "Python 3.12+" in result.stderr
+    env["PYTHON_BIN"] = sys.executable
+    env["PYTHONPATH"] = str(tmp_path / "empty")
+    # -S disables site packages without modifying the host environment.
+    wrapper = tmp_path / "python"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
+    wrapper.chmod(0o755)
+    env["PYTHON_BIN"] = str(wrapper)
+    result = invoke(project, "lint", env=env)
+    assert result.returncode != 0
+    assert "ruff is missing" in result.stderr and "./dev setup" in result.stderr
+    assert not (project / ".venv").exists()
+
+
+def test_real_local_environment_runs_checkout(tmp_path):
+    project = checkout(tmp_path)
+    source = project / "src/devlegate"
+    source.mkdir(parents=True)
+    (source / "__init__.py").write_text("")
+    (source / "__main__.py").write_text("import sys; print(sys.prefix)\n")
+    venv.EnvBuilder(with_pip=False).create(project / ".venv")
+    env = {key: value for key, value in os.environ.items() if key != "PYTHON_BIN"}
+    result = invoke(project, "run", env=env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(project / ".venv")
+
+
+def test_package_routes_arguments_without_exporting_source_path(tmp_path):
+    project = checkout(tmp_path)
+    (project / "tools").mkdir()
+    (project / "tools/build_distribution.py").write_text(
+        "import os, sys\nprint(repr(sys.argv[1:]))\n"
+        "print(os.environ.get('PYTHONPATH'))\n"
+    )
+    env = {**os.environ, "PYTHON_BIN": sys.executable, "PYTHONPATH": "external"}
+    result = invoke(project, "package", "native-install", "--help", env=env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["['native-install', '--help']", "external"]

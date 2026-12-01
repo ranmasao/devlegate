@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
@@ -20,14 +21,14 @@ def test_bundled_parser_is_private_and_not_top_level() -> None:
 
     result = subprocess.run(
         [
-            os.fspath(ROOT / ".venv/bin/python"),
+            sys.executable,
             "-c",
             "import sys; import devlegate.tickets; "
             "assert 'nanoyaml' not in sys.modules; "
             "assert 'devlegate._vendor.nanoyaml' in sys.modules",
         ],
         cwd=ROOT,
-        env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
+        env={**os.environ, "PYTHONPATH": os.fspath(ROOT / "src")},
         text=True,
         capture_output=True,
     )
@@ -65,7 +66,8 @@ def test_console_check_ignores_hostile_consumer_nanoyaml(git_fixture) -> None:
 
     result = subprocess.run(
         [
-            os.fspath(ROOT / ".venv/bin/devlegate"),
+            os.fspath(ROOT / "dev"),
+            "run",
             "--env",
             os.fspath(git_fixture["config"]),
             "check",

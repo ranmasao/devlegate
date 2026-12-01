@@ -7,7 +7,6 @@ set -Eeuo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 VENV="$ROOT/.venv"
 PYTHON="$VENV/bin/python"
-DEVLEGATE="$VENV/bin/devlegate"
 
 usage() {
   cat <<'EOF'
@@ -17,12 +16,13 @@ Local development helper for Devlegate.
 
 Commands:
   setup             Create .venv and install the project and development tools
+  sync              Synchronize pinned submodules without installing anything
   test [args...]    Run pytest
   test-parallel     Run pytest with four worksteal workers
   lint [args...]    Run Ruff check
   check             Run tests and lint
   coverage          Run pytest with statement/branch coverage
-  run [args...]     Run the installed devlegate CLI
+  run [args...]     Run the CLI from this checkout
   package COMMAND   Build validated source-tree distribution artifacts
   clean             Remove named caches and build artifacts
   purge             Clean, then remove .venv and named development artifacts
@@ -30,45 +30,62 @@ Commands:
 Options:
   -h, --help        Show this help message
 
-Run ./dev setup before test, lint, check, run, or package.
+PYTHON_BIN overrides .venv for ordinary commands; otherwise .venv is preferred,
+then python3. Install missing development tools or run ./dev setup.
 EOF
 }
 
-require_venv() {
-  if [[ ! -x "$PYTHON" ]]; then
-    printf 'dev: .venv is missing; run ./dev setup first\n' >&2
-    exit 1
+select_python() {
+  if [[ ${PYTHON_BIN+x} ]]; then
+    PYTHON=$PYTHON_BIN
+  elif [[ -e "$VENV" || -L "$VENV" ]]; then
+    PYTHON="$VENV/bin/python"
+  else
+    PYTHON=python3
+  fi
+  validate_python "$PYTHON"
+}
+
+validate_python() {
+  if ! "$1" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
+    printf 'dev: Python interpreter %s is unusable or older than 3.12; choose Python 3.12+ with PYTHON_BIN or repair .venv with ./dev setup\n' "$1" >&2
+    return 1
   fi
 }
 
-require_devlegate() {
-  require_venv
-  if [[ ! -x "$DEVLEGATE" ]]; then
-    printf 'dev: installed devlegate CLI is missing; run ./dev setup first\n' >&2
-    exit 1
+require_tool() {
+  if ! "$PYTHON" -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec(sys.argv[1]) is None)' "$1"; then
+    printf 'dev: %s is missing for %s; install suitable system development packages or run ./dev setup\n' "$1" "$PYTHON" >&2
+    return 1
   fi
 }
 
 setup() {
-  "${PYTHON_BIN:-python3}" "$ROOT/tools/setup_submodules.py" "$ROOT"
+  sync_submodules
   if [[ ! -x "$PYTHON" ]]; then
     "${PYTHON_BIN:-python3}" -m venv "$VENV"
   fi
   "$PYTHON" -m pip install -e "$ROOT[dev]"
 }
 
+sync_submodules() {
+  validate_python "${PYTHON_BIN:-python3}"
+  "${PYTHON_BIN:-python3}" "$ROOT/tools/setup_submodules.py" "$ROOT"
+}
+
 test() {
-  require_venv
+  require_tool pytest || return
   "$PYTHON" -m pytest "$@"
 }
 
 test_parallel() {
-  require_venv
+  require_tool pytest || return
+  require_tool xdist || return
   "$PYTHON" -m pytest -n 4 --dist=worksteal "$@"
 }
 
 lint() {
-  require_venv
+  require_tool ruff || return
   "$PYTHON" -m ruff check src tests tools "$@"
 }
 
@@ -125,12 +142,15 @@ command=$1
 shift
 case "$command" in
   setup) setup "$@" ;;
-  test) test "$@" ;;
-  test-parallel) test_parallel "$@" ;;
-  lint) lint "$@" ;;
-  check) check "$@" ;;
+  sync) sync_submodules "$@" ;;
+  test) select_python; test "$@" ;;
+  test-parallel) select_python; test_parallel "$@" ;;
+  lint) select_python; lint "$@" ;;
+  check) select_python; check "$@" ;;
   coverage)
-    require_venv
+    select_python
+    require_tool coverage
+    require_tool pytest
     clean_coverage
     "$PYTHON" -m coverage run -m pytest "$@"
     "$PYTHON" -m coverage combine
@@ -138,12 +158,13 @@ case "$command" in
     "$PYTHON" -m coverage json -o "$ROOT/coverage.json"
     ;;
 run)
-    require_devlegate
-    exec "$DEVLEGATE" "$@"
+    select_python
+    export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+    exec "$PYTHON" -c 'import runpy, sys; sys.path.insert(0, sys.argv[1]); sys.argv = ["devlegate", *sys.argv[2:]]; runpy.run_module("devlegate", run_name="__main__", alter_sys=True)' "$ROOT/src" "$@"
     ;;
   package)
-    require_venv
-    exec "$PYTHON" "$ROOT/tools/build_distribution.py" "$@"
+    select_python
+    exec "$PYTHON" -c 'import runpy, sys; sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2]); sys.argv = sys.argv[3:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$ROOT/src" "$ROOT/tools" "$ROOT/tools/build_distribution.py" "$@"
     ;;
   clean) clean "$@" ;;
   purge) purge "$@" ;;
