@@ -520,47 +520,53 @@ def _execution(
     }, blockers
 
 
+def inspect_published_service(owner) -> dict:
+    """Inspect the published service view without entering the repository owner."""
+    from devlegate.ipc_server import _service_identity
+    from devlegate.runtime import DevlegateError
+
+    try:
+        diagnostics, reset = owner._published_status_and_reset()
+    except DevlegateError as error:
+        if str(error) != "service status view is not ready":
+            raise
+        diagnostics, reset = None, None
+    observation = {
+        "owner": _service_identity(owner), "diagnostic_snapshot": diagnostics,
+    }
+    if reset is not None:
+        observation["reset"] = reset
+    return InspectionView(
+        "devlegate.inspect-service.v1", "service", None, observation,
+    ).as_dict()
+
+
 def inspect_object(
     owner, object_type: ObjectType, object_id: str | None, *,
     include_prompt: bool = False, supervising_worker: bool = False,
 ) -> dict:
     validate_identity(object_type, object_id, include_prompt=include_prompt)
+    if object_type == "service":
+        return inspect_published_service(owner)
     owner._assert_repository_owner()
     if object_type == "workspace":
         assert object_id is not None
         # TASK-130/131 consume the same v2 schema and canonical identity digest.
         return inspect_clean(owner, object_id, supervising_worker=supervising_worker)
-    if object_type == "service":
-        from devlegate.ipc_server import _service_identity
-        from devlegate.runtime import DevlegateError
-
-        try:
-            diagnostics = owner.published_status_payload()
-        except DevlegateError as error:
-            if str(error) != "service status view is not ready":
-                raise
-            diagnostics = None
-        observation = {
-            "owner": _service_identity(owner),
-            "diagnostic_snapshot": diagnostics,
-        }
-        blockers = []
-    else:
-        assert object_id is not None
-        head, identity = _head(owner, supervising_worker=supervising_worker)
-        observation, blockers = (
-            _ticket(owner, head, object_id) if object_type == "ticket"
-            else _execution(
-                owner, head, object_id, identity, include_prompt=include_prompt,
-                supervising_worker=supervising_worker,
-            )
+    assert object_id is not None
+    head, identity = _head(owner, supervising_worker=supervising_worker)
+    observation, blockers = (
+        _ticket(owner, head, object_id) if object_type == "ticket"
+        else _execution(
+            owner, head, object_id, identity, include_prompt=include_prompt,
+            supervising_worker=supervising_worker,
         )
-        if _head(owner, supervising_worker=supervising_worker) != (head, identity):
-            raise EvidenceError("canonical control changed during inspection")
+    )
+    if _head(owner, supervising_worker=supervising_worker) != (head, identity):
+        raise EvidenceError("canonical control changed during inspection")
     reset = owner._state.get("ticket_reset")
     if isinstance(reset, dict) and (
-        object_type == "service"
-        or object_type == "ticket" and reset["ticket_id"] == object_id
+        object_type == "ticket" and reset["ticket_id"] == object_id
     ):
         from devlegate.ticket_reset import response
 
