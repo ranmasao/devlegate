@@ -452,6 +452,12 @@ counts and reuse, not latency thresholds.
 
 ### Inspection during worker supervision
 
+Service inspection reads the last published status and its associated reset
+view without waiting for the repository owner. Lifecycle identity is observed
+separately at request time, so it can be newer than that diagnostic snapshot.
+Ticket, execution and workspace inspection still use the owner observation
+slot and its existing timeout.
+
 Run `./dev test -q -s tests/test_inspection.py::test_live_worker_inspection`.
 The live service fixture builds a packed control history with 212 tickets, a
 210-ticket dependency chain across five commits, and a committed report and
