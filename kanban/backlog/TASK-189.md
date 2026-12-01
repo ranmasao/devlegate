@@ -9,7 +9,7 @@ Phase II/III confirm reset disposition is independent of retirement mechanics. C
 
 ## Milestone and scheduling
 
-Devlegate 0.5.7 — self-hosting operator workflow refinement, to be revisited during the current iteration. **Backlog until explicitly rescoped/scheduled.** Destination policy is selected; fresh admission base and CLI spelling remain open. No automatic promotion or worker launch.
+Devlegate 0.5.7 — self-hosting operator workflow refinement, to be revisited during the current iteration. **Backlog until explicitly rescoped/scheduled.** Destination and fresh admission base policies are selected; exact CLI spelling remains open. No automatic promotion or worker launch.
 
 ## Problem and observed incident
 
@@ -34,7 +34,7 @@ Evaluate at least these alternatives against actual user workflows:
 - **Hold / deferred activation:** separate resetting the old execution from allowing a fresh one, without an additional ticket move; assess the extra persistent state, crash recovery and operator complexity.
 - **Optional CLI destination/mode:** e.g. `--to todo|backlog`, only if justified. Decide whether it is necessary at all; **see the superseding curator decision below**.
 
-Compare outcomes for a reset initiated from `review`, `todo` or `backlog`, both with and without an active worker, and the common case where the operator simply wants a new execution immediately. Use backlog as default, todo by explicit choice; document minimal explicit interface and resolve fresh admission base before implementation.
+Compare outcomes for a reset initiated from `review`, `todo` or `backlog`, both with and without an active worker, and the common case where the operator simply wants a new execution immediately. Use backlog as default, todo by explicit choice; document minimal explicit interface. After reset the next admitted cycle starts at current canonical product HEAD, not at the discarded base or reset-time HEAD.
 
 The chosen policy must distinguish a reset request/acknowledgement, proven retirement of the old execution and authorization for a new worker. The requeue/disposition and any scheduling hold must remain durable and replayable after restart; no transient in-memory or CLI-only "do not start yet" flag that is lost at the next owner cycle.
 
@@ -59,7 +59,7 @@ The chosen policy must distinguish a reset request/acknowledgement, proven retir
 
 ## Curator decision — 2026-12-01
 
-Option E is selected: provide an explicit reset destination of todo or backlog, using the canonical ticket state rather than a new hold. Reset discards the owned cycle workspace and its accumulated tracked/untracked/ignored side effects; no continuation from discarded implementation. The selected disposition is durable; backlog prevents new admission, todo authorizes ordinary eligible scheduling after proven retirement. The default when the option is omitted is backlog; todo requires explicit selection. The exact CLI spelling and fresh admission base are not yet settled. Expanded operator interaction/TUI is deferred. This decision supersedes the open choice among alternatives above, not the remaining default/implementation gate. See docs/architecture/g0-curator-decisions-2026-12-01.md.
+Option E is selected: provide an explicit reset destination of todo or backlog, using the canonical ticket state rather than a new hold. Reset discards the owned cycle workspace and its accumulated tracked/untracked/ignored side effects; no continuation from discarded implementation. The selected disposition is durable; backlog prevents new admission, todo authorizes ordinary eligible scheduling after proven retirement. The default when the option is omitted is backlog; todo requires explicit selection. The next admitted cycle starts at the current canonical product HEAD at new admission, even after a delay in backlog; do not bind the new base at reset request. The exact CLI spelling remains open. Expanded operator interaction/TUI is deferred. This decision supersedes the open choice among alternatives above, not the remaining default/implementation gate. See docs/architecture/g0-curator-decisions-2026-12-01.md.
 
 ## Current status
 
