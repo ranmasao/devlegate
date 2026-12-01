@@ -1,0 +1,38 @@
+{
+  "code_base_head": "a4674ab36b94029c239fb5bc94284ad59f044b16",
+  "conclusion": "incomplete",
+  "control_head": "1055058ebfbb34849ad682aad761845ff27ea60d",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-206",
+  "execution_id": "6b861ebb962f478d87d3eacf315549e8",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-206",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete independent ticket, execution and saved-prompt inspection: capture an attributed detached runtime/control snapshot, implement bounded read concurrency and a thread-safe projection cache, and remove their owner-bound paths.",
+    "Add the required real IPC, advancement/reopening, cancellation, privacy and live-path regressions; measure Git calls, owner time and query/reset/stop latency, and document the full upgrade/readiness contract.",
+    "Run the final focused tests for the entire assignment, lint and diff checks after the remaining implementation."
+  ],
+  "report_artifact": "executions/TASK-206/6b861ebb962f478d87d3eacf315549e8.md",
+  "report_sha256": "d0d5824297bca3f2c769325c51c84d418d97bcca1287cc9a7d6aa61f22eb9da6",
+  "resource_generation": "e0c43b63662043313735a694a7f14f0bb2c9078794e31dd16ac9ec260a13c094",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-206",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete independent ticket, execution and saved-prompt inspection: capture an attributed detached runtime/control snapshot, implement bounded read concurrency and a thread-safe projection cache, and remove their owner-bound paths.",
+      "Add the required real IPC, advancement/reopening, cancellation, privacy and live-path regressions; measure Git calls, owner time and query/reset/stop latency, and document the full upgrade/readiness contract.",
+      "Run the final focused tests for the entire assignment, lint and diff checks after the remaining implementation."
+    ],
+    "report": "Stopped after the service-only slice. Committed inspection still relies on owner-thread assertions, mutable state and a final live control identity recheck; moving it directly to IPC threads would not safely meet the attribution or concurrency requirements. The focused service/held-worker tests, lint and git diff --check passed for the partial changes.",
+    "summary": "Service inspection now reads the published diagnostic snapshot independently of the owner queue, including its associated reset view. Documentation describes the snapshot boundary, and a regression exercises service inspection from a non-owner thread."
+  },
+  "workspace_head": "195b04bf81076b33ba08eb9ddc1985d3c4d6f802"
+}
