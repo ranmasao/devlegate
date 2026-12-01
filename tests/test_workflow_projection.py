@@ -2,9 +2,11 @@
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from subprocess import run
+from threading import Barrier
 from time import monotonic, perf_counter
 
 import pytest
@@ -107,6 +109,30 @@ def test_cancelled_blob_batch_can_be_retried(repo, monkeypatch):
     assert len(parsed) == 1
     assert set(cache.observe(head).graph.by_id) == {"T-1", "T-2"}
     assert len(parsed) == 3
+
+
+def test_concurrent_cache_misses_keep_revision_identity(repo, monkeypatch):
+    put(repo, "todo", "T-1", text("First"))
+    first = commit(repo)
+    put(repo, "todo", "T-1", text("Reopened"))
+    second = commit(repo)
+    cache = WorkflowProjectionCache(repo, PATHS, graph_capacity=1, blob_capacity=1)
+    barrier = Barrier(2, timeout=10)
+    read_blobs = cache._read_blobs
+
+    def concurrent_read(oids):
+        barrier.wait()
+        return read_blobs(oids)
+
+    monkeypatch.setattr(cache, "_read_blobs", concurrent_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(cache.observe, (first, second)))
+    assert [result.control_head for result in results] == [first, second]
+    assert [result.graph.by_id["T-1"][0].ticket.title for result in results] == [
+        "First", "Reopened",
+    ]
+    assert len(cache._graphs) <= 1
+    assert len(cache._blobs) <= 1
 
 
 def test_same_tree_moves_edits_additions_deletions_and_attribution(repo, counts):
