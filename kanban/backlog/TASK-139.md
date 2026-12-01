@@ -4,6 +4,10 @@
 "depends_on": ["TASK-137", "TASK-138"]
 ---
 
+## G0 rescope gate — 2026-12-01
+
+The desired continuation outcome remains mandatory, but the mechanism below describes the pre-H baseline and is not an implementation prescription for the selected architecture. Keep in backlog until G0/C2 settle the exact representation and continuation contract. Use the same persistent ticket-cycle workspace with its actual settled state, including untracked/ignored artifacts; latest failed result need not have a publishable Git checkpoint after a known QA-hook refusal. Preserve authentic earlier review and separately attributed QA/technical diagnostics. No per-execution reinitialization, physical ownership handoff or mandatory old TransferTransaction where a simpler sufficient selected proof replaces it. Same-base continuation must not transfer; advanced-base continuation must preserve artifacts and exact authorized contribution with collision/refusal safety. Diagnostic evidence branches are export-only and never a source for continuation, recovery or integration. Automatic QA REWORK budget/exhaustion is owned by C1/lifecycle, not silently restarted by requeue; explicit authorization after exhaustion remains to be resolved. Before promotion rewrite mechanism-specific required behavior/regressions against the selected contract while retaining the original TASK-134 motivating case and provenance. See docs/architecture/g0-curator-decisions-2026-12-01.md. No implementation authorized.
+
 ## Milestone
 
 Ordinary deferred-ticket continuation, backlog until explicit curator scheduling after modern retry and shared post-checkpoint/publication convergence (L2/C2) are established. Not a prerequisite for architecture simplification. Supersedes the proposed historical repair chain TASK-140–144, not its immutable execution evidence.

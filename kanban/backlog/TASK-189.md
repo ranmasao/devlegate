@@ -5,11 +5,11 @@
 
 ## Post-audit policy gate — 2026-11-28
 
-Phase II/III confirm that reset disposition remains an independent product decision, not a retirement-mechanics or process-separation change. Keep existing operational reset destination and scheduling semantics until curator chooses. Any later implementation must fully complete the selected durable disposition and ordinary scheduling in the same integrated ticket; no transient hold or future-ticket dependency. Do not resolve this policy implicitly in retirement consolidation.
+Phase II/III confirm reset disposition is independent of retirement mechanics. Curator selected option E, backlog default and todo explicit on 2026-12-01; retain current implementation until this ticket is explicitly scoped/scheduled and integrated. Any later implementation must fully complete the selected durable disposition and ordinary scheduling in the same integrated ticket; no transient hold or future-ticket dependency. Do not resolve this policy implicitly in retirement consolidation.
 
 ## Milestone and scheduling
 
-Devlegate 0.5.7 — self-hosting operator workflow refinement, to be revisited during the current iteration. **Backlog until an explicit operator/Architect decision on semantics.** Do not schedule, automatically requeue or implement this ticket before that decision; creating it must not unblock or start any worker.
+Devlegate 0.5.7 — self-hosting operator workflow refinement, to be revisited during the current iteration. **Backlog until explicitly rescoped/scheduled.** Destination policy is selected; fresh admission base and CLI spelling remain open. No automatic promotion or worker launch.
 
 ## Problem and observed incident
 
@@ -22,7 +22,7 @@ In the current implementation, `ticket_reset.py` always publishes the destinatio
 
 A reset operation does not always imply that the operator wants the second action. Unwanted early admission can bind a stale specification and require another destructive reset. This is a lifecycle/control-policy issue, **not merely a CLI or journal wording defect**.
 
-## Design decision required before implementation
+## Historical alternatives considered (superseded by curator decision below)
 
 Determine the simplest operator-facing semantics that let the operator reset a ticket and, when needed, modify or inspect it *before* another worker is admitted. Avoid introducing mandatory options or complicated control flags without demonstrating that simpler behavior is insufficient.
 
@@ -34,7 +34,7 @@ Evaluate at least these alternatives against actual user workflows:
 - **Hold / deferred activation:** separate resetting the old execution from allowing a fresh one, without an additional ticket move; assess the extra persistent state, crash recovery and operator complexity.
 - **Optional CLI destination/mode:** e.g. `--to todo|backlog`, only if justified. Decide whether it is necessary at all; **see the superseding curator decision below**.
 
-Compare outcomes for a reset initiated from `review`, `todo` or `backlog`, both with and without an active worker, and the common case where the operator simply wants a new execution immediately. Define the default using the least surprising operator behavior and smallest adequate interface, and document any genuinely necessary explicit control.
+Compare outcomes for a reset initiated from `review`, `todo` or `backlog`, both with and without an active worker, and the common case where the operator simply wants a new execution immediately. Use backlog as default, todo by explicit choice; document minimal explicit interface and resolve fresh admission base before implementation.
 
 The chosen policy must distinguish a reset request/acknowledgement, proven retirement of the old execution and authorization for a new worker. The requeue/disposition and any scheduling hold must remain durable and replayable after restart; no transient in-memory or CLI-only "do not start yet" flag that is lost at the next owner cycle.
 
