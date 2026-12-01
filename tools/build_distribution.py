@@ -340,6 +340,11 @@ def run(command: list[str], *, cwd: Path | None = None) -> str:
             )
             or "no output"
         )
+        if command[1:3] == ["-m", "build"] and "No module named build" in detail:
+            detail += (
+                "\nInstall suitable system development packages or run ./dev setup "
+                "and select that interpreter."
+            )
         raise DistributionError(f"command failed ({' '.join(command)}):\n{detail}")
     return result.stdout
 

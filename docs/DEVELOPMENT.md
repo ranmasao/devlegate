@@ -8,7 +8,9 @@ contains it.
 
 ## Setup
 
-From the repository root:
+Python 3.12+ and the relevant development tools can be supplied by your system
+packages. Ordinary `./dev` commands then work directly from the checkout without
+installing Devlegate. Alternatively, opt into a local development environment:
 
 ```sh
 ./dev setup
@@ -18,7 +20,9 @@ In a Git source checkout, setup first initializes and recursively synchronizes
 submodules (including NanoYAML) to the exact commits recorded by the currently
 checked-out superproject. This works in linked and detached worktrees. It does
 not follow submodule branch tips. After a manual pull, fast-forward, or checkout
-of the superproject, rerun `./dev setup` to repair clean stale submodule checkouts.
+of the superproject, run `./dev sync` to repair clean stale submodule checkouts
+without creating an environment or installing packages. Setup performs the same
+synchronization first.
 
 Setup refuses local modifications, untracked content, ignored files that would
 be overwritten, and divergent/unpublished submodule commits. Save or move local
@@ -35,13 +39,17 @@ source-checkout tooling only; installed Devlegate does not perform it.
 Full-source archives use their already-materialized vendored sources without Git
 or fetching.
 Set `PYTHON_BIN` to choose the Python executable used for source preparation and
-to create the environment:
+to create the environment (an existing `.venv` is reused):
 
 ```sh
 PYTHON_BIN=python3.12 ./dev setup
 ```
 
-Run setup before the other commands.
+For ordinary commands, an explicit `PYTHON_BIN` takes precedence over `.venv`;
+otherwise `.venv/bin/python` is used when `.venv` exists, then `python3`.
+An unusable selection is an error, not a fallback. Install missing tools with
+your system package manager or run `./dev setup`; select the interpreter holding
+those tools with `PYTHON_BIN` if needed. Commands check only their own tools.
 
 ## Commands
 
@@ -288,7 +296,7 @@ after the branch's checks succeed.
 ./dev run [args...]
 ```
 
-Runs the CLI installed in the repository `.venv`.
+Runs the CLI from this checkout with the selected interpreter.
 
 ## Committed workflow observations
 
@@ -524,8 +532,7 @@ ticket), and reads the two edited blobs in one batch.
 ## Packaging
 
 `./dev package` is the canonical source-tree interface for building validated
-distribution artifacts. Run `./dev setup` first. It requires the repository
-`.venv`; if it is missing, the command reports that setup is required. The
+distribution artifacts using the selected interpreter and build tools. The
 package graph requires a clean Git worktree and reports the source commit and
 project version before building.
 
@@ -668,7 +675,7 @@ and the installed package's `BUILD-PROVENANCE.json` source commit and artifact
 hashes. Compare that source commit's producer code, not just its version string,
 with the checkout. A running service may still hold the previous executable
 after a package upgrade; use the normal owner restart procedure for future
-executions. `./dev package` itself uses the invoking checkout's `.venv` and
+executions. `./dev package` itself uses the selected development interpreter and
 `tools/build_distribution.py`, so installing a Debian package does not update
 that command.
 

@@ -74,6 +74,24 @@ def setup(project):
     )
 
 
+def test_sync_without_environment_and_refuses_dirty_submodule(source):
+    project, dependency, first = source
+    second = advance(project, dependency)
+    git(project / MODULE, "checkout", first)
+    result = subprocess.run(
+        [str(project / "dev"), "sync"], capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert git(project / MODULE, "rev-parse", "HEAD") == second
+    (project / MODULE / "__init__.py").write_text("local change\n")
+    result = subprocess.run(
+        [str(project / "dev"), "sync"], capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert "submodule synchronization failed" in result.stderr
+    assert not (project / ".venv").exists()
+
+
 def advance(project, dependency):
     (dependency / "new.py").write_text("VALUE = 2\n")
     second = commit(dependency, "second dependency")
