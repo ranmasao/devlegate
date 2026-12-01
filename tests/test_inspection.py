@@ -548,6 +548,26 @@ def test_service_unpublished_diagnostics(owner):
     assert "Owner (observed at request)" in text
 
 
+def test_service_inspection_does_not_enter_owner_queue(owner, monkeypatch):
+    owner.status_view()
+    monkeypatch.setattr(
+        owner, "_submit_operator_command",
+        lambda **_kwargs: pytest.fail("service inspection entered owner queue"),
+    )
+    owner.begin_hosted_owner()
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            view = executor.submit(
+                owner.submit_inspect, "service", None, request_id="read",
+            ).result(timeout=2)
+    finally:
+        owner.end_hosted_owner()
+    assert view["observation"]["diagnostic_snapshot"] is not None
+    assert view["mutation_authorized"] is False
+
+
 @pytest.mark.parametrize("columns", [80, 120])
 def test_service_render_real_snapshot_and_lifecycle(owner, monkeypatch, columns):
     from devlegate.cli import _render_service_inspection
