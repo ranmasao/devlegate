@@ -57,6 +57,10 @@ The chosen policy must distinguish a reset request/acknowledgement, proven retir
 5. Inject crashes/restarts before and after old containment retirement, control ticket-state publication, reset-state persistence and scheduler wake. Assert no premature/duplicate new worker, no lost intended disposition, no unproven retirement and idempotent replay.
 6. Run existing reset/worker/retry/lifecycle suites and authoritative CI/Ruff without weakening the owner and resource-generation safety guarantees.
 
+## Curator decision — 2026-12-01
+
+Option E is selected: provide an explicit reset destination of todo or backlog, using the canonical ticket state rather than a new hold. Reset discards the owned cycle workspace and its accumulated tracked/untracked/ignored side effects; no continuation from discarded implementation. The selected disposition is durable; backlog prevents new admission, todo authorizes ordinary eligible scheduling after proven retirement. The exact CLI spelling, default if omitted and fresh admission base are not yet settled. Expanded operator interaction/TUI is deferred. This decision supersedes the open choice among alternatives above, not the remaining default/implementation gate. See docs/architecture/g0-curator-decisions-2026-12-01.md.
+
 ## Current status
 
-**Decision backlog, not an implementation authorization.** The original default policy, necessity and spelling of any new CLI option, and any persistent scheduling hold are deliberately unresolved. Revisit with the operator in this iteration before moving to `todo`. TASK-056 is a motivating incident, not a dependency or part of this ticket's scope.
+**Decision backlog, not an implementation authorization.** The destination-choice policy is selected as E; omitted-option default and CLI spelling remain unresolved. No additional hold is selected. Revisit with the operator in this iteration before moving to `todo`. TASK-056 is a motivating incident, not a dependency or part of this ticket's scope.

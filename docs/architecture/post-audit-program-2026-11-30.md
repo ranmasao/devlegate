@@ -1,5 +1,9 @@
 # Revised architecture program — six independent audits, 2026-11-30
 
+## Curator follow-up — 2026-12-01
+
+See [G0 curator decisions](g0-curator-decisions-2026-12-01.md) for the selected H direction, shared Git repository, squash-before-review, signing, ticket-cycle lifetime and Change Explorer history, COW preference and TASK-189 option E. That dated record supersedes conflicting forward design hypotheses below, not existing implementation or admitted assignments. G0 technical proof and remaining product decisions remain open.
+
 ## Authority and baseline
 
 This is the controlling forward plan for TASK-213, superseding the planning order and implementation charters of docs/architecture/post-audit-program-2026-11-28.md, not its historical evidence or any already admitted ticket specification. The epic remains the stage/evidence ledger. Curator requested reconsideration using all six audits as priority guidance, with Architect discretion to reject recommendations. Planning decisions below are effective; proposed changes to product contracts remain explicit curator decisions. No implementation or automatic admission is authorized by this document.
