@@ -815,6 +815,7 @@ class ServiceEngine:
         self._snapshot_lock = threading.Lock()
         self._published_status_snapshot: StatusSnapshot | None = None
         self._published_live_execution: dict[str, object] | None = None
+        self._published_inspection_reset: dict | None = None
         self._watchdog_view: tuple[str, WorkerActivity | None] | None = None
         self._published_retry_candidates: tuple[dict[str, str], ...] = ()
         self._published_drop_candidates: tuple[dict[str, str], ...] = ()
@@ -1076,10 +1077,14 @@ class ServiceEngine:
             self.status_view()
 
     def published_status_payload(self) -> dict[str, object]:
+        return self._published_status_and_reset()[0]
+
+    def _published_status_and_reset(self) -> tuple[dict[str, object], dict | None]:
         with self._snapshot_lock:
             snapshot = self._published_status_snapshot
             live_execution = self._published_live_execution
             watchdog = self._watchdog_view
+            reset = self._published_inspection_reset
         if snapshot is None:
             raise DevlegateError("service status view is not ready")
         result = snapshot.as_dict()
@@ -1099,7 +1104,7 @@ class ServiceEngine:
                         ),
                         "idle_seconds": round(idle, 1),
                     }
-        return result
+        return result, dict(reset) if reset is not None else None
 
     def published_retry_candidates_view(self) -> tuple[dict[str, str], ...]:
         with self._snapshot_lock:
@@ -1279,6 +1284,10 @@ class ServiceEngine:
         from devlegate.inspection import validate_identity
 
         validate_identity(object_type, object_id, include_prompt=include_prompt)
+        if object_type == "service":
+            from devlegate.inspection import inspect_published_service
+
+            return inspect_published_service(self)
         return self._submit_operator_command(
             method="inspect", ticket_id=object_id or "__service__",
             onto=object_type, request_id=request_id,
@@ -2888,6 +2897,13 @@ class ServiceEngine:
         )
         with self._snapshot_lock:
             self._published_status_snapshot = snapshot
+            reset = self._state.get("ticket_reset")
+            if isinstance(reset, dict):
+                from devlegate.ticket_reset import response
+
+                self._published_inspection_reset = response(reset)
+            else:
+                self._published_inspection_reset = None
             self._published_live_execution = (
                 {
                     key: value
