@@ -1,0 +1,36 @@
+{
+  "code_base_head": "a4674ab36b94029c239fb5bc94284ad59f044b16",
+  "conclusion": "incomplete",
+  "control_head": "e54cab0f664664029fb952e0743664f1f809c4d2",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-206",
+  "execution_id": "2a3a598e01a94a828708b01b0a3feeec",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-206",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Implement authenticated independent committed ticket inspection using a detached published revision, then extend it to exact execution, review and prompt evidence with bounded admission, cancellation and lifecycle integration.",
+    "Remove replaced owner routes and complete the required IPC, concurrency, privacy, lifecycle and measurement regressions; run final focused checks and obtain exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-206/2a3a598e01a94a828708b01b0a3feeec.md",
+  "report_sha256": "fa2220fa8a4d91cab3ace47b98cd0895819235a25128be678afc09c8a740086c",
+  "resource_generation": "162e54917093cf22e32be1b1a22a4574ea0cd11e0203b32e94f4827910461a68",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-206",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Implement authenticated independent committed ticket inspection using a detached published revision, then extend it to exact execution, review and prompt evidence with bounded admission, cancellation and lifecycle integration.",
+      "Remove replaced owner routes and complete the required IPC, concurrency, privacy, lifecycle and measurement regressions; run final focused checks and obtain exact-checkpoint hosted CI."
+    ],
+    "report": "The committed inspection route remains owner-bound; this execution did not implement the required end-to-end route. ./dev setup succeeded. The concurrent cache regression and held-worker inspection tests passed (3 tests); the broader focused test command timed out after 120 seconds. ./dev lint and git diff --check passed. No before/after measurements were collected in this execution.",
+    "summary": "Retained the independent published service inspection and thread-safe committed workflow projection cache."
+  },
+  "workspace_head": "b92512ac25126e63065daf7d85656ede26660795"
+}
