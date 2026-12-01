@@ -32,7 +32,7 @@ Evaluate at least these alternatives against actual user workflows:
 - **Reset into backlog:** explicitly or by policy, leave the ticket in `backlog` until the operator moves it to `todo`.
 - **Preserve prior workflow state:** distinguish resetting an execution from changing ticket scheduling; establish which prior states are meaningful/safe to retain.
 - **Hold / deferred activation:** separate resetting the old execution from allowing a fresh one, without an additional ticket move; assess the extra persistent state, crash recovery and operator complexity.
-- **Optional CLI destination/mode:** e.g. `--to todo|backlog`, only if justified. Decide whether it is necessary at all; **do not choose its default yet**.
+- **Optional CLI destination/mode:** e.g. `--to todo|backlog`, only if justified. Decide whether it is necessary at all; **see the superseding curator decision below**.
 
 Compare outcomes for a reset initiated from `review`, `todo` or `backlog`, both with and without an active worker, and the common case where the operator simply wants a new execution immediately. Define the default using the least surprising operator behavior and smallest adequate interface, and document any genuinely necessary explicit control.
 
@@ -59,8 +59,8 @@ The chosen policy must distinguish a reset request/acknowledgement, proven retir
 
 ## Curator decision — 2026-12-01
 
-Option E is selected: provide an explicit reset destination of todo or backlog, using the canonical ticket state rather than a new hold. Reset discards the owned cycle workspace and its accumulated tracked/untracked/ignored side effects; no continuation from discarded implementation. The selected disposition is durable; backlog prevents new admission, todo authorizes ordinary eligible scheduling after proven retirement. The exact CLI spelling, default if omitted and fresh admission base are not yet settled. Expanded operator interaction/TUI is deferred. This decision supersedes the open choice among alternatives above, not the remaining default/implementation gate. See docs/architecture/g0-curator-decisions-2026-12-01.md.
+Option E is selected: provide an explicit reset destination of todo or backlog, using the canonical ticket state rather than a new hold. Reset discards the owned cycle workspace and its accumulated tracked/untracked/ignored side effects; no continuation from discarded implementation. The selected disposition is durable; backlog prevents new admission, todo authorizes ordinary eligible scheduling after proven retirement. The default when the option is omitted is backlog; todo requires explicit selection. The exact CLI spelling and fresh admission base are not yet settled. Expanded operator interaction/TUI is deferred. This decision supersedes the open choice among alternatives above, not the remaining default/implementation gate. See docs/architecture/g0-curator-decisions-2026-12-01.md.
 
 ## Current status
 
-**Decision backlog, not an implementation authorization.** The destination-choice policy is selected as E; omitted-option default and CLI spelling remain unresolved. No additional hold is selected. Revisit with the operator in this iteration before moving to `todo`. TASK-056 is a motivating incident, not a dependency or part of this ticket's scope.
+**Decision backlog, not an implementation authorization.** The destination-choice policy is selected as E; the omitted-option default is backlog; CLI spelling remains unresolved. No additional hold is selected. Revisit with the operator in this iteration before moving to `todo`. TASK-056 is a motivating incident, not a dependency or part of this ticket's scope.
