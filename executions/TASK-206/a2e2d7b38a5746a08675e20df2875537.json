@@ -1,0 +1,36 @@
+{
+  "code_base_head": "a4674ab36b94029c239fb5bc94284ad59f044b16",
+  "conclusion": "incomplete",
+  "control_head": "f76a0abadd61d15ff0a3c1ac2a65e30c55b7173a",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-206",
+  "execution_id": "a2e2d7b38a5746a08675e20df2875537",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-206",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Implement independent committed ticket, execution and saved-prompt inspection with detached attributed state, bounded admission and cancellation, and remove replaced owner observation routes.",
+    "Complete real IPC, lifecycle, provenance and concurrency regressions, collect comparable Git and latency measurements, and run final focused tests, lint and whitespace checks."
+  ],
+  "report_artifact": "executions/TASK-206/a2e2d7b38a5746a08675e20df2875537.md",
+  "report_sha256": "1ad71b38d6a7e127e691073eaf63312a24dd98dd1ccdd825aed038eba4984b15",
+  "resource_generation": "03c96fde8e891eb76143a6f257a87e27747db675eb22404dc3b6263478b3acf9",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-206",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Implement independent committed ticket, execution and saved-prompt inspection with detached attributed state, bounded admission and cancellation, and remove replaced owner observation routes.",
+      "Complete real IPC, lifecycle, provenance and concurrency regressions, collect comparable Git and latency measurements, and run final focused tests, lint and whitespace checks."
+    ],
+    "report": "The committed inspection path still depends on owner-only evidence and mutable state; moving it without separating those proof inputs would be unsafe. Local pytest and lint could not start because pytest and the repository .venv are unavailable; python compileall and git diff --check passed. Hosted CI has not been run.",
+    "summary": "Made the bounded committed workflow projection cache safe for concurrent readers without holding its lock during Git reads, and added a concurrent revision-attribution regression. Preserved the existing independent service inspection work."
+  },
+  "workspace_head": "fb81559d65a1062d8542bb24becf9af90350b5be"
+}
