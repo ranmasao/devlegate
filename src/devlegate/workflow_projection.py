@@ -9,6 +9,7 @@ import hashlib
 import os
 import re
 import subprocess
+import threading
 from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -126,7 +127,7 @@ def _remember(cache: OrderedDict, key, value, capacity: int) -> None:
 
 
 class WorkflowProjectionCache:
-    """One cache per configured project/owner; call from its serialized read path."""
+    """Bounded shared cache for immutable projections of a configured project."""
 
     def __init__(
         self, repo: Path, workflow_paths: Mapping[str, str], *,
@@ -148,6 +149,7 @@ class WorkflowProjectionCache:
             tuple[WorkflowDirectory, ...], CommittedWorkflowGraph
         ] = OrderedDict()
         self._blobs: OrderedDict[str, _ParsedBlob] = OrderedDict()
+        self._lock = threading.Lock()
 
     def observe(self, control_head: str) -> WorkflowProjection:
         """Materialize an exact commit ID, never a live ref or a peeled tag."""
@@ -163,12 +165,16 @@ class WorkflowProjectionCache:
             WorkflowDirectory(state, path, *tree.get(path, (None, None)))
             for state, path in self._paths
         )
-        graph = self._graphs.get(directories)
+        with self._lock:
+            graph = self._graphs.get(directories)
+            if graph is not None:
+                self._graphs.move_to_end(directories)
         if graph is None:
             graph = self._build(directories)
-            _remember(self._graphs, directories, graph, self._graph_capacity)
-        else:
-            self._graphs.move_to_end(directories)
+            with self._lock:
+                # Another reader may have completed the same immutable graph.
+                graph = self._graphs.get(directories, graph)
+                _remember(self._graphs, directories, graph, self._graph_capacity)
         return WorkflowProjection(control_head, graph)
 
     def _git(self, *args: str, input_text: str | None = None) -> bytes:
@@ -288,7 +294,8 @@ class WorkflowProjectionCache:
 
         regular = {"100644", "100755"}
         oids = dict.fromkeys(obj for _, _, mode, obj in claims if mode in regular)
-        blobs = {oid: self._blobs[oid] for oid in oids if oid in self._blobs}
+        with self._lock:
+            blobs = {oid: self._blobs[oid] for oid in oids if oid in self._blobs}
         blobs.update(self._read_blobs([oid for oid in oids if oid not in blobs]))
         locations = defaultdict(list)
         by_id = defaultdict(list)
@@ -353,6 +360,7 @@ class WorkflowProjectionCache:
             _fingerprint(working_entries),
         )
         observation_timeout()
-        for oid in oids:
-            _remember(self._blobs, oid, blobs[oid], self._blob_capacity)
+        with self._lock:
+            for oid in oids:
+                _remember(self._blobs, oid, blobs[oid], self._blob_capacity)
         return graph
