@@ -1,0 +1,36 @@
+{
+  "code_base_head": "43311b02af6c6ab34eed37c66f2d1a3ccec6ed0c",
+  "conclusion": "incomplete",
+  "control_head": "3477bbfcbe0c1fc480c90295e186569b1c3f1c89",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-232",
+  "execution_id": "5ed6fa1aa54a478f81ec1699b9cea632",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-232",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Implement attributed owner-only status publication and scoped reuse of equivalent iteration observations, preserving independent mutation-time revalidation and coherent diagnostics.",
+    "Measure comparable before/after Git calls, status collections, busy time and responsiveness, and run all required lifecycle, concurrency, recovery, IPC and discovery regressions; document the upgrade/readiness boundary."
+  ],
+  "report_artifact": "executions/TASK-232/5ed6fa1aa54a478f81ec1699b9cea632.md",
+  "report_sha256": "c5f0f245d3621bff28c081600833b7942fd9d5e85850d5c11448ee5d6f01c3d7",
+  "resource_generation": "d990dd4e8613ccb3d6c15a694de3a4f4791a3f14838824c6daa0afc2a2704607",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-232",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Implement attributed owner-only status publication and scoped reuse of equivalent iteration observations, preserving independent mutation-time revalidation and coherent diagnostics.",
+      "Measure comparable before/after Git calls, status collections, busy time and responsiveness, and run all required lifecycle, concurrency, recovery, IPC and discovery regressions; document the upgrade/readiness boundary."
+    ],
+    "report": "Stopped before implementation because the detached ServiceSnapshot does not update the independently published StatusSnapshot, live-worker evidence or retry candidates, and the loop-tail refresh can follow durable writes and mutations; an unconditional substitution would risk stale or mixed status. The idle path at runtime.py:4181 refreshes before the state write at 4336\u20134341, so it is not automatically equivalent to the loop-tail observation. A safe implementation requires scoped attribution and explicit treatment of those fields, which remains unimplemented. Baseline commands: `./dev test tests/test_service_snapshot.py` passed (30 tests); `./dev lint` passed; `git diff --check` passed. No before/after performance measurements or required full focused regression set were collected.",
+    "summary": "Inspected the status publication and owner polling paths; no implementation changes were made."
+  },
+  "workspace_head": "43311b02af6c6ab34eed37c66f2d1a3ccec6ed0c"
+}
