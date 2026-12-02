@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231"]
 ---
 
 ## Milestone
@@ -193,6 +193,10 @@ Curator approved bounded research decomposition after four incomplete TASK-219 e
 The five new tickets are mandatory transitive prerequisites through the two gate dependencies; no artificial A-to-B hard edge. Prefer A first, then B, with one bounded assignment at a time. All seven initially remain backlog pending promotion; active/review TASK-221 is independent and unchanged. Architect carries concise independently reviewed predecessor evidence into each final gate specification before promotion, without assuming worker access to private control history. Architect synthesizes results and proposes actual implementation slices, Curator selects them. Trust documented Git/SQLite/Linux guarantees; test usage and discriminating assumptions, reuse established findings instead of repeating them. No universal fingerprint or physical continuity substitute, no benchmark framework. Honest bounded negative result can be reviewed; it does not prove a replacement sufficient. G0 overall remains open, including separate publication/retention/reconciliation/COW and other already required outcomes. No production changes, migration, or relaxation of current proof contracts.
 
 **2026-12-02 — reviewed inputs and gate promotion:** TASK-222–226 are DONE; Architect supplied accepted A1/A2 and B1/B2/B3 evidence digests in TASK-219/220, including independent consumer dispositions, measured primitive limits, candidate-workspace environment mismatch and narrow Trace2 attribution blocker. Both independent selection-input gates are promoted to todo after spec revision; no artificial A-to-B dependency or waiting for unrelated work. TASK-227 is independently integrated; installed runtime update remains operator-owned and is not required for these research tasks. TASK-214 telemetry remains deferred to the next iteration. G0 overall remains open, no implementation authorization.
+
+## G0 A/B synthesis and remaining research — 2026-12-02
+
+TASK-219 and TASK-220 are DONE; reviewed A/B results and Architect-proposed vertical boundaries are recorded in docs/architecture/g0-ab-synthesis-2026-12-02.md. No further broad A/B comparative audit. G0-C1 TASK-228 (immutable publication/ACK), G0-C2 TASK-229 (retention/cycle endpoints), G0-D TASK-230 (aggregate reconciliation and conditional isolation), and G0-E TASK-231 (narrow positive hook predicate) are mandatory bounded remaining selection inputs, queued independently on satisfied prerequisites. Existing curator decisions and G0-before-broad-C/I/R/W gate remain. Remaining COW/fallback and containment/shared-Git/host/IPC/self-host conformance must be explicitly dispositioned against selected boundaries; not a new general audit. Curator selects actual complete self-hostable implementation slices and release allocation after reviewed evidence. TASK-214 remains deferred, no automatic install or production migration.
 
 ## Acceptance criteria
 
