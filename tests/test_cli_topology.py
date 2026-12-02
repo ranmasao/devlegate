@@ -488,6 +488,38 @@ def test_real_cli_force_stop_escalates_existing_graceful_lifecycle(
             except (ProcessLookupError, ValueError):
                 pass
 
+def _systemd_test_command(name, service, config):
+    return [
+        "systemd-run", "--user", f"--unit={name}",
+        "-p", "Type=notify", "-p", "Delegate=yes", "-p", "KillMode=mixed",
+        "-p", "TimeoutStopSec=infinity", "-p", "Restart=no",
+        "-E", "DEVLEGATE_HOST_MODE=external", "-E", "DEVLEGATE_REQUIRE_NOTIFY=1",
+        "-E", f"XDG_CONFIG_HOME={service.registry_home}",
+        "-E", f"PYTHONPATH={Path(__file__).resolve().parents[1] / 'src'}",
+        f"--working-directory={service.cwd}",
+        sys.executable, "-m", "devlegate", "--env", str(config), "foreground",
+    ]
+
+
+def test_systemd_test_command_uses_checkout_source(tmp_path):
+    service = Namespace(registry_home=tmp_path, cwd=tmp_path)
+    command = _systemd_test_command("test.service", service, tmp_path / ".env")
+    pythonpath = next(arg for arg in command if arg.startswith("PYTHONPATH="))
+    assert command[command.index(pythonpath) - 1] == "-E"
+    assert command[-6:] == [
+        sys.executable, "-m", "devlegate", "--env", str(tmp_path / ".env"),
+        "foreground",
+    ]
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", "import devlegate; print(devlegate.__file__)"],
+        cwd=tmp_path, env={**os.environ, "PYTHONPATH": pythonpath.split("=", 1)[1]},
+        check=True, capture_output=True, text=True,
+    )
+    assert Path(result.stdout.strip()).resolve() == (
+        Path(__file__).resolve().parents[1] / "src/devlegate/__init__.py"
+    )
+
+
 @pytest.mark.skipif(
     os.environ.get("DEVLEGATE_TEST_REAL_SYSTEMD") != "1",
     reason="requires a user manager with writable cgroup v2 delegation",
@@ -525,13 +557,7 @@ def test_real_systemd_lifecycle_escalation(git_fixture, monkeypatch, action):
     )
     assert before.stdout.strip() == "not-found"
     subprocess.run(
-        ["systemd-run", "--user", f"--unit={name}",
-         "-p", "Type=notify", "-p", "Delegate=yes", "-p", "KillMode=mixed",
-         "-p", "TimeoutStopSec=infinity", "-p", "Restart=no",
-         "-E", "DEVLEGATE_HOST_MODE=external", "-E", "DEVLEGATE_REQUIRE_NOTIFY=1",
-         "-E", f"XDG_CONFIG_HOME={service.registry_home}",
-         f"--working-directory={service.cwd}",
-         sys.executable, "-m", "devlegate", "--env", str(config), "foreground"],
+        _systemd_test_command(name, service, config),
         check=True, capture_output=True, text=True, timeout=20,
     )
     try:
