@@ -145,9 +145,14 @@ def _head(owner, *, supervising_worker: bool = False) -> tuple[str, dict]:
 
 
 def _ticket(owner, head: str, object_id: str) -> tuple[TicketObservation, list[str]]:
-    control = owner.control_worktree
-    workflow = owner._workflow_paths()
-    graph = owner._committed_workflow(head).graph
+    return _committed_ticket(
+        owner.control_worktree, owner._workflow_paths(),
+        owner._committed_workflow(head).graph, head, object_id,
+    )
+
+
+def _committed_ticket(control, workflow, graph, head: str, object_id: str):
+    """Describe one ticket using only its supplied immutable graph and revision."""
     if graph.inspection_invalid_path is not None:
         raise EvidenceError(
             f"non-regular canonical evidence: {graph.inspection_invalid_path}"
