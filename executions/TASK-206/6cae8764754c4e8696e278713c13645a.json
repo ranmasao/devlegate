@@ -1,0 +1,36 @@
+{
+  "code_base_head": "43311b02af6c6ab34eed37c66f2d1a3ccec6ed0c",
+  "conclusion": "incomplete",
+  "control_head": "e348ad38abf5c91549f281fd7e3883437c8c0c02",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-206",
+  "execution_id": "6cae8764754c4e8696e278713c13645a",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-206",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Implement the independent authenticated ticket inspection route with bounded subprocess output, query admission, deadline and cancellation, coherent revision attribution, and truthful detached diagnostics; remove the superseded owner route.",
+    "Add the required causal real-IPC, concurrent revision, lifecycle, evidence and retained-consumer regressions, and measure comparable Git calls, owner occupancy and query/reset/stop latency."
+  ],
+  "report_artifact": "executions/TASK-206/6cae8764754c4e8696e278713c13645a.md",
+  "report_sha256": "d33e34774c53ce38799fa92a887c34c581fd77ef1f6d7444c076bd0748651f35",
+  "resource_generation": "49fbc2b5871c2ef5512b67ad79335fb92be9c395ed8e4cae8cd604eba817ef24",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-206",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Implement the independent authenticated ticket inspection route with bounded subprocess output, query admission, deadline and cancellation, coherent revision attribution, and truthful detached diagnostics; remove the superseded owner route.",
+      "Add the required causal real-IPC, concurrent revision, lifecycle, evidence and retained-consumer regressions, and measure comparable Git calls, owner occupancy and query/reset/stop latency."
+    ],
+    "report": "The retained service bypass and projection cache were preserved; ordinary ticket IPC still enters the owner observation queue. The current projection and history runners use subprocess.run(capture_output=True), so merely routing them through connection threads would leave unbounded intermediate output; a safe bounded runner and lifecycle cancellation integration were not implemented in this execution. No independent ticket route or end-to-end attempt was completed, and required measurements and hosted exact-checkpoint CI remain outstanding. Ran `./dev test -q tests/test_inspection.py::test_workflow_cache_initialization_is_shared_across_readers tests/test_inspection.py::test_service_inspection_does_not_enter_owner_queue tests/test_workflow_projection.py` (20 passed), `./dev lint` (passed), and `git diff --check` (passed).",
+    "summary": "Made initialization of the shared workflow projection cache thread-safe while keeping Git reads outside its initialization lock. Added a concurrent initialization regression."
+  },
+  "workspace_head": "f55da78f9792e909992ac9dda5b24ecee4e09c29"
+}
