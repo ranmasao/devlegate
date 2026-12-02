@@ -93,6 +93,10 @@ TASK-168 requirement-first proof/cost audit after actual runtime changes. Use A2
 
 TASK-219/220 and TASK-228–231 are DONE at control 34f18da27d5635565c4b715ee4302e1310d5f5b9; product unchanged 43311b02af6c6ab34eed37c66f2d1a3ccec6ed0c. See [G0 final selection proposal](g0-final-selection-2026-12-02.md) for proposed vertical G1–G6 boundaries, evidence limits, release allocation and residual conformance disposition. Selection research complete; Curator selection and actual implementation conformance open. Conditional COW only on demonstrated destructive raw-preimage need; preserve conflict/replay, containment and exact CI, explicit quiescent self-host and final audit gates. G1 identity/addressing, G2 logical custody, G3 exact integration, G4 immutable publication/retention, G5 persistent workspace/squash/reconciliation, G6 mainly additive QA. No new child IDs/promotions/dependency changes, release freeze or product changes.
 
+## Iteration priority correction — 2026-12-02
+
+Curator approved restoring direct simplification and urgent defect work as the main priority for the remaining iteration. See [iteration priorities](iteration-priorities-2026-12-02.md). O1 TASK-206 and O-status TASK-232 are independently runnable; preserve G0 evidence and G1–G5 candidate replacements without a mandatory linear G1-first queue. Narrow F1 existing checkpoint/recovery defect and independent proof gaps precede optional G6 capabilities. No further general G0 research, no release freeze, no relaxation of final audit gates. Actual implementation boundaries, net simplification and exact CI remain required.
+
 ## Cross-audit finding disposition (deduplicated, not one ticket per row)
 
 | Cluster | Sources | Decision / destination |

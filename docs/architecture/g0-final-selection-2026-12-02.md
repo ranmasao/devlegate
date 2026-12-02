@@ -77,3 +77,7 @@ No new general research series. Place remaining real-effect tests at affected im
 ## Selection recommendation
 
 G1 first; G2 next (strongest structural saving), G3 independently where sufficient, G4 then G5 subject to actual coupled-consumer boundaries. Prefer proven net simplifying G1/G2/G3/G4 for 0.5.8, not a commitment to all four before release. G5 provisional; G6 and diagnostic export default 0.5.9. TASK-213 cross-release; no release freeze. Curator may select G1+G2 if split cannot stay self-hostable without duplicate authority. On selection scope first bounded child with actual init/config/identity consumers and concise reviewed evidence; promote and append required ID then. No broad C/I/R/W before Curator selection of G0 disposition and slice. No production changes or new runnable work in this document.
+
+## Iteration priority correction — 2026-12-02
+
+Curator approved restoring direct simplification and urgent defect work as the main priority for the remaining iteration. See [iteration priorities](iteration-priorities-2026-12-02.md). O1 TASK-206 and O-status TASK-232 are independently runnable; preserve G0 evidence and G1–G5 candidate replacements without a mandatory linear G1-first queue. Narrow F1 existing checkpoint/recovery defect and independent proof gaps precede optional G6 capabilities. No further general G0 research, no release freeze, no relaxation of final audit gates. Actual implementation boundaries, net simplification and exact CI remain required.
