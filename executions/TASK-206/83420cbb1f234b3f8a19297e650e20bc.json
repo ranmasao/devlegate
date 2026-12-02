@@ -1,0 +1,38 @@
+{
+  "code_base_head": "43311b02af6c6ab34eed37c66f2d1a3ccec6ed0c",
+  "conclusion": "incomplete",
+  "control_head": "847bfd0294481dc736b61bdf7d89d244117e1c7a",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-206",
+  "execution_id": "83420cbb1f234b3f8a19297e650e20bc",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-206",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the independent authenticated ticket inspection route: capture and verify attributable control identity, safely share the cache and detached diagnostics, and remove the superseded owner route.",
+    "Implement bounded independent query admission, deadline, cancellation and shutdown behavior, and prove responsiveness and coherence with the required real IPC, concurrent-advancement, failure and retained-consumer regressions.",
+    "Measure comparable old/new Git calls, full owner occupancy and query/reset/stop latency; update inspection and upgrade documentation, then run all final focused checks."
+  ],
+  "report_artifact": "executions/TASK-206/83420cbb1f234b3f8a19297e650e20bc.md",
+  "report_sha256": "a98f8841515831f1db7832ac6bb3aa3d4d791acb796be672fe79a1c2544f9eeb",
+  "resource_generation": "f66fb5e602e7f8e090db0266ed65ab18518bd10cf3a17a3e3443cde2e7f4fdd2",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-206",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the independent authenticated ticket inspection route: capture and verify attributable control identity, safely share the cache and detached diagnostics, and remove the superseded owner route.",
+      "Implement bounded independent query admission, deadline, cancellation and shutdown behavior, and prove responsiveness and coherence with the required real IPC, concurrent-advancement, failure and retained-consumer regressions.",
+      "Measure comparable old/new Git calls, full owner occupancy and query/reset/stop latency; update inspection and upgrade documentation, then run all final focused checks."
+    ],
+    "report": "Stopped with only the committed-ticket rendering extraction complete; the production ticket route remains owner-bound and the assignment's acceptance criteria are not met. The existing IPC server starts a handler per authenticated connection, so moving expensive reads there directly would not by itself provide bounded query concurrency or cancellation. _control_identity also compares worktree registration HEAD with the sampled revision, requiring careful treatment of concurrent advancement. No old/new measurements or hosted CI were performed. Checks run: ./dev test -q tests/test_inspection.py::test_ticket_and_execution_do_not_require_remote tests/test_inspection.py::test_ambiguous_ticket_state_refused (3 passed); ./dev test -q tests/test_workflow_projection.py (18 passed); ./dev lint (passed); git diff --check (passed). These are intermediate checks, not the required full focused acceptance regressions.",
+    "summary": "Separated committed ticket rendering from the owner-bound wrapper, allowing it to consume an explicit revision and workflow graph. Preserved the existing published service view and bounded projection cache work."
+  },
+  "workspace_head": "21cd776263816b830b1cdd7390151c712e213c76"
+}
