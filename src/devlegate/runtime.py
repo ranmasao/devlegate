@@ -765,6 +765,7 @@ class ServiceEngine:
             self.state_dir / "worktrees" / self._state_key / "control"
         )
         self._workflow_cache: WorkflowProjectionCache | None = None
+        self._workflow_cache_lock = threading.Lock()
         self.execution_worktree_root = self.state_dir / "worktrees" / self._state_key
         self._state: dict[str, object] = {"phase": "idle"}
         self._dirty_fingerprint: str | None = None
@@ -3165,11 +3166,16 @@ class ServiceEngine:
 
     def _committed_workflow(self, head: str) -> WorkflowProjection:
         self._assert_repository_owner()
-        if self._workflow_cache is None:
-            self._workflow_cache = WorkflowProjectionCache(
-                self.control_worktree, self._workflow_paths(),
-            )
-        return self._workflow_cache.observe(head)
+        return self._shared_workflow_cache().observe(head)
+
+    def _shared_workflow_cache(self) -> WorkflowProjectionCache:
+        """Initialize the shared cache once without locking its Git reads."""
+        with self._workflow_cache_lock:
+            if self._workflow_cache is None:
+                self._workflow_cache = WorkflowProjectionCache(
+                    self.control_worktree, self._workflow_paths(),
+                )
+            return self._workflow_cache
 
     def _ticket_store(
         self, *, head: str | None = None, require_clean: bool = False,

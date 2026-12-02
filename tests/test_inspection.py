@@ -568,6 +568,22 @@ def test_service_inspection_does_not_enter_owner_queue(owner, monkeypatch):
     assert view["mutation_authorized"] is False
 
 
+def test_workflow_cache_initialization_is_shared_across_readers(owner):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    owner._workflow_cache = None
+    barrier = Barrier(8)
+
+    def cache():
+        barrier.wait()
+        return owner._shared_workflow_cache()
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        caches = list(executor.map(lambda _: cache(), range(8)))
+    assert all(item is caches[0] for item in caches)
+
+
 @pytest.mark.parametrize("columns", [80, 120])
 def test_service_render_real_snapshot_and_lifecycle(owner, monkeypatch, columns):
     from devlegate.cli import _render_service_inspection
