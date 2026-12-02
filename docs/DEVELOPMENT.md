@@ -480,6 +480,14 @@ bound output before materializing it (4 MiB projection/batch, 1 MiB identity/his
 64 KiB stderr), concurrently feed batch stdin and drain stdout/stderr, and reap
 children on every outcome. The IPC response limit remains 1 MiB. Cache locks only
 protect bounded lookups/publication; Git reads and parsing do not hold them.
+These runner byte/time/configuration limits apply only to independent queries.
+Owner projection consumers retain `clean_preview.observe_git` and its established
+30 s ceiling, path/configuration/error policy and uncapped aggregate batch output.
+Both policies populate the same immutable graph/blob cache. Thus a large cold
+query can refuse while owner scheduling remains available; a cached graph avoids
+that batch read, but query identity/history/deadline/response bounds still apply.
+Nonzero identity probes (including `check=False` callers) fail closed as unavailable
+in the independent runner; they cannot manufacture a successful missing identity.
 
 The replaced service/ticket owner dispatch and ticket live-state annotations are
 removed. Execution/report/review/saved-prompt, workspace inspection, workspace ls
@@ -549,6 +557,28 @@ and hold both query slots while proving overload refusal, disconnect cancellatio
 shutdown cleanup and service availability. Revision-capture tests advance control
 and reopen the same ID while a query is held after capture, proving exact old/new
 state, dependencies and history without mixed evidence or stale fallback.
+
+Policy-isolation rework repeats `test_live_worker_inspection` with the prior
+unconditionally bounded projection runner, then with the corrected owner runner,
+on the same fixture shape. Both complete runs passed, including read cancellation
+and worker retirement. These compare the policy correction, not the older
+owner-route removal above:
+
+| Observation | Before correction | After correction |
+| --- | ---: | ---: |
+| Reset acknowledgement during gated ticket history | 435.41 ms | 443.24 ms |
+| Force-stop CLI through service exit during gated ticket history | 2094.74 ms | 2224.93 ms |
+| Warm scheduled ticket IPC (three reads) | 48.24–56.14 ms, 13 Git | 47.71–52.68 ms, 13 Git |
+| Warm scheduled service IPC (three reads) | 0.86–1.31 ms, 0 Git | 0.88–1.03 ms, 0 Git |
+
+Independent reads occupy no owner observation slot in either policy run. Stop
+includes shutdown, rather than only admission. No speedup is inferred. The large
+workflow regression adds 220 valid ordinary tickets: its cold batch is 5,157,906
+bytes. The prior query policy fails at the actual owner `_ticket_store` consumer;
+the corrected owner accepts cold and warm (6/2 projection Git calls, 127.18 ms
+cold full store call including fresh working proof). Cold authenticated ticket
+IPC still refuses `TOO_EXPENSIVE`, without warming the cache or changing Git/SQLite
+evidence; the shared warm graph is usable within the remaining query bounds.
 
 ### Cleanup screening measurement
 

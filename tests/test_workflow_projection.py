@@ -89,6 +89,7 @@ def counts(monkeypatch):
 
     monkeypatch.setattr(projection, "_git", bounded_run)
     monkeypatch.setattr(clean_preview, "observe_git", run)
+    monkeypatch.setattr(projection, "observe_git", run)
     monkeypatch.setattr(projection, "parse_ticket_content", parse)
     monkeypatch.setattr(tickets, "parse_ticket_content", parse)
     return calls, parses, batches
@@ -127,9 +128,9 @@ def test_concurrent_cache_misses_keep_revision_identity(repo, monkeypatch):
     barrier = Barrier(2, timeout=10)
     read_blobs = cache._read_blobs
 
-    def concurrent_read(oids):
+    def concurrent_read(oids, **kwargs):
         barrier.wait()
-        return read_blobs(oids)
+        return read_blobs(oids, **kwargs)
 
     monkeypatch.setattr(cache, "_read_blobs", concurrent_read)
     with ThreadPoolExecutor(max_workers=2) as pool:

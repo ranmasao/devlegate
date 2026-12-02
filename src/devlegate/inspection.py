@@ -546,6 +546,8 @@ def inspect_committed_ticket(owner, object_id: str) -> dict:
     def runner(repo, *args, check=True):
         # All identity/projection/history reads have bounded pipes and share the
         # caller's cancellation/deadline. No filters, hooks or lazy fetches run.
+        # Even check=False probes fail closed on nonzero: bounded_git cannot
+        # represent an exit status, and missing identity is unavailable evidence.
         raw = bounded_git(repo, *args, limit=MAX_PAYLOAD_BYTES)
         return subprocess.CompletedProcess(args, 0, raw.decode("utf-8"), "")
 
@@ -556,7 +558,7 @@ def inspect_committed_ticket(owner, object_id: str) -> dict:
     ) != head:
         raise EvidenceError("control HEAD differs from canonical branch")
     _control_identity(owner, control, head, committed_only=True, runner=runner)
-    projection = owner._shared_workflow_cache().observe(head)
+    projection = owner._shared_workflow_cache().observe(head, bounded=True)
     observation, blockers = _committed_ticket(
         control, owner._workflow_paths(), projection.graph, head, object_id,
         runner=runner,
