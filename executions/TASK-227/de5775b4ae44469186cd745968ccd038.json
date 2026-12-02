@@ -1,0 +1,30 @@
+{
+  "code_base_head": "926548ce991d63a0e9b84faef5a1a98437bff42c",
+  "conclusion": "completed",
+  "control_head": "44f82e002404dc212dae1c06d8a923b8f96d5422",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-227",
+  "execution_id": "de5775b4ae44469186cd745968ccd038",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-227",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-227/de5775b4ae44469186cd745968ccd038.md",
+  "report_sha256": "5a1ddb98993405b9adc36c823bb3a536716c2fab2877ccc10be1d0ffd9252083",
+  "resource_generation": "43f44ad079feb7d33778fb3842669f8ed31b7e7a6a37a32753ca9d943a9a4fb4",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-227",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Scope: only .devlegate/worker.md changed, adding one paragraph; final diff inspection confirmed all prior text remains intact. No tests, shared/default templates, runtime behavior, installation, or migration changed.\n\nResearch: .devlegate/project.md:11-12 explicitly routes the worker role to .devlegate/worker.md. src/devlegate/project_context.py:176-229 loads the manifest and worker documents from the original admitted product commit, selecting context.for_role(\"worker\"). src/devlegate/runtime.py:4977-4980 loads that context using execution_admitted_base_head (workspace.base_head fallback), then passes it as WorkerPromptInput.project at lines 5028-5039. src/devlegate/worker_prompt.py:84-99 fences the document text and records its source; render_worker_prompt includes it under Project Worker Instructions at lines 156-157. Existing tests/test_worker_prompt.py::test_project_instructions_compose_with_common_report_contract reads this repository's worker.md and verifies composition with the common durable-report contract; no test wording was adapted.\n\nFinal required commands and actual results:\n- ./dev test -q tests/test_worker_prompt.py::test_project_instructions_compose_with_common_report_contract \u2014 exit 0; 1 passed in 0.34s.\n- ./dev lint \u2014 exit 0; All checks passed! (configured scope: src, tests, tools).\n- git diff --check \u2014 exit 0; no output.\n\nLimitations: local verification is the required focused composition regression and lint/whitespace checks. Exact-checkpoint hosted CI remains required through normal independent review and integration; it was not run by this worker.",
+    "summary": "Added concise, provider-neutral test-maintenance guidance to .devlegate/worker.md: retire obsolete or redundant checks, preserve valid regression protection, and use current approved requirements and architecture as authority while reporting uncertainty. Existing durable-report and validation instructions are preserved."
+  },
+  "workspace_head": "b4f8c7dfc9891b8203f6d8d4c6759361fafabde8"
+}
