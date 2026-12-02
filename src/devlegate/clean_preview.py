@@ -147,20 +147,22 @@ def _working_evidence_blockers(control: Path, tree: dict[str, str]) -> list[str]
     return blockers
 
 
-def _control_identity(owner, control: Path, head: str, *, committed_only=False) -> dict:
+def _control_identity(
+    owner, control: Path, head: str, *, committed_only=False, runner=observe_git,
+) -> dict:
     """A matching HEAD alone cannot identify the configured control checkout."""
     manager = ExecutionWorkspaceManager(
-        owner.repo, owner.execution_worktree_root, "inspection", runner=observe_git,
+        owner.repo, owner.execution_worktree_root, "inspection", runner=runner,
     )
     registration = manager._registrations().get(control.resolve())
-    common = observe_git(
+    common = runner(
         owner.repo, "rev-parse", "--path-format=absolute", "--git-common-dir",
     ).stdout.strip()
-    observed_common = observe_git(
+    observed_common = runner(
         control, "rev-parse", "--path-format=absolute", "--git-common-dir",
     ).stdout.strip()
-    top = observe_git(control, "rev-parse", "--show-toplevel").stdout.strip()
-    branch = observe_git(control, "symbolic-ref", "--quiet", "HEAD").stdout.strip()
+    top = runner(control, "rev-parse", "--show-toplevel").stdout.strip()
+    branch = runner(control, "symbolic-ref", "--quiet", "HEAD").stdout.strip()
     if (
         registration is None or registration.get("path") != str(control)
         or registration.get("head") != head
@@ -170,7 +172,7 @@ def _control_identity(owner, control: Path, head: str, *, committed_only=False) 
         or branch != f"refs/heads/{owner.control_branch}"
     ):
         raise EvidenceError("control checkout has foreign or conflicting registration")
-    admin = Path(observe_git(control, "rev-parse", "--absolute-git-dir").stdout.strip())
+    admin = Path(runner(control, "rev-parse", "--absolute-git-dir").stdout.strip())
     _safe_path(admin)
     for root in () if committed_only else (admin, Path(common)):
         _safe_path(root)

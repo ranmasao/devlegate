@@ -583,9 +583,35 @@ class UnixIPCServer:
                     if response_settled is None:
                         return
                     request = parse_request(payload)
-                    result = dispatch_request(
-                        self.engine, request, lifecycle=self.lifecycle
-                    )
+                    from devlegate.change_explorer import observation_budget
+
+                    token = None
+                    if (request.method == "inspect"
+                            and request.payload.get("object_type") == "ticket"):
+                        def cancelled():
+                            if self._stop.is_set():
+                                return True
+                            try:
+                                return connection.recv(
+                                    1, socket.MSG_PEEK | socket.MSG_DONTWAIT,
+                                ) == b""
+                            except BlockingIOError:
+                                return False
+                            except OSError:
+                                return True
+
+                        from devlegate.runtime import OBSERVATION_WAIT_SECONDS
+
+                        token = observation_budget.set((
+                            time.monotonic() + OBSERVATION_WAIT_SECONDS, cancelled,
+                        ))
+                    try:
+                        result = dispatch_request(
+                            self.engine, request, lifecycle=self.lifecycle
+                        )
+                    finally:
+                        if token is not None:
+                            observation_budget.reset(token)
                     response = encode_success_response(request.request_id, result)
                     if (request.method == "inspect"
                             and len(response) > MAX_PAYLOAD_BYTES):

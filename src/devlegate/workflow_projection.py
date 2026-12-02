@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import subprocess
 import threading
 from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
@@ -16,8 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-from .change_explorer import observation_timeout
-from .clean_preview import observe_git
+from .change_explorer import ObservationError, _git, observation_timeout
 from .git import GitObservationError
 from .tickets import (
     WORKFLOW_STATES,
@@ -179,14 +177,18 @@ class WorkflowProjectionCache:
 
     def _git(self, *args: str, input_text: str | None = None) -> bytes:
         try:
-            result = observe_git(self._repo, *args, input_text=input_text, binary=True)
-        except (OSError, subprocess.SubprocessError) as error:
+            return _git(
+                self._repo, *args, limit=4 * 1024 * 1024,
+                input_bytes=(
+                    input_text.encode("ascii") if input_text is not None else None
+                ),
+            )
+        except (OSError, ObservationError) as error:
             detail = getattr(error, "stderr", None)
             reason = os.fsdecode(detail).strip() if detail else str(error)
             command = args[1] if args[0] == "--literal-pathspecs" else args[0]
             message = f"workflow Git {command} failed: {reason}"
             raise GitObservationError(message) from error
-        return result.stdout
 
     def _tree(
         self, oid: str, *paths: str, recursive: bool = False,

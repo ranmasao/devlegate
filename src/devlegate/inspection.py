@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-"""Exact-object observations, executed only by the existing repository owner."""
+"""Committed ticket and published service reads; owner-bound execution/workspace IO."""
 
 from __future__ import annotations
 
@@ -144,14 +144,9 @@ def _head(owner, *, supervising_worker: bool = False) -> tuple[str, dict]:
     )
 
 
-def _ticket(owner, head: str, object_id: str) -> tuple[TicketObservation, list[str]]:
-    return _committed_ticket(
-        owner.control_worktree, owner._workflow_paths(),
-        owner._committed_workflow(head).graph, head, object_id,
-    )
-
-
-def _committed_ticket(control, workflow, graph, head: str, object_id: str):
+def _committed_ticket(
+    control, workflow, graph, head: str, object_id: str, *, runner=observe_git,
+):
     """Describe one ticket using only its supplied immutable graph and revision."""
     if graph.inspection_invalid_path is not None:
         raise EvidenceError(
@@ -172,7 +167,7 @@ def _committed_ticket(control, workflow, graph, head: str, object_id: str):
         })
     ticket = entry.ticket
     assert ticket is not None and entry.blob is not None and entry.text is not None
-    history = observe_git(
+    history = runner(
         control, "log", "--format=%H", "--no-renames", head, "--",
         *(f"{p}/{object_id}.md" for p in workflow.values()),
     ).stdout.splitlines()
@@ -546,6 +541,38 @@ def inspect_published_service(owner) -> dict:
     ).as_dict()
 
 
+def inspect_committed_ticket(owner, object_id: str) -> dict:
+    """Independent immutable evidence; no mutable checkout or owner authority."""
+    def runner(repo, *args, check=True):
+        # All identity/projection/history reads have bounded pipes and share the
+        # caller's cancellation/deadline. No filters, hooks or lazy fetches run.
+        raw = bounded_git(repo, *args, limit=MAX_PAYLOAD_BYTES)
+        return subprocess.CompletedProcess(args, 0, raw.decode("utf-8"), "")
+
+    control = owner.control_worktree
+    head = runner(control, "rev-parse", "HEAD").stdout.strip()
+    if resolve_ref_commit(
+        owner.repo, f"refs/heads/{owner.control_branch}", runner=runner,
+    ) != head:
+        raise EvidenceError("control HEAD differs from canonical branch")
+    _control_identity(owner, control, head, committed_only=True, runner=runner)
+    projection = owner._shared_workflow_cache().observe(head)
+    observation, blockers = _committed_ticket(
+        control, owner._workflow_paths(), projection.graph, head, object_id,
+        runner=runner,
+    )
+    result = InspectionView(
+        "devlegate.inspect-ticket.v1", "ticket", object_id, observation,
+        tuple(sorted(set(blockers))),
+    ).as_dict()
+    result["live_diagnostics"] = {
+        "status": "unavailable",
+        "reason": "reset, transfer conflict and working-copy state are not part "
+                  "of this committed observation; use service diagnostics",
+    }
+    return result
+
+
 def inspect_object(
     owner, object_type: ObjectType, object_id: str | None, *,
     include_prompt: bool = False, supervising_worker: bool = False,
@@ -553,6 +580,9 @@ def inspect_object(
     validate_identity(object_type, object_id, include_prompt=include_prompt)
     if object_type == "service":
         return inspect_published_service(owner)
+    if object_type == "ticket":
+        assert object_id is not None
+        return inspect_committed_ticket(owner, object_id)
     owner._assert_repository_owner()
     if object_type == "workspace":
         assert object_id is not None
@@ -560,37 +590,12 @@ def inspect_object(
         return inspect_clean(owner, object_id, supervising_worker=supervising_worker)
     assert object_id is not None
     head, identity = _head(owner, supervising_worker=supervising_worker)
-    observation, blockers = (
-        _ticket(owner, head, object_id) if object_type == "ticket"
-        else _execution(
-            owner, head, object_id, identity, include_prompt=include_prompt,
-            supervising_worker=supervising_worker,
-        )
+    observation, blockers = _execution(
+        owner, head, object_id, identity, include_prompt=include_prompt,
+        supervising_worker=supervising_worker,
     )
     if _head(owner, supervising_worker=supervising_worker) != (head, identity):
         raise EvidenceError("canonical control changed during inspection")
-    reset = owner._state.get("ticket_reset")
-    if isinstance(reset, dict) and (
-        object_type == "ticket" and reset["ticket_id"] == object_id
-    ):
-        from devlegate.ticket_reset import response
-
-        observation["reset"] = response(reset)
-    progress = owner._state.get("transfer_progress") or {}
-    if (
-        object_type == "ticket"
-        and owner._state.get("execution_ticket_id") == object_id
-        and isinstance(progress.get("conflict"), dict)
-    ):
-        from devlegate.transfer_transaction import waiting_message
-
-        active = progress.get("active_binding") is not None
-        key = "transfer_conflict" if active else "rework_conflict"
-        observation[key] = progress["conflict"]
-        blockers.append(waiting_message(
-            progress["conflict"], "update-base" if active else "REWORK",
-            progress.get("resolution_error"),
-        ))
     return InspectionView(
         f"devlegate.inspect-{object_type}.v1", object_type, object_id,
         observation, tuple(sorted(set(blockers))),

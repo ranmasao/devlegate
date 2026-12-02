@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import threading
 import unicodedata
@@ -82,7 +83,7 @@ def test_views_read_only(owner, kind):
         assert set(view["observation"]) == ServiceObservation.__required_keys__
 
 
-@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "service"])
+@pytest.mark.parametrize("kind", ["execution", "workspace"])
 def test_owner_queue_no_refresh_or_persistence(owner, monkeypatch, kind):
     owner.status_view()
     command = OperatorCommand(
@@ -445,20 +446,22 @@ def test_concurrent_owner_refuses_second_request(owner):
     owner.begin_hosted_owner()
     results = []
     thread = threading.Thread(target=lambda: results.append(owner.submit_inspect(
-        "ticket", "T-1", request_id="first",
+        "execution", owner._state["execution_id"], request_id="first",
     )))
     thread.start()
     assert owner._service_wake.wait(2)
     from devlegate.runtime import DevlegateError
 
     with pytest.raises(DevlegateError, match="busy"):
-        owner.submit_inspect("ticket", "T-1", request_id="second")
+        owner.submit_inspect(
+            "execution", owner._state["execution_id"], request_id="second",
+        )
     command, _ = owner._claim_owner_work(True)
     owner._admit_operator_command(command)
     owner._release_operator_command()
     thread.join(2)
     owner.end_hosted_owner()
-    assert results[0]["object_type"] == "ticket"
+    assert results[0]["object_type"] == "execution"
 
 
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "service"])
@@ -1016,8 +1019,11 @@ def test_real_socket_owner_serialization(owner, short_state_dir, kind, supervisi
     thread = threading.Thread(target=client)
     try:
         thread.start()
-        assert owner._service_wake.wait(2)
-        if supervising:
+        if kind in {"service", "ticket"}:
+            thread.join(5)
+            assert owner._operator_observation is None
+        elif supervising:
+            assert owner._service_wake.wait(2)
             reset = OperatorCommand(
                 request_id="reset", method="reset", ticket_id="T-1",
                 fingerprint="fixture",
@@ -1029,6 +1035,7 @@ def test_real_socket_owner_serialization(owner, short_state_dir, kind, supervisi
             owner._operator_command = None
             owner._poll_worker_observation()
         else:
+            assert owner._service_wake.wait(2)
             command, _ = owner._claim_owner_work(True)
             assert command is not None and not command.mutable
             owner._admit_operator_command(command)
@@ -1064,13 +1071,238 @@ def test_expired_read_is_discarded_before_io(owner, short_state_dir, monkeypatch
     before = owner._runtime_store.observe()
     try:
         with pytest.raises(IPCClientError, match="read-only observation timed out"):
-            request(socket, "inspect", {"object_type": "ticket", "object_id": "T-1"})
+            request(socket, "inspect", {
+                "object_type": "execution", "object_id": owner._state["execution_id"],
+            })
         owner._poll_worker_observation()
         assert not owner._operator_command_pending()
         assert owner._runtime_store.observe() == before
     finally:
         server.stop()
         owner.end_hosted_owner()
+
+
+def test_independent_ticket_revision_capture_reopen(
+    owner, short_state_dir, monkeypatch,
+):
+    import devlegate.inspection as inspection
+    from devlegate.ipc_client import IPCClientError
+    from devlegate.ipc_server import UnixIPCServer
+
+    owner.status_view()
+    owner.begin_hosted_owner()
+    server = UnixIPCServer(owner, short_state_dir / "revision.sock")
+    server.start()
+    entered, release = threading.Event(), threading.Event()
+    describe = inspection._committed_ticket
+    results = []
+    old = git(owner.control_worktree, "rev-parse", "HEAD").stdout.strip()
+
+    def held(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return describe(*args, **kwargs)
+
+    monkeypatch.setattr(inspection, "_committed_ticket", held)
+    monkeypatch.setattr(owner, "_submit_operator_observation",
+                        lambda *_a, **_k: pytest.fail("entered owner slot"))
+    payload = {"object_type": "ticket", "object_id": "T-1"}
+    thread = threading.Thread(target=lambda: results.append(request(server.path,
+                                                                   "inspect", payload)))
+    try:
+        thread.start()
+        assert entered.wait(5)
+        control = owner.control_worktree
+        path = control / owner.review_path / "T-1.md"
+        text = path.read_text()
+        git(control, "mv", f"{owner.review_path}/T-1.md", f"{owner.todo_path}/T-1.md")
+        new_path = control / owner.todo_path / "T-1.md"
+        new_path.write_text(text.replace(
+            "---\n", '---\n"depends_on": ["missing"]\n', 1,
+        ))
+        git(control, "add", ".")
+        git(control, "commit", "-m", "Reopen same ID with different dependencies")
+        new = git(control, "rev-parse", "HEAD").stdout.strip()
+        release.set()
+        thread.join(5)
+        assert not thread.is_alive()
+        original = results[0]["observation"]
+        assert original["state"] == "review"
+        assert original["depends_on"] == []
+        assert original["provenance"]["control_head"] == old
+        assert new not in original["provenance"]["history"]
+        monkeypatch.setattr(inspection, "_committed_ticket", describe)
+        current = request(server.path, "inspect", payload)
+        assert current["observation"]["state"] == "todo"
+        assert current["observation"]["depends_on"] == ["missing"]
+        assert current["observation"]["dependency_graph"]["T-1"][0]["state"] == "todo"
+        assert current["observation"]["provenance"]["control_head"] == new
+        assert current["observation"]["provenance"]["history"][0] == new
+        assert current["live_diagnostics"]["status"] == "unavailable"
+        assert request(server.path, "inspect", payload) == current  # cache hit
+        # A missing local execution workspace cannot invalidate committed tickets.
+        workspace = owner.recovery_workspace_manager("T-1").path
+        workspace.rename(workspace.with_name("detached-fixture"))
+        assert request(server.path, "inspect", payload) == current
+        new_path.write_text("malformed committed ticket\n")
+        git(control, "add", ".")
+        git(control, "commit", "-m", "Malformed current evidence")
+        with pytest.raises(IPCClientError, match="invalid.*ticket"):
+            request(server.path, "inspect", payload)
+        assert owner._operator_observation is None
+        assert len(owner._shared_workflow_cache()._graphs) <= 4
+    finally:
+        release.set()
+        thread.join(5)
+        server.stop()
+        owner.end_hosted_owner()
+
+
+def test_independent_ticket_admission_cancel_shutdown(
+    owner, short_state_dir, monkeypatch,
+):
+    import socket
+
+    from devlegate.change_explorer import observation_timeout
+    from devlegate.ipc_client import IPCClientError
+    from devlegate.ipc_protocol import encode_request, send_frame
+    from devlegate.ipc_server import UnixIPCServer
+
+    owner.status_view()
+    owner.begin_hosted_owner()
+    server = UnixIPCServer(owner, short_state_dir / "cancel.sock")
+    server.start()
+    entered = [threading.Event(), threading.Event()]
+    retired = [threading.Event(), threading.Event()]
+    lock = threading.Lock()
+    calls = []
+
+    def held(_owner, _identifier):
+        with lock:
+            index = len(calls)
+            calls.append(index)
+        entered[index].set()
+        try:
+            while True:
+                observation_timeout()
+                retired[index].wait(0.01)
+        finally:
+            retired[index].set()
+
+    monkeypatch.setattr("devlegate.inspection.inspect_committed_ticket", held)
+    clients = []
+    try:
+        for index in range(2):
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(str(server.path))
+            clients.append(client)
+            stream = client.makefile("wb")
+            send_frame(stream, encode_request(f"held-{index}", "inspect", {
+                "object_type": "ticket", "object_id": "T-1",
+            }))
+            stream.close()
+            assert entered[index].wait(2)
+        with pytest.raises(IPCClientError, match="capacity exhausted"):
+            request(server.path, "inspect", {
+                "object_type": "ticket", "object_id": "T-1",
+            })
+        assert request(server.path, "inspect", {
+            "object_type": "service", "object_id": None,
+        })["informational"]
+        clients[0].close()
+        assert retired[0].wait(2)
+        server.stop()
+        assert retired[1].wait(2)
+        assert owner._operator_observation is None
+        assert owner._inspection_slots.acquire(blocking=False)
+        assert owner._inspection_slots.acquire(blocking=False)
+        owner._inspection_slots.release()
+        owner._inspection_slots.release()
+    finally:
+        for client in clients:
+            client.close()
+        server.stop()
+        owner.end_hosted_owner()
+
+
+def test_independent_ticket_during_owner_history(owner, short_state_dir, monkeypatch):
+    import devlegate.clean_preview as preview
+    from devlegate.ipc_client import IPCClientError
+    from devlegate.ipc_server import UnixIPCServer
+
+    owner.status_view()
+    server = UnixIPCServer(owner, short_state_dir / "owner-history.sock")
+    server.start()
+    entered, release, owner_ready = (threading.Event() for _ in range(3))
+    observe = preview.observe_git
+    errors = []
+
+    def held(repo, *args, **kwargs):
+        if args[0] == "log":
+            entered.set()
+            assert release.wait(5)
+        return observe(repo, *args, **kwargs)
+
+    monkeypatch.setattr(preview, "observe_git", held)
+
+    def owner_loop():
+        owner.begin_hosted_owner()
+        owner_ready.set()
+        try:
+            assert owner._service_wake.wait(2)
+            command, _ = owner._claim_owner_work(True)
+            owner._admit_operator_command(command)
+            owner._release_operator_command()
+        finally:
+            owner.end_hosted_owner()
+
+    def execution_client():
+        try:
+            request(server.path, "inspect", {
+                "object_type": "execution", "object_id": owner._state["execution_id"],
+            })
+        except IPCClientError as error:
+            errors.append(error)
+
+    owner_thread = threading.Thread(target=owner_loop)
+    client = threading.Thread(target=execution_client)
+    owner_thread.start()
+    try:
+        assert owner_ready.wait(2)
+        client.start()
+        assert entered.wait(2)
+        # A causal owner-side history gate, rather than queue timing by sleep.
+        assert not release.wait(0.8)
+        assert request(server.path, "inspect", {
+            "object_type": "ticket", "object_id": "T-1",
+        })["observation"]["state"] == "review"
+        assert request(server.path, "inspect", {
+            "object_type": "service", "object_id": None,
+        })["informational"]
+        assert owner._operator_observation is None
+        release.set()
+        client.join(3)
+        owner_thread.join(3)
+        assert not client.is_alive() and not owner_thread.is_alive()
+        assert not errors
+    finally:
+        release.set()
+        owner_thread.join(5)
+        if client.ident is not None:
+            client.join(5)
+        server.stop()
+
+
+def test_ticket_live_diagnostics_explicitly_unavailable(owner, monkeypatch):
+    # Even malformed mutable diagnostics are neither read nor interpreted as
+    # committed evidence or mutation permission by the independent route.
+    monkeypatch.setattr(owner, "_state", object())
+    result = owner.submit_inspect("ticket", "T-1", request_id="diagnostics")
+    assert result["live_diagnostics"]["status"] == "unavailable"
+    assert "reset" not in result["observation"]
+    assert "rework_conflict" not in result["observation"]
+    assert "transfer_conflict" not in result["observation"]
+    assert result["informational"] and not result["mutation_authorized"]
 
 
 @pytest.mark.parametrize("retry", [False, True], ids=["scheduled", "retry"])
@@ -1144,10 +1376,18 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
     real_git = shutil.which("git")
     gate, observed = tmp_path / "delay", tmp_path / "observing"
     release = tmp_path / "release-observation"
+    ticket_gate = tmp_path / "ticket-delay"
+    ticket_observed = tmp_path / "ticket-observing"
     trace = tmp_path / "owner-git.jsonl"
     wrapper = tmp_path / "git"
     wrapper.write_text(
         "#!/bin/sh\n"
+        f"if [ -f {shlex.quote(str(ticket_gate))} ]; then\n"
+        '  case " $* " in\n'
+        '    *" log --format=%H --no-renames "*"/T-1.md"*)\n'
+        f"      touch {shlex.quote(str(ticket_observed))}\n"
+        f"      while [ -f {shlex.quote(str(ticket_gate))} ]; do sleep .01; done;;\n"
+        "  esac\nfi\n"
         f"if [ -f {shlex.quote(str(gate))} ]; then\n"
         '  case " $* " in\n'
         '    *" --no-optional-locks "*" rev-list --parents --first-parent "*)\n'
@@ -1226,6 +1466,32 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
         assert (other["id"], other["state"]) == ("T-1", "backlog")
         assert current["provenance"]["control_head"] == control_head
         assert other["provenance"]["control_head"] == control_head
+        # Causal gate is in the actual ticket history subprocess. Hold it beyond
+        # the former worker-owner budget while another ticket and service finish.
+        ticket_gate.touch()
+        slow = service.start_cli("inspect", "ticket", "T-1", "--json")
+        try:
+            service.wait_for(ticket_observed.exists)
+            with pytest.raises(subprocess.TimeoutExpired):
+                slow.wait(timeout=0.85)
+            start = perf_counter()
+            assert inspect("ticket", "T-2")["observation"]["id"] == "T-2"
+            assert inspect("service")["observation"]["owner"]
+            assert request(service.locator.socket_path, "status")["execution"][
+                "execution_id"
+            ] == active
+            print(f"independent queries during gated history: "
+                  f"{(perf_counter() - start) * 1000:.2f} ms")
+            assert worker_running()
+            ticket_gate.unlink()
+            output, stderr = slow.communicate(timeout=5)
+            assert slow.returncode == 0, stderr
+            assert json.loads(output)["observation"] == other
+        finally:
+            ticket_gate.unlink(missing_ok=True)
+            if slow.poll() is None:
+                slow.kill()
+                slow.wait(timeout=5)
         execution = inspect("execution", historical)["observation"]
         assert execution["report"]["execution_id"] == historical
         assert execution["provenance_state"] == "proved"
@@ -1336,17 +1602,26 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
 
         release.touch()
         gate.touch()
-        pending = service.start_cli("inspect", "workspace", "T-2", "--json")
+        if retry:
+            ticket_observed.unlink()
+            ticket_gate.touch()
+        pending = service.start_cli(
+            "inspect", "ticket" if retry else "workspace", "T-1" if retry else "T-2",
+            "--json",
+        )
         try:
-            service.wait_for(observed.exists)
+            service.wait_for(ticket_observed.exists if retry else observed.exists)
             assert pending.poll() is None
             status = request(service.locator.socket_path, "status")
             assert status["execution"]["execution_id"] == active
             if retry:
                 # Stop while the read is in flight; it must not steal retry's
                 # owner slot or stage any replacement execution.
+                start = perf_counter()
                 stopped = service.cli("stop", "--force")
                 assert stopped.returncode == 0, stopped.stderr
+                print(f"stop during independent ticket history: "
+                      f"{(perf_counter() - start) * 1000:.2f} ms")
             _, stderr = pending.communicate(timeout=5)
             assert pending.returncode != 0 and "read-only observation" in stderr
             if retry:
@@ -1360,12 +1635,41 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
                 assert owner._runtime_store.observe() == before_state
                 assert inspect("ticket", "T-2")["observation"]["id"] == "T-2"
             assert attempts.read_text().splitlines() == ["attempt"]
+            if not retry:
+                ticket_observed.unlink()
+                ticket_gate.touch()
+                resetting = service.start_cli("inspect", "ticket", "T-1", "--json")
+                try:
+                    service.wait_for(ticket_observed.exists)
+                    with pytest.raises(subprocess.TimeoutExpired):
+                        resetting.wait(timeout=0.85)
+                    start = perf_counter()
+                    ack = service.cli("reset", "T-2", "--json")
+                    assert ack.returncode == 0, ack.stderr
+                    assert json.loads(ack.stdout)["status"] == "stopping-worker"
+                    print(f"reset during independent ticket history: "
+                          f"{(perf_counter() - start) * 1000:.2f} ms")
+                    ticket_gate.unlink()
+                    output, stderr = resetting.communicate(timeout=5)
+                    assert resetting.returncode == 0, stderr
+                    assert json.loads(output)["observation"]["provenance"][
+                        "control_head"
+                    ] == control_head
+                    service.wait_for(lambda: owner._runtime_store.observe()[0].get(
+                        "worker_identity"
+                    ) != state["worker_identity"])
+                finally:
+                    ticket_gate.unlink(missing_ok=True)
+                    if resetting.poll() is None:
+                        resetting.kill()
+                        resetting.wait(timeout=5)
         finally:
             if pending.poll() is None:
                 pending.kill()
                 pending.wait(timeout=5)
     finally:
         gate.unlink(missing_ok=True)
+        ticket_gate.unlink(missing_ok=True)
         if service.process.poll() is None:
             service.cli("stop", "--force")
         service.stop()
@@ -1406,7 +1710,7 @@ def test_ticket_render_evidence_and_long_text(monkeypatch, columns):
         "provenance": {"control_head": "c" * 40, "history": ["d" * 40]},
     }, "blockers": ["ambiguous dependency graph ticket: T-2"]}
     text = _render_ticket_inspection(view)
-    assert text.index("Current committed ticket") < text.index("Dependencies")
+    assert text.index("Captured committed ticket") < text.index("Dependencies")
     assert text.index("Blockers") < text.index("Control provenance")
     assert text.index("Ticket path history") < text.index("Ticket text")
     assert text.endswith(body)
@@ -1424,7 +1728,7 @@ def test_ticket_render_unavailable_evidence():
     assert "Graph: unavailable" in text
     assert "Blockers: unavailable" in text
     assert "History: unavailable" in text
-    assert "Ticket text (current committed blob)\nunavailable" in text
+    assert "Ticket text (captured committed blob)\nunavailable" in text
 
 
 def test_ticket_render_escapes_terminal_controls():

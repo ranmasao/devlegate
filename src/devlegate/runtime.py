@@ -766,6 +766,7 @@ class ServiceEngine:
         )
         self._workflow_cache: WorkflowProjectionCache | None = None
         self._workflow_cache_lock = threading.Lock()
+        self._inspection_slots = threading.BoundedSemaphore(2)
         self.execution_worktree_root = self.state_dir / "worktrees" / self._state_key
         self._state: dict[str, object] = {"phase": "idle"}
         self._dirty_fingerprint: str | None = None
@@ -1281,7 +1282,7 @@ class ServiceEngine:
         self, object_type: str, object_id: str | None, *, request_id: str,
         include_prompt: bool = False,
     ) -> dict:
-        """Queue a read-only owner observation, without a durable admission."""
+        """Read service/ticket independently; retain owner-bound live observations."""
         from devlegate.inspection import validate_identity
 
         validate_identity(object_type, object_id, include_prompt=include_prompt)
@@ -1289,6 +1290,42 @@ class ServiceEngine:
             from devlegate.inspection import inspect_published_service
 
             return inspect_published_service(self)
+        if object_type == "ticket":
+            from devlegate.change_explorer import (
+                ObservationError,
+                ObservationExpired,
+                observation_budget,
+                observation_timeout,
+            )
+            from devlegate.inspection import inspect_committed_ticket
+
+            if not self._inspection_slots.acquire(blocking=False):
+                raise DevlegateError("independent inspection capacity exhausted")
+            token = None
+            try:
+                budget = observation_budget.get()
+                deadline, cancelled = budget or (
+                    time.monotonic() + OBSERVATION_WAIT_SECONDS, lambda: False,
+                )
+                token = observation_budget.set((
+                    deadline, lambda: cancelled() or self._service_shutdown.is_set(),
+                ))
+                observation_timeout()
+                if self._service_shutdown.is_set():
+                    raise DevlegateError("service is shutting down")
+                assert object_id is not None
+                result = inspect_committed_ticket(self, object_id)
+                observation_timeout()
+                return result
+            except (ObservationError, ObservationExpired, ValueError,
+                    RuntimeError, OSError) as error:
+                raise DevlegateError(
+                    f"read-only observation unavailable: {error}"
+                ) from error
+            finally:
+                if token is not None:
+                    observation_budget.reset(token)
+                self._inspection_slots.release()
         return self._submit_operator_command(
             method="inspect", ticket_id=object_id or "__service__",
             onto=object_type, request_id=request_id,
@@ -2505,10 +2542,12 @@ class ServiceEngine:
             if reason := self._observation_lifecycle_error():
                 raise DevlegateError(reason)
             observation_timeout()
-            if command.method == "inspect":
+            if command.method == "inspect" and command.onto in {
+                "execution", "workspace",
+            }:
                 result = inspect_object(
                     self, command.onto,
-                    None if command.onto == "service" else command.ticket_id,
+                    command.ticket_id,
                     include_prompt=command.include_prompt,
                     supervising_worker=supervising_worker,
                 )

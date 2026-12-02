@@ -352,7 +352,7 @@ def _render_ticket_inspection(result: dict) -> str:
     """Present committed ticket evidence without treating history as current state."""
     observation = result.get("observation") or {}
     width = max(20, shutil.get_terminal_size(fallback=(80, 24)).columns)
-    lines = ["Ticket inspection", "", "Current committed ticket"]
+    lines = ["Ticket inspection", "", "Captured committed ticket"]
 
     def safe(text):
         return "".join(c if c.isprintable() or c in "\n\t" else f"\\u{ord(c):04x}"
@@ -443,7 +443,13 @@ def _render_ticket_inspection(result: dict) -> str:
                            ("Fresh execution ID", "fresh_execution_id")):
             field(label, reset.get(key))
 
-    lines.extend(["", "Ticket text (current committed blob)"])
+    diagnostics = result.get("live_diagnostics")
+    if isinstance(diagnostics, dict):
+        lines.extend(["", "Live diagnostics (separate observation)"])
+        field("Status", diagnostics.get("status"))
+        field("Reason", diagnostics.get("reason"))
+
+    lines.extend(["", "Ticket text (captured committed blob)"])
     lines.append(safe(observation.get("text") if observation.get("text") is not None
                       else "unavailable"))
     return "\n".join(lines)
