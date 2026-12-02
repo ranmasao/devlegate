@@ -1,0 +1,30 @@
+{
+  "code_base_head": "a4674ab36b94029c239fb5bc94284ad59f044b16",
+  "conclusion": "completed",
+  "control_head": "72bd371d653d19ae99ca2f8117c09b40290ee189",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-221",
+  "execution_id": "a3939bdcc4f74479a06f52c7fb4e53e2",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-221",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-221/a3939bdcc4f74479a06f52c7fb4e53e2.md",
+  "report_sha256": "78c18e969e05b02ecab08312afb47eb24ed3481b4f24c467966ec5eca742af3f",
+  "resource_generation": "81f0f841cdd5ea8facaf853546d1953b3e6038ded218aa040e580ad63afff142",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-221",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "System Python 3.14: ./dev test tests/test_cli_topology.py::test_systemd_test_command_uses_checkout_source tests/test_helpers.py tests/test_dev_setup.py tests/test_namespace_isolation.py (24 passed, including real temporary venv mode and sync/setup coverage); DEVLEGATE_TEST_REAL_SYSTEMD=1 ./dev test tests/test_cli_topology.py::test_real_systemd_lifecycle_escalation (2 passed); ./dev test tests/test_distribution_graph.py::test_python_build_uses_tracked_staging_not_ignored_build_state tests/test_distribution_graph.py::test_wheel_validation_rejects_python_payload_from_stale_build tests/test_standalone_package.py::test_devlegate_snapshot_must_match_repository_source (3 passed); ./dev lint and git diff --check passed. Cumulative baseline diff: runtime 0; development tooling +51/-25; tests +154/-63; docs +15/-8 lines. Exact-checkpoint hosted CI remains required.",
+    "summary": "Updated the real-systemd test\u2019s transient unit to import Devlegate from the invoking checkout while retaining the selected interpreter. Added a focused launch-contract and source-provenance check."
+  },
+  "workspace_head": "e8c10273e20a6b709d9b789d2b9b60b9df04feb7"
+}
