@@ -127,9 +127,24 @@ def test_worker_config_is_ephemeral_reserved_and_does_not_mutate_environment(
             "*": "deny",
             f"{tmp_path.resolve()}/**": "allow",
         }
-        assert (
-            config_dir / "tools/devlegate_report.ts"
-        ).read_text() != project_tool.read_text()
+        tool = (config_dir / "tools/devlegate_report.ts").read_text()
+        assert tool != project_tool.read_text()
+        for instruction in (
+            "Call exactly once", "independent ", "substantive deliverables",
+            "research findings", "actual validation results",
+            "limitations and unknowns", "conversational final response",
+            "unpublished transcript", "promised later ",
+            "omit report",
+        ):
+            assert instruction in tool
+        for schema in (
+            'outcome: tool.schema.enum(["completed", "incomplete", "blocked"])',
+            "summary: tool.schema.string()",
+            "remaining: tool.schema.array(tool.schema.string())",
+            "questions: tool.schema.array(tool.schema.string())",
+            "report: tool.schema.string().optional()",
+        ):
+            assert schema in tool
         return FakeProcess(report())
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)

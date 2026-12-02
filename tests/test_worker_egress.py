@@ -141,6 +141,17 @@ def test_valid_claim_outcomes_are_typed(outcome):
     assert claim == WorkerClaim(outcome, "summary", ("later",), ("why",))
 
 
+def test_substantive_report_preserves_text_and_distinct_claim_fields():
+    payload = json.loads(report().decode())
+    details = "Research: source inventory\nEvidence: command and result\n" * 500
+    payload["part"]["state"]["input"].update(
+        summary="concise", remaining=["next action"], questions=["decision"], report=details
+    )
+    claim, error = parse_report((json.dumps(payload) + "\n").encode())
+    assert error is None
+    assert claim == WorkerClaim("completed", "concise", ("next action",), ("decision",), details)
+
+
 def test_missing_report_is_protocol_failure():
     parser = WorkerEgressParser()
     parser.consume(json.loads(event("outcome: completed").decode()))

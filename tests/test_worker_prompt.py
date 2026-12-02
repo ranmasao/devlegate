@@ -2,6 +2,7 @@
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
 import json
+from importlib.resources import files
 
 import pytest
 
@@ -128,7 +129,7 @@ def test_worker_termination_policy_distinguishes_pending_work_and_blockers():
         "required worker checks have passed", "must stop with actionable work left",
         "next action in `remaining`", "truthful stop reason in `report`",
         "external decision or action; put it in `questions`", "`summary` describes",
-        "leave either empty when it does not apply", "`report` is optional detail",
+        "leave either empty when it does not apply", "may omit it",
     ):
         assert requirement in contract
 
@@ -137,8 +138,30 @@ def test_worker_termination_policy_distinguishes_pending_work_and_blockers():
 def test_core_contract_is_shared_by_every_directive(directive):
     contract = section(prompt(directive), "Core Worker Contract")
     assert contract == section(prompt(WorkDirective.FRESH), "Core Worker Contract")
+    assert contract == files("devlegate").joinpath(
+        "default_templates/prompts/core_contract.txt"
+    ).read_text().strip()
+    for requirement in (
+        "substantive durable deliverable", "research findings",
+        "actual validation results", "limitations and unknowns", "independent review",
+        "conversational final response",
+        "unpublished transcript", "promised later report", "may omit it",
+    ):
+        assert requirement in contract
     for local_rule in ("pytest", "Python", "./dev lint", "git diff --check"):
         assert local_rule not in contract
+
+
+def test_project_instructions_compose_with_common_report_contract():
+    worker = files("devlegate").joinpath("../../.devlegate/worker.md").read_text()
+    project = WorkerProjectContext(
+        "a" * 40, "b" * 40,
+        (WorkerContextDocument(".devlegate/worker.md", "c" * 40, worker),),
+    )
+    result = prompt(WorkDirective.FRESH, project=project)
+    assert "substantive durable deliverable" in section(result, "Core Worker Contract")
+    assert "actual results" in untrusted_section(result, "Project Worker Instructions")
+    assert "structured `devlegate_report` report" in result
 
 
 @pytest.mark.parametrize("directive", list(WorkDirective))

@@ -997,13 +997,22 @@ export default tool({
     "changes, normally one to three short sentences; do not include test " +
     "counts, validation status, remaining work, questions, execution IDs, " +
     "or provenance. Put concrete unfinished work in remaining and required " +
-    "external questions or decisions in questions.",
+    "external questions or decisions in questions. Call exactly once; before " +
+    "submitting, ensure the structured claim is complete enough for independent " +
+    "review. report carries required substantive deliverables not otherwise " +
+    "published through the authorized protocol: research findings, reproducible " +
+    "evidence, commands and actual validation results, limitations and unknowns. " +
+    "A conversational final response, unpublished transcript or promised later " +
+    "report is not a substitute. A simple claim needing no additional detail may " +
+    "omit report; do not repeat product files, invent evidence or disclose secrets.",
   args: {
     outcome: tool.schema.enum(["completed", "incomplete", "blocked"]),
     summary: tool.schema.string(),
     remaining: tool.schema.array(tool.schema.string()),
     questions: tool.schema.array(tool.schema.string()),
-     report: tool.schema.string().optional(),
+    report: tool.schema.string().optional().describe(
+      "Required durable deliverable and evidence for independent review."
+    ),
   },
   async execute() {
     return "devlegate_report accepted"

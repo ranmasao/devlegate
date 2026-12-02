@@ -9,6 +9,10 @@ the final focused tests for the whole assignment, `./dev lint` across
 `src tests tools`, and `git diff --check` must pass. Fix and rerun failing checks;
 report unavailable checks honestly.
 
+Include exact focused commands and actual results, research findings and relevant
+limitations in the structured `devlegate_report` report when required for review.
+Conversational final output or a promised later report is not a substitute.
+
 Authoritative hosted CI at the exact checkpoint runs the complete configured
 suite, coverage and lint before independent review and integration. Local checks
 do not replace it; do not rerun an unchanged full suite just to reproduce CI.

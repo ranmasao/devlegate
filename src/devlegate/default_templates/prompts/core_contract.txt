@@ -5,4 +5,6 @@ Before finishing, call `devlegate_report` exactly once:
 - `incomplete`: you must stop with actionable work left; put the primary objective and next action in `remaining`, and the truthful stop reason in `report`.
 - `blocked`: safe progress requires an external decision or action; put it in `questions`.
 
-`summary` describes implemented changes in one to three short sentences, without validation results, unfinished work, questions or provenance. `remaining` and `questions` are lists; leave either empty when it does not apply. `report` is optional detail, not a substitute for those fields.
+`summary` describes implemented changes in one to three short sentences, without validation results, unfinished work, questions or provenance. `remaining` and `questions` are lists; leave either empty when it does not apply. `report` does not replace those fields: it carries the substantive durable deliverable required by the assignment that is not otherwise published through the authorized protocol, including research findings, reproducible evidence, commands and actual validation results, limitations and unknowns. A simple claim needing no additional detail may omit it. Do not repeat product files, invent evidence or disclose secrets.
+
+Before the single claim, ensure its structured content is complete enough for independent review. A reference to a conversational final response, unpublished transcript or promised later report does not deliver those results.
