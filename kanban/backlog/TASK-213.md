@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233"]
 ---
 
 ## Milestone
@@ -108,11 +108,11 @@ Complete when the superseded internal clean-apply admission/replay and sole lega
 
 Scoped and promoted by curator on 2026-12-01 while TASK-216 remains in review. Remove the unreachable adoption intent/effect/replay after confirming all actual current callers and state consumers; preserve admitted base and worker context provenance, current drift, control adoption and accepted integration. No broader L6 deletion sweep or new policy. No artificial dependency on L5: existing serial workflow orders review/integration before new admission. Additional L6 candidates require separate current reachability evidence and scope. Stage L6a complete: TASK-217 exact candidate a4674ab36b94029c239fb5bc94284ad59f044b16, execution 570504a525b0423499062c17d19cd018, acceptance 82649f7073f02a4ebd0f01385a155a286281cd71, integrated product same SHA and done control 9a9c41d503571809132f84602b3c6f2ddf5c3098. Exact CI run 46681694187/job 142764516856 verified: 2757 passed, 5 skipped, 1 warning, 83% coverage, Ruff passed, tests 1339.41s. Production +9/-168, tests +80, docs +11, total net -68. Worker supplied required reference inventory and focused 39 passed/lint/diff-check; reviewer inspected complete diff and exact prior/current tree identity, not an independent full local grep or test run. Installed runtime readiness remains separate operational evidence. No broad L6 completion inferred.
 
-### O1 — independent committed/read-only observation (TASK-206)
+### O1 — independent committed/read-only observation (TASK-206 / TASK-233)
 
 Complete when committed ticket/execution/prompt and service inspection reads use attributed immutable snapshots and bounded independent scheduling/IPC without taking mutation owner queue or performing fetch/index/write. Cache and cancellation are safe, privacy boundaries preserved, stale-but-attributed commit distinct from unavailable. Prove held worker and long read coexist with priority lifecycle, concurrent control publication/reopen, and actual measured Git/owner costs. No second owner or new read service.
 
-### O2 — residual live workspace reads (TASK-212; depends on TASK-206; rescope after G0)
+### O2 — residual live workspace reads (TASK-212; depends on TASK-206 and TASK-233; rescope after O1)
 
 Complete when live workspace ls/inspect/prune preview use smallest honest independently scheduled observation, with explicit unavailable/stale results and fresh authoritative re-observation before mutations. Remove redundant observer slot/poll/safe-point machinery only after all consumers are accounted for; passive flock observation must not obstruct owner startup or be interpreted as authority. Demonstrate concurrent owner/recovery/read cancellation and unchanged mutation safety.
 
@@ -205,6 +205,10 @@ TASK-219/220 and TASK-228–231 are DONE at control 34f18da27d5635565c4b715ee430
 ## Iteration priority correction — 2026-12-02
 
 Curator approved restoring direct simplification and urgent defect work as the main priority for the remaining iteration. See [iteration priorities](../../docs/architecture/iteration-priorities-2026-12-02.md). O1 TASK-206 and O-status TASK-232 are independently runnable; preserve G0 evidence and G1–G5 candidate replacements without a mandatory linear G1-first queue. Narrow F1 existing checkpoint/recovery defect and independent proof gaps precede optional G6 capabilities. No further general G0 research, no release freeze, no relaxation of final audit gates. Actual implementation boundaries, net simplification and exact CI remain required.
+
+## O1 decomposition — 2026-12-02
+
+Curator approved O1a TASK-206 (service and committed ticket reads) and O1b TASK-233 (execution/report/review and opt-in saved-prompt reads), after blocked execution 8b2c64a34afd4dfdb06852fd95ef9857 and review 3477bbfcbe0c1fc480c90295e186569b1c3f1c89. TASK-206 retains identity and cumulative candidate; narrower specification explicitly resolves earlier architect deferral. TASK-233 depends on DONE 206 and covers remaining mandatory O1 outcome; TASK-212 depends on both, retaining residual live workspace/preview scope. Both new specifications queued; only 206 eligible until it is done. No relaxation of original aggregate O1 guarantees or new G0 dependency. TASK-232 already in review is unchanged. No product changes, reset or disposal of existing candidate.
 
 ## Acceptance criteria
 
