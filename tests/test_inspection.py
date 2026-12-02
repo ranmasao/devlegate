@@ -1563,17 +1563,26 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
         slow = service.start_cli("inspect", "ticket", "T-1", "--json")
         try:
             service.wait_for(ticket_observed.exists)
-            with pytest.raises(subprocess.TimeoutExpired):
-                slow.wait(timeout=0.85)
             start = perf_counter()
-            assert inspect("ticket", "T-2")["observation"]["id"] == "T-2"
-            assert inspect("service")["observation"]["owner"]
+            # Use authenticated IPC here: CLI startup was already exercised above
+            # and must not consume the gated query's short computation budget.
+            assert request(service.locator.socket_path, "inspect", {
+                "object_type": "ticket", "object_id": "T-2",
+            })["observation"]["id"] == "T-2"
+            assert request(service.locator.socket_path, "inspect", {
+                "object_type": "service", "object_id": None,
+            })["observation"]["owner"]
             assert request(service.locator.socket_path, "status")["execution"][
                 "execution_id"
             ] == active
             print(f"independent queries during gated history: "
                   f"{(perf_counter() - start) * 1000:.2f} ms")
             assert worker_running()
+            # Queries execute during the hold, rather than after a fixed hold
+            # plus multiple CLI startups. The observed subprocess gate makes
+            # the >750 ms independence proof causal, not a sleep-only race.
+            with pytest.raises(subprocess.TimeoutExpired):
+                slow.wait(timeout=max(0.85 - (perf_counter() - start), 0.001))
             ticket_gate.unlink()
             output, stderr = slow.communicate(timeout=5)
             assert slow.returncode == 0, stderr
@@ -1732,12 +1741,12 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
                 resetting = service.start_cli("inspect", "ticket", "T-1", "--json")
                 try:
                     service.wait_for(ticket_observed.exists)
-                    with pytest.raises(subprocess.TimeoutExpired):
-                        resetting.wait(timeout=0.85)
                     start = perf_counter()
-                    ack = service.cli("reset", "T-2", "--json")
-                    assert ack.returncode == 0, ack.stderr
-                    assert json.loads(ack.stdout)["status"] == "stopping-worker"
+                    ack = request(service.locator.socket_path, "reset", {
+                        "ticket_id": "T-2",
+                    }, mutable=True)
+                    assert ack["status"] == "stopping-worker"
+                    assert resetting.poll() is None and ticket_gate.exists()
                     print(f"reset during independent ticket history: "
                           f"{(perf_counter() - start) * 1000:.2f} ms")
                     ticket_gate.unlink()

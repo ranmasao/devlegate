@@ -17,9 +17,8 @@ from _control_support import (
 from runtime_helpers import run_test_iteration
 
 from devlegate import tickets, workflow_projection
-from devlegate.abandonment_evidence import EvidenceError
 from devlegate.clean_preview import _blob, _tree, observe_git
-from devlegate.inspection import _head, _ticket, inspect_object
+from devlegate.inspection import _committed_ticket, _head, inspect_object
 from devlegate.runtime import WorkflowBlockedError
 
 
@@ -108,13 +107,19 @@ def test_scheduler_status_and_inspection_share_committed_transitions(engine):
     (control / "audit.txt").write_text("non-workflow evidence\n")
     unrelated = commit(control, "unrelated control change")
     assert engine._committed_workflow(unrelated).graph is old.graph
+    at_head, _ = _committed_ticket(control, workflow, old.graph, head, "A")
     assert inspect_object(engine, "ticket", "A")["observation"]["provenance"] == {
         "control_head": unrelated,
-        "history": _ticket(engine, head, "A")[0]["provenance"]["history"],
+        "history": at_head["provenance"]["history"],
     }
-    historical, _ = _ticket(engine, original, "A")
+    historical, _ = _committed_ticket(
+        control, workflow, engine._committed_workflow(original).graph, original, "A",
+    )
     assert historical["state"] == "todo"
     assert historical["path"] == f"{workflow['todo']}/A.md"
+    assert historical["provenance"] == {
+        "control_head": original, "history": [original],
+    }
 
 
 @pytest.mark.parametrize(
@@ -191,8 +196,22 @@ def test_ref_advance_during_observation_refuses_mutation(engine, monkeypatch):
     state = engine._runtime_store.observe()
     with pytest.raises(WorkflowBlockedError, match="canonical control changed"):
         engine._ticket_store(head=first, require_clean=True)
-    with pytest.raises(EvidenceError, match="canonical control changed"):
-        inspect_object(engine, "ticket", "T-1")
+    # Independent inspection permits an older exact captured revision, unlike
+    # mutation selection, which must reject an advance before authorization.
+    cache = engine._shared_workflow_cache()
+    observe = cache.observe
+    captured = git(control, "rev-parse", "HEAD").stdout.strip()
+
+    def advance_read(head, **kwargs):
+        view = observe(head, **kwargs)
+        git(control, "commit", "--allow-empty", "-m", "advance during read")
+        return view
+
+    monkeypatch.setattr(cache, "observe", advance_read)
+    ticket = inspect_object(engine, "ticket", "T-1")
+    assert ticket["observation"]["provenance"]["control_head"] == captured
+    assert git(control, "rev-parse", "HEAD").stdout.strip() != captured
+    assert ticket["informational"] and not ticket["mutation_authorized"]
     assert engine._runtime_store.observe() == state
 
 
@@ -249,19 +268,19 @@ def test_real_size_owner_read_paths(engine, monkeypatch, tmp_path):
     git(control, "gc", "--prune=now")
 
     launches, parses = [], []
-    run = subprocess.run
+    popen = subprocess.Popen
     parse = tickets.parse_ticket_content
 
     def traced(argv, *args, **kwargs):
         if not isinstance(argv, str) and argv[0] == "git":
             launches.append(argv)
-        return run(argv, *args, **kwargs)
+        return popen(argv, *args, **kwargs)
 
     def parsed(text):
         parses.append(None)
         return parse(text)
 
-    monkeypatch.setattr(subprocess, "run", traced)
+    monkeypatch.setattr(subprocess, "Popen", traced)
     monkeypatch.setattr(tickets, "parse_ticket_content", parsed)
     monkeypatch.setattr(workflow_projection, "parse_ticket_content", parsed)
 

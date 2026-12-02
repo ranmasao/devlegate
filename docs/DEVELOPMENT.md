@@ -502,6 +502,11 @@ status and successful attributed ticket/service reads before scheduling. No
 migration or mixed-version protocol is introduced.
 
 Run `./dev test -q -s tests/test_inspection.py::test_live_worker_inspection`.
+The gated success case issues competing authenticated IPC reads during the
+850 ms hold, avoiding CLI startup after the hold within a 1.75 s deadline.
+Reset admission is likewise measured directly over IPC while history is gated;
+separate cases keep the history blocked to prove deadline/cancellation refusal.
+CLI entry points are exercised before the gate and for the held query and stop.
 The live service fixture builds a packed control history with 212 tickets, a
 210-ticket dependency chain across five commits, and a committed report and
 saved prompt. It exercises the CLI, then repeats each read three times over

@@ -243,7 +243,9 @@ request still queued at expiry is removed and reported not admitted. A published
 admission result is returned; a claimed request without a published result has
 an unknown outcome and is not cancelled.
 
-Read-only [inspection](inspect.md) is served at bounded owner safe points, including
+Read-only [inspection](inspect.md) serves service and committed ticket reads
+independently of the mutation owner. Execution and workspace reads use bounded
+owner safe points, including
 during worker supervision. A timed-out read has no mutation outcome to reconcile.
 Published status remains available independently of the owner queue.
 

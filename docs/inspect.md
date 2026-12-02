@@ -37,6 +37,16 @@ dependencies and ambiguous nodes are explicit blockers. Working-tree edits do
 not replace committed ticket content. This view reads committed evidence only
 and does not require local workspace or remote availability.
 
+Ticket reads run independently of mutation-owner admission and worker polling.
+Each captures one verified canonical control revision; ordinary advancement
+after capture does not invalidate that older attributed immutable result.
+Top-level `live_diagnostics.status` is `unavailable`: reset, transfer/rework
+conflict and working-copy annotations are not part of this committed observation.
+Their absence does not mean that no reset or conflict exists. Use `inspect service`
+for the separately published runtime plan (including a waiting conflict candidate)
+and reset progress. These diagnostics may be older than lifecycle identity and
+never authorize a mutation or replace mutation-time identity checks.
+
 The human view separates the current committed ticket and its text from control
 HEAD and path history. It summarizes direct dependencies and their committed
 evidence, and reports graph-wide blockers; the complete graph remains available
@@ -132,8 +142,12 @@ with `diagnostic_snapshot: null` when no status has been published.
 All Git inspection reuses the proven no-optional-locks/no-lazy-fetch observation
 runner. Workspace and independent generation checks use the existing filter
 preflight before status. No hooks, conversion filters, fetch, index refresh,
-SQLite write, or worktree/ref mutation is part of inspection. A bounded read-only
-slot is separate from mutation admission, but the same owner thread handles both.
-The worker poll gives pending reset priority. `workspace ls` and `workspace prune`
+SQLite write, or worktree/ref mutation is part of inspection. Service reads use
+the existing published snapshot without owner admission. At most two independent
+ticket queries run concurrently, with bounded output, cancellation and the
+existing 1.75 s overall deadline; overload or expired reads are refused. Execution
+and workspace reads retain the bounded owner observation slot, separate from
+mutation admission. The worker poll gives pending reset priority. `workspace ls`
+and `workspace prune`
 without `--apply` report that the inventory cannot be safely scanned during worker
 supervision; use `inspect workspace ID` for the partial view.
