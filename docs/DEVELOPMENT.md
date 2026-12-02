@@ -450,6 +450,57 @@ commit shares the graph with distinct attribution; a changed workflow tree
 binds new ticket paths and reparses only the edited blob. The test asserts
 counts and reuse, not latency thresholds.
 
+### Owner progress publication and idle discovery
+
+The immutable `ServiceSnapshot` describes owner-known progress separately from
+the last coherent full `StatusSnapshot`. The latter retains its sampled phase,
+execution identity, Git coordinates, plan, failures and cleanup diagnostics;
+progress publication must not replace its phase or relabel its plan as current.
+Published status/inspection reads remain detached. Retry/drop displays are
+diagnostic candidates, never permission to bypass fresh mutation admission.
+Worker retirement still refreshes the full view, including live evidence and
+watchdog attribution, before checkpoint/publication progress.
+
+After execution-branch publication, both `post-publication` and `lifecycle`
+recovery markers are still committed independently. There is no intervening Git
+effect. The first marker now publishes only cheap service progress; the full
+diagnostic collection follows the second marker, before control lifecycle work.
+Git effects, checkpoint/report changes, worker identity/retirement, failure,
+reconciliation and cleanup boundaries retain their full collections. In
+particular, lifecycle drain retains its refresh because lifecycle/force admission
+can change durable interruption semantics independently of the preceding sample.
+
+An ordinary hosted idle/no-action pass publishes its already-proved ticket
+projection but defers full diagnostics to the existing loop tail. That collection
+follows the durable idle save and remains an independent external-change discovery
+boundary. The earlier pre-save sample is not reused as a post-save observation.
+Direct `run_iteration` callers retain their independent refresh; actionable,
+bound, recovery, operator and error paths retain their existing boundaries.
+No observation cache, durable-write suppression or additional authority is added.
+
+`tests/test_service_snapshot.py::test_progress_publication_real_lifecycle` and
+`::test_hosted_idle_collects_after_save_and_discovers_control` count actual Git
+subprocess launches and full collections in disposable real Git/SQLite fixtures.
+One local before/after comparison (same fixture shapes, warm idle owner):
+
+| Scenario | Git before/after | Full collections before/after | Git in collections before/after | Owner elapsed before/after |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh worker progress, checkpoint and review publication | 724 / 689 | 10 / 9 | 355 / 320 | 3.276 / 3.217 s |
+| Idle hosted iteration | 99 / 64 | 2 / 1 | 70 / 35 | 0.239 / 0.412 s |
+
+The remaining 369 fresh and 29 idle Git calls are outside full status collection
+(scheduling, independent proofs and effects). Explicit external status reads
+are excluded from those totals: published reads use zero Git, while an explicit
+warm `status_view` still uses 35 calls. Timings include instrumentation and vary
+with host load; no latency speedup is inferred. The worker result is supplied by
+the fixture; checkpoint, publication, lifecycle and SQLite operations are real.
+The idle regression also publishes an amendment from an independent checkout and
+checks discovery at the next poll and by the independent full observation API.
+
+Use the existing quiescent upgrade boundary above, with matching CLI/service
+artifacts, preserved SQLite/WAL and generation evidence, and a new ready ping plus
+published status after restart. No schema migration or permission change is needed.
+
 ### Inspection during worker supervision
 
 Service inspection reads the last published status and its associated reset

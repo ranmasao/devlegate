@@ -4239,7 +4239,18 @@ class ServiceEngine:
                 execution_plan.reason if execution_plan.action == "blocked" else None
             ),
         )
-        self._refresh_published_status()
+        # A hosted idle pass has no worker/action to present before returning.
+        # Its loop-tail collection follows the durable idle save below and is
+        # the required independent discovery boundary. Do not collect twice,
+        # or reuse this pre-save sample as though it described the saved state.
+        if not (
+            self._scheduler_active
+            and state_phase == "idle"
+            and execution_plan.action == "none"
+            and not bound_execution
+            and self._state.get("accepted_integration") is None
+        ):
+            self._refresh_published_status()
         automatic_authorization = self._automatic_zero_delta_authorization(
             ticket_store, execution_plan, local_head, remote_head
         )
@@ -5468,7 +5479,11 @@ class ServiceEngine:
                 f"execution branch publication failed: {error}"
             ) from error
         self._save_state("agent_running", execution_stage="post-publication")
-        self._refresh_published_status()
+        # This recovery marker and the following lifecycle marker have no Git
+        # effect between them. Publish owner progress now, but collect the full
+        # diagnostic sample only after both durable writes. In particular, do
+        # not splice this stage into the preceding sample's plan/live evidence.
+        self._publish_service_snapshot(worker_running=False)
         self._save_state(
             "agent_running",
             execution_stage="lifecycle",

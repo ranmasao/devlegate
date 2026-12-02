@@ -3,16 +3,18 @@
 # SPDX-License-Identifier: EUPL-1.2
 # ruff: noqa: I001
 import dataclasses
+import subprocess
 import threading
+import time
 
 import pytest
 from runtime_helpers import run_test_iteration
-from _control_support import control_fixture, git, invoke
+from _control_support import control_fixture, control_publisher, git, invoke
 
 from devlegate.runtime import BlockedReason, DevlegateError, ServiceSnapshot
 from devlegate.runtime_store import RuntimeStoreError
 from devlegate.service import ServiceEngine
-from devlegate.worker_egress import WorkerRunResult
+from devlegate.worker_egress import WorkerClaim, WorkerRunResult
 
 
 def make_engine(tmp_path, monkeypatch):
@@ -20,6 +22,197 @@ def make_engine(tmp_path, monkeypatch):
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     return ServiceEngine(config), state
+
+
+def test_progress_publication_real_lifecycle(tmp_path, monkeypatch):
+    engine, _state = make_engine(tmp_path, monkeypatch)
+    launches = []
+    collections = []
+    refreshes = []
+    original_popen = subprocess.Popen
+    original_collect = engine._collect_status_attempt
+    original_refresh = engine._refresh_published_status
+    original_publish = engine._publish_service_snapshot
+    progress = []
+
+    def popen(args, *a, **kw):
+        if str(args[0]).endswith("git"):
+            launches.append(tuple(str(arg) for arg in args))
+        return original_popen(args, *a, **kw)
+
+    def collect(*a, **kw):
+        collections.append(engine._state.get("execution_stage"))
+        return original_collect(*a, **kw)
+
+    def refresh():
+        before = len(launches)
+        started = time.monotonic()
+        original_refresh()
+        refreshes.append((engine._state.get("execution_stage"),
+                          len(launches) - before, time.monotonic() - started))
+
+    def worker(workspace, _prompt, **_kw):
+        (workspace.path / "progress.txt").write_text("implemented\n")
+        return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
+
+    def publish(**kw):
+        before = len(launches)
+        original_publish(**kw)
+        if engine._state.get("execution_stage") == "post-publication":
+            progress.append(engine.service_snapshot())
+            # The recovery boundary is committed, while the independent full
+            # diagnostic remains the preceding coherent sample, not a new plan
+            # manufactured from old Git evidence and a new stage.
+            assert engine._runtime_store.load()["execution_stage"] == "post-publication"
+            payload = engine.published_status_payload()
+            assert payload["execution"]["stage"] == "publishing"
+            assert payload["live_execution"]["stage"] == "publishing"
+            assert len(launches) == before
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(engine, "_collect_status_attempt", collect)
+    monkeypatch.setattr(engine, "_refresh_published_status", refresh)
+    monkeypatch.setattr(engine, "_publish_service_snapshot", publish)
+    monkeypatch.setattr(engine._workers, "run", worker)
+    started = time.monotonic()
+    assert run_test_iteration(engine) == 0
+    elapsed = time.monotonic() - started
+    assert engine._runtime_store.load()["phase"] == "idle"
+    assert engine.published_status_payload()["tickets"]["counts"]["review"] == 1
+    assert len(progress) == 1
+    assert progress[0].execution_stage == "post-publication"
+    assert not progress[0].worker_running
+    assert "post-publication" not in collections
+    assert len(collections) == 9
+    assert sum(count for _stage, count, _elapsed in refreshes) == 320
+    assert len(launches) == 689
+    print({"git": len(launches), "collections": len(collections),
+           "owner_seconds": elapsed, "refreshes": refreshes})
+
+
+def test_hosted_idle_collects_after_save_and_discovers_control(tmp_path, monkeypatch):
+    engine, _state = make_engine(tmp_path, monkeypatch)
+    control = engine.control_worktree
+    ticket = control / "kanban/todo/T-1.md"
+    ticket.rename(control / "kanban/backlog/T-1.md")
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "defer ticket")
+    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
+    assert engine.serve(threading.Event(), once=True) == 0
+    launches = []
+    samples = []
+    original_popen = subprocess.Popen
+    original_collect = engine._collect_status_attempt
+    original_save = engine._save_state
+    saves = []
+
+    def save(*a, **kw):
+        original_save(*a, **kw)
+        saves.append(engine._state)
+
+    def popen(args, *a, **kw):
+        if str(args[0]).endswith("git"):
+            launches.append(tuple(str(arg) for arg in args))
+        return original_popen(args, *a, **kw)
+
+    def collect(*a, **kw):
+        assert saves, "hosted idle diagnostics must follow the durable idle save"
+        started = time.monotonic()
+        before = len(launches)
+        result = original_collect(*a, **kw)
+        samples.append((len(launches) - before, time.monotonic() - started))
+        assert engine._runtime_store.load() == engine._state
+        return result
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(engine, "_collect_status_attempt", collect)
+    monkeypatch.setattr(engine, "_save_state", save)
+    started = time.monotonic()
+    assert engine.serve(threading.Event(), once=True) == 0
+    elapsed = time.monotonic() - started
+    print({"idle_git": len(launches), "collections": len(samples),
+           "owner_seconds": elapsed, "samples": samples})
+    assert len(samples) == 1
+    assert samples[0][0] == 35
+    assert len(launches) == 64
+    before = len(launches)
+    payload = engine.published_status_payload()
+    assert payload["tickets"]["counts"]["backlog"] == 1
+    assert len(launches) == before
+
+    # An external amendment is discovered on the next ordinary poll; no
+    # diagnostic or scheduling observation was turned into cached authority.
+    publisher = control_publisher(tmp_path)
+    git(publisher, "fetch", "origin", "devlegate/control")
+    git(publisher, "merge", "--ff-only", "FETCH_HEAD")
+    amended = publisher / "kanban/backlog/T-1.md"
+    amended.write_text(amended.read_text().replace("Control ticket", "Amended ticket"))
+    git(publisher, "add", "-A")
+    git(publisher, "commit", "-m", "amend deferred ticket")
+    git(publisher, "push", "origin", "HEAD:refs/heads/devlegate/control")
+    head = git(publisher, "rev-parse", "HEAD").stdout.strip()
+    assert engine.serve(threading.Event(), once=True) == 0
+    observed_control = engine.published_status_payload()["observation"]["control"]
+    assert observed_control["local_head"] == head
+    before = len(launches)
+    snapshot = engine.status_view()
+    assert snapshot.control.local_head == head
+    assert len(launches) - before == 35
+
+
+def test_progress_remains_detached_during_lifecycle_git_read(tmp_path, monkeypatch):
+    engine, _state = make_engine(tmp_path, monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+    original_popen = subprocess.Popen
+    result, errors = [], []
+
+    def popen(args, *a, **kw):
+        child = original_popen(args, *a, **kw)
+        if (
+            str(args[0]).endswith("git")
+            and "status" in args
+            and engine._state.get("execution_stage") == "lifecycle"
+            and not entered.is_set()
+        ):
+            entered.set()
+            assert release.wait(10)
+        return child
+
+    def run():
+        try:
+            result.append(run_test_iteration(engine))
+        except Exception as error:
+            errors.append(error)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(engine._workers, "run", lambda *_a, **_kw: WorkerRunResult(
+        0, None, WorkerClaim("completed", "done", (), ()), None,
+    ))
+    owner = threading.Thread(target=run)
+    owner.start()
+    try:
+        assert entered.wait(10)
+        started = time.monotonic()
+        progress = engine.service_snapshot()
+        payload = engine.published_status_payload()
+        assert progress.execution_stage == "post-publication"
+        assert not progress.worker_running
+        assert payload["execution"]["stage"] == "publishing"
+        assert payload["live_execution"]["stage"] == "publishing"
+        assert "identity_state" not in payload["live_execution"]
+        assert "worker_liveness" not in payload
+        engine.request_lifecycle("stop", "slow-status-stop")
+        assert engine.lifecycle_status_payload()["intent"] == "stop"
+        print(f"detached query and stop during owner status Git: "
+              f"{1000 * (time.monotonic() - started):.2f} ms")
+        assert not release.is_set()
+    finally:
+        release.set()
+        owner.join(20)
+    assert not owner.is_alive()
+    assert not errors
+    assert result == [0]
+    assert engine._runtime_store.load()["phase"] == "idle"
 
 
 def _persist_active_execution(
