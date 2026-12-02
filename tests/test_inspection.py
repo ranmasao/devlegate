@@ -1057,6 +1057,97 @@ def test_real_socket_owner_serialization(owner, short_state_dir, kind, supervisi
         owner.end_hosted_owner()
 
 
+def test_large_workflow_owner_and_bounded_ticket_ipc(
+    owner, short_state_dir, monkeypatch,
+):
+    from devlegate import workflow_projection
+    from devlegate.ipc_client import IPCClientError
+    from devlegate.ipc_server import UnixIPCServer
+    from devlegate.runtime import WorkflowBlockedError
+
+    control = owner.control_worktree
+    for number in range(220):
+        (control / owner._workflow_paths()["todo"] / f"L-{number:03}.md").write_text(
+            '---\n"type": "devlegate.ticket"\n'
+            f'"title": "Large ordinary ticket {number}"\n---\n'
+            + "Ordinary ticket body.\n" * 1060,
+        )
+    git(control, "add", "--all")
+    git(control, "commit", "-m", "large valid workflow")
+    head = git(control, "rev-parse", "HEAD").stdout.strip()
+    cache = owner._shared_workflow_cache()
+    cache._graphs.clear()
+    cache._blobs.clear()
+    runtime_before = owner._runtime_store.observe()
+
+    # Reproduce the rejected policy at the actual scheduling consumer, cold.
+    observe = cache.observe
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "observe", lambda oid: observe(oid, bounded=True))
+        with pytest.raises(WorkflowBlockedError, match="TOO_EXPENSIVE"):
+            owner._ticket_store(head=head, require_clean=True)
+    assert not cache._graphs and not cache._blobs
+
+    socket = short_state_dir / "large.sock"
+    server = UnixIPCServer(owner, socket)
+    server.start()
+    try:
+        # A cold independent query still refuses before materializing >4 MiB.
+        before = snapshot(owner.repo.parent)
+        with pytest.raises(IPCClientError, match="TOO_EXPENSIVE"):
+            request(socket, "inspect", {"object_type": "ticket", "object_id": "T-1"})
+        assert not cache._graphs and not cache._blobs
+        assert snapshot(owner.repo.parent) == before
+
+        calls, batches = [], []
+        runner = workflow_projection.observe_git
+
+        def counted(repo, *args, **kwargs):
+            result = runner(repo, *args, **kwargs)
+            calls.append(args)
+            if args == ("cat-file", "--batch"):
+                batches.append(len(result.stdout))
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(workflow_projection, "observe_git", counted)
+            start = perf_counter()
+            cold = owner._ticket_store(head=head, require_clean=True)
+            elapsed = (perf_counter() - start) * 1000
+            cold_calls = len(calls)
+            warm = owner._ticket_store(head=head, require_clean=True)
+        assert len(batches) == 1 and batches[0] > 4 * 1024 * 1024
+        assert cold is warm
+        assert len(cold.runnable) == 220
+        assert cold.selected().id == "L-000"
+        print(f"large workflow owner: {batches[0]} batch bytes, "
+              f"{cold_calls} cold/{len(calls) - cold_calls} warm Git, "
+              f"{elapsed:.2f} ms cold owner store")
+        # Shared immutable cache hits remain usable without rereading the batch.
+        before = snapshot(owner.repo.parent)
+        view = request(socket, "inspect", {"object_type": "ticket", "object_id": "T-1"})
+        assert view["observation"]["state"] == "review"
+        assert view["informational"] and not view["mutation_authorized"]
+        assert owner._operator_observation is None
+        assert snapshot(owner.repo.parent) == before
+        assert owner._runtime_store.observe() == runtime_before
+    finally:
+        server.stop()
+
+
+def test_independent_ticket_missing_canonical_ref_fails_closed(owner, monkeypatch):
+    from devlegate.change_explorer import ObservationError
+
+    # resolve_ref_commit uses check=False. A nonzero show-ref must never become
+    # a fabricated successful CompletedProcess or cached/stale ticket evidence.
+    inspect_object(owner, "ticket", "T-1")
+    monkeypatch.setattr(owner, "control_branch", "missing-control-ref")
+    before = snapshot(owner.repo.parent)
+    with pytest.raises(ObservationError, match="UNAVAILABLE"):
+        inspect_object(owner, "ticket", "T-1")
+    assert snapshot(owner.repo.parent) == before
+
+
 def test_expired_read_is_discarded_before_io(owner, short_state_dir, monkeypatch):
     from devlegate.ipc_client import IPCClientError, request
     from devlegate.ipc_server import UnixIPCServer

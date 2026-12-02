@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import subprocess
 import threading
 from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
@@ -16,6 +17,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from .change_explorer import ObservationError, _git, observation_timeout
+from .clean_preview import observe_git
 from .git import GitObservationError
 from .tickets import (
     WORKFLOW_STATES,
@@ -149,16 +151,18 @@ class WorkflowProjectionCache:
         self._blobs: OrderedDict[str, _ParsedBlob] = OrderedDict()
         self._lock = threading.Lock()
 
-    def observe(self, control_head: str) -> WorkflowProjection:
-        """Materialize an exact commit ID, never a live ref or a peeled tag."""
+    def observe(
+        self, control_head: str, *, bounded: bool = False,
+    ) -> WorkflowProjection:
+        """Materialize an exact commit; IPC bounds must not constrain scheduling."""
         if not _OID.fullmatch(control_head):
             raise GitObservationError("workflow requires a full control commit ID")
-        if self._git("rev-parse", "--verify", f"{control_head}^{{commit}}") != (
-            control_head.encode("ascii") + b"\n"
-        ):
+        if self._git(
+            "rev-parse", "--verify", f"{control_head}^{{commit}}", bounded=bounded,
+        ) != control_head.encode("ascii") + b"\n":
             raise GitObservationError(f"not an exact control commit: {control_head}")
         paths = tuple(dict.fromkeys(path for _, path in self._paths))
-        tree = self._tree(control_head, *paths)
+        tree = self._tree(control_head, *paths, bounded=bounded)
         directories = tuple(
             WorkflowDirectory(state, path, *tree.get(path, (None, None)))
             for state, path in self._paths
@@ -168,22 +172,28 @@ class WorkflowProjectionCache:
             if graph is not None:
                 self._graphs.move_to_end(directories)
         if graph is None:
-            graph = self._build(directories)
+            graph = self._build(directories, bounded=bounded)
             with self._lock:
                 # Another reader may have completed the same immutable graph.
                 graph = self._graphs.get(directories, graph)
                 _remember(self._graphs, directories, graph, self._graph_capacity)
         return WorkflowProjection(control_head, graph)
 
-    def _git(self, *args: str, input_text: str | None = None) -> bytes:
+    def _git(
+        self, *args: str, input_text: str | None = None, bounded: bool = False,
+    ) -> bytes:
         try:
+            if not bounded:
+                return observe_git(
+                    self._repo, *args, input_text=input_text, binary=True,
+                ).stdout
             return _git(
                 self._repo, *args, limit=4 * 1024 * 1024,
                 input_bytes=(
                     input_text.encode("ascii") if input_text is not None else None
                 ),
             )
-        except (OSError, ObservationError) as error:
+        except (OSError, subprocess.SubprocessError, ObservationError) as error:
             detail = getattr(error, "stderr", None)
             reason = os.fsdecode(detail).strip() if detail else str(error)
             command = args[1] if args[0] == "--literal-pathspecs" else args[0]
@@ -191,11 +201,12 @@ class WorkflowProjectionCache:
             raise GitObservationError(message) from error
 
     def _tree(
-        self, oid: str, *paths: str, recursive: bool = False,
+        self, oid: str, *paths: str, recursive: bool = False, bounded: bool = False,
     ) -> dict[str, tuple[str, str]]:
         raw = self._git(
             "--literal-pathspecs", "ls-tree", "--full-tree", "-zt",
             *(('-r',) if recursive else ()), oid, "--", *paths,
+            bounded=bounded,
         )
         rows = raw.split(b"\0")
         entries = {}
@@ -221,10 +232,14 @@ class WorkflowProjectionCache:
             raise GitObservationError(message) from error
         return entries
 
-    def _read_blobs(self, oids: list[str]) -> dict[str, _ParsedBlob]:
+    def _read_blobs(
+        self, oids: list[str], *, bounded: bool = False,
+    ) -> dict[str, _ParsedBlob]:
         if not oids:
             return {}
-        raw = self._git("cat-file", "--batch", input_text="\n".join(oids) + "\n")
+        raw = self._git(
+            "cat-file", "--batch", input_text="\n".join(oids) + "\n", bounded=bounded,
+        )
         blobs = {}
         offset = 0
         for oid in oids:
@@ -270,7 +285,7 @@ class WorkflowProjectionCache:
         return blobs
 
     def _build(
-        self, directories: tuple[WorkflowDirectory, ...],
+        self, directories: tuple[WorkflowDirectory, ...], *, bounded: bool = False,
     ) -> CommittedWorkflowGraph:
         diagnostics = []
         nonregular_evidence = []
@@ -286,7 +301,7 @@ class WorkflowProjectionCache:
                 continue
             oid = directory.object_id
             if oid not in listing:
-                listing[oid] = self._tree(oid, recursive=True)
+                listing[oid] = self._tree(oid, recursive=True, bounded=bounded)
             for name, (mode, obj) in sorted(listing[oid].items()):
                 observation_timeout()
                 if mode not in {"040000", "100644"}:
@@ -298,7 +313,9 @@ class WorkflowProjectionCache:
         oids = dict.fromkeys(obj for _, _, mode, obj in claims if mode in regular)
         with self._lock:
             blobs = {oid: self._blobs[oid] for oid in oids if oid in self._blobs}
-        blobs.update(self._read_blobs([oid for oid in oids if oid not in blobs]))
+        blobs.update(self._read_blobs(
+            [oid for oid in oids if oid not in blobs], bounded=bounded,
+        ))
         locations = defaultdict(list)
         by_id = defaultdict(list)
         entries = []
