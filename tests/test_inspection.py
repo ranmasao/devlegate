@@ -77,13 +77,14 @@ def test_views_read_only(owner, kind):
         assert observation["id"] == identifier
         assert observation["provenance_state"] == "proved"
         assert observation["latest_execution"] == "latest"
-        assert observation["independent_generation"]["current_local"] == "proved"
+        assert observation["independent_generation"]["current_local"] == "unknown"
+        assert view["live_diagnostics"]["status"] == "unavailable"
         assert observation["checkpoint"]["head"]
     if kind == "service":
         assert set(view["observation"]) == ServiceObservation.__required_keys__
 
 
-@pytest.mark.parametrize("kind", ["execution", "workspace"])
+@pytest.mark.parametrize("kind", ["workspace"])
 def test_owner_queue_no_refresh_or_persistence(owner, monkeypatch, kind):
     owner.status_view()
     command = OperatorCommand(
@@ -446,7 +447,7 @@ def test_concurrent_owner_refuses_second_request(owner):
     owner.begin_hosted_owner()
     results = []
     thread = threading.Thread(target=lambda: results.append(owner.submit_inspect(
-        "execution", owner._state["execution_id"], request_id="first",
+        "workspace", "T-1", request_id="first",
     )))
     thread.start()
     assert owner._service_wake.wait(2)
@@ -454,14 +455,14 @@ def test_concurrent_owner_refuses_second_request(owner):
 
     with pytest.raises(DevlegateError, match="busy"):
         owner.submit_inspect(
-            "execution", owner._state["execution_id"], request_id="second",
+            "workspace", "T-1", request_id="second",
         )
     command, _ = owner._claim_owner_work(True)
     owner._admit_operator_command(command)
     owner._release_operator_command()
     thread.join(2)
     owner.end_hosted_owner()
-    assert results[0]["object_type"] == "execution"
+    assert results[0]["schema"] == "devlegate.inspect-workspace.v2"
 
 
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "service"])
@@ -663,7 +664,7 @@ def test_latest_report_is_not_current_independent_generation(owner):
     historical = inspect_object(owner, "execution", first.execution_id)["observation"]
     latest = inspect_object(owner, "execution", second.execution_id)["observation"]
     assert historical["latest_execution"] == "historical"
-    assert historical["independent_generation"]["current_local"] == "proved"
+    assert historical["independent_generation"]["current_local"] == "unknown"
     assert latest["latest_execution"] == "latest"
     assert latest["independent_generation"]["state"] == "unproven"
     assert historical["checkpoint"]["head"] == latest["checkpoint"]["head"]
@@ -671,7 +672,7 @@ def test_latest_report_is_not_current_independent_generation(owner):
 
     text = _render_execution_inspection({"observation": historical, "blockers": []})
     assert "Execution chronology: historical" in text
-    assert "Current local: proved" in text
+    assert "Current local: unknown" in text
     assert "not current local proof" in text
     assert snapshot(owner.repo.parent) == before
 
@@ -776,7 +777,8 @@ def test_execution_render_real_observation(owner, monkeypatch, columns, tty):
     assert "first line\nsecond line" in text
     assert "Review state: proved" in text and "Decision: accepted" in text
     assert "review line one\nreview line two" in text
-    assert "Generation state: observed" in text and "Current local: proved" in text
+    assert "Generation state: observed" in text and "Current local: unknown" in text
+    assert "Live diagnostics: unavailable" in text
     history = text.split("  Artifact: large-history\n", 1)[1]
     assert "Versions: 100" in history
     assert "Deleted versions: 1" in history
@@ -938,15 +940,10 @@ def test_execution_prompt_cli_over_real_owner_socket(
         results = []
         thread = threading.Thread(target=lambda: results.append(cli.main()))
         thread.start()
-        assert owner._service_wake.wait(2)
-        owner._service_wake.clear()
-        command, _ = owner._claim_owner_work(True)
-        assert command is not None and not command.mutable
-        assert command.include_prompt is include_prompt
-        owner._admit_operator_command(command)
-        owner._release_operator_command()
         thread.join(5)
         assert results == [0]
+        assert not owner._service_wake.is_set()
+        assert owner._operator_observation is None
         captured = capsys.readouterr()
         assert not captured.err
         assert "PRIVATE LOG BODY" not in captured.out
@@ -1019,7 +1016,7 @@ def test_real_socket_owner_serialization(owner, short_state_dir, kind, supervisi
     thread = threading.Thread(target=client)
     try:
         thread.start()
-        if kind in {"service", "ticket"}:
+        if kind in {"service", "ticket", "execution"}:
             thread.join(5)
             assert owner._operator_observation is None
         elif supervising:
@@ -1135,16 +1132,20 @@ def test_large_workflow_owner_and_bounded_ticket_ipc(
         server.stop()
 
 
-def test_independent_ticket_missing_canonical_ref_fails_closed(owner, monkeypatch):
+@pytest.mark.parametrize("kind", ["ticket", "execution"])
+def test_independent_ticket_missing_canonical_ref_fails_closed(
+    owner, monkeypatch, kind,
+):
     from devlegate.change_explorer import ObservationError
 
     # resolve_ref_commit uses check=False. A nonzero show-ref must never become
     # a fabricated successful CompletedProcess or cached/stale ticket evidence.
-    inspect_object(owner, "ticket", "T-1")
+    identifier = "T-1" if kind == "ticket" else owner._state["execution_id"]
+    inspect_object(owner, kind, identifier)
     monkeypatch.setattr(owner, "control_branch", "missing-control-ref")
     before = snapshot(owner.repo.parent)
     with pytest.raises(ObservationError, match="UNAVAILABLE"):
-        inspect_object(owner, "ticket", "T-1")
+        inspect_object(owner, kind, identifier)
     assert snapshot(owner.repo.parent) == before
 
 
@@ -1163,7 +1164,7 @@ def test_expired_read_is_discarded_before_io(owner, short_state_dir, monkeypatch
     try:
         with pytest.raises(IPCClientError, match="read-only observation timed out"):
             request(socket, "inspect", {
-                "object_type": "execution", "object_id": owner._state["execution_id"],
+                "object_type": "workspace", "object_id": "T-1",
             })
         owner._poll_worker_observation()
         assert not owner._operator_command_pending()
@@ -1249,8 +1250,9 @@ def test_independent_ticket_revision_capture_reopen(
         owner.end_hosted_owner()
 
 
+@pytest.mark.parametrize("kind", ["ticket", "execution"])
 def test_independent_ticket_admission_cancel_shutdown(
-    owner, short_state_dir, monkeypatch,
+    owner, short_state_dir, monkeypatch, kind,
 ):
     import socket
 
@@ -1268,7 +1270,7 @@ def test_independent_ticket_admission_cancel_shutdown(
     lock = threading.Lock()
     calls = []
 
-    def held(_owner, _identifier):
+    def held(_owner, _identifier, **_kwargs):
         with lock:
             index = len(calls)
             calls.append(index)
@@ -1280,7 +1282,8 @@ def test_independent_ticket_admission_cancel_shutdown(
         finally:
             retired[index].set()
 
-    monkeypatch.setattr("devlegate.inspection.inspect_committed_ticket", held)
+    monkeypatch.setattr(f"devlegate.inspection.inspect_committed_{kind}", held)
+    identifier = "T-1" if kind == "ticket" else owner._state["execution_id"]
     clients = []
     try:
         for index in range(2):
@@ -1289,13 +1292,13 @@ def test_independent_ticket_admission_cancel_shutdown(
             clients.append(client)
             stream = client.makefile("wb")
             send_frame(stream, encode_request(f"held-{index}", "inspect", {
-                "object_type": "ticket", "object_id": "T-1",
+                "object_type": kind, "object_id": identifier,
             }))
             stream.close()
             assert entered[index].wait(2)
         with pytest.raises(IPCClientError, match="capacity exhausted"):
             request(server.path, "inspect", {
-                "object_type": "ticket", "object_id": "T-1",
+                "object_type": kind, "object_id": identifier,
             })
         assert request(server.path, "inspect", {
             "object_type": "service", "object_id": None,
@@ -1347,16 +1350,16 @@ def test_independent_ticket_during_owner_history(owner, short_state_dir, monkeyp
         finally:
             owner.end_hosted_owner()
 
-    def execution_client():
+    def workspace_client():
         try:
             request(server.path, "inspect", {
-                "object_type": "execution", "object_id": owner._state["execution_id"],
+                "object_type": "workspace", "object_id": "T-1",
             })
         except IPCClientError as error:
             errors.append(error)
 
     owner_thread = threading.Thread(target=owner_loop)
-    client = threading.Thread(target=execution_client)
+    client = threading.Thread(target=workspace_client)
     owner_thread.start()
     try:
         assert owner_ready.wait(2)
@@ -1394,6 +1397,206 @@ def test_ticket_live_diagnostics_explicitly_unavailable(owner, monkeypatch):
     assert "rework_conflict" not in result["observation"]
     assert "transfer_conflict" not in result["observation"]
     assert result["informational"] and not result["mutation_authorized"]
+
+
+def test_independent_execution_revision_reopen_and_retired_workspace(
+    owner, short_state_dir, monkeypatch,
+):
+    import devlegate.inspection as inspection
+    from devlegate.ipc_server import UnixIPCServer
+    from devlegate.resource_binding import ResourceBinding
+
+    identifier = owner._state["execution_id"]
+    initial = inspect_object(owner, "execution", identifier)["observation"]
+    control = owner.control_worktree
+    review_path = control / f"reviews/T-1/{identifier}.md"
+    review_path.parent.mkdir(parents=True, exist_ok=True)
+    review_path.write_text(
+        f"<!-- devlegate-review-v1\nticket: T-1\nexecution: {identifier}\n"
+        f"checkpoint: {initial['checkpoint']['head']}\n"
+        f"control: {initial['checkpoint']['control_head']}\n"
+        "disposition: accept\n-->\nAccepted prior cycle.\n"
+    )
+    git(control, "mv", f"{owner.review_path}/T-1.md", f"{owner.accepted_path}/T-1.md")
+    git(control, "add", ".")
+    git(control, "commit", "-m", "Accept exact prior execution")
+    git(control, "mv", f"{owner.accepted_path}/T-1.md", f"{owner.done_path}/T-1.md")
+    git(control, "commit", "-am", "Finish prior cycle")
+    old = inspect_object(owner, "execution", identifier, include_prompt=True)
+    assert old["observation"]["review"]["state"] == "proved"
+    exact_prompt = old["observation"]["worker_prompt"]["text"]
+    entered, release = threading.Event(), threading.Event()
+    describe = inspection._execution
+
+    def held(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return describe(*args, **kwargs)
+
+    monkeypatch.setattr(inspection, "_execution", held)
+    monkeypatch.setattr(owner, "_state", object())
+    monkeypatch.setattr(owner, "_assert_repository_owner",
+                        lambda: pytest.fail("entered mutation owner"))
+    results = []
+    server = UnixIPCServer(owner, short_state_dir / "execution-reopen.sock")
+    server.start()
+    payload = {"object_type": "execution", "object_id": identifier,
+               "include_prompt": True}
+    thread = threading.Thread(target=lambda: results.append(request(server.path,
+                                                                   "inspect", payload)))
+    try:
+        thread.start()
+        assert entered.wait(5)
+        git(control, "mv", f"{owner.done_path}/T-1.md", f"{owner.todo_path}/T-1.md")
+        ticket = control / owner.todo_path / "T-1.md"
+        ticket.write_text(ticket.read_text() + "\nNew cycle specification.\n")
+        git(control, "commit", "-am", "Reopen same ID with new specification")
+        new_head = git(control, "rev-parse", "HEAD").stdout.strip()
+        release.set()
+        thread.join(5)
+        assert not thread.is_alive()
+        assert results == [old]
+        monkeypatch.setattr(inspection, "_execution", describe)
+        current = request(server.path, "inspect", payload)
+        assert current["observation"]["control_head"] == new_head
+        for field in ("report", "publication", "review", "checkpoint", "history",
+                      "worker_prompt"):
+            assert current["observation"][field] == old["observation"][field]
+        assert current["observation"]["worker_prompt"]["text"] == exact_prompt
+        manager = owner.recovery_workspace_manager("T-1")
+        manager.path.rename(manager.path.with_name("retired-fixture"))
+        assert request(server.path, "inspect", payload) == current
+        # Loss of required local admission proof refuses only the optional prompt.
+        binding = ResourceBinding.for_execution(manager, identifier)
+        (binding.directory / "intent.json").unlink()
+        unavailable = request(server.path, "inspect", payload)["observation"]
+        assert unavailable["report"] == initial["report"]
+        assert unavailable["review"] == current["observation"]["review"]
+        assert unavailable["worker_prompt"]["status"] == "unavailable"
+        assert "text" not in unavailable["worker_prompt"]
+    finally:
+        release.set()
+        thread.join(5)
+        server.stop()
+
+
+@pytest.mark.parametrize("change", [
+    "missing-report", "malformed-report", "malformed-review", "unavailable-git",
+    "unauthorized", "oversized-intent", "foreign-intent",
+])
+def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, change):
+    from devlegate.ipc_client import IPCClientError
+    from devlegate.ipc_server import UnixIPCServer
+
+    identifier = owner._state["execution_id"]
+    control = owner.control_worktree
+    report_path = control / f"executions/T-1/{identifier}.json"
+    if change == "missing-report":
+        report_path.unlink()
+    elif change == "malformed-report":
+        report_path.write_text("malformed report\n")
+    elif change == "malformed-review":
+        review = control / f"reviews/T-1/{identifier}.md"
+        review.parent.mkdir(parents=True, exist_ok=True)
+        review.write_text("Feedback without exact attribution.\n")
+    elif change in {"oversized-intent", "foreign-intent"}:
+        from devlegate.resource_binding import ResourceBinding
+
+        binding = ResourceBinding.for_execution(
+            owner.recovery_workspace_manager("T-1"), identifier,
+        )
+        intent_path = binding.directory / "intent.json"
+        value = json.loads(intent_path.read_text())
+        if change == "oversized-intent":
+            value["padding"] = "x" * (64 * 1024)
+        else:
+            value["execution_id"] = "f" * 32
+        intent_path.write_text(json.dumps(value))
+    if change in {"missing-report", "malformed-report", "malformed-review"}:
+        git(control, "add", ".")
+        git(control, "commit", "-m", "Unavailable exact evidence fixture")
+    elif change == "unavailable-git":
+        monkeypatch.setenv("PATH", str(short_state_dir))
+    elif change == "unauthorized":
+        monkeypatch.setattr("devlegate.ipc_server._peer_credentials_are_current_user",
+                            lambda _connection: False)
+        monkeypatch.setattr("devlegate.inspection.inspect_committed_execution",
+                            lambda *_a, **_k: pytest.fail("unauthorized evidence read"))
+    state = owner._runtime_store.observe()
+    server = UnixIPCServer(owner, short_state_dir / "refusal.sock")
+    server.start()
+    before = snapshot(owner.repo.parent)
+    try:
+        payload = {"object_type": "execution", "object_id": identifier,
+                   "include_prompt": True}
+        if change == "malformed-review":
+            value = request(server.path, "inspect", payload)
+            assert value["observation"]["provenance_state"] == "proved"
+            assert value["observation"]["review"]["state"] == "unproven"
+            assert any("review unproven" in blocker for blocker in value["blockers"])
+        elif change in {"oversized-intent", "foreign-intent"}:
+            value = request(server.path, "inspect", payload)
+            observation = value["observation"]
+            assert observation["provenance_state"] == "proved"
+            assert observation["independent_generation"]["state"] == "unproven"
+            assert observation["worker_prompt"]["status"] == "unavailable"
+            assert "text" not in observation["worker_prompt"]
+        else:
+            with pytest.raises(IPCClientError) as error:
+                request(server.path, "inspect", payload)
+            assert "Assigned Work" not in str(error.value)
+        assert snapshot(owner.repo.parent) == before
+        assert owner._runtime_store.observe() == state
+        assert owner._operator_observation is None
+    finally:
+        server.stop()
+
+
+def test_independent_execution_rework_prompt_exact_prior_review(
+    owner, short_state_dir, monkeypatch,
+):
+    from devlegate.ipc_server import UnixIPCServer
+
+    previous = owner._state["execution_id"]
+    first = inspect_object(
+        owner, "execution", previous, include_prompt=True,
+    )["observation"]
+    control = owner.control_worktree
+    path = control / f"reviews/T-1/{previous}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"<!-- devlegate-review-v1\nticket: T-1\nexecution: {previous}\n"
+        f"checkpoint: {first['checkpoint']['head']}\n"
+        f"control: {first['checkpoint']['control_head']}\n"
+        "disposition: rework\n-->\nEXACT PRIOR REVIEW.\n"
+    )
+    git(control, "mv", f"{owner.review_path}/T-1.md", f"{owner.todo_path}/T-1.md")
+    git(control, "add", ".")
+    git(control, "commit", "-m", "Rework exact prior execution")
+    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
+    assert run_test_iteration(owner) == 0
+    current = owner._state["execution_id"]
+    assert current != previous
+    monkeypatch.setattr(owner, "_state", object())
+    server = UnixIPCServer(owner, short_state_dir / "rework-prompt.sock")
+    server.start()
+    try:
+        old, new = [request(server.path, "inspect", {
+            "object_type": "execution", "object_id": execution, "include_prompt": True,
+        })["observation"] for execution in (previous, current)]
+        assert old["latest_execution"] == "historical"
+        assert old["review"]["state"] == "proved"
+        assert old["worker_prompt"]["text"] == first["worker_prompt"]["text"]
+        assert "EXACT PRIOR REVIEW" not in old["worker_prompt"]["text"]
+        assert new["latest_execution"] == "latest"
+        assert new["provenance_state"] == "proved"
+        assert new["worker_prompt"]["review_binding"] == "verified"
+        assert "EXACT PRIOR REVIEW" in new["worker_prompt"]["text"]
+        assert (new["report"]["resource_generation"]
+                != old["report"]["resource_generation"])
+        assert owner._operator_observation is None
+    finally:
+        server.stop()
 
 
 @pytest.mark.parametrize("retry", [False, True], ids=["scheduled", "retry"])
@@ -1476,6 +1679,10 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
         f"if [ -f {shlex.quote(str(ticket_gate))} ]; then\n"
         '  case " $* " in\n'
         '    *" log --format=%H --no-renames "*"/T-1.md"*)\n'
+        f"      touch {shlex.quote(str(ticket_observed))}\n"
+        f"      while [ -f {shlex.quote(str(ticket_gate))} ]; do sleep .01; done;;\n"
+        '    *" log --format=%H --full-history "*'
+        f'"executions/T-1/{historical}.json"*)\n'
         f"      touch {shlex.quote(str(ticket_observed))}\n"
         f"      while [ -f {shlex.quote(str(ticket_gate))} ]; do sleep .01; done;;\n"
         "  esac\nfi\n"
@@ -1595,11 +1802,43 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
         execution = inspect("execution", historical)["observation"]
         assert execution["report"]["execution_id"] == historical
         assert execution["provenance_state"] == "proved"
+        assert execution["review"]["state"] == "proved"
         assert execution["independent_generation"]["current_local"] == "unknown"
         assert "text" not in execution["worker_prompt"]
         assert inspect("execution", historical, "--prompt")["observation"][
             "worker_prompt"
         ]["text"] == exact_prompt
+        ticket_observed.unlink()
+        ticket_gate.touch()
+        slow = service.start_cli(
+            "inspect", "execution", historical, "--prompt", "--json",
+        )
+        try:
+            service.wait_for(ticket_observed.exists)
+            start = perf_counter()
+            assert request(service.locator.socket_path, "inspect", {
+                "object_type": "ticket", "object_id": "T-2",
+            })["observation"]["id"] == "T-2"
+            assert request(service.locator.socket_path, "inspect", {
+                "object_type": "service", "object_id": None,
+            })["informational"]
+            assert worker_running()
+            with pytest.raises(subprocess.TimeoutExpired):
+                slow.wait(timeout=max(0.85 - (perf_counter() - start), 0.001))
+            ticket_gate.unlink()
+            output, stderr = slow.communicate(timeout=5)
+            assert slow.returncode == 0, stderr
+            captured = json.loads(output)["observation"]
+            assert captured["report"] == execution["report"]
+            assert captured["review"] == execution["review"]
+            assert captured["worker_prompt"]["text"] == exact_prompt
+            print(f"execution history held beyond owner budget: "
+                  f"{(perf_counter() - start) * 1000:.2f} ms")
+        finally:
+            ticket_gate.unlink(missing_ok=True)
+            if slow.poll() is None:
+                slow.kill()
+                slow.wait(timeout=5)
         workspace = inspect("workspace", "T-2")
         assert workspace["identity"]["ticket"]["id"] == "T-2"
         assert workspace["identity"]["resources"]["dirty"] == "unknown"
@@ -1706,7 +1945,8 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             ticket_observed.unlink()
             ticket_gate.touch()
         pending = service.start_cli(
-            "inspect", "ticket" if retry else "workspace", "T-1" if retry else "T-2",
+            "inspect", "execution" if retry else "workspace",
+            historical if retry else "T-2",
             "--json",
         )
         try:
@@ -1720,7 +1960,7 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
                 start = perf_counter()
                 stopped = service.cli("stop", "--force")
                 assert stopped.returncode == 0, stopped.stderr
-                print(f"stop during independent ticket history: "
+                print(f"stop during independent execution history: "
                       f"{(perf_counter() - start) * 1000:.2f} ms")
             _, stderr = pending.communicate(timeout=5)
             assert pending.returncode != 0 and "read-only observation" in stderr
@@ -1738,7 +1978,9 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             if not retry:
                 ticket_observed.unlink()
                 ticket_gate.touch()
-                resetting = service.start_cli("inspect", "ticket", "T-1", "--json")
+                resetting = service.start_cli(
+                    "inspect", "execution", historical, "--prompt", "--json",
+                )
                 try:
                     service.wait_for(ticket_observed.exists)
                     start = perf_counter()
@@ -1747,14 +1989,13 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
                     }, mutable=True)
                     assert ack["status"] == "stopping-worker"
                     assert resetting.poll() is None and ticket_gate.exists()
-                    print(f"reset during independent ticket history: "
+                    print(f"reset during independent execution history: "
                           f"{(perf_counter() - start) * 1000:.2f} ms")
                     ticket_gate.unlink()
                     output, stderr = resetting.communicate(timeout=5)
                     assert resetting.returncode == 0, stderr
-                    assert json.loads(output)["observation"]["provenance"][
-                        "control_head"
-                    ] == control_head
+                    captured = json.loads(output)["observation"]
+                    assert captured["control_head"] == control_head
                     service.wait_for(lambda: owner._runtime_store.observe()[0].get(
                         "worker_identity"
                     ) != state["worker_identity"])

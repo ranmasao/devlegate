@@ -522,7 +522,7 @@ Use service diagnostics for the separately published runtime view. Human ticket
 output labels its evidence as captured, and displays the diagnostic limitation.
 All inspection results remain informational and cannot authorize mutation.
 
-Two expensive ticket queries may run concurrently; excess queries are refused
+Two expensive ticket/execution queries may run concurrently; excess queries are refused
 immediately, leaving service/status and lifecycle admission available. The
 existing 1.75 s overall read budget fits the unchanged 2 s IPC client timeout;
 the 750 ms worker-owner observation budget does not apply to independent reads.
@@ -540,10 +540,10 @@ that batch read, but query identity/history/deadline/response bounds still apply
 Nonzero identity probes (including `check=False` callers) fail closed as unavailable
 in the independent runner; they cannot manufacture a successful missing identity.
 
-The replaced service/ticket owner dispatch and ticket live-state annotations are
-removed. Execution/report/review/saved-prompt, workspace inspection, workspace ls
-and prune preview retain their owner admission and supervision guarantees.
-OwnerGitEvidence and repository-owner assertions retain their original scope.
+The replaced service/ticket/execution owner dispatch and ticket live-state
+annotations are removed. Workspace inspection, workspace ls and prune preview
+retain their owner admission and supervision guarantees. OwnerGitEvidence and
+repository-owner assertions retain their original mutation/live-consumer scope.
 No read performs fetch, filters, hooks, index refresh, ref updates or SQLite writes.
 
 Install matching CLI and service artifacts only at the quiescent upgrade boundary
@@ -551,6 +551,98 @@ above, preserving SQLite/WAL, actual WIP, immutable reports/reviews/prompts and
 generation evidence. After restart require a new ready ping instance, published
 status and successful attributed ticket/service reads before scheduling. No
 migration or mixed-version protocol is introduced.
+
+#### Independent execution, review and saved-prompt attribution
+
+Execution inspection captures the same authenticated control identity as ticket
+inspection, then detaches the configured repository paths, project key, remote
+name and workflow paths. It reads the exact report ID, checkpoint artifact,
+review disposition and artifact history at that captured commit through the
+existing bounded Git runner and shared lifecycle/review verifiers. It never
+selects an older report when the requested evidence is missing or malformed.
+Control advancement, including a same-ID reopening, does not invalidate an
+already captured observation. Historical `latest_execution` is publication
+chronology at the captured SHA, not current-cycle admission authority.
+
+The v1 execution schema is retained. `control_head` attributes all committed
+fields; `independent_generation` separately describes the exact local intent
+whose random generation is recorded in that report. Its `current_local` and
+`checkpoint_matches_current` are `unknown`, and `current_head` is null. Top-level
+`live_diagnostics.status=unavailable` and the human output explicitly direct
+current workspace/worker questions to workspace/service inspection. Missing
+workspace files cannot invalidate committed report or review facts. Local log
+presence and prompt delivery are separate local observations, never proof of
+worker supervision or current resource ownership.
+
+The optional local intent read selects only `bindings/<report-generation>/intent.json`
+and checks its execution, ticket, generation, control, consumed ticket blob,
+admitted product base, common repository, path, branch and remote bindings. It
+does not scan unrelated generations or inspect live worktrees/refs. This regular,
+non-symlink file is limited to 64 KiB and checked for changes during the read.
+Missing or mismatched intent is reported as unproven independently of immutable
+report attribution. The receipt is input to historical prompt proof only; it
+cannot grant mutation authority.
+
+Saved prompt reads retain the journal's existing safe-file and payload limits,
+SHA-256, component manifest/section checks, exact assignment blob, pinned project
+instructions and prior review publication/digest/source bindings. Text is
+returned only with explicit `--prompt` / `include_prompt=true`. An unavailable
+required admission or component proof refuses the optional prompt text, while
+the committed report/review remain observable. Manifest-less journals can still
+have metadata described but cannot expose text based solely on a mutable owner's
+digest: that digest is not independently captured proof. Manifest-bearing current
+and historical prompts, including REWORK's exact prior review, remain retrievable
+without reading owner state or requiring a live execution workspace.
+
+Execution queries share O1a's two slots, 1.75 s deadline, cancellation, shutdown,
+pipe/response limits and cache policy. The review verifier uses a small bounded
+runner adapter rather than OwnerGitEvidence; its owner-only streaming and custody
+consumers are unchanged. No IPC snapshot, new store or persistence is introduced.
+Use the quiescent install boundary above with matching CLI/service artifacts;
+preserve SQLite/WAL, actual WIP, immutable reports/reviews, prompt journals and
+generation intents. Require a fresh ready ping, published status and attributed
+service, ticket and exact execution reads (including eligible opt-in prompt)
+before scheduling. No migration or mixed-version protocol is supported.
+
+O1b comparison on Linux / Git 2.56.1 / Python 3.14.10: a disposable measurement
+loaded inspection and the full owner-observer function from prerequisite
+`09bdb15ff950db59f6c51bfc46ad920f22a7aaa6`, using the same read primitives for
+both routes. The fixture has 211 tickets across five populated commits, packed
+history, an exact published report, a deferred bound review and a saved prompt.
+Each route ran three authenticated IPC requests with and without text. Actual
+Git Popen launches and the entire old owner observer were counted; the fixture
+owner loop services reads without running a scheduler or live worker. Thus these
+are comparable route costs, not a held-worker lifecycle speedup:
+
+| Read | Old Git | Old IPC | Old owner occupancy | New Git | New IPC | New owner occupancy |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Exact execution/review | 60 | 111.22–125.45 ms | 110.25–124.32 ms | 50 | 96.43–101.97 ms | 0 |
+| Same execution with prompt | 60 | 109.13–120.34 ms | 108.11–119.18 ms | 50 | 95.15–101.63 ms | 0 |
+
+The ten removed commands are the final live control identity bracket. The
+disposable measurement harness was removed. The retained regression command is
+`./dev test -q -s tests/test_inspection.py::test_live_worker_inspection`.
+It gates a real execution history subprocess beyond the former 750 ms budget,
+then checks exact report, prior review and prompt with a worker still running;
+other independent reads complete during the gate. Reset and force-stop also
+execute while execution history is gated. Separate real-socket regressions cover
+control advancement/reopening, prior and new REWORK generations, missing local
+workspace/intent, malformed or missing artifacts, privacy, overload, disconnect
+and shutdown. The unauthorized test injects a rejected peer-credential decision;
+it does not require another operating-system user.
+
+In the final held-worker run, successful execution gates lasted 1,034–1,043 ms.
+Scheduled execution IPC took 195.99–198.91 ms (192.90–198.78 ms with prompt);
+retry took 177.68–202.34 ms (177.40–193.38 ms with prompt). Each used 50 Git
+commands, including 11 blob reads and five history walks. Service remained at
+zero Git and 0.87–1.12 ms; warm ticket reads used 13 Git and 44.51–53.61 ms.
+Reset acknowledged `stopping-worker` in 257.34 ms while execution history was
+still gated. Force-stop CLI through service exit took 2,082.59 ms during the
+retry's gated execution read, with actual worker retirement verified. These are
+local measurements, not latency guarantees or a claimed lifecycle speedup over
+the earlier O1a ticket-gate observations below.
+
+#### Held-worker inspection fixture
 
 Run `./dev test -q -s tests/test_inspection.py::test_live_worker_inspection`.
 The gated success case issues competing authenticated IPC reads during the

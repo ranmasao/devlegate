@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-"""Committed ticket and published service reads; owner-bound execution/workspace IO."""
+"""Independent committed inspection and owner-bound live workspace IO."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from typing import Literal, TypedDict
 
 from devlegate.abandonment_evidence import (
     EvidenceError,
-    OwnerGitEvidence,
     _review_disposition,
 )
 from devlegate.change_explorer import ObservationError, observation_timeout
@@ -132,16 +131,47 @@ class InspectionView:
         return value
 
 
-def _head(owner, *, supervising_worker: bool = False) -> tuple[str, dict]:
+def _independent_git(repo, *args, check=True):
+    # Nonzero identity probes fail closed, including check=False callers.
+    raw = bounded_git(repo, *args, limit=MAX_PAYLOAD_BYTES)
+    return subprocess.CompletedProcess(args, 0, raw.decode("utf-8"), "")
+
+
+@dataclasses.dataclass(frozen=True)
+class _InspectionEvidence:
+    """Adapt the shared historical review verifier to the bounded read runner."""
+
+    repo: Path
+
+    def small(self, *args, limit=MAX_PAYLOAD_BYTES):
+        return bounded_git(self.repo, *args, limit=limit)
+
+
+@dataclasses.dataclass(frozen=True)
+class _ExecutionInputs:
+    repo: Path
+    control_worktree: Path
+    execution_worktree_root: Path
+    state_dir: Path
+    _state_key: str
+    remote_name: str
+    workflow: tuple[tuple[str, str], ...]
+
+    def _workflow_paths(self):
+        return dict(self.workflow)
+
+
+def _capture_control(owner):
     control = owner.control_worktree
-    head = observe_git(control, "rev-parse", "HEAD").stdout.strip()
+    head = _independent_git(control, "rev-parse", "HEAD").stdout.strip()
     if resolve_ref_commit(
-        owner.repo, f"refs/heads/{owner.control_branch}", runner=observe_git,
+        owner.repo, f"refs/heads/{owner.control_branch}", runner=_independent_git,
     ) != head:
         raise EvidenceError("control HEAD differs from canonical branch")
-    return head, _control_identity(
-        owner, control, head, committed_only=supervising_worker,
+    identity = _control_identity(
+        owner, control, head, committed_only=True, runner=_independent_git,
     )
+    return head, identity
 
 
 def _committed_ticket(
@@ -180,7 +210,7 @@ def _committed_ticket(
     }, list(graph.inspection_blockers)
 
 
-def _prompt_review(control, report, workflow, value, sections) -> str:
+def _prompt_review(control, report, workflow, value, sections, *, runner) -> str:
     previous = value.get("reviewed_execution_id")
     fields = (previous, value.get("reviewed_checkpoint"), value.get("review_path"),
               value.get("review_publication"), value.get("review_sha256"))
@@ -199,15 +229,17 @@ def _prompt_review(control, report, workflow, value, sections) -> str:
     admission = report.control_head
     path = f"executions/{report.ticket_id}/{previous}.json"
     try:
-        oid = _tree(control, admission, path).get(path)
+        oid = _tree(control, admission, path, runner=runner).get(path)
         if oid is None:
             raise invalid
-        prior = ExecutionReport.from_dict(json.loads(_blob(control, oid)))
-        publication = _history(control, admission, path, oid)
+        prior = ExecutionReport.from_dict(json.loads(
+            _blob(control, oid, runner=runner),
+        ))
+        publication = _history(control, admission, path, oid, runner=runner)
         if (prior.ticket_id != report.ticket_id or prior.execution_id != previous
                 or prior.workspace_head != fields[1] or not lifecycle_commit_is_exact(
                     control, publication, prior, todo_path=workflow["todo"],
-                    review_path=workflow["review"], runner=observe_git,
+                    review_path=workflow["review"], runner=runner,
                 )):
             raise invalid
     except _FAILURES as error:
@@ -217,7 +249,7 @@ def _prompt_review(control, report, workflow, value, sections) -> str:
         try:
             binding = resolver(
                 control, admission, publication, prior, workflow_paths=workflow,
-                runner=observe_git,
+                runner=runner,
             )
         except _FAILURES:
             continue
@@ -271,7 +303,7 @@ def _prompt_project(repo, admitted_base, value, sections) -> str:
 
 
 def _observe_prompt(
-    owner, report, workflow, *, proved, admission, include_prompt,
+    owner, report, workflow, *, proved, admission, include_prompt, runner,
 ) -> dict:
     try:
         value, prompt = read_prompt_journal(owner.state_dir, report.execution_id)
@@ -291,30 +323,19 @@ def _observe_prompt(
             raise PromptJournalError("Saved prompt project is foreign or unproven.")
         if not proved or value.get("admitted_control_head") != report.control_head:
             raise PromptJournalError("Saved prompt admission does not match control.")
-        state = owner._state
-        if state.get("execution_id") != report.execution_id:
-            state = {}
-        if any(
-            state.get(state_key) not in (None, value[key])
-            for state_key, key in (("worker_prompt_sha256", "prompt_sha256"),
-                                    ("worker_prompt_directive", "directive"))
-        ):
-            raise PromptJournalError("Prompt differs from owner's digest or directive.")
         sections = validate_component_manifest(value, prompt)
         project_source = None
         if sections is not None:
             if admission is None:
                 raise PromptJournalError("Independent prompt admission is unproven.")
             admitted_base, ticket_blob = admission
-            if state.get("execution_admitted_base_head") not in (None, admitted_base):
-                raise PromptJournalError("Prompt product admission is unproven.")
             _prompt_assignment(
                 owner.control_worktree, f"{workflow['todo']}/{report.ticket_id}.md",
                 ticket_blob, sections["assignment"],
             )
             project_source = _prompt_project(owner.repo, admitted_base, value, sections)
         review_binding = _prompt_review(
-            owner.control_worktree, report, workflow, value, sections,
+            owner.control_worktree, report, workflow, value, sections, runner=runner,
         )
     except PromptJournalError as error:
         return {"status": "unavailable", "reason": str(error)}
@@ -328,10 +349,10 @@ def _observe_prompt(
     if sections is not None:
         result.update(components=list(sections), project_component=project_source)
     if include_prompt:
-        digest_matches = state.get("worker_prompt_sha256") == value["prompt_sha256"]
-        if sections is None and not digest_matches:
+        if sections is None:
             result.update(text_status="unavailable", text_reason=(
-                "Saved prompt has no component manifest or matching owner digest."
+                "Saved prompt has no component manifest; "
+                "independent text proof is unavailable."
             ))
         else:
             result.update(text=value["prompt"], text_status="available")
@@ -340,18 +361,18 @@ def _observe_prompt(
 
 def _execution(
     owner, head: str, object_id: str, identity: dict, *, include_prompt: bool,
-    supervising_worker: bool,
+    runner,
 ) -> tuple[ExecutionObservation, list[str]]:
     control = owner.control_worktree
     # Resolve the full ID by canonical artifact path, never by prefix, SHA,
     # runtime cursor, sorting filenames, or the latest ticket attempt.
-    tree = _tree(control, head, "executions")
+    tree = _tree(control, head, "executions", runner=runner)
     matches = [(path, oid) for path, oid in tree.items()
                if len(Path(path).parts) == 3 and Path(path).name == f"{object_id}.json"]
     if len(matches) != 1:
         raise EvidenceError("execution has no unique canonical committed report")
     path, oid = matches[0]
-    report = ExecutionReport.from_dict(json.loads(_blob(control, oid)))
+    report = ExecutionReport.from_dict(json.loads(_blob(control, oid, runner=runner)))
     if report.execution_id != object_id or path != (
         f"executions/{report.ticket_id}/{object_id}.json"
     ):
@@ -361,34 +382,33 @@ def _execution(
     provenance = "unproven"
     workflow = owner._workflow_paths()
     try:
-        publication = _history(control, head, path, oid)
+        publication = _history(control, head, path, oid, runner=runner)
         if not lifecycle_commit_is_exact(
             control, publication, report, todo_path=workflow["todo"],
-            review_path=workflow["review"], runner=observe_git,
+            review_path=workflow["review"], runner=runner,
         ):
             raise EvidenceError("report publication is not an exact lifecycle")
         provenance = "proved"
     except _FAILURES as error:
         blockers.append(str(error))
     review_path = f"reviews/{report.ticket_id}/{object_id}.md"
-    reviews = _tree(control, head, review_path)
+    reviews = _tree(control, head, review_path, runner=runner)
     review: dict = {"state": "absent"}
     if review_path in reviews:
         review_oid = reviews[review_path]
         review = {"state": "unproven", "path": review_path, "blob": review_oid,
-                  "text": _blob(control, review_oid)}
+                  "text": _blob(control, review_oid, runner=runner)}
         try:
-            revision = _history(control, head, review_path, review_oid)
+            revision = _history(control, head, review_path, review_oid, runner=runner)
             if provenance != "proved":
                 raise EvidenceError("review report publication is unproven")
-            with OwnerGitEvidence(control, owner._assert_repository_owner) as source:
-                decision, binding = _review_disposition(
-                    source, report=report, publication=publication,
-                    revision=revision, review_oid=review_oid,
-                    todo_path=workflow["todo"], review_path=workflow["review"],
-                    backlog_path=workflow["backlog"],
-                    accepted_path=workflow["accepted"],
-                )
+            decision, binding = _review_disposition(
+                _InspectionEvidence(control), report=report, publication=publication,
+                revision=revision, review_oid=review_oid,
+                todo_path=workflow["todo"], review_path=workflow["review"],
+                backlog_path=workflow["backlog"],
+                accepted_path=workflow["accepted"],
+            )
             review.update(state="proved", publication=revision,
                           decision=decision, binding=binding)
         except _FAILURES as error:
@@ -402,11 +422,11 @@ def _execution(
         if artifact_oid is None:
             blockers.append("immutable checkpoint artifact is missing")
         else:
-            text = _blob(control, artifact_oid)
+            text = _blob(control, artifact_oid, runner=runner)
             checkpoint["artifact"] = {"path": artifact, "blob": artifact_oid,
                                       "text": text, "state": "unproven"}
             try:
-                _history(control, head, artifact, artifact_oid)
+                _history(control, head, artifact, artifact_oid, runner=runner)
                 if hashlib.sha256(text.encode()).hexdigest() != report.report_sha256:
                     raise EvidenceError("checkpoint artifact digest mismatch")
                 checkpoint["artifact"]["state"] = "proved"
@@ -418,13 +438,16 @@ def _execution(
         artifact_paths.append(report.report_artifact)
     for artifact in artifact_paths:
         versions = []
-        for revision in observe_git(
+        for revision in runner(
             control, "log", "--format=%H", "--full-history", head, "--", artifact,
         ).stdout.splitlines():
-            version_oid = _tree(control, revision, artifact).get(artifact)
+            version_oid = _tree(
+                control, revision, artifact, runner=runner,
+            ).get(artifact)
             versions.append({
                 "commit": revision, "blob": version_oid,
-                "text": _blob(control, version_oid) if version_oid else None,
+                "text": (_blob(control, version_oid, runner=runner)
+                         if version_oid else None),
             })
         history[artifact] = versions
     if history[review_path] and review["state"] == "absent":
@@ -437,9 +460,11 @@ def _execution(
     try:
         manager = ExecutionWorkspaceManager(
             owner.repo, owner.execution_worktree_root, report.ticket_id,
-            runner=observe_git,
+            runner=runner,
         )
-        binding = ResourceBinding.for_execution(manager, object_id)
+        binding = ResourceBinding.for_generation(
+            manager, object_id, report.resource_generation,
+        )
         intent = binding.intent
         if (intent["generation"] != report.resource_generation
             or intent["control"] != report.control_head
@@ -449,35 +474,21 @@ def _execution(
             or manager.branch != report.execution_branch):
             raise EvidenceError("report and independent generation disagree")
         admission_path = f"{workflow['todo']}/{report.ticket_id}.md"
-        if _tree(control, report.control_head, admission_path).get(admission_path) != (
-            intent["ticket_blob"]
-        ):
+        admitted_blob = _tree(
+            control, report.control_head, admission_path, runner=runner,
+        ).get(admission_path)
+        if admitted_blob != intent["ticket_blob"]:
             raise EvidenceError("generation ticket blob differs from admission")
         # The intent belongs to this attempt (including a new resume after a
         # reconciliation). Use its admission, not the predecessor's base,
         # a later effective workspace base, or the journal's chosen commit.
-        if intent["common"] == identity["common"]:
-            prompt_admission = intent["base"], intent["ticket_blob"]
         if intent["base"] != report.code_base_head:
             raise EvidenceError("report and independent generation disagree")
+        if intent["common"] == identity["common"]:
+            prompt_admission = intent["base"], intent["ticket_blob"]
         generation["state"] = "observed"
-        if not supervising_worker:
-            try:
-                workspace = binding.require_local(clean=False, read_only=True)
-                generation["current_local"] = "proved"
-                generation["current_head"] = workspace.head
-                generation["checkpoint_matches_current"] = (
-                    workspace.head == report.workspace_head
-                )
-            except _FAILURES as error:
-                generation["current_local"] = "unproven"
-                blockers.append(f"current generation unproven: {error}")
     except _FAILURES as error:
         blockers.append(f"independent generation unproven: {error}")
-    if supervising_worker:
-        blockers.append(
-            "current workspace continuity not inspected during worker supervision"
-        )
     # Publication chronology determines latest; generation identity is separate.
     latest = "unknown"
     publications = []
@@ -487,9 +498,11 @@ def _execution(
                 Path(candidate).parent.as_posix() == f"executions/{report.ticket_id}"
                 and candidate.endswith(".json")
             ):
-                publications.append((_history(control, head, candidate, candidate_oid),
-                                     Path(candidate).stem))
-        chronology = observe_git(
+                publications.append((
+                    _history(control, head, candidate, candidate_oid, runner=runner),
+                    Path(candidate).stem,
+                ))
+        chronology = runner(
             control, "rev-list", "--first-parent", head,
         ).stdout.splitlines()
         ranks = {revision: index for index, revision in enumerate(chronology)}
@@ -515,7 +528,7 @@ def _execution(
         ),
         "worker_prompt": _observe_prompt(
             owner, report, workflow, proved=provenance == "proved",
-            admission=prompt_admission, include_prompt=include_prompt,
+            admission=prompt_admission, include_prompt=include_prompt, runner=runner,
         ),
     }, blockers
 
@@ -543,25 +556,12 @@ def inspect_published_service(owner) -> dict:
 
 def inspect_committed_ticket(owner, object_id: str) -> dict:
     """Independent immutable evidence; no mutable checkout or owner authority."""
-    def runner(repo, *args, check=True):
-        # All identity/projection/history reads have bounded pipes and share the
-        # caller's cancellation/deadline. No filters, hooks or lazy fetches run.
-        # Even check=False probes fail closed on nonzero: bounded_git cannot
-        # represent an exit status, and missing identity is unavailable evidence.
-        raw = bounded_git(repo, *args, limit=MAX_PAYLOAD_BYTES)
-        return subprocess.CompletedProcess(args, 0, raw.decode("utf-8"), "")
-
     control = owner.control_worktree
-    head = runner(control, "rev-parse", "HEAD").stdout.strip()
-    if resolve_ref_commit(
-        owner.repo, f"refs/heads/{owner.control_branch}", runner=runner,
-    ) != head:
-        raise EvidenceError("control HEAD differs from canonical branch")
-    _control_identity(owner, control, head, committed_only=True, runner=runner)
+    head, _identity = _capture_control(owner)
     projection = owner._shared_workflow_cache().observe(head, bounded=True)
     observation, blockers = _committed_ticket(
         control, owner._workflow_paths(), projection.graph, head, object_id,
-        runner=runner,
+        runner=_independent_git,
     )
     result = InspectionView(
         "devlegate.inspect-ticket.v1", "ticket", object_id, observation,
@@ -571,6 +571,30 @@ def inspect_committed_ticket(owner, object_id: str) -> dict:
         "status": "unavailable",
         "reason": "reset, transfer conflict and working-copy state are not part "
                   "of this committed observation; use service diagnostics",
+    }
+    return result
+
+
+def inspect_committed_execution(owner, object_id: str, *, include_prompt=False) -> dict:
+    """Exact committed attribution, with separately labelled local evidence."""
+    inputs = _ExecutionInputs(
+        owner.repo, owner.control_worktree, owner.execution_worktree_root,
+        owner.state_dir, owner._state_key, owner.remote_name,
+        tuple(owner._workflow_paths().items()),
+    )
+    head, identity = _capture_control(owner)
+    observation, blockers = _execution(
+        inputs, head, object_id, identity, include_prompt=include_prompt,
+        runner=_independent_git,
+    )
+    result = InspectionView(
+        "devlegate.inspect-execution.v1", "execution", object_id,
+        observation, tuple(sorted(set(blockers))),
+    ).as_dict()
+    result["live_diagnostics"] = {
+        "status": "unavailable",
+        "reason": "current workspace continuity and worker state are not part of "
+                  "this committed observation; use workspace/service inspection",
     }
     return result
 
@@ -585,20 +609,14 @@ def inspect_object(
     if object_type == "ticket":
         assert object_id is not None
         return inspect_committed_ticket(owner, object_id)
+    if object_type == "execution":
+        assert object_id is not None
+        return inspect_committed_execution(
+            owner, object_id, include_prompt=include_prompt,
+        )
     owner._assert_repository_owner()
     if object_type == "workspace":
         assert object_id is not None
         # TASK-130/131 consume the same v2 schema and canonical identity digest.
         return inspect_clean(owner, object_id, supervising_worker=supervising_worker)
-    assert object_id is not None
-    head, identity = _head(owner, supervising_worker=supervising_worker)
-    observation, blockers = _execution(
-        owner, head, object_id, identity, include_prompt=include_prompt,
-        supervising_worker=supervising_worker,
-    )
-    if _head(owner, supervising_worker=supervising_worker) != (head, identity):
-        raise EvidenceError("canonical control changed during inspection")
-    return InspectionView(
-        f"devlegate.inspect-{object_type}.v1", object_type, object_id,
-        observation, tuple(sorted(set(blockers))),
-    ).as_dict()
+    raise EvidenceError("unsupported inspection object type")

@@ -106,14 +106,26 @@ def _write_once(path: Path, value: dict[str, object]) -> None:
         _sync_directory(path.parent)
 
 
-def _read(path: Path) -> dict[str, object]:
+def _read(path: Path, *, max_bytes: int | None = None) -> dict[str, object]:
     _safe_path(path)
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, encoding="ascii") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode):
             raise ExecutionWorkspaceError(f"not a regular evidence file: {path}")
         try:
-            value = json.load(stream)
+            if max_bytes is None:
+                value = json.load(stream)
+            else:
+                raw = stream.buffer.read(max_bytes + 1)
+                after = os.fstat(stream.fileno())
+                if (len(raw) > max_bytes or before.st_size != after.st_size
+                        or before.st_mtime_ns != after.st_mtime_ns
+                        or before.st_ctime_ns != after.st_ctime_ns):
+                    raise ExecutionWorkspaceError(
+                        "resource evidence changed or exceeds read limit"
+                    )
+                value = json.loads(raw.decode("ascii"))
         except (UnicodeError, json.JSONDecodeError) as error:
             raise ExecutionWorkspaceError(
                 f"invalid independent resource evidence at {path}: {error}"
@@ -193,6 +205,24 @@ class ResourceBinding:
         if not all(Path(str(intent[key])).is_absolute() for key in ("path", "common")):
             raise ExecutionWorkspaceError("resource intent paths must be absolute")
         self.directory = manager.root / "bindings" / token
+
+    @classmethod
+    def for_generation(
+        cls, manager: ExecutionWorkspaceManager, execution_id: str, generation: str,
+    ) -> ResourceBinding:
+        """Read one exact attributed intent without scanning unrelated generations."""
+        if (not isinstance(generation, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", generation)):
+            raise ExecutionWorkspaceError("invalid resource generation token")
+        path = manager.root / "bindings" / generation / "intent.json"
+        intent = _read(path, max_bytes=64 * 1024)
+        binding = cls(manager, intent)
+        if (intent["generation"] != generation
+                or intent["execution_id"] != execution_id
+                or intent["ticket_id"] != manager.ticket_id
+                or path.parent != binding.directory):
+            raise ExecutionWorkspaceError("generation intent identity mismatch")
+        return binding
 
     @classmethod
     def for_execution(

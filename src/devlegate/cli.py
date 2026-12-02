@@ -561,6 +561,10 @@ def _render_execution_inspection(result: dict) -> str:
                        ("Current local HEAD", "current_head"),
                        ("Checkpoint matches current", "checkpoint_matches_current")):
         field(label, generation.get(key))
+    diagnostics = mapping(result.get("live_diagnostics"))
+    if diagnostics:
+        field("Live diagnostics", diagnostics.get("status"))
+        field("Reason", diagnostics.get("reason"))
 
     local_log = mapping(observation.get("local_log"))
     prompt = mapping(observation.get("worker_prompt"))

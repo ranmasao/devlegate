@@ -72,8 +72,9 @@ def observe_git(
     )
 
 
-def _tree(repo: Path, revision: str, *paths: str) -> dict[str, str]:
-    result = observe_git(repo, "ls-tree", "-r", "-z", revision, "--", *paths)
+def _tree(repo: Path, revision: str, *paths: str, runner=None) -> dict[str, str]:
+    runner = runner or observe_git
+    result = runner(repo, "ls-tree", "-r", "-z", revision, "--", *paths)
     tree = {}
     for entry in result.stdout.split("\0"):
         if not entry:
@@ -86,15 +87,18 @@ def _tree(repo: Path, revision: str, *paths: str) -> dict[str, str]:
     return tree
 
 
-def _blob(repo: Path, oid: str) -> str:
-    return observe_git(repo, "cat-file", "blob", oid).stdout
+def _blob(repo: Path, oid: str, *, runner=None) -> str:
+    runner = runner or observe_git
+    return runner(repo, "cat-file", "blob", oid).stdout
 
 
-def _history(repo: Path, head: str, path: str, oid: str) -> str:
-    changes = observe_git(
+def _history(repo: Path, head: str, path: str, oid: str, *, runner=None) -> str:
+    runner = runner or observe_git
+    changes = runner(
         repo, "log", "--format=%H", "--full-history", head, "--", path,
     ).stdout.splitlines()
-    if len(changes) != 1 or _tree(repo, changes[0], path).get(path) != oid:
+    if (len(changes) != 1
+            or _tree(repo, changes[0], path, runner=runner).get(path) != oid):
         raise EvidenceError(
             f"immutable artifact changed or has ambiguous history: {path}"
         )

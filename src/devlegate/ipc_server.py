@@ -587,7 +587,9 @@ class UnixIPCServer:
 
                     token = None
                     if (request.method == "inspect"
-                            and request.payload.get("object_type") == "ticket"):
+                            and request.payload.get("object_type") in {
+                                "ticket", "execution",
+                            }):
                         def cancelled():
                             if self._stop.is_set():
                                 return True

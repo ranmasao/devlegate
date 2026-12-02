@@ -1282,7 +1282,7 @@ class ServiceEngine:
         self, object_type: str, object_id: str | None, *, request_id: str,
         include_prompt: bool = False,
     ) -> dict:
-        """Read service/ticket independently; retain owner-bound live observations."""
+        """Read committed evidence independently; retain owner-bound workspace IO."""
         from devlegate.inspection import validate_identity
 
         validate_identity(object_type, object_id, include_prompt=include_prompt)
@@ -1290,14 +1290,17 @@ class ServiceEngine:
             from devlegate.inspection import inspect_published_service
 
             return inspect_published_service(self)
-        if object_type == "ticket":
+        if object_type in ("ticket", "execution"):
             from devlegate.change_explorer import (
                 ObservationError,
                 ObservationExpired,
                 observation_budget,
                 observation_timeout,
             )
-            from devlegate.inspection import inspect_committed_ticket
+            from devlegate.inspection import (
+                inspect_committed_execution,
+                inspect_committed_ticket,
+            )
 
             if not self._inspection_slots.acquire(blocking=False):
                 raise DevlegateError("independent inspection capacity exhausted")
@@ -1314,7 +1317,12 @@ class ServiceEngine:
                 if self._service_shutdown.is_set():
                     raise DevlegateError("service is shutting down")
                 assert object_id is not None
-                result = inspect_committed_ticket(self, object_id)
+                result = (
+                    inspect_committed_ticket(self, object_id) if object_type == "ticket"
+                    else inspect_committed_execution(
+                        self, object_id, include_prompt=include_prompt,
+                    )
+                )
                 observation_timeout()
                 return result
             except (ObservationError, ObservationExpired, ValueError,
@@ -2542,9 +2550,7 @@ class ServiceEngine:
             if reason := self._observation_lifecycle_error():
                 raise DevlegateError(reason)
             observation_timeout()
-            if command.method == "inspect" and command.onto in {
-                "execution", "workspace",
-            }:
+            if command.method == "inspect" and command.onto == "workspace":
                 result = inspect_object(
                     self, command.onto,
                     command.ticket_id,
