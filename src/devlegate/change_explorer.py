@@ -63,7 +63,8 @@ def observation_timeout(ceiling: float = 30) -> float:
 def _git(repo: Path, *args: str, limit: int, deadline: float | None = None,
          accepted: tuple[int, ...] = (0,), git_dir: Path | None = None,
          common_dir: Path | None = None, isolated: bool = False,
-         require_output: tuple[int, ...] = (), policy_config: bool = False) -> bytes:
+          require_output: tuple[int, ...] = (), policy_config: bool = False,
+          input_bytes: bytes | None = None) -> bytes:
     ceiling = time.monotonic() + observation_timeout(_OBSERVATION_SECONDS)
     deadline = min(deadline, ceiling) if deadline is not None else ceiling
     if time.monotonic() >= deadline:
@@ -80,28 +81,60 @@ def _git(repo: Path, *args: str, limit: int, deadline: float | None = None,
         env["GIT_CEILING_DIRECTORIES"] = str(repo.parent)
     process = subprocess.Popen(
         ["git", "--literal-pathspecs", "-c", "core.fsmonitor=false", *args],
-        cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
     )
     assert process.stdout is not None
     output = bytearray()
+    errors = bytearray()
+    pending = memoryview(input_bytes or b"")
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
-            while True:
-                timeout = deadline - time.monotonic()
-                if timeout <= 0 or not selector.select(timeout):
+            selector.register(process.stderr, selectors.EVENT_READ)
+            if process.stdin is not None:
+                os.set_blocking(process.stdin.fileno(), False)
+                selector.register(process.stdin, selectors.EVENT_WRITE)
+            while selector.get_map():
+                timeout = min(deadline - time.monotonic(), observation_timeout())
+                if timeout <= 0:
                     raise ObservationError("TOO_EXPENSIVE")
-                chunk = os.read(
-                    process.stdout.fileno(), min(65536, limit + 1 - len(output)),
-                )
-                if not chunk:
-                    break
-                output.extend(chunk)
-                if len(output) > limit:
-                    raise ObservationError("TOO_EXPENSIVE")
-        code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+                for key, _ in selector.select(min(timeout, 0.05)):
+                    pipe = key.fileobj
+                    if pipe is process.stdin:
+                        try:
+                            pending = pending[os.write(pipe.fileno(), pending[:65536]):]
+                        except BlockingIOError:
+                            continue
+                        except BrokenPipeError:
+                            pending = pending[:0]
+                        if not pending:
+                            selector.unregister(pipe)
+                            pipe.close()
+                        continue
+                    target = output if pipe is process.stdout else errors
+                    bound = limit if pipe is process.stdout else 65536
+                    chunk = os.read(pipe.fileno(), min(65536, bound + 1 - len(target)))
+                    if not chunk:
+                        selector.unregister(pipe)
+                    else:
+                        target.extend(chunk)
+                        if len(target) > bound:
+                            raise ObservationError("TOO_EXPENSIVE")
+        while process.poll() is None:
+            remaining = min(deadline - time.monotonic(), observation_timeout())
+            if remaining <= 0:
+                raise ObservationError("TOO_EXPENSIVE")
+            try:
+                process.wait(timeout=min(remaining, 0.05))
+            except subprocess.TimeoutExpired:
+                pass
+        code = process.returncode
         if code not in accepted or (code in require_output and not output):
-            raise ObservationError("UNAVAILABLE")
+            raise ObservationError(
+                "UNAVAILABLE" + (": " + errors.decode("utf-8", "replace").strip()
+                                  if errors else "")
+            )
         return bytes(output)
     except subprocess.TimeoutExpired as error:
         raise ObservationError("TOO_EXPENSIVE") from error
@@ -110,6 +143,9 @@ def _git(repo: Path, *args: str, limit: int, deadline: float | None = None,
             process.kill()
         process.wait()
         process.stdout.close()
+        process.stderr.close()
+        if process.stdin is not None:
+            process.stdin.close()
 
 
 def _entry_path(path: str) -> str:

@@ -2,7 +2,10 @@
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
 import json
+import os
 import subprocess
+import threading
+import time
 
 import pytest
 
@@ -15,6 +18,79 @@ def git(repo, *args):
     return subprocess.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+def test_bounded_git_batch_input_errors_and_output(tmp_path, monkeypatch):
+    git(tmp_path, "init", "-q")
+    blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"], cwd=tmp_path, input=b"x",
+        capture_output=True, check=True,
+    ).stdout.strip()
+    # Input exceeds a pipe buffer; output must be drained while feeding stdin.
+    raw = change_explorer._git(
+        tmp_path, "cat-file", "--batch", limit=200000,
+        input_bytes=(blob + b"\n") * 2000,
+    )
+    assert raw == (blob + b" blob 1\nx\n") * 2000
+    with pytest.raises(ObservationError, match="UNAVAILABLE:.*fatal"):
+        change_explorer._git(tmp_path, "rev-parse", "--verify", "missing", limit=1024)
+    processes = []
+    popen = subprocess.Popen
+
+    def started(*args, **kwargs):
+        process = popen(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", started)
+    with pytest.raises(ObservationError, match="TOO_EXPENSIVE"):
+        change_explorer._git(
+            tmp_path, "cat-file", "--batch", limit=32, input_bytes=blob + b"\n",
+        )
+    assert processes and processes[0].poll() is not None
+    assert processes[0].stdout.closed and processes[0].stderr.closed
+
+
+def test_bounded_git_cancellation_reaps_silent_child(tmp_path, monkeypatch):
+    wrapper = tmp_path / "git"
+    wrapper.write_text("#!/bin/sh\nexec sleep 60\n")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    launched, cancel = threading.Event(), threading.Event()
+    processes, errors = [], []
+    popen = subprocess.Popen
+
+    def started(*args, **kwargs):
+        process = popen(*args, **kwargs)
+        processes.append(process)
+        launched.set()
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", started)
+
+    def read():
+        token = change_explorer.observation_budget.set((
+            time.monotonic() + 2, cancel.is_set,
+        ))
+        try:
+            change_explorer._git(tmp_path, "log", limit=1024)
+        except change_explorer.ObservationExpired as error:
+            errors.append(error)
+        finally:
+            change_explorer.observation_budget.reset(token)
+
+    thread = threading.Thread(target=read)
+    thread.start()
+    try:
+        assert launched.wait(2)
+        cancel.set()
+        thread.join(1)
+        assert not thread.is_alive() and errors
+        assert processes[0].poll() is not None
+        assert processes[0].stdout.closed and processes[0].stderr.closed
+    finally:
+        cancel.set()
+        thread.join(3)
 
 
 @pytest.fixture

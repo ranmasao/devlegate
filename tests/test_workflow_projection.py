@@ -68,6 +68,7 @@ def repo(tmp_path):
 def counts(monkeypatch):
     calls, parses, batches = [], [], []
     observe = clean_preview.observe_git
+    bounded = projection._git
     parse_content = tickets.parse_ticket_content
 
     def run(repo, *args, **kwargs):
@@ -80,7 +81,13 @@ def counts(monkeypatch):
         parses.append(text)
         return parse_content(text)
 
-    monkeypatch.setattr(projection, "observe_git", run)
+    def bounded_run(repo, *args, **kwargs):
+        calls.append(args[1] if args[0] == "--literal-pathspecs" else args[0])
+        if args == ("cat-file", "--batch"):
+            batches.append(kwargs["input_bytes"].decode("ascii").splitlines())
+        return bounded(repo, *args, **kwargs)
+
+    monkeypatch.setattr(projection, "_git", bounded_run)
     monkeypatch.setattr(clean_preview, "observe_git", run)
     monkeypatch.setattr(projection, "parse_ticket_content", parse)
     monkeypatch.setattr(tickets, "parse_ticket_content", parse)

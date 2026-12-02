@@ -341,7 +341,7 @@ review provenance, or permission to mutate anything.
 | Forced retry, control descendant adoption, interrupted recovery, automatic reconciliation, lifecycle input and accepted predecessor/completion | Use the projection of the applicable current control commit with fresh working-state proof at graph-dependent mutation boundaries. Ancestry, report identity, admitted dependency blobs, CAS, checkout and workspace ownership remain independently verified. |
 | Recovery reload/title, historical-report retry handling, and immediate integrated-workspace retirement | Fresh working evidence, including invalid evidence, remains observable. If it matches committed storage these use the same projection; otherwise they validate working ticket files. Resource and durable state proofs are re-observed separately where required. |
 | Workspace inventory, done-ticket cleanup and historical cleanup cohorts | Each screening pass samples the current committed graph against the clean registered checkout once, lazily for ordinary targets. Invalid or changed evidence refuses screening; historical passes retain the cohort-level refusal and non-done blocker. The sample is private to screening. Fresh clean-workflow, registration, resource, runtime and publication proofs precede worktree, local-ref and upstream-ref removal, with independent CAS/lease checks. |
-| `inspection._ticket` | Committed at the requested revision, independent of checkout/index changes. Uses shared entries and validation diagnostics. Each request still reads ticket history and checks control identity. A historical revision uses its own graph; response data and local runtime annotations are not cached. |
+| `inspection.inspect_committed_ticket` / `_committed_ticket` | Independent IPC read of one captured canonical control revision, independent of checkout/index changes. Uses shared entries and validation diagnostics. Each request still reads ticket history and checks control identity before materializing the revision. No final live-HEAD equality check; an older attributed revision remains valid. Response data and live diagnostics are not cached. |
 | Lifecycle output validation, `clean_preview.inspect_clean` working evidence, control bootstrap index/files | Intentional transient working/index observations. The lifecycle validates the resulting graph after moving the ticket and before staging. Clean preview independently hashes working evidence and validates the working graph for its blockers. Bootstrap verifies the exact staged layout. |
 | `clean_preview` committed tree, `ticket_reset.admit` | The recursive path/object inventory and selected-ticket read bind the workspace reset digest and verify evidence modes, including non-ticket files. Ticket reset uses the selected exact blob with its own lineage and authority checks. These are object proofs, not independent DAG validation or selection. |
 | `abandonment_admission`, `abandonment_evidence`, `execution_provenance`, `review_provenance`, inspection execution/prompt, `_prove_bound_ticket_descendant`, `_failed_ticket_history`, execution/log/package-source evidence | Single-ticket, artifact, historical transition and live ownership proofs. Exact object reads, strict modes, history, bounded prompt reads, generation and local evidence checks remain separate. Abandonment admission consumes the scheduler store for runnable eligibility, then freshly proves request/target blobs and resources. `_todo_fingerprint` and reconciliation index/file checks remain separate mutable generation checks. |
@@ -455,8 +455,43 @@ counts and reuse, not latency thresholds.
 Service inspection reads the last published status and its associated reset
 view without waiting for the repository owner. Lifecycle identity is observed
 separately at request time, so it can be newer than that diagnostic snapshot.
-Ticket, execution and workspace inspection still use the owner observation
-slot and its existing timeout.
+Ticket inspection also completes in the authenticated IPC handler, outside the
+owner observation slot. It captures and verifies the configured control checkout,
+canonical branch and one exact commit, then reads the shared immutable projection
+and path history at that commit. Ordinary control advancement after capture does
+not invalidate the attributed result. Missing, malformed, duplicate or nonregular
+current committed evidence never falls back to an older ticket. Working files
+are not committed evidence. A missing execution workspace does not prevent this
+read.
+
+The v1 committed ticket fields remain intact. Top-level `live_diagnostics` says
+`unavailable` for reset, transfer/rework conflict and working-copy additions;
+absence of those annotations is not evidence that no operation/conflict exists.
+Use service diagnostics for the separately published runtime view. Human ticket
+output labels its evidence as captured, and displays the diagnostic limitation.
+All inspection results remain informational and cannot authorize mutation.
+
+Two expensive ticket queries may run concurrently; excess queries are refused
+immediately, leaving service/status and lifecycle admission available. The
+existing 1.75 s overall read budget fits the unchanged 2 s IPC client timeout;
+the 750 ms worker-owner observation budget does not apply to independent reads.
+Disconnect, shutdown and deadlines cancel reads. Git pipe reads poll cancellation,
+bound output before materializing it (4 MiB projection/batch, 1 MiB identity/history,
+64 KiB stderr), concurrently feed batch stdin and drain stdout/stderr, and reap
+children on every outcome. The IPC response limit remains 1 MiB. Cache locks only
+protect bounded lookups/publication; Git reads and parsing do not hold them.
+
+The replaced service/ticket owner dispatch and ticket live-state annotations are
+removed. Execution/report/review/saved-prompt, workspace inspection, workspace ls
+and prune preview retain their owner admission and supervision guarantees.
+OwnerGitEvidence and repository-owner assertions retain their original scope.
+No read performs fetch, filters, hooks, index refresh, ref updates or SQLite writes.
+
+Install matching CLI and service artifacts only at the quiescent upgrade boundary
+above, preserving SQLite/WAL, actual WIP, immutable reports/reviews/prompts and
+generation evidence. After restart require a new ready ping instance, published
+status and successful attributed ticket/service reads before scheduling. No
+migration or mixed-version protocol is introduced.
 
 Run `./dev test -q -s tests/test_inspection.py::test_live_worker_inspection`.
 The live service fixture builds a packed control history with 212 tickets, a
@@ -467,7 +502,7 @@ admitted retry. The measurements include IPC and the wait for a worker poll,
 but exclude CLI startup. Git Trace2 records subprocesses from the service
 process tree during each read; the held worker itself launches no Git.
 
-One Linux run with Git 2.56.1 / Python 3.14.10 (ranges rounded outward):
+Prior owner-route baseline, Linux Git 2.56.1 / Python 3.14.10 (ranges rounded outward):
 
 | Observation | Scheduled IPC | Retry IPC | Git (scheduled / retry) | `cat-file` | `log` |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -485,6 +520,35 @@ retry fixture has a prior failed report for the current ticket, so its partial
 workspace view does additional committed-evidence reads. All repeated reads
 completed within the existing supervision budget; the test also forces a
 separate timeout and checks that published status remains available during it.
+
+TASK-206 independent-route comparison (same Linux tools; disposable measurement
+test removed after use): load the BASE `43311b0` inspection and full owner-observer
+functions against the same packed 211-ticket fixture and shared projection cache
+implementation for both routes. This isolates route/identity work, rather than
+comparing different parsers. Count actual Git Popen launches, bracket the entire
+old owner observer, and measure both routes through authenticated IPC and response
+decoding. A fixture owner loop services the old route without scheduler work;
+its wake/queue delay is included only in old IPC, not owner occupancy:
+
+| Read | Old Git | Old IPC | Old full owner | New Git | New IPC | New owner |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Service cold | 0 | 1.44 ms | 0.27 ms | 0 | 0.86 ms | 0 |
+| Service warm | 0 | 0.99 ms | 0.17 ms | 0 | 0.88 ms | 0 |
+| Ticket cold | 27 | 86.95 ms | 84.79 ms | 17 | 72.23 ms | 0 |
+| Ticket warm | 23 | 57.58 ms | 54.88 ms | 13 | 29.81 ms | 0 |
+
+The independent ticket route removes the second ten-command control identity
+bracket. On the held-worker 212-ticket fixture, new warm ticket reads used 13 Git
+calls (one history, no blob batch), while service used zero. A causal history gate
+holds a real ticket subprocess beyond 750 ms; another ticket plus service/status
+completed in 482 ms including two CLI startups, and reset acknowledged
+`stopping-worker` in 443 ms while history was still gated. These latencies are
+computation/admission observations, not a required speedup. Separate real-socket
+tests hold owner execution history beyond 750 ms while ticket/service finish,
+and hold both query slots while proving overload refusal, disconnect cancellation,
+shutdown cleanup and service availability. Revision-capture tests advance control
+and reopen the same ID while a query is held after capture, proving exact old/new
+state, dependencies and history without mixed evidence or stale fallback.
 
 ### Cleanup screening measurement
 
