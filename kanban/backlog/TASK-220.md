@@ -1,40 +1,33 @@
 ---
 "type": "devlegate.ticket"
-"title": "G0: prove source snapshot, candidate and commit-hook effect boundaries"
+"title": "G0-B4: select minimal source, candidate and hook-effect replacement slices"
+"depends_on": ["TASK-224", "TASK-225", "TASK-226"]
 ---
 
 ## Milestone
-
-TASK-213 / G0-B — bounded technical research for net simplification and later QA capabilities; no production implementation authorization.
+TASK-213 / G0-B4 — comparative assessment for net simplification and later QA capabilities; no production implementation authorization.
 
 ## Goal
-
-Find smallest sufficient Git mechanisms for exact active-cycle source views and policy-compliant squashed review candidates, including known hook refusal versus unknown technical effects. Establish evidence needed to simplify checkpoint preparation and safely support subsequent QA REWORK.
+Use independently reviewed B1/B2/B3 evidence to recommend the smallest coherent source capture/candidate preparation and hook-effect mechanisms, with explicit blockers and net-cost comparison. Architect owns final synthesis/selection; no repetition of three research assignments.
 
 ## Context
-
-Curator selected one mutable workspace per cycle, separate local technical source states from the final squashed review candidate, and review/required CI on exact candidate before integration. Distinguish START, admitted BASE, PREHOOK, POSTHOOK and live WORKTREE observations; semantic boundaries, not frozen API. Preserve all surviving WIP, including ignored artifacts, without full directory copying by default. Technical snapshots do not become product ancestors. Normal commit policy and inherited Git signing apply to new candidates; no extra signing mode. Reuse an eligible unchanged candidate; if aggregate publishable tree equals admitted base A, use H=A without empty commits or artificial hooks. Successful commit with inconsistent publishable worktree/index blocks publication; preserve diagnostic evidence, no automatic amend. Known hook veto after valid report can authorize bounded automatic QA REWORK; generic nonzero exit is not proof of veto. Successful review-eligible result including no-op ends that sequence. Latest failure report only, shared read-only Hook Failure Viewer for retry workers and diagnostic Reviewer. These are selected forward contracts, not current implemented behavior.
+Former TASK-220 broad assignment was never admitted; its source snapshots, candidate ancestry/reuse and hook effect experiments are separately mandatory via TASK-224/225/226. Curator selected persistent H workspace, separate START/BASE/PREHOOK/POSTHOOK/WORKTREE source views and exact squashed candidate, inherited signing, eligible reuse and genuine H=A without new commit/hooks, review/CI on exact candidate, successful-hook consistency and factual known refusal vs unknown failure. Preserve surviving WIP, separate technical revisions from product ancestors. Known refusal may authorize bounded QA REWORK; shared read-only latest-failure viewer and reviewer-first escalation selected, not implemented here. No fabricated hook semantics or review. Architect must supply concise reviewed B1/B2/B3 findings before promotion; workers must not read private control history. No hard dependency on TASK-219 for independent research; align resulting implementation choices with its reviewed custody direction.
 
 ## Required behavior
+- Integrate reviewed source view representation, exact candidate tree/ancestry/reuse and factual commit-hook attribution evidence. Identify smallest coherent mechanisms, independent current proof consumers and their required replacement boundaries. Distinguish verified sufficiency from unknown effects or unsupported alternatives; preserve actual source state, project policy/signing, independent validation/review and retained history.
+- Compare representative current and proposed candidate preparation/source capture operations using measured subprocess counts, metadata effects and timings where needed; reuse B1/B2/B3 measurements, only run narrow additional comparisons if needed for a decision. Identify removed/retained code, test/proof families and costs; no full benchmark or repetition of already reviewed primitives.
+- Recommend concrete complete self-hostable checkpoint/source preparation slices and what is credibly a net reduction for 0.5.8 versus primarily additive 0.5.9 work. Include minimal latest known failure-report capture/replacement and existing inspection reuse boundary supported by B3; specify unproved blockers before future QA implementation. Do not implement viewer, budget/escalation scheduler, signing modes, remote publication/retention, reconciliation, COW or new service.
+- Preserve exact effect and WIP, successful-hook consistency and explicit unknown/technical failure semantics; no automatic amend, artificial hooks/commits, hook bypass or separate semantic QA classification. No production migration or generic framework.
 
-- Research only. Rebaseline actual checkpoint/commit creation, snapshot and Change Explorer consumers (resource_binding.py, runtime.py, change_revisions.py, change_explorer.py, change_channel.py, recovery_workflow.py and actual tests). Inventory current input/index/tree observations and independent proof/effect consumers; identify duplicated contracts.
-- In disposable real Git repositories compare minimal source capture using native index/tree/blob/technical commits as appropriate, including staged vs unstaged, eligible untracked vs ignored, modes/symlinks, attributes/filters and representative submodule gitlinks. Distinguish editable contents from actual candidate tree; report LFS/nested submodule/unavailable filter limitations rather than silently flattening them. Do not archive all ignored files or create per-hook checkpoints. Demonstrate exact source attribution and candidate ancestry without local-only technical parents.
-- Exercise project hooks that refuse, mutate files/index/message, and succeed with staged or leftover source changes; include pre-commit/commit-msg versus non-vetoing post-commit behavior and representative non-hook commit failure/unknown-effect cuts. Investigate actual Git Trace2 child events plus observed HEAD/index/effect as hypothesis for factual veto attribution, including missing/incomplete traces, launch failures or signals and nested subprocess ambiguity. No semantic QA-hook classification or new hook protocol. Test ordinary configured signing where available; report unavailable backend honestly.
-- Demonstrate no-op and eligible existing candidate reuse without new commit/hook invocation; distinguish execution delta from cycle delta, ordinary review eligibility from semantic ACCEPT and validation applicability. Sketch minimal capture and safe replacement of latest known failure report (actual output and honest attribution/limits) and how existing inspection tooling could serve viewer; no implementation of viewer, retry scheduler, diagnostic agent or generic role framework.
-- Recommend bounded checkpoint/QA preparation slices with current consumers, removed vs retained code/proof/test families, representative cost/operation measurements and honest estimates. Flag unproven alternatives and decisions needing further experiments. Publication lease/replay, remote retention, reconciliation/COW and project identity are separate research boundaries.
-- All mutation experiments in isolated disposable repos outside assigned product worktree. No modifications to product, project policy, managed refs/state or control history; no committed experiment framework. Deliver reproducible findings in ordinary execution report/report artifact. Valid zero product delta research is reviewed normally, not a new task type.
+Research only. Rebaseline on the actual admitted product; use isolated disposable Git repositories and SQLite databases outside the assigned product workspace. Trust documented primitive guarantees; test our use and genuinely discriminating assumptions, not Git/SQLite internals. No product, tests, configuration, managed refs/state or control changes; no retained experiment harness, migration, new owner, service or framework. Deliver a concise self-contained report through ordinary execution/report artifact, with exact source locations/commands, observations, limitations and recommendations. Zero product delta is valid. Run only relevant narrowly scoped existing checks, ./dev lint and git diff --check; report exact commands/results and unavailable capabilities; the curator-authorized system Python/Ruff equivalents remain valid if the helper is not yet available. Exact-checkpoint hosted CI remains required; no synthetic product change to trigger CI.
 
 ## Acceptance criteria
-
-Source-grounded evidence establishes differences between worker source state, hook effects, index/tree and exact candidate identity, and identifies a sufficient minimal candidate preparation/proof mechanism or specific blockers. Concrete hook-veto classification proposal supported by observed positive/negative cases, or candidly rejected as insufficient; no success inferred from missing trace. Reuse/no-op and successful-hook inconsistency remain consistent with chosen policy. Separate measurements and estimates; no product edits or new services.
+All three reviewed inputs accounted for and a source-grounded, measured/estimated/UNKNOWN comparison identifies justified complete slices or concrete blockers, preserving exact candidate/source/hook policy. No unsupported veto or net-win claim. Architect/Curator select actual implementation after review.
 
 ## Required regressions
-
-1. Real disposable source snapshots and candidate tree comparisons across staged/unstaged/untracked/ignored and representative modes, symlinks, attributes/filters and gitlinks.
-2. Known hook refusal, hook mutation, success with consistent candidate, success with leftover publishable source, and non-hook/unknown failure observation; actual exit/trace/Git state recorded with limitations.
-3. Reused exact candidate and H=A zero cycle delta with no synthetic product commit; distinguish changed tree/identity and no new hook.
-4. Focused existing checkpoint/change inspection checks appropriate to findings, ./dev lint and git diff --check; report commands, Git/environment, timings and unavailable cases. Normal exact-candidate CI policy remains.
+1. Cross-check chosen mechanism against reviewed B1 source-view and B2 exact candidate/ancestry/reuse/no-op evidence.
+2. Cross-check known/unknown hook effects and successful consistency against B3, including failure-report capture limits and preservation.
+3. Reproducible representative comparative evidence, relevant focused checks, lint and diff check; exact candidate CI remains required.
 
 ## Operational end state
-
-Ordinary report and review; no product change. Implementation scope only after independent review and G0 selection.
+Report and Architect synthesis only; no product changes or installation.

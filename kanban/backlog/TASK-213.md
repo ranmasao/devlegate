@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220"]
 ---
 
 ## Milestone
@@ -175,6 +175,22 @@ TASK-165: full independent Git effect/command audit after principal L/C/I/O subs
 TASK-168: whole collected suite and fixture proof audit after principal substitutions, exact counts, semantic proof boundaries, independent topology/effect tests, timing independence and causal race proof, verified gaps and prioritized bounded remediation. TASK-013 consumes it for selected high-value missing proof and may split further work. No percentage-only closure, obsolete legacy positives or blanket timing inflation.
 
 TASK-181: complete module/import SCC and runtime coupling audit using current Git/test evidence, including private owner callbacks, shared state/effect edges, type/deferred imports and concrete bounded decomposition recommendations. TASK-181 is audit only, not the implementation of final decomposition. Create and attach actual decomposition children as warranted; complete this stage when remaining responsibility and authority boundaries are explicit, avoidable coupling and duplicated transitions identified by the audit are removed or explicitly justified, and evidence compares before/after semantic edges and independent tests. No mechanical LOC target, generic common module, or arbitrary interface inflation.
+
+## G0 research decomposition — 2026-12-02
+
+Curator approved bounded research decomposition after four incomplete TASK-219 executions. Review deferral 307e2ee99c4faea9ec6d1750da829ffbce9d4136 preserved the original ticket blob and immutable execution/review evidence (latest execution 6eaae63fdc854df0b70e46f03793a7c9). TASK-220 was not admitted. This separate architecture revision preserves both IDs as mandatory selection-input gates, not implementation authorization.
+
+| Stage | Ticket | Required result |
+|---|---|---|
+| G0-A1 | TASK-222 | Finish creation/relocation/retirement proof, including independently verified copied Git topology |
+| G0-A2 | TASK-223 | Static custody authority producer/consumer disposition |
+| G0-A3 | TASK-219 | Comparable costs and bounded replacement recommendation after A1/A2 done |
+| G0-B1 | TASK-224 | Git-native source views and preservation |
+| G0-B2 | TASK-225 | Squashed candidate ancestry, reuse and no-op |
+| G0-B3 | TASK-226 | Factual hook refusal/unknown and actual commit effects |
+| G0-B4 | TASK-220 | Comparative selection input after B1/B2/B3 done |
+
+The five new tickets are mandatory transitive prerequisites through the two gate dependencies; no artificial A-to-B hard edge. Prefer A first, then B, with one bounded assignment at a time. All seven initially remain backlog pending promotion; active/review TASK-221 is independent and unchanged. Architect carries concise independently reviewed predecessor evidence into each final gate specification before promotion, without assuming worker access to private control history. Architect synthesizes results and proposes actual implementation slices, Curator selects them. Trust documented Git/SQLite/Linux guarantees; test usage and discriminating assumptions, reuse established findings instead of repeating them. No universal fingerprint or physical continuity substitute, no benchmark framework. Honest bounded negative result can be reviewed; it does not prove a replacement sufficient. G0 overall remains open, including separate publication/retention/reconciliation/COW and other already required outcomes. No production changes, migration, or relaxation of current proof contracts.
 
 ## Acceptance criteria
 
