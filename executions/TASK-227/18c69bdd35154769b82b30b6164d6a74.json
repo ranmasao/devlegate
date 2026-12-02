@@ -1,0 +1,30 @@
+{
+  "code_base_head": "e8c10273e20a6b709d9b789d2b9b60b9df04feb7",
+  "conclusion": "completed",
+  "control_head": "37d4c13253ef1e7027896da9177dab146b991c18",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-227",
+  "execution_id": "18c69bdd35154769b82b30b6164d6a74",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-227",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-227/18c69bdd35154769b82b30b6164d6a74.md",
+  "report_sha256": "426b5d70a94dce1baf9d933e5466f00f30c1dcbba094d16e3bbd25728956aa2d",
+  "resource_generation": "10aaf87313ddc4146afdf62a6f53f10e6fe7cb81bc04a4d4d334d7141a5c7590",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-227",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "The packaged core_contract.txt is loaded by worker_prompt.py for every normal directive, independent of project configuration. Project initialization seeds the separate project_context.md adapter without overwriting existing configuration; the self-host manifest includes .devlegate/worker.md. WorkerSupervisor materializes the report tool at launch, including for evidence workers; their additional bounded-report rules remain intact. The optional report schema and parsing semantics are unchanged.\n\nFinal checks:\n- `./dev test -q tests/test_worker_prompt.py tests/test_worker_protocol.py tests/test_worker_egress.py tests/test_evidence_worker.py tests/test_execution_result.py` \u2014 129 passed in 4.14s.\n- `./dev lint` \u2014 passed.\n- `git diff --check` \u2014 passed.\n\nExact-checkpoint hosted CI remains required. These instructions improve clarity but cannot guarantee compliance by nondeterministic agents.",
+    "summary": "Clarified durable structured-report obligations in the shared worker contract, generated report tool, and Devlegate's worker instructions. Added focused coverage for directive composition, tool schema and guidance, and substantive report preservation."
+  },
+  "workspace_head": "43311b02af6c6ab34eed37c66f2d1a3ccec6ed0c"
+}
