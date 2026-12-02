@@ -1,0 +1,30 @@
+{
+  "code_base_head": "e8c10273e20a6b709d9b789d2b9b60b9df04feb7",
+  "conclusion": "completed",
+  "control_head": "bf3aef99770c1f5537b99cd5d707fb3f9ee0ca23",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-223",
+  "execution_id": "d39e76a4b65d447abda748a78c94686c",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-223",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-223/d39e76a4b65d447abda748a78c94686c.md",
+  "report_sha256": "5c35f0b0ee48de039a56d656061e56820690c602e073c37415b1bd09f7f5209e",
+  "resource_generation": "26cccbf94dbfd5c067c1f46214f359527be56cb89223613cc3f86994834f9570",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-223",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Source baseline e8c10273e20a6b709d9b789d2b9b60b9df04feb7; no product edits. Detailed disposition, representative chains, source locations, limitations, and focused check results are in the execution response. Key findings: runtime_locator.py:97 derives the state key from resolved repository path; resource_binding.py:225-337, 806-938, 1212-1420 binds admission, local generation and physical continuity; runtime.py:9387-9504 separately requires report/state identity, worker retirement, checkpoint result and publication predecessor. Transfer and pins include transfer_transaction.py:163-267, active_transfer.py:112-164, abandonment_refs.py:82-204; packaging tools/ticket_source.py:114-315 independently reads generation evidence without runtime SQLite and falls back to immutable reports after retirement. Historical inspection and prompt admission are in inspection.py:273-324, 341-519. Physical witness removal requires companion changes across these consumers and their tests; exact treatment of ambiguous interrupted effects and historical prompt keys remains an architectural proof question. ./dev lint and git diff --check passed; focused pytest command and full disposition appear in execution response. Hosted exact-checkpoint CI remains required.",
+    "summary": "Inventoried the current custody, addressing, recovery, retirement, pin, packaging, and historical-attribution contracts and their coordinated change boundaries. Identified relocation-sensitive witnesses and the independent authority and evidence purposes that must survive their replacement."
+  },
+  "workspace_head": "e8c10273e20a6b709d9b789d2b9b60b9df04feb7"
+}
