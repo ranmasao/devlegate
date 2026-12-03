@@ -67,6 +67,10 @@ def test_ping_and_status_work_and_plan_is_rejected_over_unix_socket(running_serv
     assert status.ok
     assert status.result == {
         **engine.status_view().as_dict(),
+        "diagnostics": {
+            "state": "published",
+            "source": "last owner publication; may be stale",
+        },
         "service": ping.result,
     }
     assert status.result["plan"] == engine.status_view().plan.as_dict()

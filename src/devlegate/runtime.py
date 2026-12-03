@@ -399,6 +399,12 @@ class StatusSnapshot:
     workspace_cleanup: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
+        cleanup = self.workspace_cleanup
+        if cleanup is not None:
+            cleanup = dict(cleanup)
+            observed = cleanup.get("observed_at_unix")
+            if isinstance(observed, (int, float)):
+                cleanup["observed_at_unix"] = int(observed)
         return {
             "execution": {
                 "phase": self.phase,
@@ -445,7 +451,7 @@ class StatusSnapshot:
                 failure.as_dict() for failure in self.failed_executions
             ],
             "reconciliation": self.reconciliation,
-            "workspace_cleanup": self.workspace_cleanup,
+            "workspace_cleanup": cleanup,
             **(
                 {
                     "lifecycle": {
@@ -5670,7 +5676,7 @@ class ServiceEngine:
             status = "clean" if not decisions else ("blocked" if blocked else "partial")
             cleanup: dict[str, object] = {
                 "status": status,
-                "observed_at_unix": int(time.time()),
+                "observed_at_unix": time.time(),
                 "scan_complete": not remote_unobserved and len(targets) < 10000,
                 "inventory": {
                     "candidates": len(targets),
@@ -5694,7 +5700,7 @@ class ServiceEngine:
         ) as error:
             cleanup = {
                 "status": "blocked",
-                "observed_at_unix": int(time.time()),
+                "observed_at_unix": time.time(),
                 "scan_complete": False,
                 "inventory": {"candidates": 0, "remaining": 0},
                 "decisions": [
@@ -5712,6 +5718,9 @@ class ServiceEngine:
                 workspace_cleanup_cursor=self._state.get("workspace_cleanup_cursor"),
                 workspace_cleanup=cleanup,
             )
+        with self._snapshot_lock:
+            unpublished = self._published_status_snapshot is None
+        if cleanup != previous or unpublished:
             self._refresh_published_status()
         old_decisions = (
             previous.get("decisions", []) if isinstance(previous, dict) else []

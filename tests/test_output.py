@@ -781,11 +781,14 @@ def test_unicode_width_policy_and_minimum_overflow(monkeypatch):
 
 
 @pytest.mark.parametrize("output_format", ["json", "yaml"])
+@pytest.mark.parametrize("published", [True, False])
 def test_machine_status_round_trip_is_independent_of_table_layout(
-    monkeypatch, output_format
+    tmp_path, monkeypatch, capsys, output_format, published
 ):
+    from types import SimpleNamespace
+
+    import devlegate.cli as cli
     from devlegate._vendor import nanoyaml
-    from devlegate.output import render_machine
 
     title = "Long title with words and /opaque/path/that/must/remain/intact"
     snapshot = dataclasses.replace(
@@ -793,17 +796,47 @@ def test_machine_status_round_trip_is_independent_of_table_layout(
         bound_ticket_title=title,
         eligible=(("LAB-2", title),),
         blocked=(("LAB-3", title, BlockedReason("repository")),),
+        workspace_cleanup={"status": "clean", "observed_at_unix": 1700000000.125},
     )
     payload = snapshot.as_dict()
+    assert payload["workspace_cleanup"]["observed_at_unix"] == 1700000000
+    assert snapshot.workspace_cleanup["observed_at_unix"] == 1700000000.125
+    assert dataclasses.replace(snapshot, workspace_cleanup={
+        "status": "clean", "observed_at_unix": 1700000000,
+    }).as_dict() == payload
+    diagnostics = {"state": "published" if published else "unavailable"}
+    reset = {"ticket_id": "LAB-2", "status": "started"}
+    monkeypatch.setattr(cli, "_project_target", lambda **_kw: SimpleNamespace(
+        env_file=tmp_path / ".env",
+    ))
+    monkeypatch.setattr(cli, "_read_only_view", lambda _: cli.ReadOnlyView(
+        snapshot if published else None, "running",
+        service_metadata={"instance_id": "observed-instance"},
+        diagnostics=diagnostics, reset=reset if published else None,
+    ))
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("machine status invoked human renderer")
+
+    monkeypatch.setattr(cli, "_render_status_text", forbidden)
+    monkeypatch.setattr(cli, "render_grid", forbidden)
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     monkeypatch.setenv("COLUMNS", "20")
-    _render_status_text(snapshot, "running", _execution_projection(snapshot, None))
-    serialized = render_machine(payload, output_format)
+    monkeypatch.setattr("sys.argv", ["devlegate", "status", f"--{output_format}"])
+    cli.main()
+    serialized = capsys.readouterr().out
     if output_format == "json":
         decoded = json.loads(serialized)
     else:
         decoded = nanoyaml.loads(serialized)
-    assert decoded == payload
+    assert decoded["service"] == {
+        "state": "running", "instance_id": "observed-instance",
+    }
+    assert decoded["diagnostics"] == diagnostics
+    if not published:
+        assert set(decoded) == {"client", "service", "diagnostics"}
+        return
+    assert decoded["reset"] == reset
     assert decoded["tickets"]["eligible"] == [{"id": "LAB-2", "title": title}]
     assert decoded["tickets"]["blocked"][0]["reason"] == {"kind": "repository"}
     assert decode_status(decoded).as_dict() == payload

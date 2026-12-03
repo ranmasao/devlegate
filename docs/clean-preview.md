@@ -31,7 +31,7 @@ Current recognized topology does not prove historical physical continuity.
 phase/stage and worker-running flag from existing immutable owner progress.
 Its source is explicitly last-published and potentially stale. No matching
 publication leaves these fields null; it does not prove worker absence. A
-published active worker prevents a cleanliness sample. Service inspection remains
+published active worker prevents a cleanliness sample. Status remains
 the source for broader owner diagnostics.
 
 ## Read-only boundary and bounds

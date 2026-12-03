@@ -1877,7 +1877,7 @@ def test_engine_reconciliation_and_update_base_resumes(tmp_path, monkeypatch):
     observation = inspect_object(
         resumed, "execution", resumed_ids[0], include_prompt=True,
     )["observation"]
-    assert observation["checkpoint"]["base_head"] == reconciliation["observed_product"]
+    assert observation["report"]["code_base_head"] == reconciliation["observed_product"]
     assert observation["worker_prompt"]["project_component"] == "pinned"
     assert observation["worker_prompt"]["directive"] == "resume"
     assert observation["worker_prompt"]["text"] == prompts[0]

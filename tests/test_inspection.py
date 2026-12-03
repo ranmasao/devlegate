@@ -49,41 +49,18 @@ def owner(request):
     return request.getfixturevalue("preview_owner")
 
 
-def test_exact_read_measurements(owner, monkeypatch):
-    calls = []
-    popen = subprocess.Popen
-
-    def counted(argv, *args, **kwargs):
-        if not isinstance(argv, str) and argv[0] == "git":
-            calls.append(argv)
-        return popen(argv, *args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", counted)
-    cache = owner._shared_workflow_cache()
-    cache._graphs.clear()
-    cache._blobs.clear()
-    for kind, identifier in (("ticket", "T-1"),
-                             ("execution", owner._state["execution_id"])):
-        for temperature in ("cold", "warm"):
-            calls.clear()
-            start = perf_counter()
-            view = inspect_object(owner, kind, identifier)
-            elapsed = (perf_counter() - start) * 1000
-            print(f"{kind} {temperature}: {len(json.dumps(view).encode())} bytes, "
-                  f"{len(calls)} Git calls, {elapsed:.2f} ms, "
-                  f"owner admission={owner._operator_observation}")
-            assert view["informational"]
-            assert not cache._graphs and not cache._blobs
-
-
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
 def test_views_read_only(owner, kind):
     owner.status_view()  # Publish diagnostics before recording the read boundary.
+    cache = owner._shared_workflow_cache()
+    cache._graphs.clear()
+    cache._blobs.clear()
     identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
     state = owner._runtime_store.observe()
     before = snapshot(owner.repo.parent)
     view = inspect_object(owner, kind, identifier)
     assert view == inspect_object(owner, kind, identifier)
+    assert not cache._graphs and not cache._blobs
     assert view["schema"] == (
         "devlegate.inspect-workspace.v3" if kind == "workspace"
         else f"devlegate.inspect-{kind}.v2"
@@ -104,56 +81,39 @@ def test_views_read_only(owner, kind):
 
 
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
-def test_cli_read_only_ipc(owner, monkeypatch, capsys, kind):
-    import devlegate.cli as cli
-
-    calls = []
-    monkeypatch.setattr(cli, "request", lambda *args, **kwargs: (
-        calls.append((args[1:], kwargs)) or {"informational": True}
-    ))
-    arguments = ["devlegate", "inspect", kind, "exact-id"]
-    monkeypatch.setattr(sys, "argv", [*arguments, "--json"])
-    assert cli.main() == 0
-    assert calls == [(("inspect", {
-        "object_type": kind, "object_id": "exact-id",
-    }), {})]
-    assert json.loads(capsys.readouterr().out) == {"informational": True}
-
-
-@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "status"])
 @pytest.mark.parametrize("output", ["json", "yaml"])
-def test_machine_reads_skip_human_renderers(owner, monkeypatch, capsys, kind, output):
+def test_cli_read_only_ipc(tmp_path, monkeypatch, capsys, kind, output):
+    from types import SimpleNamespace
+
     import devlegate.cli as cli
     from devlegate._vendor import nanoyaml
 
+    monkeypatch.setattr(cli, "_project_target", lambda **_kw: SimpleNamespace(
+        env_file=tmp_path / ".env",
+    ))
+    monkeypatch.setattr(cli.RuntimeLocator, "from_env", lambda _: SimpleNamespace(
+        socket_path=tmp_path / "service.sock",
+    ))
     def forbidden(*_args, **_kwargs):
         pytest.fail("machine output invoked human renderer")
 
     for name in ("_render_ticket_inspection", "_render_execution_inspection",
-                 "_render_workspace_inspection", "_render_status_text", "render_grid"):
+                 "_render_workspace_inspection", "render_grid"):
         monkeypatch.setattr(cli, name, forbidden)
-    arguments = ["devlegate", "status"]
-    if kind == "status":
-        snapshot = owner.status_view()
-        monkeypatch.setattr(cli, "_read_only_view", lambda _: cli.ReadOnlyView(
-            snapshot, "running", service_metadata={"version": "test"},
-            diagnostics={"state": "published", "source": "last publication"},
-            reset={"ticket_id": "T-1", "status": "started"},
-        ))
-    else:
-        identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
-        view = inspect_object(owner, kind, identifier)
-        monkeypatch.setattr(cli, "request", lambda *_a, **_kw: view)
-        arguments = ["devlegate", "inspect", kind, identifier]
+    calls = []
+    view = {"informational": True, "observation": {"id": "exact-id"}}
+    monkeypatch.setattr(cli, "request", lambda *args, **kwargs: (
+        calls.append((args[1:], kwargs)) or view
+    ))
+    arguments = ["devlegate", "inspect", kind, "exact-id"]
     monkeypatch.setattr(sys, "argv", [*arguments, f"--{output}"])
-    cli.main()
+    assert cli.main() == 0
+    assert calls == [(("inspect", {
+        "object_type": kind, "object_id": "exact-id",
+    }), {})]
     text = capsys.readouterr().out
     parsed = json.loads(text) if output == "json" else nanoyaml.loads(text)
-    if kind == "status":
-        assert parsed["reset"]["status"] == "started"
-        assert parsed["diagnostics"]["state"] == "published"
-    else:
-        assert parsed == view
+    assert parsed == view
 
 
 @pytest.mark.parametrize("payload", [
@@ -576,7 +536,7 @@ def test_status_does_not_enter_owner_queue(owner, monkeypatch):
     owner.status_view()
     monkeypatch.setattr(
         owner, "_submit_operator_command",
-        lambda **_kwargs: pytest.fail("service inspection entered owner queue"),
+        lambda **_kwargs: pytest.fail("status entered owner queue"),
     )
     owner.begin_hosted_owner()
     from concurrent.futures import ThreadPoolExecutor
@@ -727,12 +687,10 @@ def test_historical_prompt_checks_independent_admission(owner, journal, change):
 
 
 @pytest.mark.parametrize("columns", [80, 120])
-@pytest.mark.parametrize("tty", [True, False])
-def test_execution_render_real_observation(owner, monkeypatch, columns, tty):
+def test_execution_render_real_observation(owner, monkeypatch, columns):
     from devlegate.cli import _render_execution_inspection
 
     monkeypatch.setenv("COLUMNS", str(columns))
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
     view = inspect_object(owner, "execution", owner._state["execution_id"])
     obs = view["observation"]
     obs["report"]["worker_claim"]["summary"] = "first line\nsecond line"
@@ -2130,26 +2088,6 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
         service.stop()
 
 
-def test_missing_dependency_stays_visible(owner):
-    control = owner.control_worktree
-    path = control / owner.review_path / "T-1.md"
-    path.write_text(path.read_text().replace(
-        "---\n", '---\n"depends_on":\n  - "missing"\n', 1,
-    ))
-    git(control, "add", ".")
-    git(control, "commit", "-m", "missing dependency fixture")
-    before = snapshot(owner.repo.parent)
-    view = inspect_object(owner, "ticket", "T-1")
-    assert view["observation"]["depends_on"] == ["missing"]
-    assert "direct dependency missing: missing" in view["blockers"]
-    from devlegate.cli import _render_ticket_inspection
-
-    rendered = _render_ticket_inspection(view)
-    assert "Ticket: missing" in rendered
-    assert "direct dependency missing: missing" in rendered
-    assert snapshot(owner.repo.parent) == before
-
-
 @pytest.mark.parametrize(
     "resolution", ["resolved", "missing", "ambiguous", "malformed"],
 )
@@ -2191,6 +2129,14 @@ def test_direct_dependency_resolution_is_local(owner, monkeypatch, resolution):
     assert dep["id"] == "DEP" and dep["resolution"] == resolution
     if resolution in {"resolved", "malformed"}:
         assert dep["entries"][0]["state"] == "todo"
+    if resolution == "missing":
+        from devlegate.cli import _render_ticket_inspection
+
+        assert view["observation"]["depends_on"] == ["DEP"]
+        assert "direct dependency DEP: missing" in view["blockers"]
+        rendered = _render_ticket_inspection(view)
+        assert "Ticket: DEP" in rendered
+        assert "direct dependency DEP: missing" in rendered
     assert view["observation"]["provenance"]["control_head"] == head
     assert bool(view["blockers"]) == (resolution != "resolved")
     assert snapshot(owner.repo.parent) == before

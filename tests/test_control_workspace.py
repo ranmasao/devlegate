@@ -1967,6 +1967,9 @@ def test_historical_cadence_excludes_non_done_and_reconsiders_done(
     )
     clock = [1000.0]
     monkeypatch.setattr(runtime_module.time, "monotonic", lambda: clock[0])
+    # Identical observations across a same-second restart still need a first
+    # publication. Durable observation precision is independent of JSON/YAML.
+    monkeypatch.setattr(runtime_module.time, "time", lambda: 1700000000.125)
     logs = []
     monkeypatch.setattr(runtime_module, "_log", logs.append)
     commands = []
@@ -2002,12 +2005,23 @@ def test_historical_cadence_excludes_non_done_and_reconsiders_done(
         return restarted_git(repo, *args, **kwargs)
 
     monkeypatch.setattr(restarted, "_git_runtime", count_restarted)
+    previous = restarted._state["workspace_cleanup"]
+    assert previous["observed_at_unix"] == 1700000000.125
+    assert restarted._published_status_snapshot is None
     restarted._reconcile_workspace_backlog()
     assert restarted_commands
+    assert restarted._state["workspace_cleanup"] == previous
     assert restarted.workspace_cleanup_status()["decisions"][0]["reason"] == (
         "ticket is not durably done"
     )
     assert not logs
+
+    def unchanged(*_args, **_kwargs):
+        pytest.fail("unchanged published inventory was saved or refreshed")
+
+    monkeypatch.setattr(restarted, "_save_state", unchanged)
+    monkeypatch.setattr(restarted, "_refresh_published_status", unchanged)
+    restarted._publish_workspace_cleanup_inventory(previous.get("last_pass"))
 
     _publish_done_execution(
         control, workspace, "T-1", base, "done-execution", generation=generation,
