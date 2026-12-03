@@ -1,0 +1,30 @@
+{
+  "code_base_head": "09bdb15ff950db59f6c51bfc46ad920f22a7aaa6",
+  "conclusion": "completed",
+  "control_head": "9365075e213894fbff6812f4ff97b0152485c747",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-233",
+  "execution_id": "0d4dab8a987b42dd8f2af3f649935111",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-233",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-233/0d4dab8a987b42dd8f2af3f649935111.md",
+  "report_sha256": "18d896f7cbb9da345aad21b75b23214c7329cbfbdf9568753ce770c67aa115a5",
+  "resource_generation": "37a2ddd6e5e73ae09345984fb44b25e7ecae83fb537174aaa7c63de3dfe83409",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-233",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implemented the current injected REWORK in three files: src/devlegate/inspection.py, tests/test_inspection.py, docs/OPERATIONS.md. Retained the preceding independent route and regression cleanup.\n\nBoundary audit: ObservationError and ObservationExpired are separate direct Exception subclasses. Added ObservationError only to the two optional _prompt_review catch boundaries (previous report/publication and review resolvers), translating it to the existing fixed PromptJournalError/unavailable result. Added a dedicated ObservationError catch for optional independent generation admission with a fixed unproven blocker, avoiding raw Git diagnostics. _prompt_assignment already translates ObservationError; project_context translates bounded read errors into ProjectContextError, already handled by _prompt_project. Essential control capture/report/tree/history/review evidence reads retain their existing fail-closed behavior. No global catch expansion, ObservationExpired handling change, deadline extension, schema redesign, or owner-route change was introduced. Workspace remains owner-bound.\n\nRegression evidence: extended test_independent_execution_rework_prompt_exact_prior_review, retaining positive historical/current retrieval and adding four fault variants: prior report tree, prior report publication, prior review resolver tree, and optional generation admission tree. Each first establishes authenticated IPC retrieval of the exact current proved report/review and eligible prior-review prompt. The selected bounded-runner call executes a real nonzero Git process against an invalid revision, within a valid request budget and without damaging the repository. Ordinary and include_prompt requests preserve exact report/blob/publication/control SHA/review/checkpoint/history, return prompt unavailable without text or raw diagnostic, and preserve repository snapshots, SQLite observations, and no owner observation admission. Generation fault additionally verifies unproven generation. Successful baseline tracing distinguishes the generation admission read from essential lifecycle and later prompt reads of the same ticket.\n\nFinal focused command:\n./dev test tests/test_inspection.py::test_independent_execution_rework_prompt_exact_prior_review tests/test_inspection.py::test_independent_execution_ipc_refusal tests/test_inspection.py::test_independent_ticket_admission_cancel_shutdown tests/test_inspection.py::test_independent_execution_revision_reopen_and_retired_workspace tests/test_inspection.py::test_independent_ticket_revision_capture_reopen tests/test_inspection.py::test_service_inspection_does_not_enter_owner_queue tests/test_inspection.py::test_live_worker_inspection\nActual result: 19 passed in 369.38s on Python 3.14.10. This includes unavailable essential Git, unauthorized requests, cancel/shutdown, exact revision/reopening and retired workspace, independent service inspection, and both scheduled/retry held-worker CLI/IPC lifecycle/preview regressions.\n./dev lint \u2014 All checks passed! (src, tests, tools).\ngit diff --check \u2014 exit 0, no output.\nAdditional focused fixture run: ./dev test tests/test_inspection.py::test_independent_execution_rework_prompt_exact_prior_review \u2014 5 passed in 67.83s before the final formatting-only edit.\n\nLimitations and intermediate results: attempts at ./dev test tests/test_inspection.py tests/test_workflow_consumers.py were terminated by shell timeouts at 120s and 600s before completion; neither constitutes a passing module run. Initial new generation fault targeting selected a later prompt read or counted commands from the historical request; corrected tracing to isolate the current request and the pre-prompt generation occurrence, then passed all final focused variants. Initial lint reported one long test line; fixed and reran successfully. No historical benchmark repeat or unrestricted local suite was performed. Exact-candidate hosted CI is not available from this worker and remains Devlegate's post-checkpoint integration gate; no CI result for these edits is claimed.",
+    "summary": "Optional bounded Git proof failures now make saved prompts unavailable or generation admission unproven while preserving independently attributed committed report/review evidence. Extended the existing authenticated IPC rework fixture to cover isolated proof failures and corrected the operations documentation for independent execution inspection."
+  },
+  "workspace_head": "1d49d6275b9cc55a20824cbc9713a2859f820f3e"
+}
