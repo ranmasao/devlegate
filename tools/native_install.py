@@ -240,8 +240,8 @@ def process_host(
     executable: Path,
     *,
     registered: bool = False,
-) -> tuple[ProcessHost | None, bool]:
-    """Acknowledge restricted metadata; don't infer identity from the comm name."""
+) -> ProcessHost | None:
+    """Classify exact hosts; don't infer identity from the comm name."""
     path = PROC / str(identity.pid)
     args = _items(path / "cmdline")
     environment = {}
@@ -278,26 +278,26 @@ def process_host(
         # sets PEX in Python. The interpreter receives the unzipped PEX directory.
         try:
             if not stat.S_ISDIR(bootstrap.stat().st_mode):
-                return None, limited
+                return None
         except FileNotFoundError:
-            return None, limited
+            return None
         cached_bootstrap = True
         product_args = args[2:]
     else:
-        return None, limited
+        return None
     command, project = _invocation(product_args)
     if cached_bootstrap and command not in {"foreground", "once"}:
-        return None, limited
+        return None
     if not registered:
         try:
             if not _runtime_lock(path):
-                return None, limited
+                return None
         except PermissionError:
             limited = True
             # Without a lock view, only an explicit host invocation can be
             # distinguished from other clients using this exact executable.
             if command not in {"foreground", "once"}:
-                return None, limited
+                return None
     if command not in {"", "foreground", "once"}:
         # A cached bootstrap can prefix the real selector and arguments. At
         # this point the process is already proved to own the project lock.
@@ -317,15 +317,14 @@ def process_host(
         try:
             project = str((path / "cwd").readlink())
         except PermissionError:
-            limited = True
+            pass
     if process_identity(path) != identity:
-        return None, limited
-    return ProcessHost(identity, hosting, project), limited
+        return None
+    return ProcessHost(identity, hosting, project)
 
 
 def exceptions(executable: Path, selected: set[ProcessIdentity]) -> set[ProcessHost]:
     observed = set()
-    limited = 0
     try:
         for path in PROC.iterdir():
             if not path.name.isascii() or not path.name.isdigit():
@@ -334,20 +333,15 @@ def exceptions(executable: Path, selected: set[ProcessIdentity]) -> set[ProcessH
                 identity = process_identity(path)
                 if identity is None or identity in selected:
                     continue
-                host, restricted = process_host(identity, executable)
-                limited += restricted
+                host = process_host(identity, executable)
                 if host is not None:
                     observed.add(host)
             except (FileNotFoundError, ProcessLookupError):
                 continue
             except (OSError, UpdateError):
-                limited += 1
+                continue
     except OSError as error:
         print(f"Warning: cannot list {PROC}: {error}")
-    print(
-        f"Host process discovery is best-effort; visibility may be restricted "
-        f"({limited} processes with incomplete metadata observed)."
-    )
     return observed
 
 
@@ -462,7 +456,7 @@ def observe(target: ProjectTarget, executable: Path) -> Service:
         # authority. The bootstrap's argv and initial environment add no proof.
         host = ProcessHost(identity, "external", str(target.env_file))
         return Service(target, unit, host, instance)
-    host, _ = process_host(identity, executable, registered=True)
+    host = process_host(identity, executable, registered=True)
     if host is None or host.mode not in {"foreground", "once", "internal", "external"}:
         raise UpdateError(
             f"@{target.alias}: cannot verify native service and hosting for PID {pid}"
@@ -577,13 +571,18 @@ class Journal:
             os.fsync(stream.fileno())
 
 
-def stop(service: Service, executable: Path) -> subprocess.Popen:
-    return subprocess.Popen(
-        service.argv(executable, "stop"),
-        cwd=service.target.repo,
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+def stop(service: Service, executable: Path, diagnostics: Path) -> subprocess.Popen:
+    # Give the child real file descriptors: Python stream redirection during
+    # the concurrent build cannot contain inherited terminal descriptors.
+    with diagnostics.open("ab") as stream:
+        return subprocess.Popen(
+            service.argv(executable, "stop"),
+            cwd=service.target.repo,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
 
 
 def stop_proof(service: Service, executable: Path) -> str | None:
@@ -808,12 +807,15 @@ def native_install(args, *, preflight, build) -> int:
                 "installation or registered owners changed since preflight"
             )
         errors = []
-        for service in active:
+        for index, service in enumerate(active):
             try:
                 if observe(service.target, executable) != service:
                     raise UpdateError("owner changed immediately before stop")
-                journal.write("stop-attempt", project=service.alias)
-                clients[service.alias] = stop(service, executable)
+                diagnostics = directory / f"stop-{index}.log"
+                journal.write(
+                    "stop-attempt", project=service.alias, diagnostics=diagnostics
+                )
+                clients[service.alias] = stop(service, executable, diagnostics)
             except Exception as error:
                 errors.append(f"{service.alias}: {error}")
         if errors:

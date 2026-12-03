@@ -2,6 +2,7 @@
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
 
+import io
 import json
 import os
 import socket
@@ -10,7 +11,6 @@ import sys
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from shlex import quote
 from types import SimpleNamespace
 
 import pytest
@@ -158,7 +158,7 @@ def host(tmp_path, monkeypatch):
                 state.on_poll()
             return self.code
 
-    def request_stop(service, binary):
+    def request_stop(service, binary, diagnostics):
         assert binary == root / update.LAYOUT.executable
         state.events.append(("stop", service.target.alias))
         state.issued.add(service.target.alias)
@@ -617,8 +617,8 @@ def test_process_inventory_uses_package_process_identity(tmp_path, monkeypatch, 
     }
     for pid in (15, 20, 21, 23):
         info = identity(tmp_path / str(pid))
-        assert update.process_host(info, binary, registered=True) == (None, False)
-    assert "2 processes with incomplete metadata" in capsys.readouterr().out
+        assert update.process_host(info, binary, registered=True) is None
+    assert capsys.readouterr().out == ""
 
 
 def test_parser_native_install_is_explicit_and_refuses_ticket(monkeypatch, capsys):
@@ -643,12 +643,26 @@ def test_real_stop_receipt_requires_exit_and_released_authority(
     tmp_path,
     monkeypatch,
     systemd,
+    capfd,
 ):
     binary = tmp_path / "native-launcher"
     # The stand-in outer launcher is only used by the stop client. The daemon
     # itself starts with the cached interpreter/directory argv shape.
-    binary.write_text(f'#!/bin/sh\nexec {quote(sys.executable)} -m devlegate "$@"\n')
+    gate = tmp_path / "build-rendering"
+    exit_code = 7 if systemd else 0
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, subprocess, sys, time\n"
+        f"gate = pathlib.Path({str(gate)!r})\n"
+        "while not gate.exists(): time.sleep(0.01)\n"
+        "print('delayed stop stdout', flush=True)\n"
+        "print('delayed stop stderr', file=sys.stderr, flush=True)\n"
+        f"code = subprocess.call([{sys.executable!r}, "
+        "'-m', 'devlegate', *sys.argv[1:]])\n"
+        f"raise SystemExit(code or {exit_code})\n"
+    )
     binary.chmod(0o755)
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parents[1] / "src"))
     monkeypatch.delenv("PEX", raising=False)
     monkeypatch.setenv("SCIE", str(binary))
     cache = tmp_path / "cache"
@@ -747,12 +761,41 @@ def test_real_stop_receipt_requires_exit_and_released_authority(
             service.host.identity,
         }
         assert update.stop_proof(service, binary) is None
-        client = update.stop(service, binary)
-        assert client.wait(timeout=15) == 0
+        diagnostics = tmp_path / "stop.log"
+        client = update.stop(service, binary, diagnostics)
+        try:
+            assert client.poll() is None
+            assert update.stop_proof(service, binary) is None
+            # Stand in for the concurrent package build, using its real renderer.
+            display = io.StringIO()
+            display.isatty = lambda: True
+            step = graph.SemanticStep("deb", "build package")
+            reporter = graph.ProgressReporter((step,), display)
+            capfd.readouterr()
+            reporter.emit(graph.ProgressEvent("start", step))
+            assert "0/1" in display.getvalue()
+            gate.touch()
+            assert client.wait(timeout=15) == exit_code, diagnostics.read_text()
+            leaked = capfd.readouterr()
+            assert leaked.out == leaked.err == ""
+            reporter.emit(graph.ProgressEvent("complete", step))
+            reporter.finish(True)
+            assert "1/1" in display.getvalue()
+            assert "delayed stop" not in display.getvalue()
+            details = diagnostics.read_text()
+            assert "delayed stop stdout" in details
+            assert "delayed stop stderr" in details
+            assert "service stopped" in details
+        finally:
+            if client.poll() is None:
+                client.kill()
+                client.wait(timeout=5)
         proof = update.drain(
             [service], {service.alias: client}, binary, update.Journal(tmp_path)
         )
         assert proof == {service.alias: update.read_receipt(live.locator)["request_id"]}
+        stopped = json.loads((tmp_path / "restart-inventory.jsonl").read_text())
+        assert stopped["stop_exit"] == exit_code
         assert live.process.wait(timeout=5) == 0
         assert update.inventory(binary)[service.target.alias].mode == "stopped"
 
