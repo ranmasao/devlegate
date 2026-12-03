@@ -1,0 +1,30 @@
+{
+  "code_base_head": "453e827b25e5099a10e4fb05d1002ea6b00b915e",
+  "conclusion": "completed",
+  "control_head": "20c48d85790d705eb2f4641b5779b63ec5fb4232",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-239",
+  "execution_id": "128a4e1444244bfbba4f006c3fb7b5f1",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-239",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-239/128a4e1444244bfbba4f006c3fb7b5f1.md",
+  "report_sha256": "f9e1b94a15c951401c5eae0435ebde06bfdc35884f9e7ef05e640899fae1c2ec",
+  "resource_generation": "105035c1ec5d43775ec9b6bd7b039928258a5629d1262dce91dea0b047107f7a",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-239",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Deliverable: docs/information-architecture-audit.md, auditing integrated product 453e827b25e5099a10e4fb05d1002ea6b00b915e. Documentation only. The recommended split follows fact lifetimes: Git owns canonical assignments, reports, reviews and delivery history; SQLite binds independently retained custody, admissions, replay decisions and outstanding effects; actual WIP and external effect proof remain essential. Keep small operation-specific aggregates where fields change and expire together. Normal advancement and recovery can use the same settlement rule for an admitted effect, but after a crash must re-establish ownership and observe the original subject before acting. A lost spawn acknowledgement with no provable launch identity is a hold, not permission to relaunch.\n\nEvidence for simplification includes same-owner execution/path/ref comparisons in runtime_state_validation.py:258\u2013287, recursive installed-source/report equality at 381\u2013445, and intent/receipt field copying alongside genuinely independent checkpoint and retirement observations in resource_binding.py:561\u2013695. High-value candidates are eliminating per-attempt custody reconstruction and simplifying exact integration/replay. G2 is useful independently only if all custody consumers move and the stopped-restore guarantee holds; otherwise include the necessary cycle-binding portion of G5 or take G3 independently. The Curator's inspection freshness choice does not gate either cut. The document retains the named-plan crosswalk, code references, incident path and query freshness matrix.\n\nValidation: `./dev test -q tests/test_control_cross_layer.py::test_hosted_cleanup_recovers_after_published_done_before_retirement` \u2014 1 passed in 8.17s. This disposable baseline test interrupts after DONE before workspace retirement, then checks startup cleanup of workspace and local/remote refs with report and product retained; it does not test the proposed architecture. `./dev lint` \u2014 All checks passed. `git diff --check` \u2014 passed, no output. No new benchmark, installed timeout reproduction, broad test rerun or hosted-CI result claimed. Net operational savings and sufficient future relocation proof remain unmeasured.",
+    "summary": "Revised the architecture audit around cycle custody, attempt admission, exact delivery and external effect settlement. It compares keyed SQLite records with reduced JSON aggregates across the orchestration lifecycle, traces representative crash boundaries, and makes inspection an independent contract choice."
+  },
+  "workspace_head": "bb59d7fcef81b9694ffef51ba83d41f37fc53a42"
+}
