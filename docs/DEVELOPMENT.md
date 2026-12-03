@@ -411,17 +411,22 @@ inventing a successful outcome or waiting on a report.
 
 ### Representative owner read-path measurement
 
-Run `./dev test -q -s tests/test_workflow_consumers.py::test_real_size_owner_read_paths`.
+Run `./dev test -q -s tests/test_workflow_consumers.py::test_real_size_shared_committed_read_paths`
+for the current cache/resource regression.
 The disposable linked control worktree has 211 tickets with a dependency chain,
 five populated workflow commits, packed initial history, and an independent
-publisher. Cold means an empty owner cache, not a cold filesystem. Legacy
-inspection reproduces the old blob reads and parsing (including the selected
-ticket reread), history, and identity checks. Legacy status and idle iteration
-use the old working-tree graph load in the same harness; non-graph startup
-work is primed before timing the idle loop.
+publisher. Cold means an empty shared projection cache, not a cold filesystem.
+The test covers current independent inspection, owner status/idle iteration,
+control sync, unrelated-commit graph reuse and changed-blob reparsing. The
+obsolete legacy inspection/store emulations have been retired; they do not
+protect the current independent-read contract.
 
-One Linux run with Git 2.56.1 / Python 3.14.10, counting Git commands launched
-by the owner (not internal Git children):
+The historical pre-independent-route comparison below used Linux with Git 2.56.1
+/ Python 3.14.10, counting Git commands launched by the owner (not internal Git
+children). Its legacy inspection reproduced blob reads, parsing, history and
+identity checks; status/idle used the old working-tree graph load, with non-graph
+startup primed. These are retained historical measurements, not results from the
+current regression command or current independent inspection costs:
 
 | Observation | Elapsed | Git | `cat-file` | Ticket parses |
 | --- | ---: | ---: | ---: | ---: |
@@ -437,8 +442,8 @@ by the owner (not internal Git children):
 | Moved and amended ticket inspection | 80.24 ms | 27 | 1 | 1 |
 | Warm status after amendment | 114.40 ms | 35 | 0 | 0 |
 
-Warm inspection uses two graph lookup commands; the other 21 observe control
-identity and ticket history. Execution report/review/prompt and workspace
+In that comparison, warm inspection used two graph lookup commands; the other 21
+observed control identity and ticket history. Execution report/review/prompt and workspace
 observations are not included. Idle iteration adds two immutable lookups at
 planning and two at the independently bracketed status refresh, where a new
 control revision can be observed. Planning rechecks status, checked-out branch

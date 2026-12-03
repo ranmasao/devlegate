@@ -17,8 +17,7 @@ from _control_support import (
 from runtime_helpers import run_test_iteration
 
 from devlegate import tickets, workflow_projection
-from devlegate.clean_preview import _blob, _tree, observe_git
-from devlegate.inspection import _committed_ticket, _head, inspect_object
+from devlegate.inspection import _committed_ticket, inspect_object
 from devlegate.runtime import WorkflowBlockedError
 
 
@@ -128,7 +127,7 @@ def test_scheduler_status_and_inspection_share_committed_transitions(engine):
 def test_warm_graph_cannot_authorize_dirty_or_conflicting_workflow(engine, change):
     control = engine.control_worktree
     workflow = engine._workflow_paths()
-    head = _head(engine)[0]
+    head = git(control, "rev-parse", "HEAD").stdout.strip()
     assert runnable(engine._ticket_store(head=head, require_clean=True)) == ("T-1",)
     before = engine._runtime_store.observe()
     if change == "dirty":
@@ -163,7 +162,7 @@ def test_warm_graph_cannot_authorize_dirty_or_conflicting_workflow(engine, chang
 ])
 def test_changed_commit_cannot_reuse_valid_graph(engine, change, pattern):
     control = engine.control_worktree
-    first = _head(engine)[0]
+    first = git(control, "rev-parse", "HEAD").stdout.strip()
     previous = engine._ticket_store(head=first, require_clean=True)
     if change == "malformed":
         write_ticket(engine, "todo", "A").write_text("invalid\n")
@@ -183,7 +182,7 @@ def test_changed_commit_cannot_reuse_valid_graph(engine, change, pattern):
 
 def test_ref_advance_during_observation_refuses_mutation(engine, monkeypatch):
     control = engine.control_worktree
-    first = _head(engine)[0]
+    first = git(control, "rev-parse", "HEAD").stdout.strip()
     original = engine._committed_workflow
     original(first)
 
@@ -217,7 +216,7 @@ def test_ref_advance_during_observation_refuses_mutation(engine, monkeypatch):
 
 def test_scheduler_refuses_advance_after_selection(engine, monkeypatch):
     control = engine.control_worktree
-    first = _head(engine)[0]
+    first = git(control, "rev-parse", "HEAD").stdout.strip()
     engine._committed_workflow(first)
     lookup = engine._execution_remote_head
 
@@ -252,7 +251,7 @@ def test_custom_paths_and_exact_committed_text(tmp_path):
     assert view["path"] == "workflow/todo/CUSTOM.md"
 
 
-def test_real_size_owner_read_paths(engine, monkeypatch, tmp_path):
+def test_real_size_shared_committed_read_paths(engine, monkeypatch, tmp_path):
     control = engine.control_worktree
     workflow = engine._workflow_paths()
     (control / workflow["todo"] / "T-1.md").rename(
@@ -294,43 +293,8 @@ def test_real_size_owner_read_paths(engine, monkeypatch, tmp_path):
               f"{len(launches)} Git, {reads} cat-file, {len(parses)} parses")
         return value, (len(launches), reads, len(parses))
 
-    def legacy_ticket():
-        revision, identity = _head(engine)
-        tree = _tree(control, revision, *workflow.values())
-        path = f"{workflow['backlog']}/S-209.md"
-        text = _blob(control, tree[path])
-        tickets.parse_ticket_text(control / path, "backlog", text)
-        graph = {}
-        for path, oid in tree.items():
-            if tickets.is_canonical_ticket_name(path.rsplit("/", 1)[-1]):
-                ticket = tickets.parse_ticket_text(
-                    control / path, "backlog", _blob(control, oid),
-                )
-                graph[ticket.id] = ticket
-        tickets._validate_cycles(graph)
-        observe_git(control, "log", "--format=%H", "--no-renames", revision, "--",
-                    *(f"{p}/S-209.md" for p in workflow.values()))
-        assert _head(engine) == (revision, identity)
-
-    def legacy_store(**_):
-        engine._validate_control_worktree()
-        store = tickets.load_ticket_store(control, workflow)
-        engine._workflow_validation_succeeded = True
-        return store
-
     def inspect():
         return inspect_object(engine, "ticket", "S-209")["observation"]
-
-    _, baseline = measure("legacy inspection", legacy_ticket)
-    assert baseline[1:] == (212, 212)
-    with monkeypatch.context() as m:
-        m.setattr(engine, "_ticket_store", legacy_store)
-        assert run_test_iteration(engine) == 0  # Prime non-graph startup work.
-        baseline_status, _ = measure("legacy status", engine.status_view)
-        result, counts = measure(
-            "legacy idle iteration", lambda: run_test_iteration(engine),
-        )
-        assert result == 0 and counts[2] >= 2 * 211
 
     cold, counts = measure("cold inspection", inspect)
     assert counts[1:] == (1, 211)
@@ -338,7 +302,10 @@ def test_real_size_owner_read_paths(engine, monkeypatch, tmp_path):
     warm, counts = measure("warm inspection", inspect)
     assert warm == cold and counts[1:] == (0, 0) and counts[0] < 25
     status, counts = measure("warm status", engine.status_view)
-    assert status.counts == baseline_status.counts and counts[1:] == (0, 0)
+    assert dict(status.counts) == {
+        state: 211 if state == "backlog" else 0 for state in workflow
+    }
+    assert counts[1:] == (0, 0)
     result, counts = measure("warm idle iteration", lambda: run_test_iteration(engine))
     assert result == 0 and counts[1:] == (0, 0)
 

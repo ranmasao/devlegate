@@ -11,11 +11,13 @@ devlegate inspect service --json
 ```
 
 The object type selects a versioned schema. Normal `--json` and `--yaml` output
-conventions apply. All four commands use read-only IPC to the existing
-service owner. The owner can answer at safe points during worker supervision,
-including during retry. Read-only contention, drain, shutdown and timeouts are
-reported as observation failures. Inspection does not start a service, launch a
-worker, or refresh the published status view.
+conventions apply. All four commands use authenticated read-only IPC to the
+existing service. Service, ticket and execution reads run independently of
+mutation-owner scheduling and worker supervision, including retry. Workspace
+inspection retains the owner observation slot and answers at safe points.
+Contention, drain, shutdown and timeouts are reported as observation failures.
+Inspection does not start a service, launch a worker, or refresh the published
+status view.
 IPC `inspect` requires `object_type` and `object_id`; service uses a null ID.
 Execution inspection supports the optional boolean `include_prompt`.
 Inspection is never mutation permission, a reset authorization, or a cleanup
@@ -63,12 +65,24 @@ exact immutable report, checkpoint, review and provenance, plus every committed
 report/checkpoint/review version (including deleted or rewritten feedback).
 Publication and review proofs use the existing lifecycle attribution rules.
 
+Execution reads capture one verified canonical control revision and detached
+read inputs. `control_head` attributes all committed fields to that exact SHA;
+advancement or same-ticket reopening after capture does not invalidate the result
+or mix in a newer report, review or generation. Missing or malformed requested
+evidence never selects an older report. Committed report and review facts do not
+require a live workspace or local resource intent.
+
 `latest_execution` is `latest`, `historical`, or `unknown`, based on unambiguous
 publication chronology, independently of `independent_generation`. A missing
 ResourceBinding does not hide the immutable checkpoint or adopt a historical
-resource. `current_local` is proved only by independent read-only local identity
-checks. During worker supervision, current workspace continuity is not checked;
-the committed report and independently verified prompt remain inspectable. An
+resource. Independent generation evidence reads only the exact report generation's
+bounded local intent and verifies its execution, ticket, control, consumed ticket
+blob, admitted product base, repository, path, branch and remote bindings. It does
+not inspect current workspace continuity: `current_local` and
+`checkpoint_matches_current` are `unknown`, and `current_head` is null.
+Top-level `live_diagnostics.status` is `unavailable`; use workspace/service
+inspection for separately labelled live observations. The committed report and
+independently verified prompt remain inspectable during worker supervision. An
 active execution without a committed report has no execution inspection result.
 This view does not contact the remote or claim remote continuity.
 
@@ -87,13 +101,18 @@ devlegate inspect execution "$EXECUTION_ID" --prompt --json
 
 The opt-in is execution-only. JSON and YAML preserve the saved UTF-8 text in
 `observation.worker_prompt.text`; human output escapes terminal controls. Treat
-opt-in output as private. The owner checks identity, admission and applicable
-review bindings, SHA-256, and any saved component manifest. The saved assignment
+opt-in output as private. The independent read checks identity, admission and
+applicable review bindings, SHA-256, and any saved component manifest. The saved assignment
 must match the admitted control ticket, and the project component must match the
 execution's independently recorded product admission, even when that admission
 has no worker documents. Older journals without a project key require independent
-local generation evidence. A journal without a component manifest can show
-metadata, but exact text requires a matching owner-recorded execution digest.
+generation intent evidence. Exact text requires independently proved admission
+and a validated component manifest. A journal without a component manifest can
+show metadata, but its text is unavailable: a mutable owner-recorded digest is
+not independent proof. Missing or mismatched generation intent or other required
+prompt proof refuses the optional prompt without hiding the committed report or
+review. Manifest-bearing current and historical prompts remain retrievable when
+their proofs suffice, without a live workspace.
 Missing, unsafe, unproven or oversized evidence is diagnosed without substituting
 or truncating text. If the prompt and the committed view together exceed the IPC
 limit, the view reports the refusal alongside the prompt metadata.
@@ -140,14 +159,24 @@ with `diagnostic_snapshot: null` when no status has been published.
 ## Read-only boundary
 
 All Git inspection reuses the proven no-optional-locks/no-lazy-fetch observation
-runner. Workspace and independent generation checks use the existing filter
-preflight before status. No hooks, conversion filters, fetch, index refresh,
+runner. Workspace status checks use the existing filter preflight. Execution's
+detached generation intent read does not run workspace status. No hooks,
+conversion filters, fetch, index refresh,
 SQLite write, or worktree/ref mutation is part of inspection. Service reads use
-the existing published snapshot without owner admission. At most two independent
-ticket queries run concurrently, with bounded output, cancellation and the
-existing 1.75 s overall deadline; overload or expired reads are refused. Execution
-and workspace reads retain the bounded owner observation slot, separate from
-mutation admission. The worker poll gives pending reset priority. `workspace ls`
+the existing published snapshot without owner admission. Ticket and execution
+queries share at most two independent read slots, the bounded projection cache,
+output limits, cancellation/shutdown handling and the existing 1.75 s overall
+deadline; overload or expired reads are refused. They do not occupy the owner
+observation slot or recheck live HEAD after reading immutable evidence. Workspace
+reads retain that bounded slot, separate from mutation admission. The worker poll
+gives pending reset priority. `workspace ls`
 and `workspace prune`
 without `--apply` report that the inventory cannot be safely scanned during worker
 supervision; use `inspect workspace ID` for the partial view.
+
+Install matching CLI and service artifacts at the
+[quiescent upgrade boundary](DEVELOPMENT.md#lifecycle-outcomes-and-quiescent-upgrade).
+Preserve actual WIP, immutable reports/reviews, journals and generation intents.
+Before scheduling, require a fresh ready ping, published status and attributed
+service, ticket and exact execution reads, including an eligible opt-in prompt.
+No migration or mixed-version protocol is supported.
