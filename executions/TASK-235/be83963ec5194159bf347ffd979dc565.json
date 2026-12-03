@@ -1,0 +1,30 @@
+{
+  "code_base_head": "b9445a8831cf767b494bdf41e957fde54992ce36",
+  "conclusion": "completed",
+  "control_head": "1911baddf55e0e2a3b481bf90a3e1f3b93c089c7",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-235",
+  "execution_id": "be83963ec5194159bf347ffd979dc565",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-235",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-235/be83963ec5194159bf347ffd979dc565.md",
+  "report_sha256": "1b0fa4f9a51da6dd8b3c3d680ce0751cbc188e04fdedf21334773787a989a01d",
+  "resource_generation": "75526decd0309bbb0308e784c56fa8b276d79b0bb11349d1e4378d89f28af0ed",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-235",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Addressed both injected review blockers. The existing IPC response-size error path now covers workspace-ls and cleanup-workspaces apply=False; inspect-only prompt reduction remains specific to inspect and mutable apply routing is unchanged. Real-socket tests lower both server and framing limits to 2048 bytes, return controlled oversized read results, assert response_too_large with the original request ID and actionable inventory guidance, and successfully ping over the same connection afterward. These tests cover ls, preview and inspect without Git-heavy oversized fixtures.\n\nInventory removes constant per-row topology/dirty/administrative/upstream caveats, duplicate raw registration data, redundant configured paths and private control identity. Captured control SHA, response workspace_root, exact observed path, independent registration/ref HEADs and branches, registration state, lock reason, prunable/detached/bare observations, coordinate conflicts and ticket evidence remain available. Configured paths derive from workspace_root plus recognized ticket ID. Scope-wide proof/upstream uncertainty remains explicit. The four-column human table summarizes ticket/state, local observations and policy/reasons; normal 80-column rendering is verified with representative full path/ref/40-character SHA payloads, and JSON/YAML preserve that entire payload exactly. Both ls and prune formatting now use a lightweight stub rather than repeated integrated done fixtures. Extended the existing real-Git union test to verify retained exact coordinates, registration lock reason and prunable registration evidence. Audited affected consumers through source searches; apply renderer and detailed inspect output keep their existing contracts. Updated docs/workspace.md.\n\nValidation (Python 3.14.10):\n1. ./dev test tests/test_workspace_prune.py::test_done_preview_and_inventory_are_observation_only tests/test_workspace_prune.py::test_local_union_keeps_orphans_and_exact_ticket_evidence tests/test_workspace_prune.py::test_inventory_disappearance_and_changed_ref_remain_sampled tests/test_workspace_prune.py::test_inventory_output tests/test_ipc_transport.py::test_oversized_read_response_is_attributed_refusal tests/test_ipc_dispatch.py::test_workspace_ls_routes_to_inventory tests/test_ipc_dispatch.py::test_workspace_ls_rejects_options tests/test_ipc_owner.py::test_workspace_inventory_completes_while_mutation_owner_is_held \u2014 15 passed in 25.84s.\n2. ./dev test 'tests/test_inspection.py::test_execution_prompt_cli_over_real_owner_socket[oversized-response]' tests/test_workspace_prune.py::test_cli_table_reports_partial_effects tests/test_workspace_prune.py::test_apply_retains_audit_and_replays_durable_result_after_restart \u2014 3 passed in 23.08s.\n3. Following lint line-wrap fixes, final directly affected checks: ./dev test tests/test_workspace_prune.py::test_inventory_output tests/test_workspace_prune.py::test_local_union_keeps_orphans_and_exact_ticket_evidence tests/test_ipc_transport.py::test_oversized_read_response_is_attributed_refusal \u2014 10 passed in 9.53s.\n4. ./dev lint \u2014 All checks passed across src, tests and tools. Initial line-length findings were fixed before this successful rerun.\n5. git diff --check \u2014 passed, no output.\n\nRework delta relative to retained HEAD from git diff --numstat: production +43/-27 (net +16), tests +105/-9 (net +96), docs +8/-2 (net +6). Tests add controlled transport proof and a representative payload while eliminating two costly integration-backed formatting cases. Intentional visibility change: long coordinates remain in machine output or detailed inspection rather than the ordinary human table; repeated non-observations and private identity internals are omitted. No inventory discovery, mutation authorization or cleanup effects were redesigned.\n\nNo benchmark was repeated, per review. Injected review attributes prior measurement to the retained candidate: 146\u219213 Git launches, 6\u21920 remote launches, 327.21\u219224.55ms dispatch, 326.38\u21920ms owner occupancy, 437\u21922590 payload bytes. These are historical review-provided results, not newly measured evidence; payload compaction in this rework has not been independently benchmarked. Retained held-worker/cancellation/lifecycle and broader mutation tests were not rerun as an unchanged broad suite. New exact-candidate hosted CI is not available in this worker session and remains Devlegate's checkpoint/integration validation; the injected green CI applies only to the prior candidate. No Git lifecycle or private control-plane operations were performed.",
+    "summary": "Workspace inventory and prune preview now return attributed IPC size refusals instead of silently disconnecting. Advisory output uses a compact human table and deduplicated machine evidence, retaining exact local observations and response-wide uncertainty; formatting checks use lightweight payloads."
+  },
+  "workspace_head": "453e827b25e5099a10e4fb05d1002ea6b00b915e"
+}
