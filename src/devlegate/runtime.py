@@ -565,7 +565,6 @@ class OperatorCommand:
     force: bool = False
     mutable: bool = True
     plan_digest: str | None = None
-    include_prompt: bool = False
     observation_deadline: float | None = None
     transfer_plan: dict | None = None
     retry_retained: bool = False
@@ -1282,7 +1281,7 @@ class ServiceEngine:
         self, object_type: str, object_id: str | None, *, request_id: str,
         include_prompt: bool = False,
     ) -> dict:
-        """Read committed evidence independently; retain owner-bound workspace IO."""
+        """Read bounded observations independently of the repository owner."""
         from devlegate.inspection import validate_identity
 
         validate_identity(object_type, object_id, include_prompt=include_prompt)
@@ -1290,7 +1289,7 @@ class ServiceEngine:
             from devlegate.inspection import inspect_published_service
 
             return inspect_published_service(self)
-        if object_type in ("ticket", "execution"):
+        if object_type in ("ticket", "execution", "workspace"):
             from devlegate.change_explorer import (
                 ObservationError,
                 ObservationExpired,
@@ -1300,6 +1299,7 @@ class ServiceEngine:
             from devlegate.inspection import (
                 inspect_committed_execution,
                 inspect_committed_ticket,
+                inspect_local_workspace,
             )
 
             if not self._inspection_slots.acquire(blocking=False):
@@ -1319,6 +1319,8 @@ class ServiceEngine:
                 assert object_id is not None
                 result = (
                     inspect_committed_ticket(self, object_id) if object_type == "ticket"
+                    else inspect_local_workspace(self, object_id)
+                    if object_type == "workspace"
                     else inspect_committed_execution(
                         self, object_id, include_prompt=include_prompt,
                     )
@@ -1334,15 +1336,7 @@ class ServiceEngine:
                 if token is not None:
                     observation_budget.reset(token)
                 self._inspection_slots.release()
-        return self._submit_operator_command(
-            method="inspect", ticket_id=object_id or "__service__",
-            onto=object_type, request_id=request_id,
-            fingerprint=_mutation_fingerprint(
-                "inspect", {"object_type": object_type, "object_id": object_id or "",
-                            "include_prompt": "1" if include_prompt else "0"},
-            ),
-            mutable=False, include_prompt=include_prompt,
-        )
+        raise DevlegateError("unsupported inspection object type")
 
     def submit_reset(self, ticket_id: str, *, request_id: str) -> dict:
         """Submit a canonical ticket identity; transport IDs confer no authority."""
@@ -1397,13 +1391,11 @@ class ServiceEngine:
         force: bool = False,
         mutable: bool = True,
         plan_digest: str | None = None,
-        include_prompt: bool = False,
     ) -> dict[str, object]:
         if not mutable:
             return self._submit_operator_observation(OperatorCommand(
                 request_id=request_id, method=method, fingerprint=fingerprint,
                 ticket_id=ticket_id, onto=onto, mutable=False,
-                include_prompt=include_prompt,
             ))
         new_command = False
         with self._operator_command_lock:
@@ -2530,7 +2522,6 @@ class ServiceEngine:
         self, command: OperatorCommand, *, supervising_worker: bool = False,
     ) -> None:
         from devlegate.change_explorer import observation_budget, observation_timeout
-        from devlegate.inspection import inspect_object
 
         deadline = command.observation_deadline
         if deadline is None:
@@ -2550,14 +2541,7 @@ class ServiceEngine:
             if reason := self._observation_lifecycle_error():
                 raise DevlegateError(reason)
             observation_timeout()
-            if command.method == "inspect" and command.onto == "workspace":
-                result = inspect_object(
-                    self, command.onto,
-                    command.ticket_id,
-                    include_prompt=command.include_prompt,
-                    supervising_worker=supervising_worker,
-                )
-            elif command.method in {"workspace-ls", "cleanup-workspaces"}:
+            if command.method in {"workspace-ls", "cleanup-workspaces"}:
                 if supervising_worker:
                     raise DevlegateError(
                         "workspace inventory observation unavailable during worker "

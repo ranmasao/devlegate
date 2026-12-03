@@ -342,8 +342,8 @@ review provenance, or permission to mutate anything.
 | Recovery reload/title, historical-report retry handling, and immediate integrated-workspace retirement | Fresh working evidence, including invalid evidence, remains observable. If it matches committed storage these use the same projection; otherwise they validate working ticket files. Resource and durable state proofs are re-observed separately where required. |
 | Workspace inventory, done-ticket cleanup and historical cleanup cohorts | Each screening pass samples the current committed graph against the clean registered checkout once, lazily for ordinary targets. Invalid or changed evidence refuses screening; historical passes retain the cohort-level refusal and non-done blocker. The sample is private to screening. Fresh clean-workflow, registration, resource, runtime and publication proofs precede worktree, local-ref and upstream-ref removal, with independent CAS/lease checks. |
 | `inspection.inspect_committed_ticket` / `_committed_ticket` | Independent IPC read of one captured canonical control revision, independent of checkout/index changes. Uses shared entries and validation diagnostics. Each request still reads ticket history and checks control identity before materializing the revision. No final live-HEAD equality check; an older attributed revision remains valid. Response data and live diagnostics are not cached. |
-| Lifecycle output validation, `clean_preview.inspect_clean` working evidence, control bootstrap index/files | Intentional transient working/index observations. The lifecycle validates the resulting graph after moving the ticket and before staging. Clean preview independently hashes working evidence and validates the working graph for its blockers. Bootstrap verifies the exact staged layout. |
-| `clean_preview` committed tree, `ticket_reset.admit` | The recursive path/object inventory and selected-ticket read bind the workspace reset digest and verify evidence modes, including non-ticket files. Ticket reset uses the selected exact blob with its own lineage and authority checks. These are object proofs, not independent DAG validation or selection. |
+| Lifecycle output validation, control bootstrap index/files | Intentional transient working/index observations. The lifecycle validates the resulting graph after moving the ticket and before staging. Bootstrap verifies the exact staged layout. |
+| Shared `clean_preview` tree/blob/control primitives, `ticket_reset.admit` | Reset uses exact object reads with its own lineage, admission digest and authority checks. Cleanup inventory retains working-evidence comparison. Compact workspace inspection reads only selected canonical paths and local topology, without history or generation evidence. These observations cannot authorize mutation. |
 | `abandonment_admission`, `abandonment_evidence`, `execution_provenance`, `review_provenance`, inspection execution/prompt, `_prove_bound_ticket_descendant`, `_failed_ticket_history`, execution/log/package-source evidence | Single-ticket, artifact, historical transition and live ownership proofs. Exact object reads, strict modes, history, bounded prompt reads, generation and local evidence checks remain separate. Abandonment admission consumes the scheduler store for runnable eligibility, then freshly proves request/target blobs and resources. `_todo_fingerprint` and reconciliation index/file checks remain separate mutable generation checks. |
 
 The committed store is never proof of cleanliness. The working comparison
@@ -364,8 +364,8 @@ The owner does not persist a separate cycle registry.
   the control admission. Existing descendant validation still protects admitted
   executions. Older exact-execution inspection and prompts use their own
   admission and publication, and the blackboard remains keyed by ticket.
-  `clean_preview.py` includes prior reports in the immutable evidence inventory
-  but does not let them supply current workspace or acceptance authority.
+  Workspace inspection reads no report inventory; reset and cleanup retain their
+  independent current-cycle evidence selection.
 - Acceptance recovery can acknowledge a proved historical done publication
   without replaying it. Before new admission, the owner can retire any remaining
   prior resources using that done commit, report and the existing generation,
@@ -508,6 +508,35 @@ published status after restart. No schema migration or permission change is need
 
 ### Inspection during worker supervision
 
+Workspace inspection now uses the independent bounded route and the compact
+`devlegate.inspect-workspace.v3` local contract in [workspace observation](clean-preview.md).
+The public confirmation digest, owner authority projection, whole workflow/history,
+report/review and generation-evidence inventories are removed. Reset, prune,
+retirement and worker proofs retain their own fresh admission/effect boundaries.
+Only workspace ls/prune preview retain owner observation admission.
+
+A same-fixture authenticated IPC comparison loaded the old inspector and owner
+observer/submission methods from `1d49d6275b9cc55a20824cbc9713a2859f820f3e`
+in a disposable measurement (removed after use). It used the existing ordinary
+completed-execution fixture, counted actual Git subprocess launches and bracketed
+the entire old owner observer. The fixture owner services queued observations
+without scheduling; prompt-only command plumbing was adapted to the removed field.
+Linux / Git 2.56.1 / Python 3.14.10, one local sample:
+
+| Workspace read | Git | Remote calls | JSON bytes | Owner occupancy | IPC |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Old comprehensive confirmation | 126 | 2 | 9,058 | 274.75 ms | 276.81 ms |
+| Compact local observation | 38 | 0 | 1,264 | 0 | 87.42 ms |
+
+These are ordinary read costs, not lifecycle latency guarantees. Retained
+`./dev test -q -s tests/test_clean_preview.py::test_workspace_read_cost` instruments
+the new production route, then adds twenty unrelated/historical report files and
+checks unchanged Git work, no report/review traversal, generation-directory walk,
+remote call or full workflow reconstruction. Real-socket and held-worker tests
+cover local deletion/ref movement, budgets, cancellation, overload, shutdown,
+status availability and actual reset/stop during a slow workspace query. A reset
+can consume the remaining query budget; an honest bounded refusal is valid.
+
 Service inspection reads the last published status and its associated reset
 view without waiting for the repository owner. Lifecycle identity is observed
 separately at request time, so it can be newer than that diagnostic snapshot.
@@ -527,7 +556,7 @@ Use service diagnostics for the separately published runtime view. Human ticket
 output labels its evidence as captured, and displays the diagnostic limitation.
 All inspection results remain informational and cannot authorize mutation.
 
-Two expensive ticket/execution queries may run concurrently; excess queries are refused
+Two bounded ticket/execution/workspace queries may run concurrently; excess queries are refused
 immediately, leaving service/status and lifecycle admission available. The
 existing 1.75 s overall read budget fits the unchanged 2 s IPC client timeout;
 the 750 ms worker-owner observation budget does not apply to independent reads.
@@ -545,9 +574,10 @@ that batch read, but query identity/history/deadline/response bounds still apply
 Nonzero identity probes (including `check=False` callers) fail closed as unavailable
 in the independent runner; they cannot manufacture a successful missing identity.
 
-The replaced service/ticket/execution owner dispatch and ticket live-state
-annotations are removed. Workspace inspection, workspace ls and prune preview
-retain their owner admission and supervision guarantees. OwnerGitEvidence and
+The replaced service/ticket/execution/workspace owner dispatch and ticket live-state
+annotations are removed. Workspace inspection shares the independent bounded route
+and reports compact local observations; workspace ls and prune preview retain
+their owner admission and supervision guarantees. OwnerGitEvidence and
 repository-owner assertions retain their original mutation/live-consumer scope.
 No read performs fetch, filters, hooks, index refresh, ref updates or SQLite writes.
 

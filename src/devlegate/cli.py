@@ -628,16 +628,16 @@ def _render_execution_inspection(result: dict) -> str:
 
 
 def _render_workspace_inspection(result: dict) -> str:
-    """Summarize the v2 evidence without interpreting it as disposal authority."""
+    """Render the same compact local observation used by machine output."""
     def mapping(value):
         return value if isinstance(value, dict) else {}
 
-    identity = mapping(result.get("identity"))
-    ticket = mapping(identity.get("ticket"))
-    control = mapping(identity.get("control_resource"))
-    resources = mapping(identity.get("resources"))
-    authority = mapping(identity.get("authority"))
-    lines = ["Workspace inspection", "Values may wrap; exact evidence: --json/--yaml."]
+    observation = mapping(result.get("observation"))
+    ticket = mapping(observation.get("ticket"))
+    resources = mapping(observation.get("resources"))
+    progress = mapping(observation.get("known_progress"))
+    lines = ["Local workspace observation",
+             "Informational; does not authorize reset or prune."]
     width = max(20, shutil.get_terminal_size(fallback=(80, 24)).columns)
 
     def section(title):
@@ -663,10 +663,7 @@ def _render_workspace_inspection(result: dict) -> str:
         for label, key in pairs:
             field(label, data.get(key))
 
-    section("Snapshot and blockers")
-    fields(result, (("Snapshot complete", "snapshot_complete"),
-                    ("Mutation authorized", "mutation_authorized"),
-                    ("Canonical digest", "digest")))
+    section("Unknowns and conflicts")
     blockers = result.get("blockers")
     if not isinstance(blockers, list):
         field("Blockers", "unknown")
@@ -676,83 +673,35 @@ def _render_workspace_inspection(result: dict) -> str:
         for blocker in blockers:
             field("Blocker", blocker)
 
-    section("Ticket and control binding")
-    fields(ticket, (("Ticket ID", "id"), ("State", "state"), ("Type", "type"),
-                    ("Ticket path", "path"), ("Ticket blob", "blob"),
-                    ("Control HEAD", "control")))
-    fields(control, (("Control path", "path"), ("Control common dir", "common"),
-                     ("Control admin dir", "admin")))
-    registration = mapping(control.get("registration"))
-    fields(registration, (("Control registration HEAD", "head"),
-                          ("Control registration branch", "branch")))
-    field("Authority SHA-256", authority.get("sha256"))
-    field("Mutable receipts present", authority.get("mutable_receipts_present"))
-    field("Worker ownership", "see blockers; private authority is hash-bound")
+    section("Requested ticket")
+    fields(ticket, (("Ticket ID", "id"), ("State", "state"),
+                    ("Ticket path", "path"), ("Captured control HEAD", "control_head")))
 
     section("Workspace and Git observations")
     fields(resources, (("Path", "path"), ("Path state", "path_state"),
                        ("Workspace HEAD", "head"), ("Dirty", "dirty"),
-                       ("Locked", "locked"), ("Submodules", "submodules"),
+                       ("Locked", "locked"), ("Topology", "topology"),
+                       ("Branch", "branch"),
                        ("Local ref", "local_ref"), ("Local state", "local_state"),
-                       ("Local observed", "local_observed"),
-                       ("Symbolic target", "symbolic_target"),
-                       ("Upstream ref", "upstream_ref"),
-                       ("Upstream state", "upstream_state"),
-                       ("Upstream observed", "upstream_observed")))
+                       ("Local HEAD", "local_head")))
     registration = resources.get("registration")
-    field("Registration", "observed" if isinstance(registration, dict) else "unknown")
+    field("Registration", resources.get("registration_state", "unavailable"))
     if isinstance(registration, dict):
         fields(registration, (("Registered path", "path"),
                               ("Registered HEAD", "head"),
                               ("Registered branch", "branch"),
                               ("Prunable", "prunable")))
-    for label, key in (("Administrative locks", "administrative_locks"),
-                       ("Administrative state", "administrative_state")):
+    for label, key in (("Administrative conflicts", "administrative_conflicts"),):
         values = resources.get(key)
         if isinstance(values, list):
             field(label, ", ".join(map(str, values)) if values else "none observed")
         else:
             field(label, "unknown")
 
-    section("Independent execution generations")
-    executions = identity.get("executions")
-    if not isinstance(executions, list):
-        field("Generations", "unknown")
-    elif not executions:
-        field("Generations", "none reported; unproven")
-    else:
-        for entry in executions:
-            entry = mapping(entry)
-            report = mapping(entry.get("report"))
-            intent = mapping(entry.get("intent"))
-            proof = mapping(entry.get("proof"))
-            review = mapping(entry.get("review"))
-            field("Execution ID", report.get("execution_id"))
-            field("Report path", entry.get("path"))
-            field("Report blob", entry.get("blob"))
-            field("Publication", entry.get("publication"))
-            field("Generation", intent.get("generation") or
-                  report.get("resource_generation"))
-            field("Checkpoint HEAD", report.get("workspace_head"))
-            field("Review state", review.get("state") or
-                  ("proved" if review.get("decision") else "unknown"))
-            field("Review decision", review.get("decision"))
-            fields(proof, (("Proof state", "state"), ("Local proof", "local_state"),
-                           ("Upstream proof", "upstream_state"),
-                           ("Upstream exact", "upstream_exact"),
-                           ("Proof reason", "reason")))
-            if entry.get("unsupported") is not None:
-                field("Unproven evidence", entry["unsupported"])
-            evidence = entry.get("generation_evidence")
-            field("Generation evidence files",
-                  len(evidence) if isinstance(evidence, dict) else "unknown")
-
-    section("Detailed evidence")
-    for label, key in (("Committed artifacts", "artifacts"),
-                       ("Dependency graph entries", "dependency_graph")):
-        value = identity.get(key)
-        field(label, len(value) if isinstance(value, dict) else "unknown")
-    field("Details", "Full identity and evidence are available in --json/--yaml")
+    section("Separately published owner progress")
+    fields(progress, (("Source", "source"), ("Ticket ID", "ticket_id"),
+                      ("Execution ID", "execution_id"), ("Phase", "phase"),
+                      ("Stage", "stage"), ("Worker running", "worker_running")))
     return "\n".join(lines)
 
 
@@ -835,7 +784,8 @@ def _inspect_daemon(env_file: Path, args) -> int:
     elif (args.object_type == "execution"
           and isinstance(result.get("observation"), dict)):
         text = _render_execution_inspection(result)
-    elif args.object_type == "workspace" and isinstance(result.get("identity"), dict):
+    elif (args.object_type == "workspace"
+          and isinstance(result.get("observation"), dict)):
         text = _render_workspace_inspection(result)
     else:
         rows = [(key, json.dumps(value, sort_keys=True))

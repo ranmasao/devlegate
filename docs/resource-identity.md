@@ -217,5 +217,6 @@ non-done retirement, generic replay, or new deletion authority here.
 
 # Operator preview
 
-See [workspace inspection](clean-preview.md) for the owner-serialized CLI snapshot,
-canonical digest, refusal semantics, and follow-on confirmation contract.
+See [workspace inspection](clean-preview.md) for the independent compact local
+observation and refusal semantics. It has no confirmation digest or authority
+contract; mutation proofs remain private to their actual admission/effect paths.

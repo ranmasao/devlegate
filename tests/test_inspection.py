@@ -34,7 +34,7 @@ from devlegate.ipc_server import dispatch_request
 from devlegate.operational_log import execution_log_path
 from devlegate.project_context import load_worker_project_context
 from devlegate.prompt_journal import validate_component_manifest
-from devlegate.runtime import OperatorCommand
+from devlegate.runtime import DevlegateError
 from devlegate.worker_egress import WorkerClaim, WorkerRunResult
 from devlegate.worker_prompt import (
     WorkDirective,
@@ -61,7 +61,7 @@ def test_views_read_only(owner, kind):
     view = inspect_object(owner, kind, identifier)
     assert view == inspect_object(owner, kind, identifier)
     assert view["schema"] == (
-        "devlegate.inspect-workspace.v2" if kind == "workspace"
+        "devlegate.inspect-workspace.v3" if kind == "workspace"
         else f"devlegate.inspect-{kind}.v1"
     )
     assert view["informational"] and not view["mutation_authorized"]
@@ -82,25 +82,6 @@ def test_views_read_only(owner, kind):
         assert observation["checkpoint"]["head"]
     if kind == "service":
         assert set(view["observation"]) == ServiceObservation.__required_keys__
-
-
-@pytest.mark.parametrize("kind", ["workspace"])
-def test_owner_queue_no_refresh_or_persistence(owner, monkeypatch, kind):
-    owner.status_view()
-    command = OperatorCommand(
-        request_id=f"inspect-{kind}", method="inspect", onto=kind,
-        ticket_id=owner._state["execution_id"] if kind == "execution" else "T-1",
-        fingerprint="fixture", mutable=False,
-    )
-    owner._operator_observation = command
-    monkeypatch.setattr(owner, "status_view", lambda: pytest.fail("status refresh"))
-    monkeypatch.setattr(owner, "run_iteration", lambda: pytest.fail("scheduler"))
-    state = owner._runtime_store.observe()
-    before = snapshot(owner.repo.parent)
-    assert owner._run_polling(once=True, lock_handle=object()) == 0
-    assert command.admission_result["informational"]
-    assert snapshot(owner.repo.parent) == before
-    assert owner._runtime_store.observe() == state
 
 
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "service"])
@@ -318,22 +299,16 @@ def test_unbound_execution_still_has_immutable_checkpoint(owner):
     assert snapshot(owner.repo.parent) == before
 
 
-def test_workspace_private_authority_is_hash_bound(owner):
+def test_workspace_does_not_read_private_authority(owner, monkeypatch):
     before = inspect_object(owner, "workspace", "T-1")
-    owner._state["private_fixture"] = "DO-NOT-PUBLISH"
+    monkeypatch.setattr(owner, "_state", object())
     after = inspect_object(owner, "workspace", "T-1")
-    assert "DO-NOT-PUBLISH" not in json.dumps(after)
-    assert before["identity"]["authority"] != after["identity"]["authority"]
-    assert before["digest"] != after["digest"]
-    intent = after["identity"]["executions"][0]["intent"]
-    assert "remote_urls" not in intent
-    assert len(intent["remote_urls_sha256"]) == 64
+    assert before == after
 
 
 @pytest.mark.parametrize("columns", [80, 120])
 @pytest.mark.parametrize("tty", [True, False])
 def test_workspace_human_inventory_preserves_snapshot(owner, monkeypatch, columns, tty):
-    from devlegate.clean_preview import canonical_digest
     from devlegate.cli import _render_workspace_inspection
 
     monkeypatch.setenv("COLUMNS", str(columns))
@@ -342,32 +317,23 @@ def test_workspace_human_inventory_preserves_snapshot(owner, monkeypatch, column
     before = json.dumps(view, sort_keys=True)
     text = _render_workspace_inspection(view)
     assert json.dumps(view, sort_keys=True) == before
-    assert view["digest"] == canonical_digest(view["identity"])
-    assert "Snapshot complete: yes" in text and "Mutation authorized: no" in text
-    assert "Ticket ID: T-1" in text and "Local proof: proved" in text
-    assert "upstream continuity is unknown" in text
-    assert view["identity"]["resources"]["path"] in text.replace("\n    ", "")
+    assert "does not authorize reset or prune" in text
+    assert "Ticket ID: T-1" in text and "Dirty: no" in text
+    assert view["observation"]["resources"]["path"] in text.replace("\n    ", "")
     assert all(sum(2 if unicodedata.east_asian_width(c) in "WF" else 1
                    for c in line) <= columns for line in text.splitlines())
 
 
-def test_workspace_human_unproven_and_large_evidence(owner, monkeypatch):
+def test_workspace_human_unknown_escapes_controls(owner, monkeypatch):
     from devlegate.cli import _render_workspace_inspection
-    from devlegate.resource_binding import ResourceBinding
 
-    binding = ResourceBinding.for_execution(
-        owner.recovery_workspace_manager("T-1"), owner._state["execution_id"],
-    )
-    binding.directory.rename(binding.directory.with_name("unbound"))
+    git(owner.repo, "worktree", "lock",
+        str(owner.recovery_workspace_manager("T-1").path))
     view = inspect_object(owner, "workspace", "T-1")
-    view["identity"]["artifacts"] = {str(i): {"nested": "x" * 10000}
-                                     for i in range(500)}
     view["blockers"].append("界" * 200 + "\x1b")
     monkeypatch.setenv("COLUMNS", "80")
     text = _render_workspace_inspection(view)
-    assert "Snapshot complete: no" in text and "Canonical digest: unknown" in text
-    assert "Unproven evidence:" in text and "Local proof: unknown" in text
-    assert "Committed artifacts: 500" in text and "x" * 100 not in text
+    assert "Dirty: unknown" in text and "Locked: yes" in text
     assert "\\u001b" in text and "\x1b" not in text
     assert all(sum(2 if unicodedata.east_asian_width(c) in "WF" else 1
                    for c in line) <= 80 for line in text.splitlines())
@@ -393,13 +359,12 @@ def test_workspace_human_real_blockers(owner, change):
     before = snapshot(owner.repo.parent)
     view = inspect_object(owner, "workspace", "T-1")
     text = _render_workspace_inspection(view)
-    assert "Snapshot complete: no" in text
     for blocker in view["blockers"]:
         safe = "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in blocker)
         assert "".join(safe.split()) in "".join(text.split())
     assert ("Dirty: yes" if change == "dirty" else
             "Locked: yes" if change == "locked" else
-            "Upstream state: unavailable") in text
+             "Dirty: no") in text
     assert snapshot(owner.repo.parent) == before
 
 
@@ -409,8 +374,8 @@ def test_workspace_human_submodule_observation(owner):
 
     view = inspect_object(owner, "workspace", "T-1")
     text = _render_workspace_inspection(view)
-    assert f"Submodules: {view['identity']['resources']['submodules']}" in text
-    assert "Local proof:" in text
+    assert view["observation"]["resources"]["dirty"] is False
+    assert "Dirty: no" in text
 
 
 def test_workspace_cli_human_and_machine(owner, monkeypatch, capsys):
@@ -429,40 +394,30 @@ def test_workspace_cli_human_and_machine(owner, monkeypatch, capsys):
         elif output == "--yaml":
             assert nanoyaml.loads(text) == view
         else:
-            assert "Workspace inspection" in text and "Local proof: proved" in text
+            assert "Local workspace observation" in text and "Dirty: no" in text
 
 
 def test_active_worker_owner_snapshot_does_not_grant_authority(owner):
-    owner._owned_execution_id = owner._state["execution_id"]
-    owner._state["worker_identity"] = {"active": True}
+    owner._state.update(phase="agent_running", selected_ticket_id="T-1")
+    owner._publish_service_snapshot(worker_running=True)
     before = snapshot(owner.repo.parent)
     result = inspect_object(owner, "workspace", "T-1")
-    assert result["digest"] is None
-    assert any("ownership" in blocker for blocker in result["blockers"])
+    assert result["observation"]["resources"]["dirty"] == "unknown"
+    assert any("active worker" in blocker for blocker in result["blockers"])
     assert not result["mutation_authorized"]
     assert snapshot(owner.repo.parent) == before
 
 
-def test_concurrent_owner_refuses_second_request(owner):
+def test_workspace_does_not_enter_owner_slot(owner, monkeypatch):
     owner.begin_hosted_owner()
-    results = []
-    thread = threading.Thread(target=lambda: results.append(owner.submit_inspect(
-        "workspace", "T-1", request_id="first",
-    )))
-    thread.start()
-    assert owner._service_wake.wait(2)
-    from devlegate.runtime import DevlegateError
-
-    with pytest.raises(DevlegateError, match="busy"):
-        owner.submit_inspect(
-            "workspace", "T-1", request_id="second",
-        )
-    command, _ = owner._claim_owner_work(True)
-    owner._admit_operator_command(command)
-    owner._release_operator_command()
-    thread.join(2)
-    owner.end_hosted_owner()
-    assert results[0]["schema"] == "devlegate.inspect-workspace.v2"
+    monkeypatch.setattr(owner, "_submit_operator_observation",
+                        lambda *_a, **_kw: pytest.fail("entered owner slot"))
+    try:
+        result = owner.submit_inspect("workspace", "T-1", request_id="independent")
+        assert result["observation"]["resources"]["dirty"] is False
+        assert owner._operator_observation is None
+    finally:
+        owner.end_hosted_owner()
 
 
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "service"])
@@ -1016,33 +971,13 @@ def test_real_socket_owner_serialization(owner, short_state_dir, kind, supervisi
     thread = threading.Thread(target=client)
     try:
         thread.start()
-        if kind in {"service", "ticket", "execution"}:
-            thread.join(5)
-            assert owner._operator_observation is None
-        elif supervising:
-            assert owner._service_wake.wait(2)
-            reset = OperatorCommand(
-                request_id="reset", method="reset", ticket_id="T-1",
-                fingerprint="fixture",
-            )
-            owner._operator_command = reset
-            owner._poll_worker_observation()
-            assert owner._operator_command is reset
-            assert owner._operator_observation is not None
-            owner._operator_command = None
-            owner._poll_worker_observation()
-        else:
-            assert owner._service_wake.wait(2)
-            command, _ = owner._claim_owner_work(True)
-            assert command is not None and not command.mutable
-            owner._admit_operator_command(command)
         thread.join(5)
+        assert owner._operator_observation is None
         assert not thread.is_alive()
         assert not errors
         assert results[0]["informational"]
         if supervising and kind == "workspace":
-            assert results[0]["digest"] is None and not results[0]["snapshot_complete"]
-            assert results[0]["identity"]["resources"]["dirty"] == "unknown"
+            assert results[0]["observation"]["resources"]["dirty"] is False
         if supervising and kind == "execution":
             execution = results[0]["observation"]
             assert execution["id"] == identifier
@@ -1150,22 +1085,23 @@ def test_independent_ticket_missing_canonical_ref_fails_closed(
 
 
 def test_expired_read_is_discarded_before_io(owner, short_state_dir, monkeypatch):
-    from devlegate.ipc_client import IPCClientError, request
+    from devlegate.change_explorer import observation_budget
     from devlegate.ipc_server import UnixIPCServer
 
     owner.begin_hosted_owner()
     socket = short_state_dir / "expire.sock"
     server = UnixIPCServer(owner, socket)
     server.start()
-    monkeypatch.setattr("devlegate.runtime.OBSERVATION_WAIT_SECONDS", 0.1)
-    monkeypatch.setattr("devlegate.inspection.inspect_object",
+    monkeypatch.setattr("devlegate.inspection.inspect_local_workspace",
                         lambda *_a, **_k: pytest.fail("expired read entered IO"))
     before = owner._runtime_store.observe()
     try:
-        with pytest.raises(IPCClientError, match="read-only observation timed out"):
-            request(socket, "inspect", {
-                "object_type": "workspace", "object_id": "T-1",
-            })
+        token = observation_budget.set((0, lambda: False))
+        try:
+            with pytest.raises(DevlegateError, match="observation unavailable"):
+                owner.submit_inspect("workspace", "T-1", request_id="expired")
+        finally:
+            observation_budget.reset(token)
         owner._poll_worker_observation()
         assert not owner._operator_command_pending()
         assert owner._runtime_store.observe() == before
@@ -1250,7 +1186,7 @@ def test_independent_ticket_revision_capture_reopen(
         owner.end_hosted_owner()
 
 
-@pytest.mark.parametrize("kind", ["ticket", "execution"])
+@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
 def test_independent_ticket_admission_cancel_shutdown(
     owner, short_state_dir, monkeypatch, kind,
 ):
@@ -1282,7 +1218,9 @@ def test_independent_ticket_admission_cancel_shutdown(
         finally:
             retired[index].set()
 
-    monkeypatch.setattr(f"devlegate.inspection.inspect_committed_{kind}", held)
+    endpoint = ("inspect_local_workspace" if kind == "workspace"
+                else f"inspect_committed_{kind}")
+    monkeypatch.setattr(f"devlegate.inspection.{endpoint}", held)
     identifier = "T-1" if kind == "ticket" else owner._state["execution_id"]
     clients = []
     try:
@@ -1319,36 +1257,27 @@ def test_independent_ticket_admission_cancel_shutdown(
         owner.end_hosted_owner()
 
 
-def test_independent_ticket_during_owner_history(owner, short_state_dir, monkeypatch):
-    import devlegate.clean_preview as preview
+def test_independent_ticket_during_local_workspace_observation(
+    owner, short_state_dir, monkeypatch,
+):
+    import devlegate.inspection as inspection
     from devlegate.ipc_client import IPCClientError
     from devlegate.ipc_server import UnixIPCServer
 
     owner.status_view()
     server = UnixIPCServer(owner, short_state_dir / "owner-history.sock")
     server.start()
-    entered, release, owner_ready = (threading.Event() for _ in range(3))
-    observe = preview.observe_git
+    entered, release = (threading.Event() for _ in range(2))
+    observe = inspection._workspace_git
     errors = []
 
     def held(repo, *args, **kwargs):
-        if args[0] == "log":
+        if "status" in args:
             entered.set()
             assert release.wait(5)
         return observe(repo, *args, **kwargs)
 
-    monkeypatch.setattr(preview, "observe_git", held)
-
-    def owner_loop():
-        owner.begin_hosted_owner()
-        owner_ready.set()
-        try:
-            assert owner._service_wake.wait(2)
-            command, _ = owner._claim_owner_work(True)
-            owner._admit_operator_command(command)
-            owner._release_operator_command()
-        finally:
-            owner.end_hosted_owner()
+    monkeypatch.setattr(inspection, "_workspace_git", held)
 
     def workspace_client():
         try:
@@ -1358,14 +1287,11 @@ def test_independent_ticket_during_owner_history(owner, short_state_dir, monkeyp
         except IPCClientError as error:
             errors.append(error)
 
-    owner_thread = threading.Thread(target=owner_loop)
     client = threading.Thread(target=workspace_client)
-    owner_thread.start()
     try:
-        assert owner_ready.wait(2)
         client.start()
         assert entered.wait(2)
-        # A causal owner-side history gate, rather than queue timing by sleep.
+        # A causal local observation gate beyond the former owner budget.
         assert not release.wait(0.8)
         assert request(server.path, "inspect", {
             "object_type": "ticket", "object_id": "T-1",
@@ -1376,12 +1302,10 @@ def test_independent_ticket_during_owner_history(owner, short_state_dir, monkeyp
         assert owner._operator_observation is None
         release.set()
         client.join(3)
-        owner_thread.join(3)
-        assert not client.is_alive() and not owner_thread.is_alive()
+        assert not client.is_alive()
         assert not errors
     finally:
         release.set()
-        owner_thread.join(5)
         if client.ident is not None:
             client.join(5)
         server.stop()
@@ -1522,6 +1446,8 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
                             lambda _connection: False)
         monkeypatch.setattr("devlegate.inspection.inspect_committed_execution",
                             lambda *_a, **_k: pytest.fail("unauthorized evidence read"))
+        monkeypatch.setattr("devlegate.inspection.inspect_local_workspace",
+                            lambda *_a, **_k: pytest.fail("unauthorized workspace"))
     state = owner._runtime_store.observe()
     server = UnixIPCServer(owner, short_state_dir / "refusal.sock")
     server.start()
@@ -1545,6 +1471,11 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
             with pytest.raises(IPCClientError) as error:
                 request(server.path, "inspect", payload)
             assert "Assigned Work" not in str(error.value)
+            if change == "unauthorized":
+                with pytest.raises(IPCClientError):
+                    request(server.path, "inspect", {
+                        "object_type": "workspace", "object_id": "T-1",
+                    })
         assert snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == state
         assert owner._operator_observation is None
@@ -1794,7 +1725,8 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
         "  esac\nfi\n"
         f"if [ -f {shlex.quote(str(gate))} ]; then\n"
         '  case " $* " in\n'
-        '    *" --no-optional-locks "*" rev-list --parents --first-parent "*)\n'
+        '    *" --literal-pathspecs "*" for-each-ref "*'
+        '"refs/heads/devlegate/work/T-2"*)\n'
         f"      touch {shlex.quote(str(observed))}\n"
         f"      if [ -f {shlex.quote(str(release))} ]; then exec sleep 60; fi\n"
         f"      while [ -f {shlex.quote(str(gate))} ]; do sleep .01; done;;\n"
@@ -1858,7 +1790,7 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             assert response.returncode == 0, response.stderr
             view = json.loads(response.stdout)
             assert view["informational"] and not view["mutation_authorized"]
-            version = 2 if kind == "workspace" else 1
+            version = 3 if kind == "workspace" else 1
             assert view["schema"] == f"devlegate.inspect-{kind}.v{version}"
             return view
 
@@ -1946,10 +1878,9 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
                 slow.kill()
                 slow.wait(timeout=5)
         workspace = inspect("workspace", "T-2")
-        assert workspace["identity"]["ticket"]["id"] == "T-2"
-        assert workspace["identity"]["resources"]["dirty"] == "unknown"
-        assert not workspace["snapshot_complete"] and workspace["digest"] is None
-        assert any("worker ownership" in blocker for blocker in workspace["blockers"])
+        assert workspace["observation"]["ticket"]["id"] == "T-2"
+        assert workspace["observation"]["resources"]["dirty"] == "unknown"
+        assert any("active worker" in blocker for blocker in workspace["blockers"])
 
         # Repeat over real IPC without CLI startup time. The held worker does
         # not launch Git; no other owner work is requested during each sample.
@@ -1995,7 +1926,8 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             assert measured("execution", historical, prompt=True)["observation"][
                 "worker_prompt"
             ]["text"] == exact_prompt
-            assert measured("workspace", "T-2")["digest"] is None
+            current = measured("workspace", "T-2")["observation"]["resources"]
+            assert current["dirty"] == "unknown"
 
         for args, message in (
             (("inspect", "execution", active), "no unique canonical committed report"),
@@ -2036,8 +1968,8 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
                 output, stderr = moving.communicate(timeout=5)
                 assert moving.returncode == 0, stderr
                 view = json.loads(output)
-                assert view["identity"]["resources"]["dirty"] == "unknown"
-                assert view["digest"] is None and not view["mutation_authorized"]
+                assert view["observation"]["resources"]["dirty"] == "unknown"
+                assert not view["mutation_authorized"]
             finally:
                 gate.unlink(missing_ok=True)
                 observed.unlink(missing_ok=True)
@@ -2047,21 +1979,17 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
 
         release.touch()
         gate.touch()
-        if retry:
-            ticket_observed.unlink()
-            ticket_gate.touch()
         pending = service.start_cli(
-            "inspect", "execution" if retry else "workspace",
-            historical if retry else "T-2",
+            "inspect", "workspace", "T-2",
             "--json",
         )
         try:
-            service.wait_for(ticket_observed.exists if retry else observed.exists)
+            service.wait_for(observed.exists)
             assert pending.poll() is None
             status = request(service.locator.socket_path, "status")
             assert status["execution"]["execution_id"] == active
             if retry:
-                # Stop while the read is in flight; it must not steal retry's
+                # Stop during the workspace read without stealing retry's
                 # owner slot or stage any replacement execution.
                 start = perf_counter()
                 stopped = service.cli("stop", "--force")
@@ -2082,31 +2010,36 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
                 assert inspect("ticket", "T-2")["observation"]["id"] == "T-2"
             assert attempts.read_text().splitlines() == ["attempt"]
             if not retry:
-                ticket_observed.unlink()
-                ticket_gate.touch()
+                observed.unlink()
+                release.unlink()
                 resetting = service.start_cli(
-                    "inspect", "execution", historical, "--prompt", "--json",
+                    "inspect", "workspace", "T-2", "--json",
                 )
                 try:
-                    service.wait_for(ticket_observed.exists)
+                    service.wait_for(observed.exists)
                     start = perf_counter()
                     ack = request(service.locator.socket_path, "reset", {
                         "ticket_id": "T-2",
                     }, mutable=True)
                     assert ack["status"] == "stopping-worker"
-                    assert resetting.poll() is None and ticket_gate.exists()
-                    print(f"reset during independent execution history: "
+                    assert resetting.poll() is None and gate.exists()
+                    print(f"reset during independent workspace observation: "
                           f"{(perf_counter() - start) * 1000:.2f} ms")
-                    ticket_gate.unlink()
+                    gate.unlink()
                     output, stderr = resetting.communicate(timeout=5)
-                    assert resetting.returncode == 0, stderr
-                    captured = json.loads(output)["observation"]
-                    assert captured["control_head"] == control_head
+                    if resetting.returncode == 0:
+                        captured = json.loads(output)["observation"]
+                        assert captured["ticket"]["control_head"] == control_head
+                    else:
+                        # Reset may consume the remaining query budget; the
+                        # independent read must refuse honestly in that case.
+                        assert "read-only observation" in stderr
+                        assert "time budget expired" in stderr
                     service.wait_for(lambda: owner._runtime_store.observe()[0].get(
                         "worker_identity"
                     ) != state["worker_identity"])
                 finally:
-                    ticket_gate.unlink(missing_ok=True)
+                    gate.unlink(missing_ok=True)
                     if resetting.poll() is None:
                         resetting.kill()
                         resetting.wait(timeout=5)
@@ -2203,9 +2136,6 @@ def test_workspace_missing_working_evidence_remains_inspectable(owner, change):
         path.symlink_to(owner.repo / ".git/config")
     before = snapshot(owner.repo.parent)
     view = inspect_object(owner, "workspace", "T-1")
-    assert view["digest"] is None
-    assert view["identity"]["ticket"]["id"] == "T-1"
-    assert view["identity"]["executions"][0]["report"]["execution_id"]
-    assert any("working evidence unavailable" in blocker
-               for blocker in view["blockers"])
+    assert view["observation"]["ticket"]["id"] == "T-1"
+    assert view["observation"]["resources"]["dirty"] is False
     assert snapshot(owner.repo.parent) == before

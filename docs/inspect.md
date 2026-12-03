@@ -124,25 +124,17 @@ log are local diagnostics, separate from committed execution evidence.
 
 ## Workspace
 
-See [the workspace observation schema](clean-preview.md). Inspection is never a
-precondition for [reset](reset.md); its digest supplies no mutation authority.
-`devlegate.inspect-workspace.v2` exposes registered path/ref/remote observations,
-dirty/locked/submodule state, independent resource generations, and blockers.
-It preserves the canonical digest algorithm and all identity bindings while
-replacing private runtime authority and remote URL contents with hashes. Reset
-admission and replay consume this same version. Incomplete proof remains inspectable with
-`digest: null`. Neither a digest nor `snapshot_complete` grants mutation authority.
-Missing or unsafe working ticket/report copies are blockers; their committed
-immutable evidence remains visible.
-During worker supervision the view includes the committed ticket and execution
-evidence and live ownership blockers. Local workspace state, cleanliness and
-upstream evidence are left unknown or unavailable. The view is incomplete and
-has no digest; it does not describe a stable worktree for editing or cleanup.
-The human view groups the ticket and control binding, workspace and Git
-observations, and each independent execution generation. Blockers appear first;
-private worker authority is hash-bound and its safety conclusions are reported
-through blockers. Artifact trees and detailed identity remain in JSON and YAML.
-Values in the human view can wrap; use machine output for exact tokens.
+See [the local workspace observation schema](clean-preview.md).
+`devlegate.inspect-workspace.v3` returns only the exact requested ticket and
+configured local path/registration/ref/HEAD, lock, administrative and dirty-state
+observations, actionable unknown/conflict reasons, and separately attributed
+published owner progress. Absent and unavailable are distinct. Recognized current
+topology is not historical custody or mutation eligibility. There is no public
+digest, authority serialization, report/review inventory or remote observation.
+Idle recognized workspaces have useful local status; published active workers,
+unsafe configuration, concurrent changes and budgets leave explicit unknowns or
+refuse. Human/JSON/YAML views share this contract. Inspection is never a
+precondition for [reset](reset.md).
 
 ## Service
 
@@ -163,13 +155,13 @@ runner. Workspace status checks use the existing filter preflight. Execution's
 detached generation intent read does not run workspace status. No hooks,
 conversion filters, fetch, index refresh,
 SQLite write, or worktree/ref mutation is part of inspection. Service reads use
-the existing published snapshot without owner admission. Ticket and execution
+the existing published snapshot without owner admission. Ticket, execution and workspace
 queries share at most two independent read slots, the bounded projection cache,
 output limits, cancellation/shutdown handling and the existing 1.75 s overall
 deadline; overload or expired reads are refused. They do not occupy the owner
-observation slot or recheck live HEAD after reading immutable evidence. Workspace
-reads retain that bounded slot, separate from mutation admission. The worker poll
-gives pending reset priority. `workspace ls`
+observation slot. Immutable evidence remains attributed to its captured revision;
+local workspace coordinates are bracketed for changes. The worker poll gives
+pending reset priority over the remaining inventory observations. `workspace ls`
 and `workspace prune`
 without `--apply` report that the inventory cannot be safely scanned during worker
 supervision; use `inspect workspace ID` for the partial view.

@@ -151,6 +151,72 @@ def _identity(path: Path) -> list[int]:
     return [metadata.st_dev, metadata.st_ino]
 
 
+def read_only_status_runner(runner):
+    """Share the effective-filter gate without requiring generation authority."""
+    def conversion_config(repo):
+        result = runner(repo, "--no-optional-locks", "config", "--includes",
+                        "--null", "--list", check=False)
+        if result.returncode:
+            raise UnprovenResource("cannot observe Git conversion configuration")
+        return result.stdout
+
+    def require_safe_filters(repo, config):
+        drivers = set()
+        for entry in config.split("\0"):
+            key, _, _value = entry.partition("\n")
+            if key.startswith("filter.") and key.endswith((".clean", ".process")):
+                drivers.add(key[len("filter."):key.rfind(".")])
+        if not drivers:
+            return
+        paths = runner(repo, "--no-optional-locks", "ls-files", "--cached", "-z",
+                       check=False)
+        if paths.returncode or (paths.stdout and not paths.stdout.endswith("\0")):
+            raise UnprovenResource("cannot enumerate Git conversion paths")
+        attributes = runner(
+            repo, "--no-optional-locks", "check-attr", "-z", "--stdin", "filter",
+            input_text=paths.stdout, check=False,
+        )
+        fields = attributes.stdout.split("\0")
+        expected = paths.stdout.split("\0")[:-1]
+        if (attributes.returncode or fields[-1] != ""
+                or len(fields) != 3 * len(expected) + 1
+                or fields[:-1:3] != expected
+                or any(name != "filter" for name in fields[1::3])):
+            raise UnprovenResource("cannot prove effective Git filter attributes")
+        for path, value in zip(expected, fields[2::3], strict=True):
+            if value in drivers:
+                raise UnprovenResource(
+                    "read-only cleanliness proof unsupported with active Git "
+                    f"clean/process filter {value!r} on {path!r} in {repo}"
+                )
+
+    def observe(repo, *args, **kwargs):
+        config = None
+        if args[0] == "status":
+            config = conversion_config(repo)
+            require_safe_filters(repo, config)
+            if conversion_config(repo) != config:
+                raise UnprovenResource(
+                    "Git configuration changed during filter preflight"
+                )
+            args = (*args, "--ignore-submodules=all")
+        result = runner(
+            repo, "--no-optional-locks", "-c", "core.fsmonitor=false",
+            "-c", "core.untrackedCache=false", *args, **kwargs,
+        )
+        if config is not None and conversion_config(repo) != config:
+            raise UnprovenResource("Git configuration changed during observation")
+        if result.returncode and args[0] in {
+            "worktree", "rev-parse", "status", "ls-tree", "submodule",
+        }:
+            raise UnprovenResource(
+                f"Git observation unavailable ({args[0]}): {result.stderr.strip()}"
+            )
+        return result
+
+    return observe
+
+
 class ResourceBinding:
     """One immutable intent and independent creation receipt per generation."""
 
@@ -1350,70 +1416,11 @@ class ResourceBinding:
         """Identity gate in addition to existing operation-specific authority."""
         self._validate_local_identity()
 
-        def conversion_config(repo: Path) -> str:
-            result = self.manager._runner(
-                repo, "--no-optional-locks", "config", "--includes", "--null",
-                "--list", check=False,
-            )
-            if result.returncode:
-                raise UnprovenResource("cannot observe Git conversion configuration")
-            return result.stdout
-
-        def require_safe_filters(repo: Path, config: str) -> None:
-            # Configured drivers (notably global Git LFS) are harmless unless
-            # effective attributes select them on a path status could convert.
-            drivers = set()
-            for entry in config.split("\0"):
-                key, _, _value = entry.partition("\n")
-                if key.startswith("filter.") and key.endswith((".clean", ".process")):
-                    drivers.add(key[len("filter."):key.rfind(".")])
-            if not drivers:
-                return
-            paths = self.manager._runner(
-                repo, "--no-optional-locks", "ls-files", "--cached", "-z", check=False,
-            )
-            if paths.returncode or (paths.stdout and not paths.stdout.endswith("\0")):
-                raise UnprovenResource("cannot enumerate Git conversion paths")
-            attributes = self.manager._runner(
-                repo, "--no-optional-locks", "check-attr", "-z", "--stdin", "filter",
-                input_text=paths.stdout, check=False,
-            )
-            fields = attributes.stdout.split("\0")
-            expected = paths.stdout.split("\0")[:-1]
-            if (
-                attributes.returncode or fields[-1] != ""
-                or len(fields) != 3 * len(expected) + 1
-                or fields[:-1:3] != expected
-                or any(name != "filter" for name in fields[1::3])
-            ):
-                raise UnprovenResource("cannot prove effective Git filter attributes")
-            for path, value in zip(expected, fields[2::3], strict=True):
-                # check-attr renders boolean/unset states using these same
-                # strings. A driver with a colliding name cannot be ruled out.
-                if value in drivers:
-                    raise UnprovenResource(
-                        "read-only cleanliness proof unsupported with active Git "
-                        f"clean/process filter {value!r} on {path!r} in {repo}"
-                    )
-
         def observe(repo: Path, *args: str, **kwargs):
-            config = None
-            if read_only and args[0] == "status":
-                config = conversion_config(repo)
-                require_safe_filters(repo, config)
-                if conversion_config(repo) != config:
-                    raise UnprovenResource(
-                        "Git configuration changed during filter preflight"
-                    )
-                # Inspect each submodule through this same conversion gate
-                # before asking Git to read its worktree contents.
-                args = (*args, "--ignore-submodules=all")
             result = self.manager._runner(
                 repo, "--no-optional-locks", "-c", "core.fsmonitor=false",
                 "-c", "core.untrackedCache=false", *args, **kwargs,
             )
-            if config is not None and conversion_config(repo) != config:
-                raise UnprovenResource("Git configuration changed during observation")
             if result.returncode and args[0] in {
                 "worktree", "rev-parse", "status", "ls-tree", "submodule",
             }:
@@ -1422,6 +1429,8 @@ class ResourceBinding:
                 )
             return result
 
+        if read_only:
+            observe = read_only_status_runner(self.manager._runner)
         manager = ExecutionWorkspaceManager(
             self.manager.repo, self.manager.root, self.manager.ticket_id,
             runner=observe,

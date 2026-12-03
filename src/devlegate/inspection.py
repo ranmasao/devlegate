@@ -1,14 +1,16 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-"""Independent committed inspection and owner-bound live workspace IO."""
+"""Independent bounded committed and local workspace observations."""
 
 from __future__ import annotations
 
 import dataclasses
 import hashlib
 import json
+import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -24,7 +26,6 @@ from devlegate.clean_preview import (
     _control_identity,
     _history,
     _tree,
-    inspect_clean,
     observe_git,
 )
 from devlegate.execution_provenance import lifecycle_commit_is_exact
@@ -42,7 +43,11 @@ from devlegate.prompt_journal import (
     read_prompt_journal,
     validate_component_manifest,
 )
-from devlegate.resource_binding import ResourceBinding
+from devlegate.resource_binding import (
+    ResourceBinding,
+    _safe_path,
+    read_only_status_runner,
+)
 from devlegate.review_provenance import (
     resolve_amended_rework_review,
     resolve_rework_review,
@@ -97,6 +102,12 @@ class ServiceObservation(TypedDict):
     diagnostic_snapshot: dict | None
 
 
+class WorkspaceObservation(TypedDict):
+    ticket: dict
+    resources: dict
+    known_progress: dict
+
+
 def validate_identity(
     object_type: str, object_id: str | None, *, include_prompt: bool = False,
 ) -> None:
@@ -120,7 +131,10 @@ class InspectionView:
     schema: str
     object_type: ObjectType
     object_id: str | None
-    observation: TicketObservation | ExecutionObservation | ServiceObservation
+    observation: (
+        TicketObservation | ExecutionObservation
+        | ServiceObservation | WorkspaceObservation
+    )
     blockers: tuple[str, ...] = ()
     informational: bool = True
     mutation_authorized: bool = False
@@ -605,7 +619,7 @@ def inspect_committed_execution(owner, object_id: str, *, include_prompt=False) 
 
 def inspect_object(
     owner, object_type: ObjectType, object_id: str | None, *,
-    include_prompt: bool = False, supervising_worker: bool = False,
+    include_prompt: bool = False,
 ) -> dict:
     validate_identity(object_type, object_id, include_prompt=include_prompt)
     if object_type == "service":
@@ -618,9 +632,210 @@ def inspect_object(
         return inspect_committed_execution(
             owner, object_id, include_prompt=include_prompt,
         )
-    owner._assert_repository_owner()
     if object_type == "workspace":
         assert object_id is not None
-        # TASK-130/131 consume the same v2 schema and canonical identity digest.
-        return inspect_clean(owner, object_id, supervising_worker=supervising_worker)
+        return inspect_local_workspace(owner, object_id)
     raise EvidenceError("unsupported inspection object type")
+
+
+def _workspace_git(repo, *args, check=True, input_text=None):
+    _safe_path(repo)
+    raw = bounded_git(
+        repo, "--no-optional-locks", "-c", "core.hooksPath=/dev/null",
+        "-c", "core.untrackedCache=false", *args, limit=MAX_PAYLOAD_BYTES,
+        policy_config=True,
+        input_bytes=None if input_text is None else input_text.encode("utf-8"),
+    )
+    return subprocess.CompletedProcess(args, 0, raw.decode("utf-8"), "")
+
+
+def _topology_file(path):
+    observation_timeout()
+    _safe_path(path)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise EvidenceError("nonregular Git topology file")
+    with os.fdopen(descriptor, "rb") as stream:
+        raw = stream.read(4097)
+    if len(raw) > 4096:
+        raise EvidenceError("Git topology file exceeds observation limit")
+    return raw.decode("utf-8").strip()
+
+
+def _workspace_topology(path, common):
+    """Recognize links before running any Git command inside the requested path."""
+    value = _topology_file(path / ".git")
+    if not value.startswith("gitdir: "):
+        raise EvidenceError("foreign workspace Git topology")
+    admin = Path(value[8:])
+    if not admin.is_absolute():
+        admin = path / admin
+    _safe_path(admin)
+    admin = admin.resolve()
+    if admin.parent != common / "worktrees":
+        raise EvidenceError("foreign workspace administrative directory")
+    if (admin / _topology_file(admin / "commondir")).resolve() != common or (
+        Path(_topology_file(admin / "gitdir")) != path / ".git"
+    ):
+        raise EvidenceError("foreign workspace administrative links")
+    return admin
+
+
+def inspect_local_workspace(owner, object_id: str) -> dict:
+    """A current local sample, without history, custody or disposal eligibility."""
+    head, _identity = _capture_control(owner)
+    workflow = tuple(owner._workflow_paths().items())
+    paths = [f"{path}/{object_id}.md" for _state, path in workflow]
+    tree = _tree(owner.control_worktree, head, *paths, runner=_independent_git)
+    matches = [(state, path) for (state, _directory), path in zip(workflow, paths)
+               if path in tree]
+    if len(matches) != 1:
+        raise EvidenceError("ticket has no unique canonical committed state")
+    state, ticket_path = matches[0]
+    parse_ticket_text(
+        owner.control_worktree / ticket_path, state,
+        _blob(owner.control_worktree, tree[ticket_path], runner=_independent_git),
+    )
+    progress = owner.service_snapshot()
+    relevant = progress.selected_ticket_id == object_id
+    known_progress = {
+        "source": "last published owner progress; may be stale",
+        "ticket_id": progress.selected_ticket_id if relevant else None,
+        "execution_id": progress.execution_id if relevant else None,
+        "phase": progress.phase if relevant else None,
+        "stage": progress.execution_stage if relevant else None,
+        "worker_running": progress.worker_running if relevant else None,
+    }
+    admin = None
+
+    def local_git(repo, *args, **kwargs):
+        if repo == manager.path:
+            if _workspace_topology(repo, common) != admin:
+                raise EvidenceError(
+                    "workspace administrative links changed; retry query"
+                )
+        elif repo != manager.repo:
+            # Submodules must point into this worktree's own module hierarchy.
+            # Refuse substituted clones before running even an identity probe.
+            value = _topology_file(repo / ".git")
+            if not value.startswith("gitdir: ") or admin is None:
+                raise EvidenceError("foreign submodule Git topology")
+            target = repo / value[8:]
+            _safe_path(target)
+            if not target.resolve().is_relative_to(admin / "modules"):
+                raise EvidenceError("foreign submodule administrative directory")
+        return _workspace_git(repo, *args, **kwargs)
+
+    runner = read_only_status_runner(local_git)
+    manager = ExecutionWorkspaceManager(
+        owner.repo, owner.execution_worktree_root, object_id, runner=runner,
+    )
+    resources = {
+        "path": str(manager.path), "path_state": "unavailable",
+        "topology": "unknown", "registration": None,
+        "registration_state": "unavailable",
+        "local_ref": f"refs/heads/{manager.branch}", "local_state": "unavailable",
+        "local_head": None, "branch": None, "head": None,
+        "locked": None, "administrative_conflicts": None, "dirty": "unknown",
+    }
+    blockers = []
+
+    def path_metadata():
+        _safe_path(manager.path)
+        try:
+            return manager.path.lstat()
+        except FileNotFoundError:
+            return None
+
+    def coordinates():
+        registrations = manager._registrations()
+        refs = _workspace_git(
+            owner.repo, "for-each-ref", "--format=%(refname) %(objectname) %(symref)",
+            resources["local_ref"],
+        ).stdout.splitlines()
+        exact = [line for line in refs if line.split()[0] == resources["local_ref"]]
+        return registrations, exact
+
+    try:
+        metadata = path_metadata()
+        resources["path_state"] = "absent" if metadata is None else "present"
+        registrations, refs = coordinates()
+        registration = registrations.get(manager.path)
+        resources.update(registration=registration,
+            registration_state="observed" if registration else "absent", locked=(
+            "locked" in registration if registration is not None else False
+        ), local_state="observed" if refs else "absent",
+            local_head=refs[0].split()[1] if refs else None)
+        for path, entry in registrations.items():
+            if entry.get("branch") == manager.branch and path != manager.path:
+                blockers.append(f"local branch is registered at another path: {path}")
+        if refs and len(refs[0].split()) != 2:
+            raise EvidenceError("local execution ref is symbolic; inspect local ref")
+        if metadata is None:
+            resources["topology"] = "absent"
+            if registration:
+                blockers.append(
+                    "workspace is absent with retained registration; "
+                    "inspect workspace ls"
+                )
+        elif not stat.S_ISDIR(metadata.st_mode) or registration is None:
+            resources["topology"] = "foreign"
+            raise EvidenceError("present path is not a recognized registered workspace")
+        else:
+            common = Path(_workspace_git(
+                owner.repo, "rev-parse", "--path-format=absolute", "--git-common-dir",
+            ).stdout.strip())
+            try:
+                admin = _workspace_topology(manager.path, common)
+            except EvidenceError:
+                resources["topology"] = "foreign"
+                raise
+            resources["topology"] = "recognized"
+            conflicts = [str(candidate) for root in (common, admin)
+                         for candidate in root.glob("*.lock")]
+            conflicts.extend(name for name in (
+                "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge",
+                "rebase-apply", "sequencer", "BISECT_LOG",
+            ) if (admin / name).exists() or (admin / name).is_symlink())
+            resources["administrative_conflicts"] = sorted(conflicts)
+            workspace = manager._validate_existing(
+                registration, "", verify_status=False,
+            )
+            resources.update(branch=workspace.branch, head=workspace.head)
+            if resources["locked"] or conflicts or "prunable" in registration:
+                raise EvidenceError(
+                    "locked or conflicting Git state; finish local Git operation"
+                )
+            if relevant and progress.worker_running:
+                raise EvidenceError(
+                    "active worker in published progress; cleanliness not sampled"
+                )
+            workspace = manager._validate_existing(registration, "")
+            manager.verify_submodules(workspace)
+            resources["dirty"] = workspace.dirty
+        after = path_metadata()
+        def identity(value):
+            return (value.st_dev, value.st_ino, value.st_mode,
+                    value.st_mtime_ns, value.st_ctime_ns) if value else None
+        if identity(after) != identity(metadata):
+            resources.update(path_state="unavailable", topology="unknown")
+            raise EvidenceError(
+                "workspace path changed during observation; retry query"
+            )
+        if coordinates() != (registrations, refs):
+            raise EvidenceError(
+                "workspace or ref changed during observation; retry query"
+            )
+    except (*_FAILURES, ObservationError) as error:
+        resources["dirty"] = "unknown"
+        if "symlink" in str(error):
+            resources.update(path_state="unsafe", topology="unsafe")
+        blockers.append(f"local observation partial: {error}")
+    return InspectionView(
+        "devlegate.inspect-workspace.v3", "workspace", object_id,
+        {"ticket": {"id": object_id, "state": state, "path": ticket_path,
+                    "control_head": head},
+         "resources": resources, "known_progress": known_progress},
+        tuple(blockers),
+    ).as_dict()

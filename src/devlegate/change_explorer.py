@@ -74,6 +74,10 @@ def _git(repo: Path, *args: str, limit: int, deadline: float | None = None,
                GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", LC_ALL="C")
     if not policy_config:
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    else:
+        for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"):
+            if key in os.environ:
+                env[key] = os.environ[key]
     if git_dir is not None and common_dir is not None:
         env.update(GIT_DIR=str(git_dir), GIT_COMMON_DIR=str(common_dir),
                    GIT_WORK_TREE=str(repo))
