@@ -1,0 +1,30 @@
+{
+  "code_base_head": "453e827b25e5099a10e4fb05d1002ea6b00b915e",
+  "conclusion": "completed",
+  "control_head": "00db31d0c15a4d7c0afd5117d7a9b185388dc5df",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-239",
+  "execution_id": "1c095ff78a9d493c82ef4469bfbb02ca",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-239",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-239/1c095ff78a9d493c82ef4469bfbb02ca.md",
+  "report_sha256": "4043536268f334600d1f48ded1e1441f433f356f144e4b5eb89e635e80611eac",
+  "resource_generation": "f0c8248a87c2c3cb0c949e5633e4c3ea9f26e4e7aa7e3d7d4b66288648ccdc57",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-239",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Deliverable: docs/information-architecture-audit.md, auditing integrated product 453e827b25e5099a10e4fb05d1002ea6b00b915e after TASK-235. Only the audit document changed. The roadmap maps G1\u2013G6, D/P/H0 and TASK-139/163/165/168/181 to their consumers, deletion conditions, surviving proofs and dependencies using the authorized planning condensation at control 54e033532833603ed4dfdf81a1d481988fefc54e.\n\nDecision input: an attributed in-memory ticket publication could serve ordinary known-fact queries without Git or owner admission. Exact UTF-8 text is available at scheduler ingest before normalization, so retaining it need not add a Git launch, but does add retained bytes alongside parsed content. Pinned on-demand detail avoids that retention. Neither choice supplies history or immediate external-change discovery. Default freshness, text disclosure on the ordinary read, and stopped-owner availability remain Curator choices. No result here establishes the cause of the installed first-call timeout or a latency saving.\n\nThe proposed query change can precede G2. Selected SQLite operational consolidation is independent: replace custody/operation writers and all readers, including recovery, prompt inspection and packaging, together; add integration and candidate publication facts at their own effect boundaries. SQLite records what was admitted and settled; it cannot prove an external effect or worker retirement by itself. Coherent quiescent relocation is decided policy, not an open request for physical-continuity policy.\n\nFocused baseline checks: `./dev test -q tests/test_workflow_projection.py::test_same_tree_moves_edits_additions_deletions_and_attribution tests/test_workflow_projection.py::test_missing_object_during_build_is_not_published` \u2014 3 passed in 1.68s. `./dev lint` \u2014 All checks passed. `git diff --check` \u2014 exit 0, no output. These checks cover existing projection attribution/failure behavior and hygiene, not proposed runtime behavior. No benchmark or full suite was rerun; exact-candidate hosted CI and independent review remain integration gates.",
+    "summary": "Revised the information architecture audit to distinguish current execution-bound evidence from selected cycle custody and reusable candidate identity. Added the named-plan crosswalk, the smallest proposed durable custody slice, and the tradeoff between retaining exact ticket text at ingest and reading it by pinned revision."
+  },
+  "workspace_head": "8afb3ffd9742c3c7927d694ab9009f4c4a22d9b8"
+}
