@@ -1,0 +1,38 @@
+{
+  "code_base_head": "453e827b25e5099a10e4fb05d1002ea6b00b915e",
+  "conclusion": "blocked",
+  "control_head": "b4d4cf3c0ad12bb6d0c095e11404c2f47afdb5d6",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-239",
+  "execution_id": "6974d311687b4bdfb5fe945a112a7c68",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-239",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [
+    "Can the Curator supply the accepted G0 decision and scope excerpts for G1\u2013G6, D/P/H0, TASK-139/163 and TASK-165/168/181 through the authorized worker channel? Their identifiers and broad roles are supplied, but their approved scopes are not in the product checkout."
+  ],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Reconcile the proposed cuts with the accepted G0 policy and the exact named work items. Add the per-item overlaps, deletions, dependencies and final assessment obligations to the audit."
+  ],
+  "report_artifact": "executions/TASK-239/6974d311687b4bdfb5fe945a112a7c68.md",
+  "report_sha256": "5d1d9a9d66f6c0be4f782ca8f23fdc7e2911d5d352554ff863f48ad7a829cb94",
+  "resource_generation": "deaa95c8bfe2767d7a038ca283f3f9a262eee945116f54800f1c2975e1e72c6c",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-239",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "blocked",
+    "questions": [
+      "Can the Curator supply the accepted G0 decision and scope excerpts for G1\u2013G6, D/P/H0, TASK-139/163 and TASK-165/168/181 through the authorized worker channel? Their identifiers and broad roles are supplied, but their approved scopes are not in the product checkout."
+    ],
+    "remaining": [
+      "Reconcile the proposed cuts with the accepted G0 policy and the exact named work items. Add the per-item overlaps, deletions, dependencies and final assessment obligations to the audit."
+    ],
+    "report": "Deliverable: docs/information-architecture-audit.md, against integrated product 453e827b25e5099a10e4fb05d1002ea6b00b915e. Only this document was added. It contains the domain/relationship, ownership and operation/freshness matrices, three storage alternatives, recommended cuts, upgrade/recovery boundaries, evidence limits and policy decisions.\n\nDecision: the existing TicketStore knows state/title/type, meaning and direct dependency relationships. WorkflowProjectionCache._build also encounters path/mode/blob and errors, but discards the per-claim coordinates; an invalid graph has no TicketStore. Publishing a single revision's claims as the common input to selection and display can answer an ordinary last-observed query without Git or mutable-owner admission. It cannot deliver the v2 promise of freshly captured exact text and path history from the existing store. Make that semantic change explicit or retain the existing default. Persistence is not demonstrated necessary unless offline observations or restart costs become requirements. Preserve independent historical verification, actual topology observations, effect-time validation and durable admitted-operation evidence.\n\nTimeout finding: authenticated inspection passes a 1.75 s deadline through two independent slots to canonical control identification, requested path/blob/parse, corresponding reads per direct dependency, and an exact-path log with no commit-count limit. Client default is 2 s. Source confirms the possible expiry path, not which operation caused the reported self-hosted incident. No retry or timeout increase recommended.\n\nStop reason: the source-grounded roadmap can distinguish dependent producer/consumer cuts, but the approved plan text needed for an independently checkable per-ID crosswalk is absent from the supplied inputs. ROADMAP.md is directional. No private control-plane consultation or inferred policy substitution was used. This blocker concerns the program crosswalk, not feasibility of the proposed query architecture.\n\nFinal focused check: `./dev test -q tests/test_workflow_consumers.py::test_scheduler_status_and_inspection_share_committed_transitions tests/test_workflow_consumers.py::test_warm_graph_cannot_authorize_dirty_or_conflicting_workflow tests/test_workflow_consumers.py::test_custom_paths_and_exact_committed_text` \u2014 7 passed in 5.83s. `./dev lint` \u2014 All checks passed. `git diff --check` \u2014 exit 0, no findings; HEAD-to-WORKTREE structural check also complete and clean. These validate existing behavior and change hygiene, not proposed performance, hosted CI or policy approval.",
+    "summary": "Added a source-referenced information architecture audit covering ticket and execution identity, fact ownership, query freshness, effect proofs, storage alternatives and replacement order. It recommends publishing owner-observed ticket facts in memory and retaining explicit reads for exact documents and history."
+  },
+  "workspace_head": "263e8a061ce0e627b6494fef2df7324f49f5c1f3"
+}
