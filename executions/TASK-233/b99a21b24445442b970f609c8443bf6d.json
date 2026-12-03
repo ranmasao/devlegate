@@ -1,0 +1,30 @@
+{
+  "code_base_head": "09bdb15ff950db59f6c51bfc46ad920f22a7aaa6",
+  "conclusion": "completed",
+  "control_head": "b4c07ecba699ceabdbea649a7c5d690d4639c2d7",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-233",
+  "execution_id": "b99a21b24445442b970f609c8443bf6d",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-233",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-233/b99a21b24445442b970f609c8443bf6d.md",
+  "report_sha256": "0973c969248b4f3fdbf3e8188ea0ad34d4914414b44e827ec9fc872794e1c307",
+  "resource_generation": "2fbd44565d18569c43e8125efe4c12a4592ca2184f09ce188372976c1b1970d8",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-233",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Rework scope: preserved the retained independent execution implementation; no production code was changed. Read tests/test_workflow_consumers.py in full and searched production/tests for removed inspection function consumers and documentation for obsolete owner-route claims. The stale _head import and four fixture revision reads were replaced with actual Git HEAD reads; scheduler checks still exercise real _ticket_store/run_test_iteration refusal for dirty, staged, untracked, ignored and conflicting workflow, invalid changed commits, and control advancement during/after selection. The existing actual independent observation assertion still verifies exact captured revision despite advancement and absence of mutation authority.\n\nRetired only the obsolete legacy_ticket/legacy_store comparison machinery. Renamed its surviving regression to test_real_size_shared_committed_read_paths. Retained cold/warm Git/blob/parse count checks, explicit fixture workflow counts, idle scheduling, independent publisher sync, unrelated-commit graph reuse, and changed-ticket incremental parsing. docs/DEVELOPMENT.md now references the current node and explicitly labels the pre-independent-route benchmark table as historical. docs/inspect.md documents authenticated independent execution/ticket/service reads, exact captured SHA across advancement/reopening, missing-resource independence for committed facts, unknown current-local fields, separately unavailable live diagnostics, exact bounded intent proof, manifest-less text refusal, supported manifest-bearing historical/current prompts, shared read bounds, retained owner-bound workspace inspection, and quiescent install/readiness.\n\nValidation: ./dev test -q tests/test_workflow_consumers.py tests/test_inspection.py \u2014 141 passed in 529.46s. This ran both complete affected modules, including retained real held-worker/CLI/IPC, historical/reopened attribution, prior-review and opt-in prompt, refusal/privacy, cancellation/shutdown and reset/stop cases. An earlier invocation of the identical command was terminated by the tool's 120000 ms execution timeout after partial progress; rerunning with a 600000 ms tool allowance completed successfully. No application deadline or timeout was changed. Final ./dev lint \u2014 All checks passed! (src, tests, tools). Final git diff --check \u2014 exit 0, no output.\n\nLimitations: no new old/new performance comparison was run; prior recorded measurements remain historical evidence, not newly verified results. No unrestricted local suite was run. Exact-candidate hosted CI is owned by Devlegate and was not available as a worker check; this report does not claim a new hosted CI result.",
+    "summary": "Adapted workflow consumer regressions to the independent inspection contract and retired obsolete legacy observation benchmarks while preserving mutation-time safety and cache/resource coverage. Updated public inspection documentation and development cross-references for exact committed attribution, unavailable live observations, and independent opt-in prompt proof/refusal."
+  },
+  "workspace_head": "a7702ddd63d0f71f47cafdde0ee1520267ca60ce"
+}
