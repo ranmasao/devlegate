@@ -1191,8 +1191,10 @@ def test_independent_ticket_admission_cancel_shutdown(
     owner, short_state_dir, monkeypatch, kind,
 ):
     import socket
+    from types import SimpleNamespace
 
-    from devlegate.change_explorer import observation_timeout
+    import devlegate.change_explorer as explorer
+    from devlegate.change_explorer import ObservationExpired, observation_timeout
     from devlegate.ipc_client import IPCClientError
     from devlegate.ipc_protocol import encode_request, send_frame
     from devlegate.ipc_server import UnixIPCServer
@@ -1203,25 +1205,36 @@ def test_independent_ticket_admission_cancel_shutdown(
     server.start()
     entered = [threading.Event(), threading.Event()]
     retired = [threading.Event(), threading.Event()]
+    cancelled = [threading.Event(), threading.Event()]
+    release = threading.Event()
     lock = threading.Lock()
     calls = []
+    # Freeze only the observation clock, not the socket/server clock. Neither
+    # disconnect nor shutdown may pass by waiting out the real 1.75s deadline.
+    now = explorer.time.monotonic()
+    monkeypatch.setattr(explorer, "time", SimpleNamespace(monotonic=lambda: now))
 
     def held(_owner, _identifier, **_kwargs):
+        assert _identifier == identifier
+        deadline, is_cancelled = explorer.observation_budget.get()
         with lock:
             index = len(calls)
             calls.append(index)
         entered[index].set()
         try:
-            while True:
+            while not release.wait(0.01):
                 observation_timeout()
-                retired[index].wait(0.01)
+        except ObservationExpired:
+            if deadline > now and is_cancelled():
+                cancelled[index].set()
+            raise
         finally:
             retired[index].set()
 
     endpoint = ("inspect_local_workspace" if kind == "workspace"
                 else f"inspect_committed_{kind}")
     monkeypatch.setattr(f"devlegate.inspection.{endpoint}", held)
-    identifier = "T-1" if kind == "ticket" else owner._state["execution_id"]
+    identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
     clients = []
     try:
         for index in range(2):
@@ -1243,14 +1256,22 @@ def test_independent_ticket_admission_cancel_shutdown(
         })["informational"]
         clients[0].close()
         assert retired[0].wait(2)
+        assert cancelled[0].is_set()
+        assert not retired[1].is_set()
+        # The disconnected request must free its slot while the other request
+        # remains held; retirement alone precedes the runtime's slot release.
+        assert owner._inspection_slots.acquire(timeout=2)
+        owner._inspection_slots.release()
         server.stop()
         assert retired[1].wait(2)
+        assert cancelled[1].is_set()
         assert owner._operator_observation is None
         assert owner._inspection_slots.acquire(blocking=False)
         assert owner._inspection_slots.acquire(blocking=False)
         owner._inspection_slots.release()
         owner._inspection_slots.release()
     finally:
+        release.set()
         for client in clients:
             client.close()
         server.stop()
