@@ -1,0 +1,34 @@
+{
+  "code_base_head": "0d7ef0cdcd97b17a8b956d5b7afbb54fddc6c07b",
+  "conclusion": "incomplete",
+  "control_head": "e49da6d67fcb2067c1b7fdd0f28f60b698f7996b",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-237",
+  "execution_id": "0a863542964c4b5191be5543de6a14ed",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-237",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Finish required validation of native-install progress isolation: Devlegate must create/publish the exact implementation checkpoint and run authoritative hosted CI, then address any injected failures."
+  ],
+  "report_artifact": "executions/TASK-237/0a863542964c4b5191be5543de6a14ed.md",
+  "report_sha256": "aabe35cb97c5118caa8c5dc2087cfc4bd040a15b4acc6de023456e9efa6a9902",
+  "resource_generation": "17cabfb5ae14f92ca39a975e0c646ceb9a04400f2bb9fe5401e072707052b591",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-237",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Finish required validation of native-install progress isolation: Devlegate must create/publish the exact implementation checkpoint and run authoritative hosted CI, then address any injected failures."
+    ],
+    "report": "Implementation and required local worker checks are finished. Stop reason: exact-checkpoint hosted CI is explicitly required by the assignment but cannot be performed on these unpublished worktree edits within worker authority; Devlegate owns checkpoint/publication and integration. No Git lifecycle operations or private control-plane access were performed.\n\nChanged only tools/native_install.py and tests/test_native_install.py. Each stop-attempt journal entry identifies its stop-N.log under the existing native-install directory; the already printed restart-inventory path makes these logs discoverable even on failure. Popen receives writable file descriptors for both output streams, with no PIPE and no global fd redirection. Closing the parent's file object after Popen leaves child descriptors valid. Drain, receipt, process-identity, installer interaction and restoration logic remain unchanged.\n\nBoundary inspection: build_distribution.run and its native proof subprocesses capture stdout/stderr; build_standalone.run and its file probe capture output, and its asynchronous service proof redirects both streams to its existing log. Debian/Arch packaging uses package_standalone.run (captured output); native payload/format/validation helpers examined expose no additional subprocess output bypass. The inherited asynchronous native-install stop-client descriptors were the concrete native-build leak. No renderer wrapping defect was demonstrated, so renderer and frozen stage plans were not changed.\n\nRegression evidence: the existing real-stop fixture gates a real child until ProgressReporter has rendered an active TTY-mode bar, then writes delayed stdout/stderr and invokes the real stop CLI against a disposable live service. File-descriptor capture asserts no output leakage; retained logs include both markers and 'service stopped'. Both exit 0 and injected exit 7 are covered, and drain still verifies the actual matching lifecycle receipt, released authority and host exit, recording the real client status. Renderer output uses an isatty StringIO stand-in; no physical terminal or full native build/install was used. The existing all-client overlap and installer/restoration cases remain covered. The managed-unit fixture uses a fake manager query runner, not real systemd.\n\nValidation commands and actual results:\n- ./dev test -q tests/test_native_install.py tests/test_distribution_graph.py \u2014 final behavioral-file run: 68 passed in 12.57s; includes existing TTY success/failure, narrow width, noninteractive output, concurrency, restoration and inventory cases.\n- ./dev test -q tests/test_native_install.py::test_real_stop_receipt_requires_exit_and_released_authority \u2014 after the final fixture-only line-length edit: 2 passed in 5.27s.\n- ./dev lint \u2014 final run: All checks passed! (src, tests, tools).\n- git diff --check \u2014 final run: exit 0, no findings.\nInitial fixture attempts failed because the disposable stop client lacked an explicit source PYTHONPATH; the fixture now sets it. An initial lint run found one overlong fixture string, corrected before final checks. Hosted exact-checkpoint CI has not run and is not claimed.",
+    "summary": "Native-install stop clients now write stdout/stderr to per-client files linked from the restart inventory, preserving asynchronous drain/build overlap and existing stop verification. Removed the aggregate incomplete-process-metadata message and count-only return bookkeeping while retaining host classification and supervision attribution. Adapted the existing real-stop and process-inventory regressions."
+  },
+  "workspace_head": "b9445a8831cf767b494bdf41e957fde54992ce36"
+}
