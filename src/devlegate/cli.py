@@ -363,26 +363,32 @@ def _workspace_daemon(env_file: Path, args) -> int:
 
 
 def _render_workspace_inventory(result: dict) -> str:
-    rows = result.get("decisions", [])
+    rows = []
+    for item in result.get("decisions", []):
+        observations = [item["resources"]["worktree"],
+                        "registration " + item["registration_state"],
+                        "local ref " + item["resources"]["local_ref"]]
+        configured = Path(result["workspace_root"]) / (item["ticket_id"] or "")
+        if item["path"] != str(configured):
+            observations.append("non-configured path (see machine output)")
+        for field, label in (("locked", "locked"), ("prunable", "prunable"),
+                             ("coordinate_conflict", "coordinate conflict")):
+            if (field == "prunable" and field in item) or item.get(field):
+                observations.append(label)
+        rows.append((item.get("ticket_id") or Path(item["path"]).name,
+                     item["ticket"].get("state") or item["ticket"]["resolution"],
+                     "; ".join(observations),
+                     item["status"] + ": " + item["reason"]))
     grid = render_grid(
         "Local advisory workspaces (apply checks required)",
-        ("Ticket", "Committed state", "Policy", "Configured path", "Observed path",
-         "Local ref", "Registration HEAD", "Ref HEAD", "Registration", "Locked",
-         "Coordinate conflict", "Path state"),
-        [(item.get("ticket_id") or "unrecognized",
-          item["ticket"].get("state") or item["ticket"]["resolution"],
-          item["status"], item.get("configured_path") or "unknown", item["path"],
-          item.get("local_ref") or "unknown", item.get("head") or "unknown",
-          item.get("local_head") or "unknown",
-          item["registration_state"], str(item["locked"]),
-          str(item["coordinate_conflict"]), item["resources"]["worktree"])
-         for item in rows],
+        ("Ticket", "State", "Detail", "Reason"), rows,
     )
     return "\n".join([
         grid, f"Control revision: {result['control_head']}",
         f"Local scope: {result['scope']}; scan complete: {result['scan_complete']}",
         f"Upstream: {result['upstream']}", result["consistency"],
         "Topology/custody/cleanliness unproven; inspect workspace ID for detail.",
+        "Exact paths, refs and sampled HEADs: --json or --yaml.",
         *result["diagnostics"],
     ])
 

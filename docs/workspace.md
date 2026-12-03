@@ -25,6 +25,10 @@ can move or disappear during or after the read. Administrative conflicts and
 cleanliness are not comprehensively checked. Use `inspect workspace ID` for
 detailed safe local topology and cleanliness observations. Published active
 progress is separately attributed and may be stale.
+The human table summarizes ticket state, local resource observations, policy and
+conflicts. JSON/YAML retain exact observed paths, branches, refs and sampled HEADs;
+`workspace_root` plus a recognized ticket ID gives its configured path. Scope-wide
+uncertainty is stated once rather than repeated as per-resource diagnostics.
 
 These commands require the running service but use independent authenticated read
 admission, sharing two slots and the 1.75-second deadline with inspection.
@@ -38,8 +42,10 @@ can separately describe its own remote observations.
 Inventory is capped at 10000 resources. Preview defaults to 100, with `--limit`
 from 1 to 10000. `scan_complete` refers only to the declared local scope, not
 remote completeness or an atomic snapshot. Truncation and discovery errors are
-explicit; excessive discovery or output can refuse the query. Dry-run is not an
-exhaustive prediction of apply's cohort or effects: apply and automatic cleanup
+explicit; excessive discovery or output can refuse the query.
+Oversized read responses return an attributed `response_too_large` refusal; use
+`workspace prune --dry-run --limit` with a smaller limit or inspect a specific ID.
+Dry-run is not an exhaustive prediction of apply's cohort or effects: apply and automatic cleanup
 still discover remote-only resources and independently run all disposal proofs.
 
 Prune **apply** uses the retained `cleanup-workspaces` mutable owner admission and

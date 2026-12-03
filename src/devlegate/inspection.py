@@ -819,19 +819,15 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
                 raise EvidenceError("local inventory discovery exceeds 10000 resources")
             rows[key] = {
                 "ticket_id": ticket_id, "path": key, "status": "unproven",
-                "resources": {"worktree": "unknown", "local_ref": "unknown",
-                              "upstream_ref": "unknown; not checked"},
-                "configured_path": str(root / ticket_id) if ticket_id else None,
-                "registration": None, "head": None, "branch": None,
+                "resources": {"worktree": "unknown", "local_ref": "unknown"},
+                "registration_state": "absent at registration sample",
+                "head": None, "branch": None,
                 "local_ref": None, "local_head": None, "locked": None,
-                "administrative_conflicts": "not checked",
-                "topology": "not proven", "dirty": "not checked",
             }
         elif ticket_id and rows[key]["ticket_id"] not in (None, ticket_id):
             rows[key]["coordinate_conflict"] = True
         elif ticket_id:
             rows[key]["ticket_id"] = ticket_id
-            rows[key]["configured_path"] = str(root / ticket_id)
         return rows[key]
 
     try:
@@ -864,10 +860,14 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
             continue
         item = row(path, (ticket_id or recognized(path.name))
                    if path.parent == root else ticket_id)
-        item.update(registration=registration, head=registration.get("head"),
+        item.update(registration_state="observed", head=registration.get("head"),
                     branch=branch or None, locked="locked" in registration)
+        for field in ("locked", "prunable", "detached", "bare"):
+            if field in registration:
+                key = field + "_reason" if field == "locked" else field
+                item[key] = registration[field]
 
-    head, identity = _capture_control(owner, registrations=canonical_registrations)
+    head, _identity = _capture_control(owner, registrations=canonical_registrations)
 
     refs = {}
     output = _workspace_git(
@@ -900,9 +900,7 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
                               "diagnostic": str(error)}
             tickets[ticket_id] = ticket
         item["ticket"] = tickets[ticket_id]
-        item["registration_state"] = (
-            "observed" if item["registration"] else "absent at registration sample"
-        )
+        directory_entry_observed = item.pop("directory_entry_observed", False)
         path = Path(item["path"])
         try:
             _safe_path(path.parent)
@@ -914,7 +912,7 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
             )
         except FileNotFoundError:
             item["resources"]["worktree"] = "absent at path sample"
-            if item.get("directory_entry_observed"):
+            if directory_entry_observed:
                 diagnostics.append(
                     f"workspace disappeared after directory sample: {path}"
                 )
@@ -942,11 +940,13 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
     progress = owner.service_snapshot()
     return {
         "schema": "devlegate.workspace-inventory.v2", "dry_run": True,
-        "control_head": head, "control": identity, "scope": scope,
+        "control_head": head, "workspace_root": str(root), "scope": scope,
         "scan_complete": not diagnostics and len(rows) <= limit,
         "truncated": len(rows) > limit, "limit": limit,
         "diagnostics": diagnostics, "decisions": selected,
         "upstream": "unknown; not checked; remote-only resources outside local scope",
+        "proof": ("topology, custody, cleanliness and administrative conflicts "
+                  "not checked"),
         "consistency": ("non-atomic local samples; paths, registrations and refs "
                         "may change"),
         "known_progress": {

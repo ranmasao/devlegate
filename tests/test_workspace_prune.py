@@ -4,8 +4,11 @@
 """Disposable real-Git resource prune policy and owner admission."""
 
 import dataclasses
+import json
+import os
 import shutil
 import threading
+from types import SimpleNamespace
 
 import pytest
 from _control_support import Devlegate, git
@@ -249,6 +252,8 @@ def test_local_union_keeps_orphans_and_exact_ticket_evidence(done, monkeypatch):
     (root / "T-5").symlink_to(done.repo, target_is_directory=True)
     foreign = root.parent / "foreign-worktree"
     git(done.repo, "worktree", "add", "-b", "devlegate/work/T-6", str(foreign))
+    git(done.repo, "worktree", "lock", "--reason", "retained local work",
+        str(root / "T-1"))
     git(done.repo, "push", "origin", "HEAD:refs/heads/devlegate/work/T-99")
     text = (control / "kanban/done/T-1.md").read_text()
     for state in ("done", "review"):
@@ -288,11 +293,19 @@ def test_local_union_keeps_orphans_and_exact_ticket_evidence(done, monkeypatch):
     assert result["upstream"].startswith("unknown; not checked")
     by_path = {row["path"]: row for row in result["decisions"]}
     assert by_path[str(root / "T-1")]["ticket"]["state"] == "done"
+    assert result["workspace_root"] == str(root)
+    assert by_path[str(root / "T-1")]["locked"] is True
+    assert by_path[str(root / "T-1")]["locked_reason"] == "retained local work"
+    assert by_path[str(root / "T-1")]["branch"] == "refs/heads/devlegate/work/T-1"
+    assert by_path[str(root / "T-1")]["local_ref"] == "refs/heads/devlegate/work/T-1"
+    first = by_path[str(root / "T-1")]
+    assert first["head"] == first["local_head"]
     assert by_path[str(root / "T-2")]["ticket"]["resolution"] == "ambiguous"
     assert by_path[str(root / "T-3")]["ticket"]["resolution"] == (
         "malformed or unavailable"
     )
     assert by_path[str(root / "T-3")]["registration_state"] == "observed"
+    assert "prunable" in by_path[str(root / "T-3")]
     assert by_path[str(root / "T-3")]["resources"]["worktree"].startswith("absent")
     assert by_path[str(root / "T-4")]["ticket"]["resolution"] == "missing"
     assert by_path[str(root / "T-5")]["resources"]["worktree"] == (
@@ -344,13 +357,63 @@ def test_inventory_disappearance_and_changed_ref_remain_sampled(done, monkeypatc
     assert result["consistency"].startswith("non-atomic local samples")
 
 
-@pytest.mark.parametrize("output", ["--json", "--yaml"])
-def test_inventory_machine_output_skips_human_renderer(
-    done, monkeypatch, capsys, output,
+@pytest.mark.parametrize("command", ["ls", "prune"])
+@pytest.mark.parametrize("output", ["--json", "--yaml", None])
+def test_inventory_output(
+    tmp_path, monkeypatch, capsys, command, output,
 ):
-    monkeypatch.setattr(cli, "request", lambda *_a, **_kw: done.workspace_inventory())
-    monkeypatch.setattr(cli, "render_grid",
-                        lambda *_a, **_kw: pytest.fail("human grid"))
-    args = cli.build_parser().parse_args(["workspace", "ls", output])
-    assert cli._workspace_daemon(done.env_file, args) == 0
-    assert "devlegate.workspace-inventory.v2" in capsys.readouterr().out
+    from devlegate._vendor import nanoyaml
+
+    root = "/home/operator/.local/state/devlegate/worktrees/project/work"
+    head = "a123456789" * 4
+    result = {
+        "schema": "devlegate.workspace-inventory.v2", "control_head": head,
+        "workspace_root": root,
+        "scope": "direct children, registrations and local refs",
+        "scan_complete": True, "diagnostics": [],
+        "upstream": "unknown; not checked", "consistency": "non-atomic local samples",
+        "decisions": [{
+            "ticket_id": "TASK-235", "ticket": {"state": "done"},
+            "path": root + "/TASK-235", "head": head, "local_head": head,
+            "branch": "refs/heads/devlegate/work/TASK-235",
+            "local_ref": "refs/heads/devlegate/work/TASK-235",
+            "resources": {"worktree": "present directory", "local_ref": "observed"},
+            "registration_state": "observed", "locked": True,
+            "coordinate_conflict": True, "status": "unproven",
+            "reason": "advisory local candidate; actual apply checks required",
+        }],
+    }
+    monkeypatch.setattr(cli.RuntimeLocator, "from_env", lambda _: SimpleNamespace(
+        socket_path=tmp_path / "unused.sock",
+    ))
+
+    def request(_path, method, payload, **kwargs):
+        assert method == ("workspace-ls" if command == "ls" else "cleanup-workspaces")
+        assert not kwargs["mutable"]
+        return result
+
+    monkeypatch.setattr(cli, "request", request)
+    if output:
+        monkeypatch.setattr(cli, "render_grid",
+                            lambda *_a, **_kw: pytest.fail("human grid"))
+    else:
+        monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+        monkeypatch.setattr(shutil, "get_terminal_size",
+                            lambda **_: os.terminal_size((80, 24)))
+    args = cli.build_parser().parse_args([
+        "workspace", command, *([output] if output else []),
+    ])
+    assert cli._workspace_daemon(tmp_path / "unused.env", args) == 0
+    rendered = capsys.readouterr().out
+    if output:
+        parse = json.loads if output == "--json" else nanoyaml.loads
+        assert parse(rendered) == result
+    else:
+        table = [line for line in rendered.splitlines()
+                 if line.startswith(("│", "┌", "├", "└"))]
+        assert table and max(map(len, table)) <= 80
+        assert root not in rendered and "refs/heads" not in rendered
+        assert all(text in rendered for text in (
+            "TASK-235", "done", "locked", "coordinate conflict", "unproven",
+            "apply checks required", "Upstream: unknown; not checked", "Local scope:",
+        ))

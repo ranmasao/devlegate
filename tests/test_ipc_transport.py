@@ -144,6 +144,39 @@ def test_client_disconnect_does_not_stop_server(running_server):
     response = request(_server.path, "2", "ping")
     assert response.ok
 
+@pytest.mark.parametrize("method,payload,submit", [
+    ("workspace-ls", {}, "submit_workspace_ls"),
+    ("cleanup-workspaces", {"apply": False, "limit": 100},
+     "submit_cleanup_workspaces"),
+    ("inspect", {"object_type": "workspace", "object_id": "T-1"}, "submit_inspect"),
+])
+def test_oversized_read_response_is_attributed_refusal(
+    running_server, monkeypatch, method, payload, submit,
+):
+    from devlegate import ipc_protocol
+
+    engine, _state, server = running_server
+    monkeypatch.setattr(ipc_server, "MAX_PAYLOAD_BYTES", 2048)
+    monkeypatch.setattr(ipc_protocol, "MAX_PAYLOAD_BYTES", 2048)
+    monkeypatch.setattr(engine, submit, lambda **_kwargs: {"large": "x" * 4096},
+                        raising=False)
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.settimeout(2)
+    connection.connect(str(server.path))
+    try:
+        with connection.makefile("rwb") as stream:
+            send_frame(stream, encode_request("bounded-read", method, payload))
+            response = parse_response(receive_frame(stream))
+            assert response.request_id == "bounded-read"
+            assert not response.ok
+            assert response.error["code"] == "response_too_large"
+            if method != "inspect":
+                assert "--limit" in response.error["message"]
+            send_frame(stream, encode_request("still-open", "ping", {}))
+            assert parse_response(receive_frame(stream)).ok
+    finally:
+        connection.close()
+
 def test_idle_connection_does_not_block_unrelated_client(running_server):
     _engine, _state, server = running_server
     idle = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

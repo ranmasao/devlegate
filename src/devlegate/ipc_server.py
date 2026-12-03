@@ -640,10 +640,20 @@ class UnixIPCServer:
                                 **result,
                                 "observation": {**observation, "worker_prompt": prompt},
                             })
-                        if len(response) > MAX_PAYLOAD_BYTES:
+                    if len(response) > MAX_PAYLOAD_BYTES:
+                        if request.method == "inspect":
                             raise IPCProtocolError(
                                 "response_too_large",
                                 "Inspection exceeds the local IPC limit",
+                            )
+                        if (request.method == "workspace-ls"
+                                or (request.method == "cleanup-workspaces"
+                                    and request.payload.get("apply", False) is False)):
+                            raise IPCProtocolError(
+                                "response_too_large",
+                                "Local workspace inventory exceeds the IPC limit; "
+                                "use workspace prune --dry-run --limit with a "
+                                "smaller limit, or inspect workspace ID for detail",
                             )
                 except IPCProtocolError as error:
                     response = encode_error_response(
