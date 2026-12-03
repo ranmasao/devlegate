@@ -1,0 +1,30 @@
+{
+  "code_base_head": "1d49d6275b9cc55a20824cbc9713a2859f820f3e",
+  "conclusion": "completed",
+  "control_head": "80bc03503536e791b3cbe30cab26e5f63a8c8c21",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-212",
+  "execution_id": "16fb3b7ef09f4be1b487e2bc7623b6c8",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-212",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-212/16fb3b7ef09f4be1b487e2bc7623b6c8.md",
+  "report_sha256": "871e41bf729cc9649a76442a54fbc8a1ed11ae9aec7173af54c32bc9b30bf54a",
+  "resource_generation": "354ca813583adf3822fe6ba1c1ad275d7593c80ea353b03503cc571a63884c37",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-212",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Rework scope: tests/test_ticket_reopening.py removes only the three-line identity.executions/historical_cycle assertion. Both retained=False and retained=True still execute stale cleanup admission refusal, current ticket_source selection, distinct generations, replay/reopening/worker checks, and subsequent blackboard/report/commit/review preservation checks. tests/test_inspection.py collapses supervising=False/True duplicate socket setups into four object-kind cases, retaining workspace dirty and execution provenance assertions; removes the unused workspace renderer tty dimension while retaining both widths and all assertions. Six redundant cases retired. docs/workspace.md replaces the stale detailed identity-view description with compact local observation and a schema link. This rework changes no production code: tests +4/-10 lines (net -6), docs +3/-1 (net +2).\n\nConsumer audit: searched actual Python source/tests and Markdown documentation for inspect_clean, inspect-workspace.v2, snapshot_complete, historical_cycle, authority_identity, binding_identity, _abandoned_disposition, workspace inspection calls/renderers and workspace identity/digest/confirmation claims. After edits the sole obsolete-field-name match is the intentional negative assertion in tests/test_clean_preview.py:75 that identity/digest/snapshot_complete are absent. No removed inspector/helper or v2 schema consumer was found. Other identity/digest matches concern independent worker receipts, lifecycle/process identity or artifact/package checks, not the public workspace contract. Historical changelog statements were retained. Shared clean_preview consumers remain: ticket_reset imports canonical_digest/_tree/_blob/_control_identity and computes/verifies its private admission digest; runtime inventory retains _working_evidence_blockers; log_reader retains _tree/_blob/observe_git; workflow_projection and clean_reset retain observe_git; inspection retains shared immutable primitives. The preceding ipc_server workspace cancellation inclusion and clock-frozen causal disconnect/shutdown regression were inspected and left unchanged.\n\nExact final focused command: ./dev test -q tests/test_ticket_reopening.py tests/test_inspection.py::test_real_socket_owner_serialization tests/test_inspection.py::test_workspace_human_inventory_preserves_snapshot tests/test_inspection.py::test_independent_ticket_admission_cancel_shutdown tests/test_inspection.py::test_live_worker_inspection\nActual result: 16 passed in 133.35s (0:02:13). Includes both reopening scenarios through completion and retained causal real-worker supervision coverage. Initial identical invocation was terminated by the shell tool at 120 seconds after progress dots; it was not treated as passing. The final invocation used a 600-second tool timeout and completed normally.\n./dev lint: All checks passed! (configured src/tests/tools scope).\ngit diff --check: exit 0, no output.\n\nLimitations: no unrestricted suite or historical benchmark rerun, as directed. Existing recorded before/after measurements were not independently remeasured in this test/doc-only rework. Exact-checkpoint hosted CI is external to worker authority and has not run for these edits; Devlegate must obtain that integration/review evidence. No Git lifecycle, control-plane or workflow-state actions were performed.",
+    "summary": "Removed the obsolete workspace execution-history assertion from reopening coverage and collapsed redundant socket and workspace-renderer test parameters while retaining their assertions. Updated workspace documentation to describe the independent compact local observation contract, preserving the existing cancellation correction and mutation proofs."
+  },
+  "workspace_head": "51862ab922518b5df77620c534b56313acb7b84f"
+}
