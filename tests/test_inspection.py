@@ -307,12 +307,10 @@ def test_workspace_does_not_read_private_authority(owner, monkeypatch):
 
 
 @pytest.mark.parametrize("columns", [80, 120])
-@pytest.mark.parametrize("tty", [True, False])
-def test_workspace_human_inventory_preserves_snapshot(owner, monkeypatch, columns, tty):
+def test_workspace_human_inventory_preserves_snapshot(owner, monkeypatch, columns):
     from devlegate.cli import _render_workspace_inspection
 
     monkeypatch.setenv("COLUMNS", str(columns))
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
     view = inspect_object(owner, "workspace", "T-1")
     before = json.dumps(view, sort_keys=True)
     text = _render_workspace_inspection(view)
@@ -943,8 +941,7 @@ def test_execution_prompt_cli_over_real_owner_socket(
 
 
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "service"])
-@pytest.mark.parametrize("supervising", [False, True], ids=["idle", "worker-poll"])
-def test_real_socket_owner_serialization(owner, short_state_dir, kind, supervising):
+def test_real_socket_owner_serialization(owner, short_state_dir, kind):
     from devlegate.ipc_client import request
     from devlegate.ipc_server import UnixIPCServer
 
@@ -976,9 +973,9 @@ def test_real_socket_owner_serialization(owner, short_state_dir, kind, supervisi
         assert not thread.is_alive()
         assert not errors
         assert results[0]["informational"]
-        if supervising and kind == "workspace":
+        if kind == "workspace":
             assert results[0]["observation"]["resources"]["dirty"] is False
-        if supervising and kind == "execution":
+        if kind == "execution":
             execution = results[0]["observation"]
             assert execution["id"] == identifier
             assert execution["provenance_state"] == "proved"

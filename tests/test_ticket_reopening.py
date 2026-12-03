@@ -227,9 +227,6 @@ def test_integrate_reopen_and_repeat(tmp_path, monkeypatch, retained):
                 "path": third.execution_path, "branch": third.execution_branch,
             }, manager._registrations(), completed_only=True)
         assert Path(third.execution_path).is_dir()
-        inventory = inspect_object(owner, "workspace", "T-1")["identity"]["executions"]
-        assert {entry["report"]["execution_id"] for entry in inventory
-                if not entry.get("historical_cycle")} == {third.execution_id}
         assert board.read(note["id"], None)["content"] == "Keep this note."
         reports = (first, second, accepted_report, third) if retained else (
             first, second, third,

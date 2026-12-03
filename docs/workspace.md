@@ -43,7 +43,9 @@ integration retirement, requires this same generation provenance. There is no
 evidence, and other audit history are retained.
 
 Prune never resets execution continuity or makes a backlog ticket runnable.
-`inspect workspace <ticket-id>` remains the detailed read-only identity view.
+`inspect workspace <ticket-id>` provides an independent compact local observation
+of the requested ticket and workspace, not disposal eligibility or authorization.
+See [workspace observation](clean-preview.md) for its schema and limitations.
 Use `devlegate reset T-1` to request a fresh attempt of the same ticket.
 Reset is an owner-managed lifecycle operation; workspace pruning remains an
 independent resource maintenance operation. The public `clean` domain is removed.
