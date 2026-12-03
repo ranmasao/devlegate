@@ -423,18 +423,6 @@ def test_active_worker_owner_snapshot_does_not_grant_authority(owner):
     assert snapshot(owner.repo.parent) == before
 
 
-def test_workspace_does_not_enter_owner_slot(owner, monkeypatch):
-    owner.begin_hosted_owner()
-    monkeypatch.setattr(owner, "_submit_operator_observation",
-                        lambda *_a, **_kw: pytest.fail("entered owner slot"))
-    try:
-        result = owner.submit_inspect("workspace", "T-1", request_id="independent")
-        assert result["observation"]["resources"]["dirty"] is False
-        assert owner._operator_observation is None
-    finally:
-        owner.end_hosted_owner()
-
-
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
 def test_read_only_filesystem_and_no_sqlite_access(owner, monkeypatch, kind):
     owner.status_view()
@@ -858,7 +846,6 @@ def test_execution_prompt_cli_over_real_owner_socket(
         thread.join(5)
         assert results == [0]
         assert not owner._service_wake.is_set()
-        assert owner._operator_observation is None
         captured = capsys.readouterr()
         assert not captured.err
         assert "PRIVATE LOG BODY" not in captured.out
@@ -917,7 +904,9 @@ def test_execution_prompt_cli_over_real_owner_socket(
 
 
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
-def test_real_socket_owner_serialization(owner, short_state_dir, kind):
+def test_real_socket_inspection_while_mutation_owner_is_held(
+    owner, short_state_dir, kind,
+):
     from devlegate.ipc_client import request
     from devlegate.ipc_server import UnixIPCServer
 
@@ -928,29 +917,16 @@ def test_real_socket_owner_serialization(owner, short_state_dir, kind):
     server = UnixIPCServer(owner, socket)
     server.start()
     before = snapshot(owner.repo.parent)
-    results = []
-    errors = []
-
-    def client():
-        try:
-            results.append(request(socket, "inspect", {
-                "object_type": kind, "object_id": identifier,
-            }))
-        except Exception as error:
-            errors.append(error)
-
-    thread = threading.Thread(target=client)
     try:
-        thread.start()
-        thread.join(5)
-        assert owner._operator_observation is None
-        assert not thread.is_alive()
-        assert not errors
-        assert results[0]["informational"]
+        with owner._operator_command_lock:
+            result = request(socket, "inspect", {
+                "object_type": kind, "object_id": identifier,
+            })
+        assert result["informational"]
         if kind == "workspace":
-            assert results[0]["observation"]["resources"]["dirty"] is False
+            assert result["observation"]["resources"]["dirty"] is False
         if kind == "execution":
-            execution = results[0]["observation"]
+            execution = result["observation"]
             assert execution["id"] == identifier
             assert execution["provenance_state"] == "proved"
             assert "worker_prompt" not in execution
@@ -1006,7 +982,6 @@ def test_large_workflow_owner_and_bounded_ticket_ipc(
             assert view["observation"]["provenance"]["control_head"] == head
             assert sum(args[:2] == ("cat-file", "blob") for args in exact_calls) == 1
             assert len(json.dumps(view).encode()) < 2_000
-            assert owner._operator_observation is None
             size = len(json.dumps(view).encode())
             print(f"large ticket {temperature}: {size} bytes, "
                   f"{len(exact_calls)} Git calls, owner admission=None")
@@ -1067,7 +1042,6 @@ def test_large_workflow_owner_and_bounded_ticket_ipc(
         assert not cache._graphs and not cache._blobs
         assert sum(args[:2] == ("cat-file", "blob") for args in exact_calls) == 1
         assert view["informational"] and not view["mutation_authorized"]
-        assert owner._operator_observation is None
         assert snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == runtime_before
         with pytest.raises(WorkflowBlockedError):
@@ -1093,14 +1067,10 @@ def test_independent_ticket_missing_canonical_ref_fails_closed(
     assert snapshot(owner.repo.parent) == before
 
 
-def test_expired_read_is_discarded_before_io(owner, short_state_dir, monkeypatch):
+def test_expired_read_is_discarded_before_io(owner, monkeypatch):
     from devlegate.change_explorer import observation_budget
-    from devlegate.ipc_server import UnixIPCServer
 
     owner.begin_hosted_owner()
-    socket = short_state_dir / "expire.sock"
-    server = UnixIPCServer(owner, socket)
-    server.start()
     monkeypatch.setattr("devlegate.inspection.inspect_local_workspace",
                         lambda *_a, **_k: pytest.fail("expired read entered IO"))
     before = owner._runtime_store.observe()
@@ -1111,11 +1081,9 @@ def test_expired_read_is_discarded_before_io(owner, short_state_dir, monkeypatch
                 owner.submit_inspect("workspace", "T-1", request_id="expired")
         finally:
             observation_budget.reset(token)
-        owner._poll_worker_observation()
         assert not owner._operator_command_pending()
         assert owner._runtime_store.observe() == before
     finally:
-        server.stop()
         owner.end_hosted_owner()
 
 
@@ -1141,7 +1109,7 @@ def test_independent_ticket_revision_capture_reopen(
         return describe(*args, **kwargs)
 
     monkeypatch.setattr(inspection, "_committed_ticket", held)
-    monkeypatch.setattr(owner, "_submit_operator_observation",
+    monkeypatch.setattr(owner, "_submit_operator_command",
                         lambda *_a, **_k: pytest.fail("entered owner slot"))
     payload = {"object_type": "ticket", "object_id": "T-1"}
     thread = threading.Thread(target=lambda: results.append(request(server.path,
@@ -1187,7 +1155,6 @@ def test_independent_ticket_revision_capture_reopen(
         git(control, "commit", "-m", "Malformed current evidence")
         with pytest.raises(IPCClientError, match="invalid.*ticket"):
             request(server.path, "inspect", payload)
-        assert owner._operator_observation is None
         assert len(owner._shared_workflow_cache()._graphs) <= 4
     finally:
         release.set()
@@ -1198,6 +1165,7 @@ def test_independent_ticket_revision_capture_reopen(
 
 @pytest.mark.parametrize(("kind", "include_prompt"), [
     ("ticket", False), ("execution", False), ("execution", True), ("workspace", False),
+    ("inventory", False), ("preview", False),
 ])
 def test_independent_ticket_admission_cancel_shutdown(
     owner, short_state_dir, monkeypatch, kind, include_prompt,
@@ -1226,8 +1194,9 @@ def test_independent_ticket_admission_cancel_shutdown(
     now = explorer.time.monotonic()
     monkeypatch.setattr(explorer, "time", SimpleNamespace(monotonic=lambda: now))
 
-    def held(_owner, _identifier, *_args, **_kwargs):
-        assert getattr(_identifier, "execution_id", _identifier) == identifier
+    def held(_owner, _identifier=None, *_args, **_kwargs):
+        if kind not in {"inventory", "preview"}:
+            assert getattr(_identifier, "execution_id", _identifier) == identifier
         deadline, is_cancelled = explorer.observation_budget.get()
         with lock:
             index = len(calls)
@@ -1244,10 +1213,16 @@ def test_independent_ticket_admission_cancel_shutdown(
             retired[index].set()
 
     endpoint = ("_observe_prompt" if include_prompt
+                else "local_workspace_inventory" if kind in {"inventory", "preview"}
                 else "inspect_local_workspace" if kind == "workspace"
                 else f"inspect_committed_{kind}")
     monkeypatch.setattr(f"devlegate.inspection.{endpoint}", held)
     identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
+    method = ("workspace-ls" if kind == "inventory" else "cleanup-workspaces"
+              if kind == "preview" else "inspect")
+    payload = ({} if kind == "inventory" else {"limit": 20} if kind == "preview"
+               else {"object_type": kind, "object_id": identifier,
+                     "include_prompt": include_prompt})
     clients = []
     try:
         for index in range(2):
@@ -1255,16 +1230,12 @@ def test_independent_ticket_admission_cancel_shutdown(
             client.connect(str(server.path))
             clients.append(client)
             stream = client.makefile("wb")
-            send_frame(stream, encode_request(f"held-{index}", "inspect", {
-                "object_type": kind, "object_id": identifier,
-                "include_prompt": include_prompt,
-            }))
+            send_frame(stream, encode_request(f"held-{index}", method, payload))
             stream.close()
             assert entered[index].wait(2)
         with pytest.raises(IPCClientError, match="capacity exhausted"):
             request(server.path, "inspect", {
-                "object_type": kind, "object_id": identifier,
-                "include_prompt": include_prompt,
+                "object_type": "ticket", "object_id": "T-1",
             })
         assert request(server.path, "status")["service"]["instance_id"]
         clients[0].close()
@@ -1278,7 +1249,6 @@ def test_independent_ticket_admission_cancel_shutdown(
         server.stop()
         assert retired[1].wait(2)
         assert cancelled[1].is_set()
-        assert owner._operator_observation is None
         assert owner._inspection_slots.acquire(blocking=False)
         assert owner._inspection_slots.acquire(blocking=False)
         owner._inspection_slots.release()
@@ -1331,7 +1301,6 @@ def test_independent_ticket_during_local_workspace_observation(
             "object_type": "ticket", "object_id": "T-1",
         })["observation"]["state"] == "review"
         assert request(server.path, "status")["service"]["instance_id"]
-        assert owner._operator_observation is None
         release.set()
         client.join(3)
         assert not client.is_alive()
@@ -1509,7 +1478,6 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
                     })
         assert snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == state
-        assert owner._operator_observation is None
     finally:
         server.stop()
 
@@ -1593,7 +1561,6 @@ def test_independent_execution_rework_prompt_exact_prior_review(
         assert "EXACT PRIOR REVIEW" in new["worker_prompt"]["text"]
         assert (new["report"]["resource_generation"]
                 != old["report"]["resource_generation"])
-        assert owner._operator_observation is None
         if failure is None:
             return
 
@@ -1659,7 +1626,6 @@ def test_independent_execution_rework_prompt_exact_prior_review(
             assert "text" not in observed["worker_prompt"]
             assert "EXACT PRIOR REVIEW" not in json.dumps(observed["worker_prompt"])
             assert "PRIVATE-OPTIONAL-PROOF-DIAGNOSTIC" not in json.dumps(result)
-            assert owner._operator_observation is None
         assert refused >= 1
         assert snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == state
@@ -1958,14 +1924,18 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
         ]["text"] == exact_prompt
         current = measured("workspace", "T-2")["observation"]["resources"]
         assert current["dirty"] == "unknown"
+        for args in (("workspace", "ls"), ("workspace", "prune", "--dry-run")):
+            local = service.cli(*args, "--json")
+            assert local.returncode == 0, local.stderr
+            view = json.loads(local.stdout)
+            assert view["dry_run"] and view["upstream"].startswith("unknown")
+            assert any(row["ticket_id"] == "T-2" for row in view["decisions"])
 
         for args, message in (
             (("inspect", "execution", active), "no unique canonical committed report"),
             (("inspect", "ticket", "../T-2"), "canonical object ID"),
             (("inspect", "workspace", "missing-ticket"),
              "ticket has no unique canonical committed state"),
-            (("workspace", "ls"), "inventory observation unavailable"),
-            (("workspace", "prune", "--dry-run"), "inventory observation unavailable"),
             (("workspace", "prune", "--apply"), "mutable request was not admitted"),
             (("retry", "T-2"), "mutable request was not admitted"),
         ):

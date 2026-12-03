@@ -148,6 +148,10 @@ def dispatch_mutation(
     """Validate and submit a mutation without executing it on the IPC thread."""
     if request.method == "cleanup-workspaces":
         apply, limit = _cleanup_options(request)
+        if not apply:
+            raise IPCProtocolError(
+                "invalid_request", "prune preview requires read-only admission",
+            )
         return engine.submit_cleanup_workspaces(
             apply=apply, limit=limit, request_id=request.request_id,
         )
@@ -292,6 +296,9 @@ def dispatch_request(
     lifecycle: Callable[[str, str, bool], dict[str, object]] | None = None,
 ) -> dict[str, object]:
     """Dispatch a request without duplicating method ownership knowledge."""
+    if (request.method == "cleanup-workspaces"
+            and request.payload.get("apply", False) is False):
+        return dispatch_read_only(engine, request)
     try:
         return dispatch_mutation(engine, request, lifecycle=lifecycle)
     except IPCProtocolError as error:
@@ -586,10 +593,12 @@ class UnixIPCServer:
                     from devlegate.change_explorer import observation_budget
 
                     token = None
-                    if (request.method == "inspect"
+                    if ((request.method == "inspect"
                             and request.payload.get("object_type") in {
                                 "ticket", "execution", "workspace",
-                            }):
+                            }) or request.method == "workspace-ls"
+                            or (request.method == "cleanup-workspaces"
+                                and request.payload.get("apply", False) is False)):
                         def cancelled():
                             if self._stop.is_set():
                                 return True

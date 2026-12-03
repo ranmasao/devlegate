@@ -580,7 +580,9 @@ class ExecutionWorkspaceManager:
             )
 
     @staticmethod
-    def _parse_worktree_porcelain(output: str) -> dict[Path, WorktreeRegistration]:
+    def _parse_worktree_porcelain(
+        output: str, *, nul: bool = False, lexical: bool = False,
+    ) -> dict[Path, WorktreeRegistration]:
         entries: dict[Path, WorktreeRegistration] = {}
         current: WorktreeRegistration = {}
         seen: set[str] = set()
@@ -598,14 +600,16 @@ class ExecutionWorkspaceManager:
                 raise ExecutionWorkspaceError("unexpected Git worktree metadata")
             if "branch" in current and "detached" in current:
                 raise ExecutionWorkspaceError("unexpected Git worktree metadata")
-            path = Path(current["path"] or "").resolve()
+            path = Path(current["path"] or "")
+            if not lexical:
+                path = path.resolve()
             if path in entries:
                 raise ExecutionWorkspaceError(
                     f"duplicate Git worktree registration: {path}"
                 )
             entries[path] = current.copy()
 
-        for line in output.splitlines() + [""]:
+        for line in (output.split("\0") if nul else output.splitlines()) + [""]:
             if not line:
                 finish()
                 current = {}

@@ -8,14 +8,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import stat
 import subprocess
 from pathlib import Path
 
 from devlegate.abandonment_evidence import EvidenceError
 from devlegate.change_explorer import observation_timeout
 from devlegate.execution_workspace import (
-    ExecutionWorkspaceError,
     ExecutionWorkspaceManager,
 )
 from devlegate.resource_binding import _safe_path
@@ -91,30 +89,16 @@ def _history(repo: Path, head: str, path: str, oid: str, *, runner=None) -> str:
     return changes[0]
 
 
-def _working_evidence_blockers(control: Path, tree: dict[str, str]) -> list[str]:
-    """Missing/unsafe working copies cannot hide immutable committed evidence."""
-    blockers = []
-    for relative, oid in tree.items():
-        candidate = control / relative
-        try:
-            _safe_path(candidate)
-            if not stat.S_ISREG(candidate.stat().st_mode):
-                raise EvidenceError("not a regular working evidence file")
-            if candidate.read_bytes() != _blob(control, oid).encode("utf-8"):
-                blockers.append(f"working evidence differs: {relative}")
-        except (ValueError, RuntimeError, OSError, ExecutionWorkspaceError) as error:
-            blockers.append(f"working evidence unavailable: {relative}: {error}")
-    return blockers
-
-
 def _control_identity(
     owner, control: Path, head: str, *, committed_only=False, runner=observe_git,
+    registrations=None,
 ) -> dict:
     """A matching HEAD alone cannot identify the configured control checkout."""
     manager = ExecutionWorkspaceManager(
         owner.repo, owner.execution_worktree_root, "inspection", runner=runner,
     )
-    registration = manager._registrations().get(control.resolve())
+    registration = (manager._registrations() if registrations is None
+                    else registrations).get(control.resolve())
     common = runner(
         owner.repo, "rev-parse", "--path-format=absolute", "--git-common-dir",
     ).stdout.strip()

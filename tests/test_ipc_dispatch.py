@@ -162,7 +162,7 @@ def test_clean_sweep_is_not_a_public_mutation(running_server):
         dispatch_mutation(engine, _request("clean-sweep", {}))
 
 
-def test_workspace_ls_is_owner_serialized_and_unbounded(running_server):
+def test_workspace_ls_routes_to_inventory(running_server):
     engine, _state, _server = running_server
     engine.submit_workspace_ls = lambda **_kwargs: {
         "status": "blocked",
@@ -184,12 +184,17 @@ def test_workspace_ls_rejects_options(running_server):
 
 @pytest.mark.parametrize("payload", [
     {"force": True}, {"apply": "yes"}, {"limit": True}, {"limit": 0},
-    {"limit": 10001},
+    {"limit": 10001}, {"apply": False},
 ])
 def test_prune_rejects_invalid_admission(running_server, payload):
     engine, _state, _server = running_server
     with pytest.raises(IPCProtocolError, match="prune"):
         dispatch_mutation(engine, _request("cleanup-workspaces", payload))
+
+
+def test_read_only_prune_cannot_admit_apply():
+    with pytest.raises(IPCProtocolError, match="mutable admission"):
+        dispatch_read_only(object(), _request("cleanup-workspaces", {"apply": True}))
 
 
 def test_clean_status_is_removed(running_server):

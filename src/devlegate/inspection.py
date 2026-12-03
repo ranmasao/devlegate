@@ -51,7 +51,7 @@ from devlegate.review_provenance import (
     resolve_amended_rework_review,
     resolve_rework_review,
 )
-from devlegate.tickets import TicketError, parse_ticket_text
+from devlegate.tickets import TicketError, is_canonical_ticket_name, parse_ticket_text
 from devlegate.worker_prompt import (
     assignment_prompt_component,
     project_prompt_component,
@@ -165,7 +165,7 @@ class _ExecutionInputs:
         return dict(self.workflow)
 
 
-def _capture_control(owner):
+def _capture_control(owner, *, registrations=None):
     control = owner.control_worktree
     head = _independent_git(control, "rev-parse", "HEAD").stdout.strip()
     if resolve_ref_commit(
@@ -174,6 +174,7 @@ def _capture_control(owner):
         raise EvidenceError("control HEAD differs from canonical branch")
     identity = _control_identity(
         owner, control, head, committed_only=True, runner=_independent_git,
+        registrations=registrations,
     )
     return head, identity
 
@@ -624,21 +625,31 @@ def _workspace_topology(path, common):
     return admin
 
 
+def _local_ticket_state(control, workflow, head, object_id):
+    entries = _ticket_entries(
+        control, workflow, head, object_id, runner=_independent_git,
+    )
+    result = {
+        "resolution": "missing" if not entries else "ambiguous",
+        "state": None, "entries": entries,
+    }
+    if len(entries) == 1:
+        entry = entries[0]
+        parse_ticket_text(control / entry["path"], entry["state"],
+                          _blob(control, entry["blob"], runner=_independent_git))
+        result.update(resolution="resolved", state=entry["state"])
+    return result
+
+
 def inspect_local_workspace(owner, object_id: str) -> dict:
     """A current local sample, without history, custody or disposal eligibility."""
     head, _identity = _capture_control(owner)
-    workflow = tuple(owner._workflow_paths().items())
-    paths = [f"{path}/{object_id}.md" for _state, path in workflow]
-    tree = _tree(owner.control_worktree, head, *paths, runner=_independent_git)
-    matches = [(state, path) for (state, _directory), path in zip(workflow, paths)
-               if path in tree]
-    if len(matches) != 1:
-        raise EvidenceError("ticket has no unique canonical committed state")
-    state, ticket_path = matches[0]
-    parse_ticket_text(
-        owner.control_worktree / ticket_path, state,
-        _blob(owner.control_worktree, tree[ticket_path], runner=_independent_git),
+    ticket = _local_ticket_state(
+        owner.control_worktree, owner._workflow_paths(), head, object_id,
     )
+    if ticket["resolution"] != "resolved":
+        raise EvidenceError("ticket has no unique canonical committed state")
+    state, ticket_path = ticket["state"], ticket["entries"][0]["path"]
     progress = owner.service_snapshot()
     relevant = progress.selected_ticket_id == object_id
     known_progress = {
@@ -781,3 +792,167 @@ def inspect_local_workspace(owner, object_id: str) -> dict:
          "resources": resources, "known_progress": known_progress},
         tuple(blockers),
     ).as_dict()
+
+
+def local_workspace_inventory(owner, *, limit: int) -> dict:
+    """One bounded local coordinate sample, never a disposal authorization.
+
+    Registration HEADs and refs are sampled separately, not an atomic snapshot.
+    No commands run inside candidate paths (which may be foreign or symlinks).
+    """
+    root = owner.execution_worktree_root.absolute() / "work"
+    _safe_path(root)
+    workflow = dict(owner._workflow_paths())
+    scope = ("direct configured workspace children, relevant local registrations "
+             "and execution refs")
+    prefix = "refs/heads/devlegate/work/"
+    rows = {}
+    diagnostics = []
+
+    def recognized(value):
+        return value if is_canonical_ticket_name(value + ".md") else None
+
+    def row(path, ticket_id=None):
+        key = str(path)
+        if key not in rows:
+            if len(rows) >= 10000:
+                raise EvidenceError("local inventory discovery exceeds 10000 resources")
+            rows[key] = {
+                "ticket_id": ticket_id, "path": key, "status": "unproven",
+                "resources": {"worktree": "unknown", "local_ref": "unknown",
+                              "upstream_ref": "unknown; not checked"},
+                "configured_path": str(root / ticket_id) if ticket_id else None,
+                "registration": None, "head": None, "branch": None,
+                "local_ref": None, "local_head": None, "locked": None,
+                "administrative_conflicts": "not checked",
+                "topology": "not proven", "dirty": "not checked",
+            }
+        elif ticket_id and rows[key]["ticket_id"] not in (None, ticket_id):
+            rows[key]["coordinate_conflict"] = True
+        elif ticket_id:
+            rows[key]["ticket_id"] = ticket_id
+            rows[key]["configured_path"] = str(root / ticket_id)
+        return rows[key]
+
+    try:
+        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with os.scandir(descriptor) as entries:
+                for entry in entries:
+                    observation_timeout()
+                    item = row(root / entry.name, recognized(entry.name))
+                    item["directory_entry_observed"] = True
+        finally:
+            os.close(descriptor)
+    except FileNotFoundError:
+        diagnostics.append("configured workspace root missing at directory sample")
+
+    # -z avoids Git's pathname quoting and preserves the lexical registered path.
+    output = _workspace_git(
+        owner.repo, "worktree", "list", "--porcelain", "-z",
+    ).stdout
+    canonical_registrations = ExecutionWorkspaceManager._parse_worktree_porcelain(
+        output, nul=True, lexical=True,
+    )
+    for path, registration in canonical_registrations.items():
+        observation_timeout()
+        branch = ("refs/heads/" + registration["branch"]
+                  if "branch" in registration else "")
+        ticket_id = (recognized(branch[len(prefix):])
+                     if branch.startswith(prefix) else None)
+        if path.parent != root and not branch.startswith(prefix):
+            continue
+        item = row(path, (ticket_id or recognized(path.name))
+                   if path.parent == root else ticket_id)
+        item.update(registration=registration, head=registration.get("head"),
+                    branch=branch or None, locked="locked" in registration)
+
+    head, identity = _capture_control(owner, registrations=canonical_registrations)
+
+    refs = {}
+    output = _workspace_git(
+        owner.repo, "for-each-ref",
+        "--format=%(refname) %(objectname) %(symref)", prefix,
+    ).stdout
+    for line in output.splitlines():
+        observation_timeout()
+        fields = line.split()
+        if len(fields) not in (2, 3) or not fields[0].startswith(prefix):
+            raise EvidenceError("malformed local execution ref")
+        ref, oid = fields[:2]
+        refs[ref] = (oid, len(fields) == 3)
+        row(root / ref[len(prefix):], recognized(ref[len(prefix):]))["local_ref"] = ref
+
+    tickets = {}
+    selected = sorted(rows.values(), key=lambda item: item["path"])[:limit]
+    for item in selected:
+        observation_timeout()
+        ticket_id = item["ticket_id"]
+        if ticket_id not in tickets:
+            ticket = {"resolution": "unrecognized", "state": None}
+            if ticket_id:
+                try:
+                    ticket = _local_ticket_state(
+                        owner.control_worktree, workflow, head, ticket_id,
+                    )
+                except (*_FAILURES, ObservationError) as error:
+                    ticket = {"resolution": "malformed or unavailable", "state": None,
+                              "diagnostic": str(error)}
+            tickets[ticket_id] = ticket
+        item["ticket"] = tickets[ticket_id]
+        item["registration_state"] = (
+            "observed" if item["registration"] else "absent at registration sample"
+        )
+        path = Path(item["path"])
+        try:
+            _safe_path(path.parent)
+            metadata = path.lstat()
+            item["resources"]["worktree"] = (
+                "symlink; not followed" if stat.S_ISLNK(metadata.st_mode)
+                else "present directory" if stat.S_ISDIR(metadata.st_mode)
+                else "present non-directory"
+            )
+        except FileNotFoundError:
+            item["resources"]["worktree"] = "absent at path sample"
+            if item.get("directory_entry_observed"):
+                diagnostics.append(
+                    f"workspace disappeared after directory sample: {path}"
+                )
+        except (OSError, EvidenceError, ExecutionWorkspaceError) as error:
+            item["resources"]["worktree"] = f"unavailable: {error}"
+            diagnostics.append(
+                f"workspace path observation unavailable: {path}: {error}"
+            )
+        ref = item["local_ref"] or (prefix + ticket_id if ticket_id else None)
+        if ref in refs:
+            item.update(local_ref=ref, local_head=refs[ref][0],
+                        symbolic_ref=refs[ref][1])
+            item["resources"]["local_ref"] = "observed"
+        else:
+            item["resources"]["local_ref"] = "absent at ref sample"
+        item["coordinate_conflict"] = bool(item.get("coordinate_conflict") or (
+            item["head"] and item["local_head"] and item["head"] != item["local_head"]
+        ) or (ticket_id and item["branch"] and item["branch"] != prefix + ticket_id))
+        if (item["ticket"]["resolution"] == "resolved"
+                and item["ticket"]["state"] != "done"
+                and not item["coordinate_conflict"]):
+            item.update(status="outside-policy", reason="committed ticket is not done")
+        else:
+            item["reason"] = "advisory local candidate; actual apply checks required"
+    progress = owner.service_snapshot()
+    return {
+        "schema": "devlegate.workspace-inventory.v2", "dry_run": True,
+        "control_head": head, "control": identity, "scope": scope,
+        "scan_complete": not diagnostics and len(rows) <= limit,
+        "truncated": len(rows) > limit, "limit": limit,
+        "diagnostics": diagnostics, "decisions": selected,
+        "upstream": "unknown; not checked; remote-only resources outside local scope",
+        "consistency": ("non-atomic local samples; paths, registrations and refs "
+                        "may change"),
+        "known_progress": {
+            "source": "last published owner progress; may be stale",
+            "ticket_id": progress.selected_ticket_id,
+            "execution_id": progress.execution_id,
+            "phase": progress.phase, "worker_running": progress.worker_running,
+        },
+    }

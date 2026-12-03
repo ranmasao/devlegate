@@ -4,6 +4,7 @@
 """Disposable real-Git resource prune policy and owner admission."""
 
 import dataclasses
+import shutil
 import threading
 
 import pytest
@@ -12,7 +13,7 @@ from runtime_helpers import run_test_iteration
 from test_clean_preview import owner as owner
 from test_clean_preview import snapshot
 
-from devlegate import clean_preview, cli
+from devlegate import cli
 from devlegate.ipc_protocol import IPCRequest
 from devlegate.ipc_server import dispatch_request
 from devlegate.resource_binding import ResourceBinding
@@ -34,6 +35,8 @@ def done(owner, monkeypatch):
 
 
 def admit(owner, method, payload=None, request_id="prune-one"):
+    if method == "workspace-ls" or not (payload or {}).get("apply", False):
+        return dispatch_request(owner, IPCRequest(1, request_id, method, payload or {}))
     owner.begin_hosted_owner()
     owner._service_wake.clear()
     results = []
@@ -64,16 +67,8 @@ def admit(owner, method, payload=None, request_id="prune-one"):
     return results[0]
 
 
-def test_done_preview_and_inventory_are_observation_only(done, monkeypatch):
-    observe_git = clean_preview.observe_git
-
-    def observe(repo, *args, **kwargs):
-        if repo == done.control_worktree:
-            assert args[0] != "status", "control status can run conversion filters"
-        return observe_git(repo, *args, **kwargs)
-
-    monkeypatch.setattr(clean_preview, "observe_git", observe)
-    # Inventory must populate the real owner's cache even if it is cold.
+def test_done_preview_and_inventory_are_observation_only(done):
+    # Independent inventory must not populate the scheduler graph cache.
     done._workflow_cache = None
     store = done._runtime_store.observe()
     before = snapshot(done.repo.parent)
@@ -82,8 +77,9 @@ def test_done_preview_and_inventory_are_observation_only(done, monkeypatch):
     ):
         result = admit(done, method, payload)
         assert result["dry_run"] is True
-        assert result["decisions"][0]["status"] == "eligible", result
-        assert done._workflow_cache is not None
+        assert result["decisions"][0]["status"] == "unproven", result
+        assert result["upstream"].startswith("unknown; not checked")
+        assert done._workflow_cache is None
     assert snapshot(done.repo.parent) == before
     assert done._runtime_store.observe() == store
 
@@ -110,6 +106,11 @@ def test_apply_retains_audit_and_replays_durable_result_after_restart(done):
 @pytest.mark.parametrize("change", ["dirty", "locked", "unproven", "remote"])
 def test_prune_preserves_unsafe_or_unproven_resources(done, change, tmp_path):
     manager = done.recovery_workspace_manager("T-1")
+    before = snapshot(done.repo.parent)
+    preview = admit(done, "cleanup-workspaces", {"limit": 20})
+    assert all(d["status"] == "unproven" for d in preview["decisions"])
+    assert snapshot(done.repo.parent) == before
+    # Preview is no authorization: apply must observe these later changes.
     if change == "dirty":
         (manager.path / "untracked").write_text("keep me\n")
     elif change == "locked":
@@ -121,10 +122,6 @@ def test_prune_preserves_unsafe_or_unproven_resources(done, change, tmp_path):
         (binding.directory / "intent.json").rename(binding.directory / "preserved.json")
     else:
         git(done.repo, "remote", "set-url", "origin", str(tmp_path / "missing-remote"))
-    before = snapshot(done.repo.parent)
-    result = admit(done, "cleanup-workspaces", {"limit": 20})
-    assert all(d["status"] in {"blocked", "unproven"} for d in result["decisions"])
-    assert snapshot(done.repo.parent) == before
     result = admit(done, "cleanup-workspaces", {"apply": True, "limit": 20})
     assert all(d["status"] == "blocked" for d in result["decisions"])
     assert manager.path.exists()
@@ -201,16 +198,12 @@ def test_concurrent_prune_cannot_bypass_owner_admission(done):
 
 
 @pytest.mark.parametrize("owner", ["nested"], indirect=True)
-def test_nested_submodule_preview_is_read_only_and_dirty_submodule_blocks(done):
-    before = snapshot(done.repo.parent)
-    assert admit(done, "workspace-ls")["decisions"][0]["status"] == "eligible"
-    assert snapshot(done.repo.parent) == before
+def test_dirty_nested_submodule_blocks_apply(done):
     path = done.recovery_workspace_manager("T-1").path / "dependency/nested/data"
     path.write_text("retain dirty nested work\n")
-    before = snapshot(done.repo.parent)
-    result = admit(done, "cleanup-workspaces")
+    result = admit(done, "cleanup-workspaces", {"apply": True})
     assert result["decisions"][0]["status"] == "blocked"
-    assert snapshot(done.repo.parent) == before
+    assert path.read_text() == "retain dirty nested work\n"
 
 
 def test_cli_table_reports_partial_effects(done, monkeypatch, capsys):
@@ -242,3 +235,122 @@ def test_immediate_automatic_cleanup_also_preserves_unbound_history(done):
             "T-1", dataclasses.replace(report, resource_generation=None), integration,
         )
     assert snapshot(done.repo.parent) == before
+
+
+def test_local_union_keeps_orphans_and_exact_ticket_evidence(done, monkeypatch):
+    from devlegate import inspection
+
+    root = done.execution_worktree_root / "work"
+    control = done.control_worktree
+    git(done.repo, "branch", "devlegate/work/T-2")
+    git(done.repo, "worktree", "add", "-b", "devlegate/work/T-3", str(root / "T-3"))
+    shutil.rmtree(root / "T-3")  # retained registration, absent directory
+    (root / "T-4").mkdir()  # unregistered orphan
+    (root / "T-5").symlink_to(done.repo, target_is_directory=True)
+    foreign = root.parent / "foreign-worktree"
+    git(done.repo, "worktree", "add", "-b", "devlegate/work/T-6", str(foreign))
+    git(done.repo, "push", "origin", "HEAD:refs/heads/devlegate/work/T-99")
+    text = (control / "kanban/done/T-1.md").read_text()
+    for state in ("done", "review"):
+        (control / f"kanban/{state}/T-2.md").write_text(text)
+    (control / "kanban/done/T-3.md").write_text("malformed ticket\n")
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "ambiguous and malformed local ticket evidence")
+    head = git(control, "rev-parse", "HEAD").stdout.strip()
+    # Working evidence and unrelated invalid bodies cannot redefine this sample.
+    (control / "kanban/done/T-1.md").write_text("working-only malformed\n")
+    before = snapshot(done.repo.parent)
+    commands = []
+    observe = inspection._workspace_git
+    tree = inspection._tree
+
+    def associated_tree(repo, revision, *paths, **kwargs):
+        assert paths and all(path.endswith(tuple(
+            f"/{ticket}.md" for ticket in ("T-1", "T-2", "T-3", "T-4", "T-5", "T-6")
+        )) for path in paths), "unrelated ticket or evidence discovery"
+        return tree(repo, revision, *paths, **kwargs)
+
+    def bounded_local(repo, *args, **kwargs):
+        commands.append(args)
+        assert repo == done.repo, "inventory must not enter candidate paths"
+        assert args[0] in {"worktree", "for-each-ref"}
+        return observe(repo, *args, **kwargs)
+
+    def no_proof(*_args, **_kwargs):
+        pytest.fail("inventory entered cleanup/workflow proof")
+
+    monkeypatch.setattr(inspection, "_workspace_git", bounded_local)
+    monkeypatch.setattr(inspection, "_tree", associated_tree)
+    monkeypatch.setattr(done, "_ticket_store", no_proof)
+    monkeypatch.setattr(done, "cleanup_workspaces", no_proof)
+    result = done.workspace_inventory()
+    assert result["control_head"] == head and result["scan_complete"]
+    assert result["upstream"].startswith("unknown; not checked")
+    by_path = {row["path"]: row for row in result["decisions"]}
+    assert by_path[str(root / "T-1")]["ticket"]["state"] == "done"
+    assert by_path[str(root / "T-2")]["ticket"]["resolution"] == "ambiguous"
+    assert by_path[str(root / "T-3")]["ticket"]["resolution"] == (
+        "malformed or unavailable"
+    )
+    assert by_path[str(root / "T-3")]["registration_state"] == "observed"
+    assert by_path[str(root / "T-3")]["resources"]["worktree"].startswith("absent")
+    assert by_path[str(root / "T-4")]["ticket"]["resolution"] == "missing"
+    assert by_path[str(root / "T-5")]["resources"]["worktree"] == (
+        "symlink; not followed"
+    )
+    assert by_path[str(foreign)]["ticket_id"] == "T-6"
+    assert not any(row["ticket_id"] == "T-99" for row in by_path.values())
+    assert all(row["status"] == "unproven" for row in by_path.values())
+    assert [args[0] for args in commands] == ["worktree", "for-each-ref"]
+    limited = done.workspace_inventory(limit=2)
+    assert limited["truncated"] and not limited["scan_complete"]
+    assert limited["decisions"] == result["decisions"][:2]
+    assert snapshot(done.repo.parent) == before
+    from devlegate.change_explorer import ObservationError
+
+    def unavailable(repo, *args, **kwargs):
+        if args[0] == "for-each-ref":
+            raise ObservationError("local ref discovery failed")
+        return bounded_local(repo, *args, **kwargs)
+
+    monkeypatch.setattr(inspection, "_workspace_git", unavailable)
+    with pytest.raises(DevlegateError, match="local ref discovery failed"):
+        done.workspace_inventory()
+
+
+def test_inventory_disappearance_and_changed_ref_remain_sampled(done, monkeypatch):
+    from devlegate import inspection
+
+    manager = done.recovery_workspace_manager("T-1")
+    observed = inspection._workspace_git
+    original = git(done.repo, "rev-parse", manager.branch).stdout.strip()
+
+    def racing(repo, *args, **kwargs):
+        result = observed(repo, *args, **kwargs)
+        if args[0] == "for-each-ref":
+            git(done.repo, "update-ref", f"refs/heads/{manager.branch}", "HEAD")
+            shutil.rmtree(manager.path)
+        return result
+
+    monkeypatch.setattr(inspection, "_workspace_git", racing)
+    result = done.workspace_inventory()
+    row = result["decisions"][0]
+    assert row["local_head"] == row["head"] == original
+    assert row["registration_state"] == "observed"
+    assert row["resources"]["worktree"].startswith("absent at path sample")
+    assert row["status"] == "unproven"
+    assert not result["scan_complete"]
+    assert any("disappeared" in error for error in result["diagnostics"])
+    assert result["consistency"].startswith("non-atomic local samples")
+
+
+@pytest.mark.parametrize("output", ["--json", "--yaml"])
+def test_inventory_machine_output_skips_human_renderer(
+    done, monkeypatch, capsys, output,
+):
+    monkeypatch.setattr(cli, "request", lambda *_a, **_kw: done.workspace_inventory())
+    monkeypatch.setattr(cli, "render_grid",
+                        lambda *_a, **_kw: pytest.fail("human grid"))
+    args = cli.build_parser().parse_args(["workspace", "ls", output])
+    assert cli._workspace_daemon(done.env_file, args) == 0
+    assert "devlegate.workspace-inventory.v2" in capsys.readouterr().out

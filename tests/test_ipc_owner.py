@@ -1090,7 +1090,7 @@ def test_removed_recover_mutation_has_no_owner_route():
             }),
         )
 
-def test_workspace_ls_uses_live_owner_without_receipt_or_git_mutation(
+def test_workspace_inventory_completes_while_mutation_owner_is_held(
     tmp_path, monkeypatch
 ):
     engine, state = make_engine(tmp_path, monkeypatch)
@@ -1112,29 +1112,22 @@ def test_workspace_ls_uses_live_owner_without_receipt_or_git_mutation(
     authority = engine._lock()
     server = UnixIPCServer(engine, engine.ipc_socket_path)
     server.start()
-    stop_event = threading.Event()
-    owner = threading.Thread(
-        target=engine.serve,
-        args=(stop_event,),
-        kwargs={"lock_handle": authority},
-    )
-    owner.start()
+    engine.begin_hosted_owner()
+    engine._service_wake.clear()
     try:
-        response = request(
-            server.path,
-            "workspace-ls-request",
-            "workspace-ls",
-        )
-        assert response.ok
-        assert response.result["dry_run"] is True
+        with engine._operator_command_lock:
+            for method, payload in (("workspace-ls", {}),
+                                    ("cleanup-workspaces", {"limit": 20})):
+                response = request(server.path, method + "-request", method, payload)
+                assert response.ok
+                assert response.result["dry_run"] is True
+                assert response.result["decisions"][0]["ticket_id"] == "T-1"
+        assert not engine._service_wake.is_set()
     finally:
-        stop_event.set()
-        engine.wake()
-        owner.join(timeout=5)
         server.stop()
+        engine.end_hosted_owner()
         authority.close()
 
-    assert not owner.is_alive()
     assert execution.is_dir()
     assert engine._state.get("mutable_receipts", {}) == before
     assert manager._registrations() == registration_before

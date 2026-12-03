@@ -340,10 +340,10 @@ review provenance, or permission to mutate anything.
 | `_collect_status_attempt`, `_make_status_snapshot`, `_make_execution_plan`, `check_result`, retry/interrupt candidate views, `status_projection` | Use the same store where working workflow agrees with the sampled commit. Dirty or staged workflow can still be described using a fresh working store. Status retains its before/after Git, runtime and working-file observation and retry protocol. Published status reads only the owner's immutable snapshot. Status-specific dependency explanations derive from the store and runtime state. |
 | Forced retry, control descendant adoption, interrupted recovery, automatic reconciliation, lifecycle input and accepted predecessor/completion | Use the projection of the applicable current control commit with fresh working-state proof at graph-dependent mutation boundaries. Ancestry, report identity, admitted dependency blobs, CAS, checkout and workspace ownership remain independently verified. |
 | Recovery reload/title, historical-report retry handling, and immediate integrated-workspace retirement | Fresh working evidence, including invalid evidence, remains observable. If it matches committed storage these use the same projection; otherwise they validate working ticket files. Resource and durable state proofs are re-observed separately where required. |
-| Workspace inventory, done-ticket cleanup and historical cleanup cohorts | Each screening pass samples the current committed graph against the clean registered checkout once, lazily for ordinary targets. Invalid or changed evidence refuses screening; historical passes retain the cohort-level refusal and non-done blocker. The sample is private to screening. Fresh clean-workflow, registration, resource, runtime and publication proofs precede worktree, local-ref and upstream-ref removal, with independent CAS/lease checks. |
+| Done-ticket cleanup and historical cleanup cohorts | Each screening pass samples the current committed graph against the clean registered checkout once, lazily for ordinary targets. Invalid or changed evidence refuses screening; historical passes retain the cohort-level refusal and non-done blocker. The sample is private to screening. Fresh clean-workflow, registration, resource, runtime and publication proofs precede worktree, local-ref and upstream-ref removal, with independent CAS/lease checks. |
 | `inspection.inspect_committed_ticket` / `_committed_ticket` | Independent exact-path/blob reads of the requested ticket and direct dependencies at one captured canonical revision, independent of checkout/index changes. No workflow graph or unrelated validation. Requested path history and control identity remain attributed; no final live-HEAD equality check. |
 | Lifecycle output validation, control bootstrap index/files | Intentional transient working/index observations. The lifecycle validates the resulting graph after moving the ticket and before staging. Bootstrap verifies the exact staged layout. |
-| Shared `clean_preview` tree/blob/control primitives, `ticket_reset.admit` | Reset uses exact object reads with its own lineage, admission digest and authority checks. Cleanup inventory retains working-evidence comparison. Compact workspace inspection reads only selected canonical paths and local topology, without history or generation evidence. These observations cannot authorize mutation. |
+| Shared `clean_preview` tree/blob/control primitives, `ticket_reset.admit` | Reset uses exact object reads with its own lineage, admission digest and authority checks. Independent local inventory reads only resource-associated canonical ticket paths at one captured revision. Compact workspace inspection reads selected canonical paths and local topology, without history or generation evidence. These observations cannot authorize mutation. |
 | `abandonment_admission`, `abandonment_evidence`, `execution_provenance`, `review_provenance`, inspection execution/prompt, `_prove_bound_ticket_descendant`, `_failed_ticket_history`, execution/log/package-source evidence | Single-ticket, artifact, historical transition and live ownership proofs. Exact object reads, strict modes, history, bounded prompt reads, generation and local evidence checks remain separate. Abandonment admission consumes the scheduler store for runnable eligibility, then freshly proves request/target blobs and resources. `_todo_fingerprint` and reconciliation index/file checks remain separate mutable generation checks. |
 
 The committed store is never proof of cleanliness. The working comparison
@@ -513,7 +513,7 @@ Workspace inspection now uses the independent bounded route and the compact
 The public confirmation digest, owner authority projection, whole workflow/history,
 report/review and generation-evidence inventories are removed. Reset, prune,
 retirement and worker proofs retain their own fresh admission/effect boundaries.
-Only workspace ls/prune preview retain owner observation admission.
+Workspace ls/prune preview also use independent admission and local advisory scope.
 
 A same-fixture authenticated IPC comparison loaded the old inspector and owner
 observer/submission methods from `1d49d6275b9cc55a20824cbc9713a2859f820f3e`
@@ -559,10 +559,10 @@ unrelated tickets do not hide a valid local object. Full scheduler validation
 still fails closed on the complete workflow. Use status for runtime/reset diagnostics.
 All inspection results remain informational and cannot authorize mutation.
 
-Two bounded ticket/execution/workspace queries may run concurrently; excess queries are refused
+Two bounded inspection/inventory queries may run concurrently; excess queries are refused
 immediately, leaving status and lifecycle admission available. The
 existing 1.75 s overall read budget fits the unchanged 2 s IPC client timeout;
-the 750 ms worker-owner observation budget does not apply to independent reads.
+the former worker-owner observation budget and queue have been removed.
 Disconnect, shutdown and deadlines cancel reads. Git pipe reads poll cancellation,
 bound output before materializing it (1 MiB object/identity/history, 64 KiB stderr),
 concurrently drain stdout/stderr, and reap children on every outcome.
@@ -577,8 +577,8 @@ in the independent runner; they cannot manufacture a successful missing identity
 
 The replaced ticket/execution/workspace owner dispatch and ticket live-state
 annotations are removed. Workspace inspection shares the independent bounded route
-and reports compact local observations; workspace ls and prune preview retain
-their owner admission and supervision guarantees. OwnerGitEvidence and
+and reports compact local observations; workspace ls and prune preview share
+independent admission and cancellation. OwnerGitEvidence and
 repository-owner assertions retain their original mutation/live-consumer scope.
 No read performs fetch, filters, hooks, index refresh, ref updates or SQLite writes.
 

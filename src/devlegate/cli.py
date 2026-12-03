@@ -348,18 +348,43 @@ def _workspace_daemon(env_file: Path, args) -> int:
     emit(
         result,
         args.output_format,
-        render_grid(
-            (f"Workspace prune ({'apply' if apply else 'dry-run'})"
-             if args.workspace_command == "prune" else "Workspaces"),
+        (render_grid(
+            "Workspace prune (apply)",
             ("Ticket", "Status", "Worktree", "Local ref", "Upstream ref", "Reason"),
             [(item["ticket_id"], item["status"],
               *(item.get("resources", {}).get(resource, "-") for resource in (
                   "worktree", "local_ref", "upstream_ref",
               )), item["reason"])
              for item in result.get("decisions", [])],
-        ),
+        ) if apply else _render_workspace_inventory(result))
+        if args.output_format == "table" else "",
     )
     return 0
+
+
+def _render_workspace_inventory(result: dict) -> str:
+    rows = result.get("decisions", [])
+    grid = render_grid(
+        "Local advisory workspaces (apply checks required)",
+        ("Ticket", "Committed state", "Policy", "Configured path", "Observed path",
+         "Local ref", "Registration HEAD", "Ref HEAD", "Registration", "Locked",
+         "Coordinate conflict", "Path state"),
+        [(item.get("ticket_id") or "unrecognized",
+          item["ticket"].get("state") or item["ticket"]["resolution"],
+          item["status"], item.get("configured_path") or "unknown", item["path"],
+          item.get("local_ref") or "unknown", item.get("head") or "unknown",
+          item.get("local_head") or "unknown",
+          item["registration_state"], str(item["locked"]),
+          str(item["coordinate_conflict"]), item["resources"]["worktree"])
+         for item in rows],
+    )
+    return "\n".join([
+        grid, f"Control revision: {result['control_head']}",
+        f"Local scope: {result['scope']}; scan complete: {result['scan_complete']}",
+        f"Upstream: {result['upstream']}", result["consistency"],
+        "Topology/custody/cleanliness unproven; inspect workspace ID for detail.",
+        *result["diagnostics"],
+    ])
 
 
 def _render_ticket_inspection(result: dict) -> str:

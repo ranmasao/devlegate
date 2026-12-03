@@ -569,9 +569,7 @@ class OperatorCommand:
     onto: str | None = None
     execution_id: str | None = None
     force: bool = False
-    mutable: bool = True
     plan_digest: str | None = None
-    observation_deadline: float | None = None
     transfer_plan: dict | None = None
     retry_retained: bool = False
     admission_event: threading.Event = dataclasses.field(
@@ -658,8 +656,6 @@ def _log_cleanup_decision(scope: str, decision: dict[str, object]) -> None:
 
 OPERATOR_ADMISSION_TIMEOUT = 1.0
 OBSERVATION_WAIT_SECONDS = 1.75  # Leave time for the default 2s IPC response.
-# Leave room in a mutation admission wait for the next reset poll.
-WORKER_OBSERVATION_SECONDS = 0.75
 
 
 def _todo_fingerprint(repo: Path, todo_path: str) -> tuple[str, int]:
@@ -790,7 +786,6 @@ class ServiceEngine:
         self._state_write_uncertain = False
         self._receipt_lock = threading.Lock()
         self._operator_command: OperatorCommand | None = None
-        self._operator_observation: OperatorCommand | None = None
         self._operator_active = False
         self._operator_active_command: OperatorCommand | None = None
         self._scheduler_active = False
@@ -1222,9 +1217,13 @@ class ServiceEngine:
     def submit_cleanup_workspaces(
         self, *, apply: bool, limit: int, request_id: str
     ) -> dict[str, object]:
-        """Submit bounded workspace cleanup to the serialized service owner."""
+        """Read local candidates, or submit apply to the mutable service owner."""
         if type(limit) is not int or not 1 <= limit <= 10000:
             raise DevlegateError("workspace cleanup limit must be 1..10000")
+        if type(apply) is not bool:
+            raise DevlegateError("workspace cleanup apply must be boolean")
+        if not apply:
+            return self.workspace_inventory(limit=limit)
         return self._submit_operator_command(
             method="cleanup-workspaces",
             ticket_id="__workspaces__",
@@ -1232,57 +1231,16 @@ class ServiceEngine:
             request_id=request_id,
             fingerprint=_cleanup_workspaces_request_fingerprint(apply, limit),
             force=apply,
-            mutable=apply,
         )
 
     def submit_workspace_ls(self, *, request_id: str) -> dict[str, object]:
-        return self._submit_operator_command(
-            method="workspace-ls", ticket_id="__workspaces__",
-            request_id=request_id, fingerprint="workspace-ls", mutable=False,
-        )
+        return self.workspace_inventory()
 
     def workspace_inventory(self, *, limit: int = 10000) -> dict[str, object]:
-        """Observe without fetch, index refresh, receipts, or cursor writes."""
-        import copy
-
-        from devlegate.clean_preview import (
-            _tree,
-            _working_evidence_blockers,
-            observe_git,
-        )
-
-        self._assert_repository_owner()
-        # Isolate observation-only capabilities and transient discovery errors.
-        # Shared durable state is read, never saved, by this projection.
-        observer = copy.copy(self)
-        observer._git_runtime = observe_git
-        observer._workspace_preview = True
-        # Keep even a cold inventory read on the real owner's projection cache.
-        observer._committed_workflow = self._committed_workflow
-        head = observe_git(self.control_worktree, "rev-parse", "HEAD").stdout.strip()
-        tree = _tree(self.control_worktree, head)
-        index = observe_git(
-            self.control_worktree, "diff-index", "--cached", "--quiet",
-            "--no-ext-diff", "--no-textconv", head, "--", check=False,
-        )
-        untracked = observe_git(
-            self.control_worktree, "ls-files", "--others", "--exclude-standard", "-z",
-        )
-        if (index.returncode or untracked.stdout
-                or _working_evidence_blockers(self.control_worktree, tree)):
-            raise WorkflowBlockedError(
-                "control evidence differs from committed history",
-            )
-        observer._workspace_preview_head = head
-        targets = observer._workspace_cleanup_cohort(limit, rotate=False)
-        result = observer.cleanup_workspaces(
-            limit=limit, targets=targets, completed_only=True,
-        )
-        result["scan_complete"] = (
-            observer._workspace_cleanup_observation_error is None
-            and len(targets) < limit
-        )
-        return result
+        """Use the shared independent read admission for local advisory inventory."""
+        if type(limit) is not int or not 1 <= limit <= 10000:
+            raise DevlegateError("workspace inventory limit must be 1..10000")
+        return self._independent_read("inventory", None, limit=limit)
 
     def submit_inspect(
         self, object_type: str, object_id: str | None, *, request_id: str,
@@ -1293,6 +1251,15 @@ class ServiceEngine:
 
         validate_identity(object_type, object_id, include_prompt=include_prompt)
         if object_type in ("ticket", "execution", "workspace"):
+            return self._independent_read(
+                object_type, object_id, include_prompt=include_prompt,
+            )
+        raise DevlegateError("unsupported inspection object type")
+
+    def _independent_read(
+        self, object_type, object_id, *, include_prompt=False, limit=10000,
+    ):
+        if object_type in ("inventory", "ticket", "execution", "workspace"):
             from devlegate.change_explorer import (
                 ObservationError,
                 ObservationExpired,
@@ -1303,6 +1270,7 @@ class ServiceEngine:
                 inspect_committed_execution,
                 inspect_committed_ticket,
                 inspect_local_workspace,
+                local_workspace_inventory,
             )
 
             if not self._inspection_slots.acquire(blocking=False):
@@ -1319,9 +1287,11 @@ class ServiceEngine:
                 observation_timeout()
                 if self._service_shutdown.is_set():
                     raise DevlegateError("service is shutting down")
-                assert object_id is not None
                 result = (
-                    inspect_committed_ticket(self, object_id) if object_type == "ticket"
+                    local_workspace_inventory(self, limit=limit)
+                    if object_type == "inventory"
+                    else inspect_committed_ticket(self, object_id)
+                    if object_type == "ticket"
                     else inspect_local_workspace(self, object_id)
                     if object_type == "workspace"
                     else inspect_committed_execution(
@@ -1331,7 +1301,7 @@ class ServiceEngine:
                 observation_timeout()
                 return result
             except (ObservationError, ObservationExpired, ValueError,
-                    RuntimeError, OSError) as error:
+                    RuntimeError, OSError, ExecutionWorkspaceError) as error:
                 raise DevlegateError(
                     f"read-only observation unavailable: {error}"
                 ) from error
@@ -1339,7 +1309,6 @@ class ServiceEngine:
                 if token is not None:
                     observation_budget.reset(token)
                 self._inspection_slots.release()
-        raise DevlegateError("unsupported inspection object type")
 
     def submit_reset(self, ticket_id: str, *, request_id: str) -> dict:
         """Submit a canonical ticket identity; transport IDs confer no authority."""
@@ -1392,14 +1361,8 @@ class ServiceEngine:
         onto: str | None = None,
         execution_id: str | None = None,
         force: bool = False,
-        mutable: bool = True,
         plan_digest: str | None = None,
     ) -> dict[str, object]:
-        if not mutable:
-            return self._submit_operator_observation(OperatorCommand(
-                request_id=request_id, method=method, fingerprint=fingerprint,
-                ticket_id=ticket_id, onto=onto, mutable=False,
-            ))
         new_command = False
         with self._operator_command_lock:
             if self._state_write_uncertain:
@@ -1509,42 +1472,6 @@ class ServiceEngine:
                     + (f"repeat devlegate reset {ticket_id}" if method == "reset"
                        else "retry with the same request id")
                 )
-        return self._admission_result(command)
-
-    def _observation_lifecycle_error(self) -> str | None:
-        if self._service_shutdown.is_set() or (
-            self._stop_event is not None and self._stop_event.is_set()
-        ):
-            return "service is shutting down; read-only observation unavailable"
-        if self._lifecycle_drain_pending():
-            return "service is draining; read-only observation unavailable"
-        return None
-
-    def _submit_operator_observation(self, command: OperatorCommand) -> dict:
-        command.observation_deadline = time.monotonic() + OBSERVATION_WAIT_SECONDS
-        timed_out = "read-only observation timed out at the owner"
-        if not self._operator_command_lock.acquire(timeout=OBSERVATION_WAIT_SECONDS):
-            raise DevlegateError(timed_out)
-        try:
-            if reason := self._observation_lifecycle_error():
-                raise DevlegateError(reason)
-            if time.monotonic() >= command.observation_deadline:
-                raise DevlegateError(timed_out)
-            if (self._operator_observation is not None
-                    and not self._operator_observation.cancelled.is_set()):
-                raise DevlegateError(
-                    "service busy; read-only observation already queued"
-                )
-            self._operator_observation = command
-        finally:
-            self._operator_command_lock.release()
-        self.wake()
-        remaining = command.observation_deadline - time.monotonic()
-        if not command.admission_event.wait(remaining):
-            command.cancelled.set()
-            # The owner will discard it before doing any IO. Don't wait again
-            # for the mutation lock after the coordination deadline expires.
-            raise DevlegateError(timed_out)
         return self._admission_result(command)
 
     def _validate_retry_admission(self, ticket_id: str, force: bool = False) -> None:
@@ -2282,8 +2209,6 @@ class ServiceEngine:
             return dict(receipt)
 
     def _record_operator_admission(self, command: OperatorCommand) -> None:
-        if not command.mutable:
-            return
         if command.method == "drop":
             self._drop_owned(command.ticket_id, command.execution_id)
         with self._receipt_lock:
@@ -2521,62 +2446,7 @@ class ServiceEngine:
             keys = keys[start:] + keys[:start]
         return [candidates[key] for key in keys[:limit]]
 
-    def _observe_operator_command(
-        self, command: OperatorCommand, *, supervising_worker: bool = False,
-    ) -> None:
-        from devlegate.change_explorer import observation_budget, observation_timeout
-
-        deadline = command.observation_deadline
-        if deadline is None:
-            deadline = time.monotonic() + OBSERVATION_WAIT_SECONDS
-        if supervising_worker:
-            deadline = min(deadline, time.monotonic() + WORKER_OBSERVATION_SECONDS)
-
-        def cancelled() -> bool:
-            return (
-                command.cancelled.is_set()
-                or self._observation_lifecycle_error() is not None
-            )
-
-        token = observation_budget.set((deadline, cancelled))
-        try:
-            self._assert_repository_owner()
-            if reason := self._observation_lifecycle_error():
-                raise DevlegateError(reason)
-            observation_timeout()
-            if command.method in {"workspace-ls", "cleanup-workspaces"}:
-                if supervising_worker:
-                    raise DevlegateError(
-                        "workspace inventory observation unavailable during worker "
-                        "supervision; a complete scan may require remote and local "
-                        "workspace proofs; use inspect workspace ID for a partial view"
-                    )
-                result = self.workspace_inventory(
-                    limit=int(command.onto) if command.onto is not None else 10000,
-                )
-            else:
-                raise DevlegateError("unsupported read-only observation")
-            if reason := self._observation_lifecycle_error():
-                raise DevlegateError(reason)
-            observation_timeout()
-            command.admission_result = result
-        except Exception as error:
-            # An observation cannot stop a worker, change the enclosing command's
-            # result, or set its reconciliation diagnostics.
-            detail = self._observation_lifecycle_error()
-            if detail is None:
-                detail = ("read-only observation time budget expired"
-                          if isinstance(error, subprocess.TimeoutExpired)
-                          else f"read-only observation failed: {error}")
-            command.admission_error = DevlegateError(detail)
-        finally:
-            observation_budget.reset(token)
-            command.admission_event.set()
-
     def _admit_operator_command(self, command: OperatorCommand) -> None:
-        if not command.mutable:
-            self._observe_operator_command(command)
-            return
         recording = False
         try:
             with self._operator_command_lock:
@@ -2615,33 +2485,28 @@ class ServiceEngine:
                         completed_only=True,
                     )
                     command.admission_result = result
-                    if command.mutable:
-                        self._state["workspace_cleanup"] = {
-                            "status": "applied",
-                            "limit": int(command.onto),
-                            "decisions": result.get("decisions", []),
-                        }
-                        with self._receipt_lock:
-                            receipts = self._state.get("mutable_receipts", {})
-                            if not isinstance(receipts, dict):
-                                raise DevlegateError(
-                                    "invalid mutable request receipt state"
-                                )
-                            receipt = receipts.get(command.request_id)
-                            if not isinstance(receipt, dict):
-                                raise DevlegateError(
-                                    "workspace cleanup admission receipt is missing"
-                                )
-                            updated = dict(receipts)
-                            updated[command.request_id] = {
-                                **receipt,
-                                "result": result,
-                            }
-                        self._save_state(
-                            str(self._state["phase"]),
-                            mutable_receipts=updated,
-                            workspace_cleanup=self._state["workspace_cleanup"],
-                        )
+                    self._state["workspace_cleanup"] = {
+                        "status": "applied",
+                        "limit": int(command.onto),
+                        "decisions": result.get("decisions", []),
+                    }
+                    with self._receipt_lock:
+                        receipts = self._state.get("mutable_receipts", {})
+                        if not isinstance(receipts, dict):
+                            raise DevlegateError(
+                                "invalid mutable request receipt state"
+                            )
+                        receipt = receipts.get(command.request_id)
+                        if not isinstance(receipt, dict):
+                            raise DevlegateError(
+                                "workspace cleanup admission receipt is missing"
+                            )
+                        updated = dict(receipts)
+                        updated[command.request_id] = {**receipt, "result": result}
+                    self._save_state(
+                        str(self._state["phase"]), mutable_receipts=updated,
+                        workspace_cleanup=self._state["workspace_cleanup"],
+                    )
                     return
                 command.admission_result = self._operator_ack(
                     command.method,
@@ -2695,27 +2560,11 @@ class ServiceEngine:
             if allow_operator and self._operator_command is not None:
                 command = self._operator_command
                 self._operator_command = None
-                if command.mutable:
-                    self._operator_active = True
-                    self._operator_active_command = command
-                return command, False
-            if allow_operator and self._operator_observation is not None:
-                command = self._operator_observation
-                self._operator_observation = None
+                self._operator_active = True
+                self._operator_active_command = command
                 return command, False
             self._scheduler_active = True
             return None, True
-
-    def _poll_worker_observation(self) -> None:
-        with self._operator_command_lock:
-            # Mutations (including a reset arriving after the reset poll) get
-            # priority, but the enclosing retry retains its active command.
-            if self._operator_command is not None:
-                return
-            command = self._operator_observation
-            self._operator_observation = None
-        if command is not None:
-            self._observe_operator_command(command, supervising_worker=True)
 
     def _release_operator_command(self) -> None:
         with self._operator_command_lock:
@@ -2730,26 +2579,15 @@ class ServiceEngine:
         with self._operator_command_lock:
             command = self._operator_command
             self._operator_command = None
-            observation = self._operator_observation
-            self._operator_observation = None
             if command is not None:
                 command.admission_error = DevlegateError(
                     "service is shutting down; runtime command was not admitted"
                 )
                 command.admission_event.set()
-            if observation is not None:
-                observation.admission_error = DevlegateError(
-                    self._observation_lifecycle_error()
-                    or "service is shutting down; read-only observation unavailable"
-                )
-                observation.admission_event.set()
 
     def _operator_command_pending(self) -> bool:
         with self._operator_command_lock:
-            return (
-                self._operator_command is not None
-                or self._operator_observation is not None
-            )
+            return self._operator_command is not None
 
     def service_snapshot(self) -> ServiceSnapshot:
         """Return the latest published snapshot without performing observation I/O."""
@@ -3243,11 +3081,8 @@ class ServiceEngine:
                 )
         try:
             control = self.control_worktree
-            # Inventory already compared raw working evidence against this exact
-            # commit. Porcelain status could run checkout conversion filters.
-            preview_head = getattr(self, "_workspace_preview_head", None)
             if head is None:
-                head = preview_head or self._resolve_commit_runtime(control, "HEAD")
+                head = self._resolve_commit_runtime(control, "HEAD")
                 if head is None:
                     raise WorkflowBlockedError("control HEAD could not be resolved")
             graph = self._committed_workflow(head).graph
@@ -3255,12 +3090,7 @@ class ServiceEngine:
             if require_clean or fingerprint is None:
                 fingerprint = working_workflow_fingerprint(control, paths)
             if require_clean:
-                if preview_head is not None:
-                    if head != preview_head or fingerprint != graph.working_fingerprint:
-                        raise WorkflowBlockedError(
-                            "control evidence changed during workspace inventory"
-                        )
-                elif self._status_runtime(control):
+                if self._status_runtime(control):
                     raise WorkflowBlockedError("control working tree is dirty")
             if fingerprint == graph.working_fingerprint:
                 if graph.store is None:
@@ -5145,8 +4975,6 @@ class ServiceEngine:
         def poll_worker_activity() -> None:
             nonlocal warning_generation
             poll_worker(self)
-            if reset_stop.kind != "ticket_reset":
-                self._poll_worker_observation()
             snapshot = activity.snapshot()
             if snapshot is not None:
                 idle, generation = snapshot
@@ -7108,7 +6936,7 @@ class ServiceEngine:
         if binding.intent["generation"] != report.resource_generation:
             raise WorkflowBlockedError("report names a different resource generation")
         workspace = binding.require_local(
-            clean=True, read_only=getattr(self, "_workspace_preview", False),
+            clean=True,
         )
         if workspace.head != report.workspace_head:
             raise WorkflowBlockedError(
@@ -7811,15 +7639,10 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     "workspace registration does not match execution SHA"
                 )
-            workspace = (
-                resource.require_local(clean=True, read_only=True)
-                if completed_only and getattr(self, "_workspace_preview", False)
-                else manager._validate_existing(registration, expected_head)
-            )
+            workspace = manager._validate_existing(registration, expected_head)
             if workspace.head != expected_head or workspace.dirty:
                 raise WorkflowBlockedError("execution worktree is dirty or changed")
-            if not (completed_only and getattr(self, "_workspace_preview", False)):
-                manager.verify_submodules(workspace)
+            manager.verify_submodules(workspace)
         reports = ExecutionReportStore(self.control_worktree).list(ticket_id)
         if any(report.resource_generation is not None for report in reports):
             report = self._accepted_execution_report(
@@ -7849,9 +7672,6 @@ class ServiceEngine:
         """Require the observed execution SHA in a freshly fetched product tip."""
         if not _is_git_identity(head):
             raise WorkflowBlockedError("execution workspace SHA is invalid")
-        if getattr(self, "_workspace_preview", False):
-            self._prove_published_product_checkpoint(head)
-            return
         fetched = fetch_ref(
             self.repo, self.remote_name, self.remote_branch, runner=self._git_runtime
         )
@@ -10151,11 +9971,6 @@ class ServiceEngine:
                     if self._lifecycle_exit_ready():
                         continue
                 operator_command, scheduler_active = self._claim_owner_work(True)
-                if operator_command is not None and not operator_command.mutable:
-                    self._observe_operator_command(operator_command)
-                    if once:
-                        return 0 if operator_command.admission_error is None else 1
-                    continue
                 workflow_blocked = False
                 self._iteration_diagnostic = None
                 try:
@@ -10261,7 +10076,7 @@ class ServiceEngine:
                     elif scheduler_active:
                         self._release_scheduler_iteration()
                 if (
-                    operator_command is not None and operator_command.mutable
+                    operator_command is not None
                 ) or scheduler_active:
                     try:
                         self.status_view()
