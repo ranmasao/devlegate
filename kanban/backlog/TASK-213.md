@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235"]
 ---
 
 ## Milestone
@@ -228,3 +228,8 @@ Apply to O-status TASK-232, O1 TASK-206/233, O2 TASK-212 and residual D where re
 ## Required regressions
 
 At final assessment cross-reference each stage's concrete regressions and exact integrated CI, refreshing affected evidence after intervening changes. Cover normal and interrupted worker lifecycle, failed report/review/rework/accepted integration, exact checkpoint/publication/recovery and remote acknowledgement, reset/drop/retirement and ownership loss, read concurrency and shutdown admission, direct/internal/external/systemd where supported, packaging and quiescent self-hosted installation. Require representative real effects and explicit causal synchronization; do not infer safety from green mock-only tests. Audit-only final assessment may report incompleteness and identify bounded follow-ups. No automatic closure or production state migration.
+
+
+## Inspection contract reduction — 2026-12-03
+
+Rebaseline: TASK-206, TASK-232 and TASK-233 DONE; product 1d49d6275b9cc55a20824cbc9713a2859f820f3e, control accc2c0cf6b6b7a41250e699bfccd8e097135cd1; no admitted assignment. O1 achieved owner independence but retained overbroad diagnostic obligations. The curator requests actual removal of obsolete code, mechanisms and tests, not another additive optimization. TASK-212 is explicitly revised at its backlog boundary to remove the obsolete public workspace confirmation contract and independently serve the remaining local object query. TASK-234 removes unjustified committed inspection fields/computation and the duplicate service inspection surface. Both are runnable independently against the integrated baseline; no new general research or artificial dependency. Remaining O2 inventory/prune preview and passive authority observation machinery are tracked by TASK-235 (backlog pending rebaseline after 212), so narrowing 212 does not silently waive the original O2 outcome. Existing mutation proofs and actual apply/reset/replay obligations remain unchanged; public inspection is not mutation authority. See docs/architecture/inspection-contract-reduction-2026-12-03.md. No legacy response variants or durable migration. Prior execution/review history is retained.
