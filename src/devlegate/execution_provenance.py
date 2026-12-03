@@ -74,8 +74,6 @@ def lifecycle_commit_is_exact(
             return False
     except (GitAncestryError, GitObservationError):
         return False
-    if not _control_report_at(repo, commit, report, runner):
-        return False
     report_path = f"executions/{report.ticket_id}/{report.execution_id}.json"
     expected = {f"A\t{report_path}"}
     if report.report_artifact is not None:

@@ -748,21 +748,16 @@ def test_stale_started_blocker_is_read_only_history(owner):
     with restored._lock():
         status = restored.status_view()
         ticket = inspect_object(restored, "ticket", "T-1")
-        assert ticket["live_diagnostics"]["status"] == "unavailable"
         assert "reset" not in ticket["observation"]
         assert ticket["informational"] and not ticket["mutation_authorized"]
-        service = inspect_object(restored, "service", None)
-        assert service["observation"]["diagnostic_snapshot"] == (
-            restored.published_status_payload()
-        )
-        view = service["observation"]["reset"]
+        service = restored.published_status_payload()
+        view = service["reset"]
         assert view["status"] == "started" and view["reason"] is None
         assert view["operation_id"] == completed["operation_id"]
         assert view["fresh_execution_id"] == completed["fresh_execution_id"]
         assert restored._state["ticket_reset"]["fresh_generation"] == (
             completed["fresh_generation"]
         )
-        assert service["informational"] and not service["mutation_authorized"]
     assert "reset" not in status.plan.reason
     assert restored._state["reset_boundaries"]["T-1"] == [discarded.execution_id]
     assert restored._latest_reviewed_rework_report([discarded]) is None

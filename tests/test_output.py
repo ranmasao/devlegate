@@ -25,6 +25,19 @@ def test_status_renderer_requires_explicit_service_state():
     assert parameter.default is inspect.Parameter.empty
 
 
+def test_status_human_escapes_plan_and_service_controls():
+    snapshot = _execution_snapshot("idle", None)
+    snapshot = dataclasses.replace(
+        snapshot, plan=dataclasses.replace(snapshot.plan, reason="unsafe\x1b[2J"),
+    )
+    text = _render_status_text(
+        snapshot, "running", _execution_projection(snapshot, None),
+        service_metadata={"version": "test", "instance_id": "instance\x1b"},
+    )
+    assert "\x1b" not in text
+    assert "unsafe\\x1b[2J" in text and "instance\\x1b" in text
+
+
 def _execution_snapshot(phase, stage, *, ticket="LAB-1", execution_id="exec-1"):
     observation = GitObservation(
         "main", False, "a" * 40, "origin/main", "b" * 40, True, "fingerprint"

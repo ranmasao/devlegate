@@ -7,24 +7,23 @@ ID before running the corresponding command:
 devlegate inspect ticket "$TICKET_ID" --json
 devlegate inspect execution "$EXECUTION_ID" --json
 devlegate inspect workspace "$TICKET_ID" --json
-devlegate inspect service --json
+devlegate status --json
 ```
 
 The object type selects a versioned schema. Normal `--json` and `--yaml` output
-conventions apply. All four commands use authenticated read-only IPC to the
-existing service. Service, ticket and execution reads run independently of
-mutation-owner scheduling and worker supervision, including retry. Workspace
-inspection retains the owner observation slot and answers at safe points.
+conventions apply. Inspection uses authenticated read-only IPC to the
+existing service. Ticket, execution and workspace reads run independently of
+mutation-owner scheduling and worker supervision, including retry.
 Contention, drain, shutdown and timeouts are reported as observation failures.
 Inspection does not start a service, launch a worker, or refresh the published
 status view.
-IPC `inspect` requires `object_type` and `object_id`; service uses a null ID.
+IPC `inspect` requires `object_type` and an exact `object_id`.
 Execution inspection supports the optional boolean `include_prompt`.
 Inspection is never mutation permission, a reset authorization, or a cleanup
 request. Every successful result has `informational: true` and
 `mutation_authorized: false`.
 
-Ticket, execution, and service use `devlegate.inspect-<type>.v1`. Each envelope
+Ticket and execution use `devlegate.inspect-<type>.v2`. Each envelope
 has `object_type`, `object_id`, `observation`, and `blockers`. Missing or ambiguous
 canonical objects are errors. Unavailable independent evidence is explicitly
 `unknown` or `unproven` and has blockers; it is never inferred from matching
@@ -33,26 +32,28 @@ names, paths, or SHAs.
 ## Ticket
 
 The exact ticket ID resolves to one committed workflow path and state. The view
-contains the immutable blob and text, parsed metadata, dependency graph nodes
-(state/path/blob/edges), and control commit and transition commits. Missing graph
-dependencies and ambiguous nodes are explicit blockers. Working-tree edits do
+contains the immutable path/blob and text, state/title/type, direct dependency IDs,
+and control commit and requested path history. `dependencies` resolves only those
+direct IDs, with `resolution` of `resolved`, `missing`, `ambiguous`, or `malformed`,
+and committed state/path/blob entries where available. Unresolved direct
+dependencies are explicit blockers. Unrelated ticket bodies and the whole workflow
+graph are not read. Scheduler validation still covers the entire workflow and
+fails closed on invalid evidence. Working-tree edits do
 not replace committed ticket content. This view reads committed evidence only
 and does not require local workspace or remote availability.
 
 Ticket reads run independently of mutation-owner admission and worker polling.
 Each captures one verified canonical control revision; ordinary advancement
 after capture does not invalidate that older attributed immutable result.
-Top-level `live_diagnostics.status` is `unavailable`: reset, transfer/rework
-conflict and working-copy annotations are not part of this committed observation.
-Their absence does not mean that no reset or conflict exists. Use `inspect service`
+Reset, transfer/rework conflict and working-copy annotations are not part of this
+committed observation. Use `status`
 for the separately published runtime plan (including a waiting conflict candidate)
 and reset progress. These diagnostics may be older than lifecycle identity and
 never authorize a mutation or replace mutation-time identity checks.
 
 The human view separates the current committed ticket and its text from control
 HEAD and path history. It summarizes direct dependencies and their committed
-evidence, and reports graph-wide blockers; the complete graph remains available
-in JSON and YAML. Path history lists commits affecting the ticket paths, not
+evidence. Path history lists commits affecting the requested ticket paths, not
 necessarily verified state transitions. Long ticket text is shown separately,
 with terminal control characters escaped.
 
@@ -61,8 +62,11 @@ with terminal control characters escaped.
 Only the full execution ID resolves. Ticket IDs, branch names, SHA prefixes, and
 the runtime's latest execution cursor are not substitutes. Duplicate IDs across
 tickets and report/path identity mismatches are refused. The view includes the
-exact immutable report, checkpoint, review and provenance, plus every committed
-report/checkpoint/review version (including deleted or rewritten feedback).
+exact canonical report, its path/blob/publication, review and provenance. Checkpoint,
+base and admission identity are recorded once, inside `report`. The checkpoint
+artifact's path/blob and digest proof state are returned without repeating its text.
+The report's worker claim contains report text once. There is no artifact-version
+enumeration or chronology calculation across other attempts.
 Publication and review proofs use the existing lifecycle attribution rules.
 
 Execution reads capture one verified canonical control revision and detached
@@ -72,28 +76,22 @@ or mix in a newer report, review or generation. Missing or malformed requested
 evidence never selects an older report. Committed report and review facts do not
 require a live workspace or local resource intent.
 
-`latest_execution` is `latest`, `historical`, or `unknown`, based on unambiguous
-publication chronology, independently of `independent_generation`. A missing
-ResourceBinding does not hide the immutable checkpoint or adopt a historical
-resource. Independent generation evidence reads only the exact report generation's
-bounded local intent and verifies its execution, ticket, control, consumed ticket
-blob, admitted product base, repository, path, branch and remote bindings. It does
-not inspect current workspace continuity: `current_local` and
-`checkpoint_matches_current` are `unknown`, and `current_head` is null.
-Top-level `live_diagnostics.status` is `unavailable`; use workspace/service
-inspection for separately labelled live observations. The committed report and
+Exact-path immutable history proofs refuse changed or unproven report/review
+evidence. For absent feedback, a single exact-path history existence probe
+distinguishes never-published from deleted feedback without reading old text.
+Use workspace inspection and status for separately attributed live observations.
+Ordinary execution inspection does not read local generation intent, prompt
+journals, prompt metadata, or logs. The committed report and
 independently verified prompt remain inspectable during worker supervision. An
 active execution without a committed report has no execution inspection result.
 This view does not contact the remote or claim remote continuity.
 
-`local_log` reports the canonical execution log path and whether the log is
-`present`, `missing`, or `unavailable` locally. Use `devlegate logs execution
-"$EXECUTION_ID"` to read it. Inspection does not read the log contents.
+Use `devlegate logs execution "$EXECUTION_ID"` for execution logs.
 
-`worker_prompt` reports local journal availability and, when validated, the
-prompt SHA-256, directive, delivery marker, and a summary of component and
-provenance evidence. The default output omits prompt text and private component
-source details. To request the exact retained text:
+Only explicit `--prompt` / `include_prompt=true` initiates local generation intent
+and journal reads, component validation and prior-review proof. It adds
+`worker_prompt`, describing availability and, when validated, SHA-256, directive,
+delivery, component/provenance summaries and the exact retained text:
 
 ```sh
 devlegate inspect execution "$EXECUTION_ID" --prompt --json
@@ -136,27 +134,28 @@ unsafe configuration, concurrent changes and budgets leave explicit unknowns or
 refuse. Human/JSON/YAML views share this contract. Inspection is never a
 precondition for [reset](reset.md).
 
-## Service
+## Status
 
-The owner identity (including lifecycle readiness) and existing published
-diagnostic status snapshot are returned. No runtime database dump, environment,
-private owner state, or new status observation is added. Diagnostics describe
-the owner's last publication; owner/lifecycle identity is observed at request
-handling. An unpublished diagnostic snapshot is explicitly unavailable.
-The human view selects service identity, lifecycle, worker count and runtime
-phase/stage; it labels published diagnostics as potentially stale rather than
-repeating the project status. JSON and YAML retain the complete v1 snapshot,
-with `diagnostic_snapshot: null` when no status has been published.
+`status` is the public project/service/active-operation diagnostic path. It adds
+request-time service identity and lifecycle readiness to the existing owner-published
+status, with associated `reset` progress when present. `diagnostics` labels the last
+publication as potentially stale. Before a publication exists it is explicitly
+unavailable; observed service identity and lifecycle remain visible without invented
+project diagnostics. Hosted status performs no Git work or owner queue admission.
+Internal lifecycle identity continues to use `ping`.
+Published cleanup timestamps and worker idle ages use integer seconds in JSON and
+YAML. Human output escapes terminal controls; machine formats preserve the same
+semantic data without invoking human renderers.
 
 ## Read-only boundary
 
 All Git inspection reuses the proven no-optional-locks/no-lazy-fetch observation
-runner. Workspace status checks use the existing filter preflight. Execution's
-detached generation intent read does not run workspace status. No hooks,
+runner. Workspace status checks use the existing filter preflight. Opt-in prompt
+generation intent reads do not run workspace status. No hooks,
 conversion filters, fetch, index refresh,
-SQLite write, or worktree/ref mutation is part of inspection. Service reads use
+SQLite write, or worktree/ref mutation is part of inspection. Hosted status uses
 the existing published snapshot without owner admission. Ticket, execution and workspace
-queries share at most two independent read slots, the bounded projection cache,
+queries share at most two independent read slots,
 output limits, cancellation/shutdown handling and the existing 1.75 s overall
 deadline; overload or expired reads are refused. They do not occupy the owner
 observation slot. Immutable evidence remains attributed to its captured revision;
@@ -170,5 +169,5 @@ Install matching CLI and service artifacts at the
 [quiescent upgrade boundary](DEVELOPMENT.md#lifecycle-outcomes-and-quiescent-upgrade).
 Preserve actual WIP, immutable reports/reviews, journals and generation intents.
 Before scheduling, require a fresh ready ping, published status and attributed
-service, ticket and exact execution reads, including an eligible opt-in prompt.
+ticket and exact execution reads, including an eligible opt-in prompt.
 No migration or mixed-version protocol is supported.

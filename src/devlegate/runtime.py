@@ -764,7 +764,6 @@ class ServiceEngine:
             self.state_dir / "worktrees" / self._state_key / "control"
         )
         self._workflow_cache: WorkflowProjectionCache | None = None
-        self._workflow_cache_lock = threading.Lock()
         self._inspection_slots = threading.BoundedSemaphore(2)
         self.execution_worktree_root = self.state_dir / "worktrees" / self._state_key
         self._state: dict[str, object] = {"phase": "idle"}
@@ -816,7 +815,7 @@ class ServiceEngine:
         self._snapshot_lock = threading.Lock()
         self._published_status_snapshot: StatusSnapshot | None = None
         self._published_live_execution: dict[str, object] | None = None
-        self._published_inspection_reset: dict | None = None
+        self._published_reset: dict | None = None
         self._watchdog_view: tuple[str, WorkerActivity | None] | None = None
         self._published_retry_candidates: tuple[dict[str, str], ...] = ()
         self._published_drop_candidates: tuple[dict[str, str], ...] = ()
@@ -1078,17 +1077,19 @@ class ServiceEngine:
             self.status_view()
 
     def published_status_payload(self) -> dict[str, object]:
-        return self._published_status_and_reset()[0]
-
-    def _published_status_and_reset(self) -> tuple[dict[str, object], dict | None]:
         with self._snapshot_lock:
             snapshot = self._published_status_snapshot
             live_execution = self._published_live_execution
             watchdog = self._watchdog_view
-            reset = self._published_inspection_reset
+            reset = self._published_reset
         if snapshot is None:
-            raise DevlegateError("service status view is not ready")
+            return {"diagnostics": {"state": "unavailable",
+                                    "source": "no owner publication yet"}}
         result = snapshot.as_dict()
+        result["diagnostics"] = {"state": "published",
+                                 "source": "last owner publication; may be stale"}
+        if reset is not None:
+            result["reset"] = dict(reset)
         if live_execution is not None:
             result["live_execution"] = dict(live_execution)
         if watchdog is not None and watchdog[0] == snapshot.execution_id:
@@ -1103,9 +1104,9 @@ class ServiceEngine:
                             "idle/warning" if idle >= self._watchdog_policy.warning
                             else "recently active"
                         ),
-                        "idle_seconds": round(idle, 1),
+                        "idle_seconds": int(idle),
                     }
-        return result, dict(reset) if reset is not None else None
+        return result
 
     def published_retry_candidates_view(self) -> tuple[dict[str, str], ...]:
         with self._snapshot_lock:
@@ -1285,10 +1286,6 @@ class ServiceEngine:
         from devlegate.inspection import validate_identity
 
         validate_identity(object_type, object_id, include_prompt=include_prompt)
-        if object_type == "service":
-            from devlegate.inspection import inspect_published_service
-
-            return inspect_published_service(self)
         if object_type in ("ticket", "execution", "workspace"):
             from devlegate.change_explorer import (
                 ObservationError,
@@ -2904,6 +2901,15 @@ class ServiceEngine:
         )
         if worker_running:
             blocked_reason = None
+            if "startup reconciliation is blocked" in snapshot.plan.reason:
+                snapshot = dataclasses.replace(
+                    snapshot, plan=dataclasses.replace(
+                        snapshot.plan,
+                        reason=("current worker remains under service supervision; "
+                                "retained startup admission observation: "
+                                + snapshot.plan.reason),
+                    ),
+                )
         retry_candidates = [
             {
                 "id": failure.ticket_id,
@@ -2931,9 +2937,9 @@ class ServiceEngine:
             if isinstance(reset, dict):
                 from devlegate.ticket_reset import response
 
-                self._published_inspection_reset = response(reset)
+                self._published_reset = response(reset)
             else:
-                self._published_inspection_reset = None
+                self._published_reset = None
             self._published_live_execution = (
                 {
                     key: value
@@ -3194,17 +3200,16 @@ class ServiceEngine:
         return self._stop_requested() or self._lifecycle_drain_pending()
 
     def _committed_workflow(self, head: str) -> WorkflowProjection:
-        self._assert_repository_owner()
         return self._shared_workflow_cache().observe(head)
 
     def _shared_workflow_cache(self) -> WorkflowProjectionCache:
-        """Initialize the shared cache once without locking its Git reads."""
-        with self._workflow_cache_lock:
-            if self._workflow_cache is None:
-                self._workflow_cache = WorkflowProjectionCache(
-                    self.control_worktree, self._workflow_paths(),
-                )
-            return self._workflow_cache
+        """Reuse the scheduler cache only on the serialized repository owner."""
+        self._assert_repository_owner()
+        if self._workflow_cache is None:
+            self._workflow_cache = WorkflowProjectionCache(
+                self.control_worktree, self._workflow_paths(),
+            )
+        return self._workflow_cache
 
     def _ticket_store(
         self, *, head: str | None = None, require_clean: bool = False,
@@ -5665,7 +5670,7 @@ class ServiceEngine:
             status = "clean" if not decisions else ("blocked" if blocked else "partial")
             cleanup: dict[str, object] = {
                 "status": status,
-                "observed_at_unix": time.time(),
+                "observed_at_unix": int(time.time()),
                 "scan_complete": not remote_unobserved and len(targets) < 10000,
                 "inventory": {
                     "candidates": len(targets),
@@ -5689,7 +5694,7 @@ class ServiceEngine:
         ) as error:
             cleanup = {
                 "status": "blocked",
-                "observed_at_unix": time.time(),
+                "observed_at_unix": int(time.time()),
                 "scan_complete": False,
                 "inventory": {"candidates": 0, "remaining": 0},
                 "decisions": [

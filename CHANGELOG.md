@@ -25,7 +25,7 @@ diagnostics, Git-native ticket evolution, and improved local distribution.
   and review against the current specification.
 - Added exact retained-prompt inspection through `inspect execution --prompt`,
   with validated assignment and project-document attribution, a component
-  manifest, and local execution-log status.
+  manifest and independently proved saved-prompt components.
 - Added reset lifecycle journal messages for admission, retirement, requeue,
   and actual fresh execution start.
 - Added source-only `./dev package native-install` for local Debian and Arch
@@ -38,13 +38,17 @@ diagnostics, Git-native ticket evolution, and improved local distribution.
 
 ### Changed
 
-- Integrated scheduler decisions into human-readable status and made ticket,
-  execution, workspace, and service inspection readable and evidence-oriented
+- Integrated scheduler decisions and associated reset progress into status and made ticket,
+  execution and workspace inspection readable and evidence-oriented
   while preserving structured JSON/YAML output. Distinguish committed,
   observed, stale, and unavailable information.
 - Shared a bounded, commit-attributed workflow projection across scheduling,
-  status, inspection, and cleanup, avoiding repeated graph and ticket parsing
+  status and cleanup, avoiding repeated graph and ticket parsing
   without replacing fresh mutation-authority checks.
+- Reduced ordinary ticket inspection to exact requested and direct-dependency
+  reads, and execution inspection to canonical report/review attribution without
+  historical artifact materialization or default local prompt/intent probes.
+  Unified service diagnostics under status; machine output skips human rendering.
 - Rebuilt worker prompts around a concise universal protocol, project
   instructions pinned to the admitted product commit, and available tools.
   Require proportionate focused worker checks, Ruff and whitespace checks,

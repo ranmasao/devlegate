@@ -9,14 +9,12 @@ import hashlib
 import os
 import re
 import subprocess
-import threading
 from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 
-from .change_explorer import ObservationError, _git, observation_timeout
+from .change_explorer import observation_timeout
 from .clean_preview import observe_git
 from .git import GitObservationError
 from .tickets import (
@@ -43,27 +41,9 @@ class WorkflowDirectory:
 
 
 @dataclass(frozen=True)
-class CommittedTicket:
-    id: str
-    state: str
-    path: str  # Exact repository-relative Git path.
-    mode: str
-    object_id: str
-    blob: str | None
-    text: str | None
-    ticket: Ticket | None
-    diagnostic: str | None
-
-
-@dataclass(frozen=True)
 class CommittedWorkflowGraph:
-    directories: tuple[WorkflowDirectory, ...]
-    entries: tuple[CommittedTicket, ...]
-    by_id: Mapping[str, tuple[CommittedTicket, ...]]
     diagnostics: tuple[str, ...]
     store: TicketStore | None
-    inspection_blockers: tuple[str, ...]
-    inspection_invalid_path: str | None
     working_fingerprint: str
 
     @property
@@ -82,7 +62,6 @@ class WorkflowProjection:
 
 @dataclass(frozen=True)
 class _ParsedBlob:
-    text: str | None
     content: TicketContent | None
     error: str | None
     digest: str
@@ -127,7 +106,7 @@ def _remember(cache: OrderedDict, key, value, capacity: int) -> None:
 
 
 class WorkflowProjectionCache:
-    """Bounded shared cache for immutable projections of a configured project."""
+    """Owner-scoped LRU for immutable scheduler projections of a project."""
 
     def __init__(
         self, repo: Path, workflow_paths: Mapping[str, str], *,
@@ -149,51 +128,37 @@ class WorkflowProjectionCache:
             tuple[WorkflowDirectory, ...], CommittedWorkflowGraph
         ] = OrderedDict()
         self._blobs: OrderedDict[str, _ParsedBlob] = OrderedDict()
-        self._lock = threading.Lock()
 
-    def observe(
-        self, control_head: str, *, bounded: bool = False,
-    ) -> WorkflowProjection:
-        """Materialize an exact commit; IPC bounds must not constrain scheduling."""
+    def observe(self, control_head: str) -> WorkflowProjection:
+        """Materialize the full scheduler workflow at an exact commit."""
         if not _OID.fullmatch(control_head):
             raise GitObservationError("workflow requires a full control commit ID")
         if self._git(
-            "rev-parse", "--verify", f"{control_head}^{{commit}}", bounded=bounded,
+            "rev-parse", "--verify", f"{control_head}^{{commit}}",
         ) != control_head.encode("ascii") + b"\n":
             raise GitObservationError(f"not an exact control commit: {control_head}")
         paths = tuple(dict.fromkeys(path for _, path in self._paths))
-        tree = self._tree(control_head, *paths, bounded=bounded)
+        tree = self._tree(control_head, *paths)
         directories = tuple(
             WorkflowDirectory(state, path, *tree.get(path, (None, None)))
             for state, path in self._paths
         )
-        with self._lock:
-            graph = self._graphs.get(directories)
-            if graph is not None:
-                self._graphs.move_to_end(directories)
+        graph = self._graphs.get(directories)
+        if graph is not None:
+            self._graphs.move_to_end(directories)
         if graph is None:
-            graph = self._build(directories, bounded=bounded)
-            with self._lock:
-                # Another reader may have completed the same immutable graph.
-                graph = self._graphs.get(directories, graph)
-                _remember(self._graphs, directories, graph, self._graph_capacity)
+            graph = self._build(directories)
+            _remember(self._graphs, directories, graph, self._graph_capacity)
         return WorkflowProjection(control_head, graph)
 
     def _git(
-        self, *args: str, input_text: str | None = None, bounded: bool = False,
+        self, *args: str, input_text: str | None = None,
     ) -> bytes:
         try:
-            if not bounded:
-                return observe_git(
-                    self._repo, *args, input_text=input_text, binary=True,
-                ).stdout
-            return _git(
-                self._repo, *args, limit=4 * 1024 * 1024,
-                input_bytes=(
-                    input_text.encode("ascii") if input_text is not None else None
-                ),
-            )
-        except (OSError, subprocess.SubprocessError, ObservationError) as error:
+            return observe_git(
+                self._repo, *args, input_text=input_text, binary=True,
+            ).stdout
+        except (OSError, subprocess.SubprocessError) as error:
             detail = getattr(error, "stderr", None)
             reason = os.fsdecode(detail).strip() if detail else str(error)
             command = args[1] if args[0] == "--literal-pathspecs" else args[0]
@@ -201,12 +166,11 @@ class WorkflowProjectionCache:
             raise GitObservationError(message) from error
 
     def _tree(
-        self, oid: str, *paths: str, recursive: bool = False, bounded: bool = False,
+        self, oid: str, *paths: str, recursive: bool = False,
     ) -> dict[str, tuple[str, str]]:
         raw = self._git(
             "--literal-pathspecs", "ls-tree", "--full-tree", "-zt",
             *(('-r',) if recursive else ()), oid, "--", *paths,
-            bounded=bounded,
         )
         rows = raw.split(b"\0")
         entries = {}
@@ -232,13 +196,11 @@ class WorkflowProjectionCache:
             raise GitObservationError(message) from error
         return entries
 
-    def _read_blobs(
-        self, oids: list[str], *, bounded: bool = False,
-    ) -> dict[str, _ParsedBlob]:
+    def _read_blobs(self, oids: list[str]) -> dict[str, _ParsedBlob]:
         if not oids:
             return {}
         raw = self._git(
-            "cat-file", "--batch", input_text="\n".join(oids) + "\n", bounded=bounded,
+            "cat-file", "--batch", input_text="\n".join(oids) + "\n",
         )
         blobs = {}
         offset = 0
@@ -269,7 +231,7 @@ class WorkflowProjectionCache:
                 text = payload.decode("utf-8")
             except UnicodeDecodeError:
                 blobs[oid] = _ParsedBlob(
-                    None, None, "ticket text is not UTF-8", fingerprint,
+                    None, "ticket text is not UTF-8", fingerprint,
                 )
                 continue
             try:
@@ -277,18 +239,17 @@ class WorkflowProjectionCache:
                     text.replace("\r\n", "\n").replace("\r", "\n")
                 )
             except TicketError as error:
-                blobs[oid] = _ParsedBlob(text, None, str(error), fingerprint)
+                blobs[oid] = _ParsedBlob(None, str(error), fingerprint)
             else:
-                blobs[oid] = _ParsedBlob(text, content, None, fingerprint)
+                blobs[oid] = _ParsedBlob(content, None, fingerprint)
         if offset != len(raw):
             raise GitObservationError("trailing data in workflow blob batch response")
         return blobs
 
     def _build(
-        self, directories: tuple[WorkflowDirectory, ...], *, bounded: bool = False,
+        self, directories: tuple[WorkflowDirectory, ...],
     ) -> CommittedWorkflowGraph:
         diagnostics = []
-        nonregular_evidence = []
         listing = {}
         claims = []
         for directory in directories:
@@ -296,29 +257,22 @@ class WorkflowProjectionCache:
                 diagnostics.append(
                     f"managed workflow directory is unavailable: {directory.path}"
                 )
-                if directory.mode not in {None, "100644"}:
-                    nonregular_evidence.append(directory.path)
                 continue
             oid = directory.object_id
             if oid not in listing:
-                listing[oid] = self._tree(oid, recursive=True, bounded=bounded)
+                listing[oid] = self._tree(oid, recursive=True)
             for name, (mode, obj) in sorted(listing[oid].items()):
                 observation_timeout()
-                if mode not in {"040000", "100644"}:
-                    nonregular_evidence.append(f"{directory.path}/{name}")
                 if "/" not in name and is_canonical_ticket_name(name):
                     claims.append((directory, name, mode, obj))
 
         regular = {"100644", "100755"}
         oids = dict.fromkeys(obj for _, _, mode, obj in claims if mode in regular)
-        with self._lock:
-            blobs = {oid: self._blobs[oid] for oid in oids if oid in self._blobs}
+        blobs = {oid: self._blobs[oid] for oid in oids if oid in self._blobs}
         blobs.update(self._read_blobs(
-            [oid for oid in oids if oid not in blobs], bounded=bounded,
+            [oid for oid in oids if oid not in blobs],
         ))
         locations = defaultdict(list)
-        by_id = defaultdict(list)
-        entries = []
         tickets = []
         signatures: dict[str, list[str]] = defaultdict(list)
         for directory, name, mode, obj in claims:
@@ -327,15 +281,13 @@ class WorkflowProjectionCache:
             path = self._repo / relative
             ticket_id = name[:-3]
             locations[ticket_id].append(path)
-            ticket = text = diagnostic = blob = None
+            ticket = diagnostic = None
             if mode not in regular:
                 diagnostic = f"invalid managed ticket entry: {path}"
                 kind, digest = ("symlink" if mode == "120000" else "other"), ""
             else:
-                blob = obj
                 parsed = blobs[obj]
                 kind, digest = "file", parsed.digest
-                text = parsed.text
                 if parsed.content is None:
                     diagnostic = f"invalid ticket {path}: {parsed.error}"
                 else:
@@ -346,22 +298,12 @@ class WorkflowProjectionCache:
                     except TicketError as error:
                         diagnostic = str(error)
             signatures[directory.state].append(f"{directory.state}/{name}\0{kind}\0{digest}\n")
-            entry = CommittedTicket(
-                ticket_id, directory.state, relative, mode, obj,
-                blob, text, ticket, diagnostic,
-            )
-            by_id[ticket_id].append(entry)
-            entries.append(entry)
             if diagnostic is not None:
                 diagnostics.append(diagnostic)
             if ticket is not None:
                 tickets.append(ticket)
         graph_errors = tuple(ticket_graph_errors(tickets, locations))
         diagnostics.extend(map(str, graph_errors))
-        inspection_blockers = tuple(
-            error.inspection_blocker for error in graph_errors
-            if error.inspection_blocker is not None
-        )
         working_entries = []
         for directory in directories:
             kind = {"040000": "dir", "120000": "symlink", None: "missing"}.get(
@@ -369,17 +311,14 @@ class WorkflowProjectionCache:
             )
             working_entries.append(f"{directory.state}\0{kind}\n")
             working_entries.extend(signatures[directory.state])
-        index = MappingProxyType({k: tuple(v) for k, v in by_id.items()})
         store = None if diagnostics else TicketStore(
             tuple(sorted(tickets, key=lambda ticket: ticket.id))
         )
         graph = CommittedWorkflowGraph(
-            directories, tuple(entries), index, tuple(diagnostics), store,
-            inspection_blockers, min(nonregular_evidence, default=None),
+            tuple(diagnostics), store,
             _fingerprint(working_entries),
         )
         observation_timeout()
-        with self._lock:
-            for oid in oids:
-                _remember(self._blobs, oid, blobs[oid], self._blob_capacity)
+        for oid in oids:
+            _remember(self._blobs, oid, blobs[oid], self._blob_capacity)
         return graph

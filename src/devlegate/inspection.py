@@ -36,7 +36,6 @@ from devlegate.execution_workspace import (
 )
 from devlegate.git import resolve_ref_commit
 from devlegate.ipc_protocol import MAX_PAYLOAD_BYTES
-from devlegate.log_reader import observe_execution_log
 from devlegate.project_context import load_worker_project_context
 from devlegate.prompt_journal import (
     PromptJournalError,
@@ -59,7 +58,7 @@ from devlegate.worker_prompt import (
     review_prompt_component,
 )
 
-ObjectType = Literal["ticket", "execution", "workspace", "service"]
+ObjectType = Literal["ticket", "execution", "workspace"]
 _FAILURES = (
     ValueError, RuntimeError, OSError, subprocess.SubprocessError,
     ExecutionWorkspaceError,
@@ -75,11 +74,15 @@ class TicketObservation(TypedDict):
     blob: str
     text: str
     depends_on: list[str]
-    dependency_graph: dict[str, list[dict]]
+    dependencies: list[dict]
     provenance: dict
 
 
-class ExecutionObservation(TypedDict):
+class _PromptObservation(TypedDict, total=False):
+    worker_prompt: dict
+
+
+class ExecutionObservation(_PromptObservation):
     id: str
     ticket_id: str
     report: dict
@@ -87,19 +90,9 @@ class ExecutionObservation(TypedDict):
     blob: str
     publication: str | None
     provenance_state: str
-    checkpoint: dict
+    artifact: dict | None
     review: dict
-    history: dict
-    latest_execution: str
-    independent_generation: dict
     control_head: str
-    local_log: dict
-    worker_prompt: dict
-
-
-class ServiceObservation(TypedDict):
-    owner: dict
-    diagnostic_snapshot: dict | None
 
 
 class WorkspaceObservation(TypedDict):
@@ -111,16 +104,13 @@ class WorkspaceObservation(TypedDict):
 def validate_identity(
     object_type: str, object_id: str | None, *, include_prompt: bool = False,
 ) -> None:
-    if object_type not in ("ticket", "execution", "workspace", "service"):
+    if object_type not in ("ticket", "execution", "workspace"):
         raise EvidenceError("unsupported inspection object type")
     if type(include_prompt) is not bool or (
         include_prompt and object_type != "execution"
     ):
         raise EvidenceError("inspection prompt opt-in is boolean and execution-only")
-    if object_type == "service":
-        if object_id is not None:
-            raise EvidenceError("service inspection does not accept an object ID")
-    elif not isinstance(object_id, str) or not re.fullmatch(
+    if not isinstance(object_id, str) or not re.fullmatch(
         r"[A-Za-z0-9][A-Za-z0-9_-]*", object_id,
     ):
         raise EvidenceError("inspection requires an exact canonical object ID")
@@ -130,10 +120,10 @@ def validate_identity(
 class InspectionView:
     schema: str
     object_type: ObjectType
-    object_id: str | None
+    object_id: str
     observation: (
         TicketObservation | ExecutionObservation
-        | ServiceObservation | WorkspaceObservation
+        | WorkspaceObservation
     )
     blockers: tuple[str, ...] = ()
     informational: bool = True
@@ -188,40 +178,63 @@ def _capture_control(owner):
     return head, identity
 
 
-def _committed_ticket(
-    control, workflow, graph, head: str, object_id: str, *, runner=observe_git,
-):
-    """Describe one ticket using only its supplied immutable graph and revision."""
-    if graph.inspection_invalid_path is not None:
-        raise EvidenceError(
-            f"non-regular canonical evidence: {graph.inspection_invalid_path}"
-        )
-    matches = graph.by_id.get(object_id, ())
+def _ticket_entries(control, workflow, head, object_id, *, runner):
+    paths = [(state, f"{directory}/{object_id}.md")
+             for state, directory in workflow.items()]
+    tree = _tree(control, head, *(path for _, path in paths), runner=runner)
+    # A pathspec can also match a directory. Only the exact canonical file
+    # identifies a ticket; a directory at that coordinate is malformed evidence.
+    if set(tree) - {path for _, path in paths}:
+        raise EvidenceError(f"non-regular canonical evidence: {object_id}")
+    return [{"state": state, "path": path, "blob": tree[path]}
+            for state, path in paths if path in tree]
+
+
+def _committed_ticket(control, workflow, head, object_id, *, runner=observe_git):
+    """Resolve only the requested object and its direct dependency coordinates."""
+    matches = _ticket_entries(control, workflow, head, object_id, runner=runner)
     if len(matches) != 1:
         raise EvidenceError("ticket has no unique canonical committed state")
     entry = matches[0]
-    nodes: dict[str, list[dict]] = {}
-    for node in sorted(graph.entries, key=lambda item: item.path):
+    text = _blob(control, entry["blob"], runner=runner)
+    ticket = parse_ticket_text(control / entry["path"], entry["state"], text)
+    dependencies, blockers = [], []
+    for dependency in ticket.depends_on:
         observation_timeout()
-        if node.ticket is None:
-            raise TicketError(node.diagnostic or "invalid committed ticket")
-        nodes.setdefault(node.id, []).append({
-            "state": node.state, "path": node.path, "blob": node.blob,
-            "depends_on": list(node.ticket.depends_on),
-        })
-    ticket = entry.ticket
-    assert ticket is not None and entry.blob is not None and entry.text is not None
+        resolution = {"id": dependency, "resolution": "missing", "entries": []}
+        try:
+            entries = _ticket_entries(
+                control, workflow, head, dependency, runner=runner,
+            )
+            resolution["entries"] = entries
+            resolution["resolution"] = (
+                "ambiguous" if len(entries) > 1 else "missing"
+            )
+            if len(entries) == 1:
+                item = entries[0]
+                parse_ticket_text(
+                    control / item["path"], item["state"],
+                    _blob(control, item["blob"], runner=runner),
+                )
+                resolution["resolution"] = "resolved"
+        except (EvidenceError, TicketError, UnicodeDecodeError) as error:
+            resolution.update(resolution="malformed", diagnostic=str(error))
+        if resolution["resolution"] != "resolved":
+            blockers.append(
+                f"direct dependency {dependency}: {resolution['resolution']}",
+            )
+        dependencies.append(resolution)
     history = runner(
         control, "log", "--format=%H", "--no-renames", head, "--",
         *(f"{p}/{object_id}.md" for p in workflow.values()),
     ).stdout.splitlines()
     return {
-        "id": object_id, "state": entry.state, "type": ticket.type,
-        "title": ticket.title, "path": entry.path, "blob": entry.blob,
-        "text": entry.text,
-        "depends_on": list(ticket.depends_on), "dependency_graph": nodes,
+        "id": object_id, "state": entry["state"], "type": ticket.type,
+        "title": ticket.title, "path": entry["path"], "blob": entry["blob"],
+        "text": text,
+        "depends_on": list(ticket.depends_on), "dependencies": dependencies,
         "provenance": {"control_head": head, "history": history},
-    }, list(graph.inspection_blockers)
+    }, blockers
 
 
 def _prompt_review(control, report, workflow, value, sections, *, runner) -> str:
@@ -317,7 +330,7 @@ def _prompt_project(repo, admitted_base, value, sections) -> str:
 
 
 def _observe_prompt(
-    owner, report, workflow, *, proved, admission, include_prompt, runner,
+    owner, report, workflow, *, proved, admission, runner,
 ) -> dict:
     try:
         value, prompt = read_prompt_journal(owner.state_dir, report.execution_id)
@@ -360,16 +373,14 @@ def _observe_prompt(
         "review_binding": review_binding,
         "manifest": "validated" if sections is not None else "absent",
     }
-    if sections is not None:
-        result.update(components=list(sections), project_component=project_source)
-    if include_prompt:
-        if sections is None:
-            result.update(text_status="unavailable", text_reason=(
-                "Saved prompt has no component manifest; "
-                "independent text proof is unavailable."
-            ))
-        else:
-            result.update(text=value["prompt"], text_status="available")
+    if sections is None:
+        result.update(text_status="unavailable", text_reason=(
+            "Saved prompt has no component manifest; "
+            "independent text proof is unavailable."
+        ))
+    else:
+        result.update(components=list(sections), project_component=project_source,
+                      text=value["prompt"], text_status="available")
     return result
 
 
@@ -427,9 +438,16 @@ def _execution(
                           decision=decision, binding=binding)
         except _FAILURES as error:
             blockers.append(f"review unproven: {error}")
-    # Retain every committed version, including deleted or rewritten feedback.
-    checkpoint = {"head": report.workspace_head, "control_head": report.control_head,
-                  "base_head": report.code_base_head, "artifact": None}
+    else:
+        # Existence of one exact-path change is sufficient to distinguish never
+        # published from deleted feedback. Do not materialize historical blobs.
+        if runner(
+            control, "log", "-1", "--format=%H", "--full-history", head, "--",
+            review_path,
+        ).stdout.strip():
+            review["state"] = "deleted"
+            blockers.append("historical immutable review disappeared")
+    artifact_observation = None
     if report.report_artifact is not None:
         artifact = report.report_artifact
         artifact_oid = tree.get(artifact)
@@ -437,40 +455,36 @@ def _execution(
             blockers.append("immutable checkpoint artifact is missing")
         else:
             text = _blob(control, artifact_oid, runner=runner)
-            checkpoint["artifact"] = {"path": artifact, "blob": artifact_oid,
-                                      "text": text, "state": "unproven"}
+            artifact_observation = {"path": artifact, "blob": artifact_oid,
+                                    "state": "unproven"}
             try:
                 _history(control, head, artifact, artifact_oid, runner=runner)
                 if hashlib.sha256(text.encode()).hexdigest() != report.report_sha256:
                     raise EvidenceError("checkpoint artifact digest mismatch")
-                checkpoint["artifact"]["state"] = "proved"
+                artifact_observation["state"] = "proved"
             except _FAILURES as error:
                 blockers.append(str(error))
-    history = {}
-    artifact_paths = [path, review_path]
-    if report.report_artifact:
-        artifact_paths.append(report.report_artifact)
-    for artifact in artifact_paths:
-        versions = []
-        for revision in runner(
-            control, "log", "--format=%H", "--full-history", head, "--", artifact,
-        ).stdout.splitlines():
-            version_oid = _tree(
-                control, revision, artifact, runner=runner,
-            ).get(artifact)
-            versions.append({
-                "commit": revision, "blob": version_oid,
-                "text": (_blob(control, version_oid, runner=runner)
-                         if version_oid else None),
-            })
-        history[artifact] = versions
-    if history[review_path] and review["state"] == "absent":
-        review["state"] = "deleted"
-        blockers.append("historical immutable review disappeared")
-    generation: dict = {"state": "unproven", "generation": report.resource_generation,
-                        "current_local": "unknown", "current_head": None,
-                         "checkpoint_matches_current": "unknown"}
+    result = {
+        "id": object_id, "ticket_id": report.ticket_id,
+        "report": report.as_dict(), "path": path, "blob": oid,
+        "publication": publication, "provenance_state": provenance,
+        "artifact": artifact_observation, "review": review, "control_head": head,
+    }
+    if include_prompt:
+        result["worker_prompt"] = _execution_prompt(
+            owner, report, object_id, identity, workflow,
+            proved=provenance == "proved", runner=runner,
+        )
+    return result, blockers
+
+
+def _execution_prompt(
+    owner, report, object_id, identity, workflow, *, proved, runner,
+):
+    """Local admission and journal proofs exist only for explicit prompt reads."""
+    control = owner.control_worktree
     prompt_admission = None
+    admission_error = None
     try:
         manager = ExecutionWorkspaceManager(
             owner.repo, owner.execution_worktree_root, report.ticket_id,
@@ -500,97 +514,33 @@ def _execution(
             raise EvidenceError("report and independent generation disagree")
         if intent["common"] == identity["common"]:
             prompt_admission = intent["base"], intent["ticket_blob"]
-        generation["state"] = "observed"
     except ObservationError:
         # Optional local admission cannot hide independently proved committed
         # evidence. Do not expose Git diagnostics supplied by local artifacts.
-        blockers.append("independent generation unproven: admission read unavailable")
+        admission_error = "Independent generation admission read unavailable."
     except _FAILURES as error:
-        blockers.append(f"independent generation unproven: {error}")
-    # Publication chronology determines latest; generation identity is separate.
-    latest = "unknown"
-    publications = []
-    try:
-        for candidate, candidate_oid in tree.items():
-            if (
-                Path(candidate).parent.as_posix() == f"executions/{report.ticket_id}"
-                and candidate.endswith(".json")
-            ):
-                publications.append((
-                    _history(control, head, candidate, candidate_oid, runner=runner),
-                    Path(candidate).stem,
-                ))
-        chronology = runner(
-            control, "rev-list", "--first-parent", head,
-        ).stdout.splitlines()
-        ranks = {revision: index for index, revision in enumerate(chronology)}
-        if any(revision not in ranks for revision, _ in publications):
-            raise EvidenceError("execution chronology is ambiguous")
-        rank = min(ranks[revision] for revision, _ in publications)
-        newest = [identifier for revision, identifier in publications
-                  if ranks[revision] == rank]
-        if len(newest) != 1:
-            raise EvidenceError("latest execution publication is ambiguous")
-        latest = "latest" if newest[0] == object_id else "historical"
-    except _FAILURES as error:
-        blockers.append(str(error))
-    return {
-        "id": object_id, "ticket_id": report.ticket_id,
-        "report": report.as_dict(), "path": path, "blob": oid,
-        "publication": publication, "provenance_state": provenance,
-        "checkpoint": checkpoint,
-        "review": review, "history": history, "latest_execution": latest,
-        "independent_generation": generation, "control_head": head,
-        "local_log": observe_execution_log(
-            owner.state_dir, owner._state_key, object_id,
-        ),
-        "worker_prompt": _observe_prompt(
-            owner, report, workflow, proved=provenance == "proved",
-            admission=prompt_admission, include_prompt=include_prompt, runner=runner,
-        ),
-    }, blockers
-
-
-def inspect_published_service(owner) -> dict:
-    """Inspect the published service view without entering the repository owner."""
-    from devlegate.ipc_server import _service_identity
-    from devlegate.runtime import DevlegateError
-
-    try:
-        diagnostics, reset = owner._published_status_and_reset()
-    except DevlegateError as error:
-        if str(error) != "service status view is not ready":
-            raise
-        diagnostics, reset = None, None
-    observation = {
-        "owner": _service_identity(owner), "diagnostic_snapshot": diagnostics,
-    }
-    if reset is not None:
-        observation["reset"] = reset
-    return InspectionView(
-        "devlegate.inspect-service.v1", "service", None, observation,
-    ).as_dict()
+        admission_error = f"Independent generation unproven: {error}"
+    prompt = _observe_prompt(
+        owner, report, workflow, proved=proved,
+        admission=prompt_admission, runner=runner,
+    )
+    if admission_error is not None:
+        prompt["admission_reason"] = admission_error
+    return prompt
 
 
 def inspect_committed_ticket(owner, object_id: str) -> dict:
     """Independent immutable evidence; no mutable checkout or owner authority."""
     control = owner.control_worktree
     head, _identity = _capture_control(owner)
-    projection = owner._shared_workflow_cache().observe(head, bounded=True)
     observation, blockers = _committed_ticket(
-        control, owner._workflow_paths(), projection.graph, head, object_id,
+        control, owner._workflow_paths(), head, object_id,
         runner=_independent_git,
     )
-    result = InspectionView(
-        "devlegate.inspect-ticket.v1", "ticket", object_id, observation,
+    return InspectionView(
+        "devlegate.inspect-ticket.v2", "ticket", object_id, observation,
         tuple(sorted(set(blockers))),
     ).as_dict()
-    result["live_diagnostics"] = {
-        "status": "unavailable",
-        "reason": "reset, transfer conflict and working-copy state are not part "
-                  "of this committed observation; use service diagnostics",
-    }
-    return result
 
 
 def inspect_committed_execution(owner, object_id: str, *, include_prompt=False) -> dict:
@@ -605,16 +555,10 @@ def inspect_committed_execution(owner, object_id: str, *, include_prompt=False) 
         inputs, head, object_id, identity, include_prompt=include_prompt,
         runner=_independent_git,
     )
-    result = InspectionView(
-        "devlegate.inspect-execution.v1", "execution", object_id,
+    return InspectionView(
+        "devlegate.inspect-execution.v2", "execution", object_id,
         observation, tuple(sorted(set(blockers))),
     ).as_dict()
-    result["live_diagnostics"] = {
-        "status": "unavailable",
-        "reason": "current workspace continuity and worker state are not part of "
-                  "this committed observation; use workspace/service inspection",
-    }
-    return result
 
 
 def inspect_object(
@@ -622,8 +566,6 @@ def inspect_object(
     include_prompt: bool = False,
 ) -> dict:
     validate_identity(object_type, object_id, include_prompt=include_prompt)
-    if object_type == "service":
-        return inspect_published_service(owner)
     if object_type == "ticket":
         assert object_id is not None
         return inspect_committed_ticket(owner, object_id)

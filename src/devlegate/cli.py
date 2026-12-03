@@ -55,7 +55,13 @@ from devlegate.log_reader import (
     ticket_log,
 )
 from devlegate.operational_log import service_log
-from devlegate.output import add_output_arguments, emit, render_grid, render_table
+from devlegate.output import (
+    _display,
+    add_output_arguments,
+    emit,
+    render_grid,
+    render_table,
+)
 from devlegate.platform_support import HOSTED_RUNTIME_ERROR, hosted_runtime_supported
 from devlegate.project_registry import (
     ProjectRegistry,
@@ -114,12 +120,14 @@ def _service_engine(
 
 @dataclasses.dataclass(frozen=True)
 class ReadOnlyView:
-    value: StatusSnapshot
+    value: StatusSnapshot | None
     service_state: str
     live_execution: dict[str, object] | None = None
     service_failure: dict[str, object] | None = None
     service_metadata: dict[str, object] | None = None
     worker_liveness: dict[str, object] | None = None
+    diagnostics: dict[str, object] | None = None
+    reset: dict[str, object] | None = None
 
 
 def _service_metadata(response: dict[str, object]) -> dict[str, object]:
@@ -185,7 +193,10 @@ def _read_only_view(env_file: Path) -> ReadOnlyView:
             raise DevlegateError(str(error)) from ipc_error
         assert response is not None
         try:
-            value = decode_status(response)
+            diagnostics = response.get("diagnostics")
+            unavailable = (isinstance(diagnostics, dict)
+                           and diagnostics.get("state") == "unavailable")
+            value = None if unavailable else decode_status(response)
             live_execution = response.get("live_execution")
             if not isinstance(live_execution, dict):
                 live_execution = None
@@ -205,6 +216,9 @@ def _read_only_view(env_file: Path) -> ReadOnlyView:
                         liveness := response.get("worker_liveness"), dict
                     ) else None
                 ),
+                diagnostics=diagnostics if isinstance(diagnostics, dict) else None,
+                reset=response.get("reset") if isinstance(response.get("reset"), dict)
+                else None,
             )
         except IPCClientError as decode_error:
             raise DevlegateError(str(decode_error)) from decode_error
@@ -376,42 +390,19 @@ def _render_ticket_inspection(result: dict) -> str:
                        ("State", "state"), ("Path", "path"), ("Blob", "blob")):
         field(label, observation.get(key))
 
-    lines.extend(["", "Dependencies (committed graph)"])
-    dependencies = observation.get("depends_on")
-    if dependencies is None:
-        field("Direct dependencies", None)
-    elif not dependencies:
+    lines.extend(["", "Direct dependencies (captured committed evidence)"])
+    for dependency in observation.get("dependencies", []):
+        field("Ticket", dependency["id"])
+        field("Resolution", dependency["resolution"], "    ")
+        for entry in dependency["entries"]:
+            for label, key in (("State", "state"), ("Path", "path"), ("Blob", "blob")):
+                field(label, entry[key], "    ")
+        if "diagnostic" in dependency:
+            field("Diagnostic", dependency["diagnostic"], "    ")
+    if not observation.get("depends_on"):
         field("Direct dependencies", "none")
-    else:
-        for dependency in dependencies:
-            field("Direct dependency", dependency)
-    graph = observation.get("dependency_graph")
-    if graph is None:
-        field("Graph", None)
-    elif not graph:
-        field("Graph", "empty")
-    else:
-        # The graph covers the whole repository. Show evidence for the direct
-        # dependencies here; global inconsistencies remain visible as blockers.
-        for node in dependencies or []:
-            entries = graph.get(node, [])
-            field("Ticket", node)
-            if not entries:
-                field("Evidence", "unavailable", "    ")
-            for entry in entries:
-                for label, key in (("State", "state"), ("Path", "path"),
-                                   ("Blob", "blob")):
-                    field(label, entry.get(key), "    ")
-                deps = entry.get("depends_on")
-                if deps is None:
-                    field("Depends on", None, "    ")
-                elif not deps:
-                    field("Depends on", "none", "    ")
-                else:
-                    for dep in deps:
-                        field("Depends on", dep, "    ")
 
-    lines.extend(["", "Blockers (graph evidence)"])
+    lines.extend(["", "Blockers (direct dependency evidence)"])
     blockers = result.get("blockers")
     if blockers is None:
         field("Blockers", None)
@@ -434,21 +425,6 @@ def _render_ticket_inspection(result: dict) -> str:
         for commit in history:
             field("Commit", commit)
 
-    reset = observation.get("reset")
-    if isinstance(reset, dict):
-        lines.extend(["", "Reset operation (runtime observation)"])
-        for label, key in (("Accepted", "accepted"), ("Ticket ID", "ticket_id"),
-                           ("Operation ID", "operation_id"), ("Status", "status"),
-                           ("Stage", "stage"), ("Reason", "reason"),
-                           ("Fresh execution ID", "fresh_execution_id")):
-            field(label, reset.get(key))
-
-    diagnostics = result.get("live_diagnostics")
-    if isinstance(diagnostics, dict):
-        lines.extend(["", "Live diagnostics (separate observation)"])
-        field("Status", diagnostics.get("status"))
-        field("Reason", diagnostics.get("reason"))
-
     lines.extend(["", "Ticket text (captured committed blob)"])
     lines.append(safe(observation.get("text") if observation.get("text") is not None
                       else "unavailable"))
@@ -463,10 +439,8 @@ def _render_execution_inspection(result: dict) -> str:
     observation = mapping(result.get("observation"))
     report = mapping(observation.get("report"))
     claim = mapping(report.get("worker_claim"))
-    checkpoint = mapping(observation.get("checkpoint"))
-    artifact = mapping(checkpoint.get("artifact"))
+    artifact = mapping(observation.get("artifact"))
     review = mapping(observation.get("review"))
-    generation = mapping(observation.get("independent_generation"))
     lines = ["Execution inspection"]
     width = max(20, shutil.get_terminal_size(fallback=(80, 24)).columns)
 
@@ -509,7 +483,6 @@ def _render_execution_inspection(result: dict) -> str:
     section("Identity and publication")
     for label, value in (("Execution ID", observation.get("id")),
                          ("Ticket ID", observation.get("ticket_id")),
-                         ("Execution chronology", observation.get("latest_execution")),
                          ("Report path", observation.get("path")),
                          ("Report blob", observation.get("blob")),
                          ("Publication", observation.get("publication")),
@@ -532,9 +505,10 @@ def _render_execution_inspection(result: dict) -> str:
     block("Worker summary", claim.get("summary"))
 
     section("Checkpoint (recorded in report; not current local proof)")
-    for label, value in (("Workspace HEAD", checkpoint.get("head")),
-                         ("Base HEAD", checkpoint.get("base_head")),
-                         ("Admission control HEAD", checkpoint.get("control_head")),
+    for label, value in (("Workspace HEAD", report.get("workspace_head")),
+                         ("Base HEAD", report.get("code_base_head")),
+                         ("Admission control HEAD", report.get("control_head")),
+                         ("Resource generation", report.get("resource_generation")),
                          ("Execution branch", report.get("execution_branch")),
                          ("Execution path", report.get("execution_path")),
                          ("Artifact state", artifact.get(
@@ -555,25 +529,12 @@ def _render_execution_inspection(result: dict) -> str:
     if review.get("text") is not None:
         block("Reviewer text (current committed blob)", review["text"])
 
-    section("Independent generation and current local identity")
-    for label, key in (("Generation state", "state"), ("Generation", "generation"),
-                       ("Current local", "current_local"),
-                       ("Current local HEAD", "current_head"),
-                       ("Checkpoint matches current", "checkpoint_matches_current")):
-        field(label, generation.get(key))
-    diagnostics = mapping(result.get("live_diagnostics"))
-    if diagnostics:
-        field("Live diagnostics", diagnostics.get("status"))
-        field("Reason", diagnostics.get("reason"))
-
-    local_log = mapping(observation.get("local_log"))
     prompt = mapping(observation.get("worker_prompt"))
-    section("Local diagnostics (not committed history or remote availability)")
-    for label, value in (("Log state", local_log.get("status")),
-                         ("Log path", local_log.get("path")),
-                         ("Log detail", local_log.get("reason")),
-                         ("Prompt state", prompt.get("status")),
+    if prompt:
+        section("Saved worker prompt (explicit local evidence)")
+    for label, value in (("Prompt state", prompt.get("status")),
                          ("Prompt detail", prompt.get("reason")),
+                         ("Admission detail", prompt.get("admission_reason")),
                          ("Prompt SHA-256", prompt.get("sha256")),
                          ("Directive", prompt.get("directive")),
                          ("Local delivery", prompt.get("delivery")),
@@ -592,38 +553,8 @@ def _render_execution_inspection(result: dict) -> str:
 
     section("Blockers")
     items("Blocker", result.get("blockers"))
-    if artifact.get("text") is not None:
-        block("Worker report (committed artifact)", artifact["text"])
-    elif claim.get("report") is not None:
-        block("Worker report (recorded in report; artifact unavailable)",
-              claim["report"])
-
-    section("Historical artifact versions (newest first; details in --json/--yaml)")
-    history = observation.get("history")
-    if history is None:
-        field("History", None)
-    elif not history:
-        field("History", "none")
-    else:
-        for path, versions in history.items():
-            field("Artifact", path)
-            field("Versions", len(versions))
-            deleted = sum(
-                version.get("blob", "unknown") is None for version in versions
-            )
-            unknown = sum("blob" not in version for version in versions)
-            if deleted:
-                field("Deleted versions", deleted)
-            if unknown:
-                field("Versions with unknown blob", unknown)
-            for version in versions[:3]:
-                field("Commit", version.get("commit"))
-                blob = version.get("blob", "unknown")
-                field("Blob", "deleted" if blob is None else blob)
-            omitted = max(0, len(versions) - 3)
-            if omitted:
-                field("Older versions omitted",
-                      f"{omitted} (full versions in --json/--yaml)")
+    if claim.get("report") is not None:
+        block("Worker report (canonical report)", claim["report"])
     return "\n".join(lines)
 
 
@@ -705,66 +636,6 @@ def _render_workspace_inspection(result: dict) -> str:
     return "\n".join(lines)
 
 
-def _render_service_inspection(result: dict) -> str:
-    """Render only service facts, keeping publication and request time distinct."""
-    def mapping(value):
-        return value if isinstance(value, dict) else {}
-
-    def value(data, key, *, null="none"):
-        if key not in data:
-            return "unavailable"
-        item = data[key]
-        if item is None:
-            return null
-        if isinstance(item, bool):
-            return "yes" if item else "no"
-        if isinstance(item, (str, int)):
-            return str(item)
-        return "unavailable"
-
-    observation = mapping(result.get("observation"))
-    owner = mapping(observation.get("owner"))
-    lifecycle = mapping(owner.get("lifecycle"))
-    workers = mapping(lifecycle.get("workers"))
-    snapshot = observation.get("diagnostic_snapshot")
-    lines = ["Service inspection", "", "Owner (observed at request)"]
-    width = max(20, shutil.get_terminal_size(fallback=(80, 24)).columns)
-
-    def field(label, text):
-        # Escape terminal controls while preserving printable Unicode.
-        text = "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in text)
-        # textwrap counts code points, while wide terminal characters occupy two
-        # columns. A conservative width keeps even unbroken CJK tokens within it.
-        wrap_width = (width // 2 if any(
-            unicodedata.east_asian_width(c) in "WF" for c in text
-        ) else width)
-        lines.extend(textwrap.wrap(
-            text, width=wrap_width, initial_indent=f"  {label}: ",
-            subsequent_indent="    ", break_long_words=True,
-            break_on_hyphens=False,
-        ) or [f"  {label}: "])
-
-    for label, key in (("Service", "service"), ("Version", "version"),
-                       ("PID", "pid"), ("Instance ID", "instance_id"),
-                       ("Protocol version", "protocol_version")):
-        field(label, value(owner, key, null="unavailable"))
-    lines.extend(["", "Lifecycle (observed at request)"])
-    for label, data, key in (("Phase", lifecycle, "phase"),
-                             ("Ready", lifecycle, "ready"),
-                             ("Intent", lifecycle, "intent"),
-                             ("Forced", lifecycle, "force"),
-                             ("Active workers", workers, "active")):
-        field(label, value(data, key, null="unavailable"))
-    lines.extend(["", "Published diagnostics (last publication; may be stale)"])
-    if not isinstance(snapshot, dict):
-        field("Snapshot", "unavailable")
-    else:
-        execution = mapping(snapshot.get("execution"))
-        field("Runtime phase", value(execution, "phase", null="unavailable"))
-        field("Execution stage", value(execution, "stage"))
-    return "\n".join(lines)
-
-
 def _inspect_daemon(env_file: Path, args) -> int:
     try:
         locator = RuntimeLocator.from_env(env_file)
@@ -777,9 +648,10 @@ def _inspect_daemon(env_file: Path, args) -> int:
         result = request(locator.socket_path, "inspect", payload)
     except (RuntimeLocatorError, IPCClientError) as error:
         raise DevlegateError(str(error)) from error
-    if args.object_type == "service":
-        text = _render_service_inspection(result)
-    elif args.object_type == "ticket" and isinstance(result.get("observation"), dict):
+    if args.output_format != "table":
+        emit(result, args.output_format, "")
+        return 0
+    if args.object_type == "ticket" and isinstance(result.get("observation"), dict):
         text = _render_ticket_inspection(result)
     elif (args.object_type == "execution"
           and isinstance(result.get("observation"), dict)):
@@ -2441,6 +2313,13 @@ def _render_status_text(
         lines.extend(["", f"Service version: {service_metadata['version']}"])
         if "pid" in service_metadata:
             lines.append(f"Service PID: {service_metadata['pid']}")
+        if "instance_id" in service_metadata:
+            lines.append(f"Service instance: {service_metadata['instance_id']}")
+        if isinstance(lifecycle, dict):
+            lines.append(f"Lifecycle (observed at request): {lifecycle.get('phase')}")
+            lines.append(f"Ready: {'yes' if lifecycle.get('ready') else 'no'}")
+            if isinstance(workers, dict):
+                lines.append(f"Active workers: {workers.get('active')}")
         if (
             service_metadata["version"] != "unknown"
             and service_metadata["version"] != __version__
@@ -2697,7 +2576,7 @@ def _render_status_text(
                 ),
             ]
         )
-    return "\n".join(lines)
+    return _display("\n".join(lines))
 
 
 def _render_check_text(result: dict[str, object]) -> str:
@@ -3289,10 +3168,9 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_commands = inspect_parser.add_subparsers(
         dest="object_type", required=True, parser_class=DevlegateArgumentParser,
     )
-    for object_type in ("ticket", "execution", "workspace", "service"):
+    for object_type in ("ticket", "execution", "workspace"):
         object_parser = inspect_commands.add_parser(object_type)
-        if object_type != "service":
-            object_parser.add_argument("object_id")
+        object_parser.add_argument("object_id")
         if object_type == "execution":
             object_parser.add_argument(
                 "--prompt", action="store_true",
@@ -3677,6 +3555,25 @@ def _main() -> int:
         if args.command == "status":
             view = _read_only_view(env_file)
             snapshot = view.value
+            if snapshot is None:
+                payload = {
+                    "client": {"version": __version__},
+                    "service": {"state": view.service_state,
+                                **(view.service_metadata or {})},
+                    "diagnostics": view.diagnostics,
+                }
+                text = ""
+                if args.output_format == "table":
+                    text = render_grid("Service (observed at request)",
+                                       ("Field", "Observation"), [
+                        (key, json.dumps(value, ensure_ascii=True))
+                        for key, value in payload["service"].items()
+                    ]) + (
+                        "\nPublished diagnostics: unavailable "
+                        "(no owner publication yet)"
+                    )
+                emit(payload, args.output_format, text)
+                return 1
             assert isinstance(snapshot, StatusSnapshot)
             execution = _execution_projection(
                 snapshot, view.live_execution, view.service_state
@@ -3690,6 +3587,10 @@ def _main() -> int:
                 payload["service"].update(view.service_metadata)
             if view.service_failure is not None:
                 payload["service"]["failure"] = view.service_failure
+            if view.diagnostics is not None:
+                payload["diagnostics"] = view.diagnostics
+            if view.reset is not None:
+                payload["reset"] = view.reset
             payload["execution"] = {
                 **payload["execution"],
                 "state": execution["state"],
@@ -3700,17 +3601,25 @@ def _main() -> int:
             if view.worker_liveness is not None:
                 execution["worker_liveness"] = view.worker_liveness
                 payload["execution"]["worker_liveness"] = view.worker_liveness
-            emit(
-                payload,
-                args.output_format,
-                _render_status_text(
+            text = ""
+            if args.output_format == "table":
+                text = _render_status_text(
                     snapshot,
                     view.service_state,
                     execution,
                     view.service_failure,
                     view.service_metadata,
-                ),
-            )
+                )
+                if view.diagnostics is not None:
+                    text += "\nDiagnostics: last owner publication; may be stale"
+                if view.reset is not None:
+                    text += "\n" + render_grid(
+                        "Reset (associated owner publication)",
+                        ("Field", "Observation"),
+                        [(key, json.dumps(value, ensure_ascii=True))
+                         for key, value in view.reset.items()],
+                    )
+            emit(payload, args.output_format, text)
             return (
                 1
                 if (

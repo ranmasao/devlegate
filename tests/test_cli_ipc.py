@@ -365,6 +365,37 @@ def test_status_uses_daemon_ipc_without_fallback(
         if key not in {"execution", "service"}:
             assert payload[key] == value
 
+@pytest.mark.parametrize("output", ["json", "yaml", "table"])
+def test_status_before_diagnostics_preserves_live_identity(
+    cli_daemon, git_fixture, monkeypatch, capsys, output,
+):
+    from devlegate._vendor import nanoyaml
+    from devlegate.service import ServiceEngine
+
+    config = _short_runtime_config(git_fixture)
+    cli_daemon._published_status_snapshot = None
+    monkeypatch.setattr(cli_daemon, "published_status_payload", lambda: (
+        ServiceEngine.published_status_payload(cli_daemon)
+    ))
+    monkeypatch.setattr(cli, "_service_engine",
+                        lambda *_a, **_kw: pytest.fail("direct fallback used"))
+    monkeypatch.setattr(sys, "argv", [
+        "devlegate", "--env", str(config), "status",
+        *([] if output == "table" else [f"--{output}"]),
+    ])
+    assert main() == 1
+    text = capsys.readouterr().out
+    if output == "table":
+        assert "Published diagnostics: unavailable" in text
+        assert "instance_id" in text and "lifecycle" in text
+    else:
+        payload = json.loads(text) if output == "json" else nanoyaml.loads(text)
+        assert payload["diagnostics"]["state"] == "unavailable"
+        assert payload["service"]["instance_id"]
+        assert payload["service"]["lifecycle"]
+        assert "plan" not in payload and "execution" not in payload
+
+
 def test_status_plan_uses_daemon_ipc_without_fallback(
     cli_daemon, git_fixture, monkeypatch, capsys
 ):

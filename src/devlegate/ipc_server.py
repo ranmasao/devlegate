@@ -624,7 +624,8 @@ class UnixIPCServer:
                             prompt["text_status"] = "unavailable"
                             prompt["text_reason"] = (
                                 "Exact prompt plus committed evidence exceeds the "
-                                "local IPC limit; omit --prompt for metadata only."
+                                "local IPC limit; omit --prompt for committed "
+                                "evidence only."
                             )
                             response = encode_success_response(request.request_id, {
                                 **result,

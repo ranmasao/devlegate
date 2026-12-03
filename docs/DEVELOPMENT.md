@@ -305,10 +305,10 @@ workflow_paths)` on its serialized repository path. Consumers pass the full
 local control commit ID already resolved by the caller. The returned
 `WorkflowProjection.control_head` always
 names that exact commit, even when `graph` is the same immutable object returned
-for a different commit. `graph.by_id` retains all canonical claims, including
-duplicates. Each claim records its repository-relative path, state, object
-identity, and exact UTF-8 text and parsed ticket when available. Parsed ticket
-bodies use the same newline normalization as the working-tree store.
+for a different commit. The graph retains scheduler diagnostics, a validated
+`TicketStore` when valid, and the working-evidence fingerprint. It does not retain
+a second inventory of claims, blob identities or ticket text for inspection.
+Parsed ticket bodies use the same newline normalization as the working-tree store.
 
 The graph cache key is the ordered set of configured state/path pairs and their
 committed tree IDs, including absent paths and the mode/object ID of wrong-kind
@@ -317,8 +317,8 @@ invalidate the graph. Reads use one commit verification and one configured-tree
 lookup. A miss lists each distinct state tree and reads uncached regular ticket
 blobs in one Git batch. Blob entries cache intrinsic content or parse failures;
 the graph binds each entry to its current path and validates self-references
-again. Tree listings also retain the prior ticket-inspection refusal of
-non-regular evidence under workflow directories. Only direct canonical ticket
+again. Non-regular canonical ticket claims are scheduler diagnostics.
+Only direct canonical ticket
 entries are parsed. The two process-local LRU caches default to four graphs and 2,048 parsed
 blobs. A new owner or an evicted entry can reconstruct from local Git objects.
 
@@ -341,7 +341,7 @@ review provenance, or permission to mutate anything.
 | Forced retry, control descendant adoption, interrupted recovery, automatic reconciliation, lifecycle input and accepted predecessor/completion | Use the projection of the applicable current control commit with fresh working-state proof at graph-dependent mutation boundaries. Ancestry, report identity, admitted dependency blobs, CAS, checkout and workspace ownership remain independently verified. |
 | Recovery reload/title, historical-report retry handling, and immediate integrated-workspace retirement | Fresh working evidence, including invalid evidence, remains observable. If it matches committed storage these use the same projection; otherwise they validate working ticket files. Resource and durable state proofs are re-observed separately where required. |
 | Workspace inventory, done-ticket cleanup and historical cleanup cohorts | Each screening pass samples the current committed graph against the clean registered checkout once, lazily for ordinary targets. Invalid or changed evidence refuses screening; historical passes retain the cohort-level refusal and non-done blocker. The sample is private to screening. Fresh clean-workflow, registration, resource, runtime and publication proofs precede worktree, local-ref and upstream-ref removal, with independent CAS/lease checks. |
-| `inspection.inspect_committed_ticket` / `_committed_ticket` | Independent IPC read of one captured canonical control revision, independent of checkout/index changes. Uses shared entries and validation diagnostics. Each request still reads ticket history and checks control identity before materializing the revision. No final live-HEAD equality check; an older attributed revision remains valid. Response data and live diagnostics are not cached. |
+| `inspection.inspect_committed_ticket` / `_committed_ticket` | Independent exact-path/blob reads of the requested ticket and direct dependencies at one captured canonical revision, independent of checkout/index changes. No workflow graph or unrelated validation. Requested path history and control identity remain attributed; no final live-HEAD equality check. |
 | Lifecycle output validation, control bootstrap index/files | Intentional transient working/index observations. The lifecycle validates the resulting graph after moving the ticket and before staging. Bootstrap verifies the exact staged layout. |
 | Shared `clean_preview` tree/blob/control primitives, `ticket_reset.admit` | Reset uses exact object reads with its own lineage, admission digest and authority checks. Cleanup inventory retains working-evidence comparison. Compact workspace inspection reads only selected canonical paths and local topology, without history or generation evidence. These observations cannot authorize mutation. |
 | `abandonment_admission`, `abandonment_evidence`, `execution_provenance`, `review_provenance`, inspection execution/prompt, `_prove_bound_ticket_descendant`, `_failed_ticket_history`, execution/log/package-source evidence | Single-ticket, artifact, historical transition and live ownership proofs. Exact object reads, strict modes, history, bounded prompt reads, generation and local evidence checks remain separate. Abandonment admission consumes the scheduler store for runnable eligibility, then freshly proves request/target blobs and resources. `_todo_fingerprint` and reconciliation index/file checks remain separate mutable generation checks. |
@@ -537,44 +537,45 @@ cover local deletion/ref movement, budgets, cancellation, overload, shutdown,
 status availability and actual reset/stop during a slow workspace query. A reset
 can consume the remaining query budget; an honest bounded refusal is valid.
 
-Service inspection reads the last published status and its associated reset
-view without waiting for the repository owner. Lifecycle identity is observed
-separately at request time, so it can be newer than that diagnostic snapshot.
+Status reads the last published diagnostics and associated reset progress
+without waiting for the repository owner or performing Git work. Lifecycle
+identity is observed at request time, so it can be newer than that publication.
+Before full diagnostics exist, status retains the observed lifecycle identity
+and explicitly marks diagnostics unavailable. Internal lifecycle uses ping.
 Ticket inspection also completes in the authenticated IPC handler, outside the
 owner observation slot. It captures and verifies the configured control checkout,
-canonical branch and one exact commit, then reads the shared immutable projection
-and path history at that commit. Ordinary control advancement after capture does
+canonical branch and one exact commit, then reads only the requested ticket and
+direct dependency coordinates and bodies, plus requested path history. It neither
+builds nor warms the full scheduler projection. Ordinary control advancement after capture does
 not invalidate the attributed result. Missing, malformed, duplicate or nonregular
 current committed evidence never falls back to an older ticket. Working files
 are not committed evidence. A missing execution workspace does not prevent this
 read.
 
-The v1 committed ticket fields remain intact. Top-level `live_diagnostics` says
-`unavailable` for reset, transfer/rework conflict and working-copy additions;
-absence of those annotations is not evidence that no operation/conflict exists.
-Use service diagnostics for the separately published runtime view. Human ticket
-output labels its evidence as captured, and displays the diagnostic limitation.
+The v2 ticket contract contains state/title/type, exact path/blob/text, direct
+dependency IDs with committed resolution/state, and captured revision/path history.
+Missing, ambiguous and malformed direct dependencies remain explicit; malformed
+unrelated tickets do not hide a valid local object. Full scheduler validation
+still fails closed on the complete workflow. Use status for runtime/reset diagnostics.
 All inspection results remain informational and cannot authorize mutation.
 
 Two bounded ticket/execution/workspace queries may run concurrently; excess queries are refused
-immediately, leaving service/status and lifecycle admission available. The
+immediately, leaving status and lifecycle admission available. The
 existing 1.75 s overall read budget fits the unchanged 2 s IPC client timeout;
 the 750 ms worker-owner observation budget does not apply to independent reads.
 Disconnect, shutdown and deadlines cancel reads. Git pipe reads poll cancellation,
-bound output before materializing it (4 MiB projection/batch, 1 MiB identity/history,
-64 KiB stderr), concurrently feed batch stdin and drain stdout/stderr, and reap
-children on every outcome. The IPC response limit remains 1 MiB. Cache locks only
-protect bounded lookups/publication; Git reads and parsing do not hold them.
+bound output before materializing it (1 MiB object/identity/history, 64 KiB stderr),
+concurrently drain stdout/stderr, and reap children on every outcome.
+The IPC response limit remains 1 MiB.
 These runner byte/time/configuration limits apply only to independent queries.
 Owner projection consumers retain `clean_preview.observe_git` and its established
 30 s ceiling, path/configuration/error policy and uncapped aggregate batch output.
-Both policies populate the same immutable graph/blob cache. Thus a large cold
-query can refuse while owner scheduling remains available; a cached graph avoids
-that batch read, but query identity/history/deadline/response bounds still apply.
+Only scheduler consumers populate that immutable graph/blob cache; there is no
+inspection graph cache or aggregate scheduling diagnostic limit.
 Nonzero identity probes (including `check=False` callers) fail closed as unavailable
 in the independent runner; they cannot manufacture a successful missing identity.
 
-The replaced service/ticket/execution/workspace owner dispatch and ticket live-state
+The replaced ticket/execution/workspace owner dispatch and ticket live-state
 annotations are removed. Workspace inspection shares the independent bounded route
 and reports compact local observations; workspace ls and prune preview retain
 their owner admission and supervision guarantees. OwnerGitEvidence and
@@ -584,7 +585,8 @@ No read performs fetch, filters, hooks, index refresh, ref updates or SQLite wri
 Install matching CLI and service artifacts only at the quiescent upgrade boundary
 above, preserving SQLite/WAL, actual WIP, immutable reports/reviews/prompts and
 generation evidence. After restart require a new ready ping instance, published
-status and successful attributed ticket/service reads before scheduling. No
+status and successful attributed ticket/execution reads and eligible explicit
+prompt proof before scheduling. No
 migration or mixed-version protocol is introduced.
 
 #### Independent execution, review and saved-prompt attribution
@@ -592,30 +594,31 @@ migration or mixed-version protocol is introduced.
 Execution inspection captures the same authenticated control identity as ticket
 inspection, then detaches the configured repository paths, project key, remote
 name and workflow paths. It reads the exact report ID, checkpoint artifact,
-review disposition and artifact history at that captured commit through the
+review disposition at that captured commit through the
 existing bounded Git runner and shared lifecycle/review verifiers. It never
 selects an older report when the requested evidence is missing or malformed.
 Control advancement, including a same-ID reopening, does not invalidate an
-already captured observation. Historical `latest_execution` is publication
-chronology at the captured SHA, not current-cycle admission authority.
+already captured observation. Other attempts' publication histories are not traversed.
 
-The v1 execution schema is retained. `control_head` attributes all committed
-fields; `independent_generation` separately describes the exact local intent
-whose random generation is recorded in that report. Its `current_local` and
-`checkpoint_matches_current` are `unknown`, and `current_head` is null. Top-level
-`live_diagnostics.status=unavailable` and the human output explicitly direct
-current workspace/worker questions to workspace/service inspection. Missing
-workspace files cannot invalidate committed report or review facts. Local log
-presence and prompt delivery are separate local observations, never proof of
-worker supervision or current resource ownership.
+The v2 execution schema retains the exact report once, path/blob/publication and
+captured control SHA, review text and attribution once, and artifact identity/digest
+validation without repeating its content. Checkpoint/base/admission identity lives
+in the canonical report. There is no artifact-version materialization, latest-attempt
+calculation, local log probe or constant unknown current-local fields. Exact immutable
+report/review proofs remain fail-closed; an absent review needs only a bounded
+exact-path history existence probe to distinguish absent from deleted feedback.
+Use workspace/status for current observations and `logs execution ID` for logs.
 
-The optional local intent read selects only `bindings/<report-generation>/intent.json`
+Only explicit `--prompt` / `include_prompt=true` reads local intent and prompt
+journal or validates saved-prompt components/prior-review evidence. Ordinary
+inspection has no dependency on these optional files. The intent read selects
+only `bindings/<report-generation>/intent.json`
 and checks its execution, ticket, generation, control, consumed ticket blob,
 admitted product base, common repository, path, branch and remote bindings. It
 does not scan unrelated generations or inspect live worktrees/refs. This regular,
 non-symlink file is limited to 64 KiB and checked for changes during the read.
-Missing or mismatched intent is reported as unproven independently of immutable
-report attribution. The receipt is input to historical prompt proof only; it
+Missing or mismatched intent refuses the prompt independently of immutable
+report attribution. The receipt is input to prompt proof only; it
 cannot grant mutation authority.
 
 Saved prompt reads retain the journal's existing safe-file and payload limits,
@@ -636,7 +639,7 @@ consumers are unchanged. No IPC snapshot, new store or persistence is introduced
 Use the quiescent install boundary above with matching CLI/service artifacts;
 preserve SQLite/WAL, actual WIP, immutable reports/reviews, prompt journals and
 generation intents. Require a fresh ready ping, published status and attributed
-service, ticket and exact execution reads (including eligible opt-in prompt)
+status, ticket and exact execution reads (including eligible opt-in prompt)
 before scheduling. No migration or mixed-version protocol is supported.
 
 O1b comparison on Linux / Git 2.56.1 / Python 3.14.10: a disposable measurement
@@ -792,9 +795,10 @@ retirement path independently proves the candidate at each actual ref deletion.
 Run `./dev test -q -s tests/test_workflow_projection.py::test_representative_packed_history`.
 The disposable SHA-1 repository contains 210 tickets across six states and six
 commits, with dependency edges. `git gc --prune=now` packs the initial history;
-the unrelated and workflow update commits add loose objects. The baseline
-replicates inspection's graph read (one recursive listing, one read and parse per
-ticket); it excludes selected-ticket rereads, history and provenance queries.
+the unrelated and workflow update commits add loose objects. The former per-ticket
+graph-read baseline is retired from the test. The historical table below excludes
+selected-ticket rereads, history and provenance queries and does not describe the
+current object-local inspection path.
 Timings below are from one local Linux run with Git 2.56.1 and Python 3.14.10;
 "cold" means an empty process cache, not a flushed filesystem cache. Timings
 exclude fixture setup and are illustrative; the regression asserts counts and

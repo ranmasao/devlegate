@@ -24,7 +24,6 @@ from test_clean_preview import snapshot
 from devlegate.abandonment_evidence import EvidenceError
 from devlegate.inspection import (
     ExecutionObservation,
-    ServiceObservation,
     TicketObservation,
     inspect_object,
 )
@@ -50,19 +49,44 @@ def owner(request):
     return request.getfixturevalue("preview_owner")
 
 
-@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "service"])
+def test_exact_read_measurements(owner, monkeypatch):
+    calls = []
+    popen = subprocess.Popen
+
+    def counted(argv, *args, **kwargs):
+        if not isinstance(argv, str) and argv[0] == "git":
+            calls.append(argv)
+        return popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", counted)
+    cache = owner._shared_workflow_cache()
+    cache._graphs.clear()
+    cache._blobs.clear()
+    for kind, identifier in (("ticket", "T-1"),
+                             ("execution", owner._state["execution_id"])):
+        for temperature in ("cold", "warm"):
+            calls.clear()
+            start = perf_counter()
+            view = inspect_object(owner, kind, identifier)
+            elapsed = (perf_counter() - start) * 1000
+            print(f"{kind} {temperature}: {len(json.dumps(view).encode())} bytes, "
+                  f"{len(calls)} Git calls, {elapsed:.2f} ms, "
+                  f"owner admission={owner._operator_observation}")
+            assert view["informational"]
+            assert not cache._graphs and not cache._blobs
+
+
+@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
 def test_views_read_only(owner, kind):
     owner.status_view()  # Publish diagnostics before recording the read boundary.
     identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
-    if kind == "service":
-        identifier = None
     state = owner._runtime_store.observe()
     before = snapshot(owner.repo.parent)
     view = inspect_object(owner, kind, identifier)
     assert view == inspect_object(owner, kind, identifier)
     assert view["schema"] == (
         "devlegate.inspect-workspace.v3" if kind == "workspace"
-        else f"devlegate.inspect-{kind}.v1"
+        else f"devlegate.inspect-{kind}.v2"
     )
     assert view["informational"] and not view["mutation_authorized"]
     assert snapshot(owner.repo.parent) == before
@@ -70,21 +94,16 @@ def test_views_read_only(owner, kind):
     if kind == "ticket":
         assert set(view["observation"]) == TicketObservation.__required_keys__
         assert view["observation"]["state"] == "review"
-        assert view["observation"]["dependency_graph"]["T-1"][0]["blob"]
+        assert view["observation"]["blob"]
     if kind == "execution":
         observation = view["observation"]
         assert set(observation) == ExecutionObservation.__required_keys__
         assert observation["id"] == identifier
         assert observation["provenance_state"] == "proved"
-        assert observation["latest_execution"] == "latest"
-        assert observation["independent_generation"]["current_local"] == "unknown"
-        assert view["live_diagnostics"]["status"] == "unavailable"
-        assert observation["checkpoint"]["head"]
-    if kind == "service":
-        assert set(view["observation"]) == ServiceObservation.__required_keys__
+        assert observation["report"]["workspace_head"]
 
 
-@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "service"])
+@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
 def test_cli_read_only_ipc(owner, monkeypatch, capsys, kind):
     import devlegate.cli as cli
 
@@ -92,19 +111,54 @@ def test_cli_read_only_ipc(owner, monkeypatch, capsys, kind):
     monkeypatch.setattr(cli, "request", lambda *args, **kwargs: (
         calls.append((args[1:], kwargs)) or {"informational": True}
     ))
-    arguments = ["devlegate", "inspect", kind]
-    if kind != "service":
-        arguments.append("exact-id")
+    arguments = ["devlegate", "inspect", kind, "exact-id"]
     monkeypatch.setattr(sys, "argv", [*arguments, "--json"])
     assert cli.main() == 0
     assert calls == [(("inspect", {
-        "object_type": kind, "object_id": None if kind == "service" else "exact-id",
+        "object_type": kind, "object_id": "exact-id",
     }), {})]
     assert json.loads(capsys.readouterr().out) == {"informational": True}
 
 
+@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "status"])
+@pytest.mark.parametrize("output", ["json", "yaml"])
+def test_machine_reads_skip_human_renderers(owner, monkeypatch, capsys, kind, output):
+    import devlegate.cli as cli
+    from devlegate._vendor import nanoyaml
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("machine output invoked human renderer")
+
+    for name in ("_render_ticket_inspection", "_render_execution_inspection",
+                 "_render_workspace_inspection", "_render_status_text", "render_grid"):
+        monkeypatch.setattr(cli, name, forbidden)
+    arguments = ["devlegate", "status"]
+    if kind == "status":
+        snapshot = owner.status_view()
+        monkeypatch.setattr(cli, "_read_only_view", lambda _: cli.ReadOnlyView(
+            snapshot, "running", service_metadata={"version": "test"},
+            diagnostics={"state": "published", "source": "last publication"},
+            reset={"ticket_id": "T-1", "status": "started"},
+        ))
+    else:
+        identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
+        view = inspect_object(owner, kind, identifier)
+        monkeypatch.setattr(cli, "request", lambda *_a, **_kw: view)
+        arguments = ["devlegate", "inspect", kind, identifier]
+    monkeypatch.setattr(sys, "argv", [*arguments, f"--{output}"])
+    cli.main()
+    text = capsys.readouterr().out
+    parsed = json.loads(text) if output == "json" else nanoyaml.loads(text)
+    if kind == "status":
+        assert parsed["reset"]["status"] == "started"
+        assert parsed["diagnostics"]["state"] == "published"
+    else:
+        assert parsed == view
+
+
 @pytest.mark.parametrize("payload", [
     {}, {"object_type": "ticket", "object_id": "../T-1"},
+    {"object_type": "service", "object_id": None},
     {"object_type": "service", "object_id": "T-1"},
     {"object_type": "execution", "object_id": None},
     {"object_type": "prune", "object_id": "T-1"},
@@ -222,7 +276,8 @@ def test_execution_prefix_is_not_an_id(owner):
 
 
 @pytest.mark.parametrize(
-    "change", ["duplicate", "foreign", "rewritten", "deleted-review"],
+    "change", ["duplicate", "foreign", "rewritten", "deleted-review",
+               "rewritten-review"],
 )
 def test_execution_evidence_gaps(owner, change):
     control = owner.control_worktree
@@ -246,7 +301,10 @@ def test_execution_evidence_gaps(owner, change):
         review.write_text("exact historical feedback\n")
         git(control, "add", ".")
         git(control, "commit", "-m", "feedback fixture")
-        review.unlink()
+        if change == "deleted-review":
+            review.unlink()
+        else:
+            review.write_text("rewritten current feedback\n")
     git(control, "add", ".")
     git(control, "commit", "-m", "evidence gap fixture")
     before = snapshot(owner.repo.parent)
@@ -258,25 +316,22 @@ def test_execution_evidence_gaps(owner, change):
         assert view["blockers"]
         if change == "rewritten":
             assert view["observation"]["provenance_state"] == "unproven"
-            versions = view["observation"]["history"][
-                f"executions/T-1/{identifier}.json"
-            ]
-            assert len(versions) == 2
-        else:
+        elif change == "deleted-review":
             assert view["observation"]["review"]["state"] == "deleted"
-            assert any("exact historical feedback" in (version["text"] or "")
-                       for version in view["observation"]["history"]
-                       [f"reviews/T-1/{identifier}.md"])
+            assert "exact historical feedback" not in json.dumps(view)
             from devlegate.cli import _render_execution_inspection
 
             rendered = _render_execution_inspection(view)
             assert "Review state: deleted" in rendered
             assert "historical immutable review disappeared" in rendered
-            assert "Blob: deleted" in rendered
+        else:
+            assert view["observation"]["review"]["state"] == "unproven"
+            assert json.dumps(view).count("rewritten current feedback") == 1
+            assert "exact historical feedback" not in json.dumps(view)
     assert snapshot(owner.repo.parent) == before
 
 
-def test_unbound_execution_still_has_immutable_checkpoint(owner):
+def test_unbound_execution_still_has_immutable_checkpoint(owner, monkeypatch):
     identifier = owner._state["execution_id"]
     from devlegate.resource_binding import ResourceBinding
 
@@ -284,18 +339,20 @@ def test_unbound_execution_still_has_immutable_checkpoint(owner):
         owner.recovery_workspace_manager("T-1"), identifier,
     )
     binding.directory.rename(binding.directory.with_name("unbound"))
+    monkeypatch.setattr(ResourceBinding, "for_generation",
+                        lambda *_a, **_kw: pytest.fail("ordinary local intent read"))
+    monkeypatch.setattr("devlegate.inspection.read_prompt_journal",
+                        lambda *_a, **_kw: pytest.fail("ordinary prompt journal read"))
     before = snapshot(owner.repo.parent)
     view = inspect_object(owner, "execution", identifier)
     assert view["observation"]["provenance_state"] == "proved"
-    assert view["observation"]["independent_generation"]["state"] == "unproven"
-    assert view["blockers"]
+    assert not view["blockers"]
+    assert "worker_prompt" not in view["observation"]
     from devlegate.cli import _render_execution_inspection
 
     text = _render_execution_inspection(view)
     assert "Publication provenance: proved" in text
-    assert "Generation state: unproven" in text
-    assert "Current local: unknown" in text
-    assert "independent generation unproven:" in text
+    assert "Resource generation:" in text
     assert snapshot(owner.repo.parent) == before
 
 
@@ -418,12 +475,10 @@ def test_workspace_does_not_enter_owner_slot(owner, monkeypatch):
         owner.end_hosted_owner()
 
 
-@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "service"])
+@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
 def test_read_only_filesystem_and_no_sqlite_access(owner, monkeypatch, kind):
     owner.status_view()
     identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
-    if kind == "service":
-        identifier = None
     permissions = {}
     for path in owner.repo.parent.rglob("*"):
         if not path.is_symlink():
@@ -471,13 +526,13 @@ def test_cli_output_conventions(owner, monkeypatch, capsys, output):
     import devlegate.cli as cli
 
     monkeypatch.setattr(cli, "request", lambda *_a, **_kw: {
-        "schema": "devlegate.inspect-ticket.v1", "informational": True,
+        "schema": "devlegate.inspect-ticket.v2", "informational": True,
     })
     monkeypatch.setattr(sys, "argv", [
         "devlegate", "inspect", "ticket", "T-1", *([output] if output else []),
     ])
     assert cli.main() == 0
-    assert "devlegate.inspect-ticket.v1" in capsys.readouterr().out
+    assert "devlegate.inspect-ticket.v2" in capsys.readouterr().out
 
 
 def test_unavailable_service_never_constructs_runtime(owner, monkeypatch, capsys):
@@ -489,23 +544,35 @@ def test_unavailable_service_never_constructs_runtime(owner, monkeypatch, capsys
 
     monkeypatch.setattr(cli, "request", unavailable)
     monkeypatch.setattr(cli, "Devlegate", lambda *_a, **_kw: pytest.fail("new owner"))
-    monkeypatch.setattr(sys, "argv", ["devlegate", "inspect", "service", "--json"])
+    monkeypatch.setattr(sys, "argv", [
+        "devlegate", "inspect", "ticket", "T-1", "--json",
+    ])
     assert cli.main() == 1
     assert "service unavailable" in capsys.readouterr().err
 
 
-def test_service_unpublished_diagnostics(owner):
+def test_status_unpublished_diagnostics(owner, short_state_dir, monkeypatch):
+    from devlegate.ipc_client import IPCClientError
+    from devlegate.ipc_server import UnixIPCServer
+
     owner._published_status_snapshot = None
-    view = inspect_object(owner, "service", None)
-    assert view["observation"]["diagnostic_snapshot"] is None
-    from devlegate.cli import _render_service_inspection
+    monkeypatch.setattr("subprocess.Popen", lambda *_a, **_kw: pytest.fail("Git work"))
+    server = UnixIPCServer(owner, short_state_dir / "status.sock")
+    server.start()
+    try:
+        view = request(server.path, "status")
+        with pytest.raises(IPCClientError, match="unsupported inspection"):
+            request(server.path, "inspect", {
+                "object_type": "service", "object_id": None,
+            })
+    finally:
+        server.stop()
+    assert view["diagnostics"]["state"] == "unavailable"
+    assert view["service"]["instance_id"]
+    assert "execution" not in view
 
-    text = _render_service_inspection(view)
-    assert "Snapshot: unavailable" in text
-    assert "Owner (observed at request)" in text
 
-
-def test_service_inspection_does_not_enter_owner_queue(owner, monkeypatch):
+def test_status_does_not_enter_owner_queue(owner, monkeypatch):
     owner.status_view()
     monkeypatch.setattr(
         owner, "_submit_operator_command",
@@ -517,71 +584,12 @@ def test_service_inspection_does_not_enter_owner_queue(owner, monkeypatch):
     try:
         with ThreadPoolExecutor(max_workers=1) as executor:
             view = executor.submit(
-                owner.submit_inspect, "service", None, request_id="read",
+                dispatch_request, owner, IPCRequest(1, "read", "status", {}),
             ).result(timeout=2)
     finally:
         owner.end_hosted_owner()
-    assert view["observation"]["diagnostic_snapshot"] is not None
-    assert view["mutation_authorized"] is False
-
-
-def test_workflow_cache_initialization_is_shared_across_readers(owner):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-
-    owner._workflow_cache = None
-    barrier = Barrier(8)
-
-    def cache():
-        barrier.wait()
-        return owner._shared_workflow_cache()
-
-    with ThreadPoolExecutor(max_workers=8) as executor:
-        caches = list(executor.map(lambda _: cache(), range(8)))
-    assert all(item is caches[0] for item in caches)
-
-
-@pytest.mark.parametrize("columns", [80, 120])
-def test_service_render_real_snapshot_and_lifecycle(owner, monkeypatch, columns):
-    from devlegate.cli import _render_service_inspection
-
-    monkeypatch.setenv("COLUMNS", str(columns))
-    owner.status_view()
-    view = inspect_object(owner, "service", None)
-    observation = view["observation"]
-    observation["owner"]["instance_id"] = "界" * 16 + "x" * 150
-    observation["owner"]["lifecycle"].update(
-        phase="draining", intent="stop", ready=False, force=True,
-        workers={"active": 2, "identity": "SECRET-WORKER"},
-    )
-    observation["diagnostic_snapshot"]["execution"].update(
-        phase="old-phase", stage=None, bound_ticket="SECRET-TICKET",
-    )
-    text = _render_service_inspection(view)
-    assert "Phase: draining" in text
-    assert "Intent: stop" in text
-    assert "Ready: no" in text
-    assert "Active workers: 2" in text
-    assert "Runtime phase: old-phase" in text
-    assert "Execution stage: none" in text
-    assert "may be stale" in text
-    assert "SECRET" not in text
-    assert all(sum(2 if unicodedata.east_asian_width(c) in "WF" else 1
-                   for c in line) <= columns for line in text.splitlines())
-
-
-def test_service_render_incomplete_fields():
-    from devlegate.cli import _render_service_inspection
-
-    text = _render_service_inspection({"observation": {
-        "owner": {"lifecycle": {"intent": "none"}},
-        "diagnostic_snapshot": {"execution": {}},
-    }})
-    assert "Ready: unavailable" in text
-    assert "Intent: none" in text
-    assert "Active workers: unavailable" in text
-    assert "Runtime phase: unavailable" in text
-    assert "Execution stage: unavailable" in text
+    assert view["diagnostics"]["state"] == "published"
+    assert view["service"]["instance_id"]
 
 
 def _publish_newer_unbound_report(owner, *, amend=False):
@@ -611,21 +619,31 @@ def _publish_newer_unbound_report(owner, *, amend=False):
     return first, second
 
 
-def test_latest_report_is_not_current_independent_generation(owner):
+def test_exact_report_does_not_traverse_other_attempts(owner, monkeypatch):
     first, second = _publish_newer_unbound_report(owner)
+    from devlegate import inspection
+
+    runner = inspection.bounded_git
+    calls = []
+
+    def exact(repo, *args, **kwargs):
+        calls.append(args)
+        assert "--first-parent" not in args
+        if "log" in args:
+            assert second.execution_id not in " ".join(args)
+        return runner(repo, *args, **kwargs)
+
+    monkeypatch.setattr(inspection, "bounded_git", exact)
     before = snapshot(owner.repo.parent)
     historical = inspect_object(owner, "execution", first.execution_id)["observation"]
+    assert historical["report"] == first.as_dict()
+    monkeypatch.setattr(inspection, "bounded_git", runner)
     latest = inspect_object(owner, "execution", second.execution_id)["observation"]
-    assert historical["latest_execution"] == "historical"
-    assert historical["independent_generation"]["current_local"] == "unknown"
-    assert latest["latest_execution"] == "latest"
-    assert latest["independent_generation"]["state"] == "unproven"
-    assert historical["checkpoint"]["head"] == latest["checkpoint"]["head"]
+    assert latest["report"] == second.as_dict()
+    assert historical["report"]["workspace_head"] == latest["report"]["workspace_head"]
     from devlegate.cli import _render_execution_inspection
 
     text = _render_execution_inspection({"observation": historical, "blockers": []})
-    assert "Execution chronology: historical" in text
-    assert "Current local: unknown" in text
     assert "not current local proof" in text
     assert snapshot(owner.repo.parent) == before
 
@@ -679,8 +697,10 @@ def test_historical_prompt_checks_independent_admission(owner, journal, change):
             owner, "execution", identifier, include_prompt=include_prompt,
         )["observation"]
         assert observation["report"] == first.as_dict()
-        assert observation["latest_execution"] == "historical"
         assert observation["provenance_state"] == "proved"
+        if not include_prompt:
+            assert "worker_prompt" not in observation
+            continue
         prompt = observation["worker_prompt"]
         assert "PRIVATE" not in json.dumps(prompt)
         if change == "matching":
@@ -718,26 +738,13 @@ def test_execution_render_real_observation(owner, monkeypatch, columns, tty):
     obs["report"]["worker_claim"]["summary"] = "first line\nsecond line"
     obs["review"] = {"state": "proved", "decision": "accepted",
                      "text": "review line one\nreview line two"}
-    obs["history"]["large-history"] = [
-        {"commit": f"{i:040x}", "blob": f"{i + 1:040x}", "text": "old"}
-        for i in range(100)
-    ]
-    obs["history"]["large-history"][50]["blob"] = None
     text = _render_execution_inspection(view)
     assert obs["id"] in text
-    assert obs["checkpoint"]["head"] in text
+    assert obs["report"]["workspace_head"] in text
     assert "Conclusion: completed" in text
     assert "first line\nsecond line" in text
     assert "Review state: proved" in text and "Decision: accepted" in text
     assert "review line one\nreview line two" in text
-    assert "Generation state: observed" in text and "Current local: unknown" in text
-    assert "Live diagnostics: unavailable" in text
-    history = text.split("  Artifact: large-history\n", 1)[1]
-    assert "Versions: 100" in history
-    assert "Deleted versions: 1" in history
-    assert "Older versions omitted: 97 (full versions in --json/--yaml)" in history
-    assert f"{2:040x}" in history and f"{99:040x}" not in history
-    assert len(history.splitlines()) <= 10
     # Long paths and identities stay intact even when they exceed the width.
     assert all(len(line) <= columns or any(len(word) > columns - 25
                                            for word in line.split())
@@ -750,16 +757,14 @@ def test_execution_cli_human_and_machine_views(owner, monkeypatch, capsys):
 
     identifier = owner._state["execution_id"]
     view = inspect_object(owner, "execution", identifier)
-    view["observation"]["history"]["large-history"] = [
-        {"commit": f"{i:040x}", "blob": None if i == 50 else f"{i + 1:040x}",
-         "text": "historical text"} for i in range(100)
-    ]
     monkeypatch.setattr(cli, "request", lambda *_a, **_kw: view)
     monkeypatch.setattr(sys, "argv", ["devlegate", "inspect", "execution", identifier])
     assert cli.main() == 0
     text = capsys.readouterr().out
     assert "Execution inspection" in text and identifier in text
     assert "Publication provenance: proved" in text
+    monkeypatch.setattr(cli, "_render_execution_inspection",
+                        lambda *_a: pytest.fail("machine invoked human renderer"))
     monkeypatch.setattr(sys, "argv", [
         "devlegate", "inspect", "execution", identifier, "--json",
     ])
@@ -782,8 +787,8 @@ def test_execution_render_proved_review(owner):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         f"<!-- devlegate-review-v1\nticket: T-1\nexecution: {identifier}\n"
-        f"checkpoint: {initial['checkpoint']['head']}\n"
-        f"control: {initial['checkpoint']['control_head']}\n"
+        f"checkpoint: {initial['report']['workspace_head']}\n"
+        f"control: {initial['report']['control_head']}\n"
         "disposition: rework\n-->\nFirst finding\nSecond finding\n"
     )
     (control / owner.review_path / "T-1.md").rename(
@@ -798,12 +803,10 @@ def test_execution_render_proved_review(owner):
     worker_prompt_artifact_path(owner.state_dir, identifier).unlink()
     absent = inspect_object(owner, "execution", identifier, include_prompt=True)
     assert absent["observation"]["review"] == view["observation"]["review"]
-    assert absent["observation"]["local_log"] == {"path": str(log), "status": "missing"}
     assert absent["observation"]["worker_prompt"] == {"status": "missing"}
     log.mkdir(parents=True)
     unavailable = inspect_object(owner, "execution", identifier)["observation"]
-    assert unavailable["local_log"]["status"] == "unavailable"
-    assert unavailable["local_log"]["path"] == str(log)
+    assert "local_log" not in unavailable
     assert unavailable["review"] == view["observation"]["review"]
     text = _render_execution_inspection(view)
     assert "Review state: proved" in text and "Decision: rework" in text
@@ -851,7 +854,8 @@ def test_execution_prompt_cli_over_real_owner_socket(
         delivered.append(prompt)
         prompt_delivered_handler()
         return WorkerRunResult(
-            0, None, WorkerClaim("completed", "implemented", (), ()), None,
+            0, None, WorkerClaim("completed", "implemented", (), (),
+                                 "UNIQUE CANONICAL WORKER REPORT"), None,
         )
 
     monkeypatch.setattr(owner._workers, "run", worker)
@@ -905,22 +909,21 @@ def test_execution_prompt_cli_over_real_owner_socket(
     try:
         default = cli_request(["--json"], False)
         observation = json.loads(default)["observation"]
-        assert observation["local_log"] == {"path": str(log), "status": "present"}
-        prompt = observation["worker_prompt"]
+        assert "worker_prompt" not in observation
         assert observation["id"] == identifier == observation["report"]["execution_id"]
-        assert prompt["manifest"] == "validated"
-        assert {"assignment", "project"} <= set(prompt["components"])
-        assert prompt["directive"] == "fresh" and prompt["delivery"] == "sent"
-        assert prompt["sha256"] == worker_prompt_sha256(exact)
-        assert "text" not in prompt and "ADMITTED ASSIGNMENT" not in default
-        assert project_commit not in json.dumps(prompt)
+        assert "ADMITTED ASSIGNMENT" not in default
+        assert default.count("UNIQUE CANONICAL WORKER REPORT") == 1
+        assert observation["artifact"]["state"] == "proved"
         fmt = "--json" if output == "oversized-response" else output
         explicit = cli_request(["--prompt", *([fmt] if fmt else [])], True)
         if fmt:
             parse = json.loads if fmt == "--json" else nanoyaml.loads
             parsed = parse(explicit)
             observed = parsed["observation"]["worker_prompt"]
-            assert observed["sha256"] == prompt["sha256"]
+            assert observed["sha256"] == worker_prompt_sha256(exact)
+            assert project_commit not in json.dumps(observed.get("components"))
+            assert observed["manifest"] == "validated"
+            assert {"assignment", "project"} <= set(observed["components"])
             if output == "oversized-response":
                 assert observed["text_status"] == "unavailable"
                 assert "omit --prompt" in observed["text_reason"]
@@ -935,12 +938,27 @@ def test_execution_prompt_cli_over_real_owner_socket(
             assert not set(explicit).intersection("\x1b\x00\r\x85\u202e")
         assert snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == state
+        if output == "--json":
+            artifact = control / observation["report"]["report_artifact"]
+            artifact.write_text("REWRITTEN ARTIFACT MUST NOT REPLACE REPORT\n")
+            git(control, "add", ".")
+            git(control, "commit", "-m", "rewrite immutable artifact fixture")
+            changed_before = snapshot(owner.repo.parent)
+            changed = request(socket, "inspect", {
+                "object_type": "execution", "object_id": identifier,
+            })
+            assert changed["observation"]["report"] == observation["report"]
+            assert changed["observation"]["artifact"]["state"] == "unproven"
+            assert any("immutable artifact changed" in item
+                       for item in changed["blockers"])
+            assert "REWRITTEN ARTIFACT" not in json.dumps(changed)
+            assert snapshot(owner.repo.parent) == changed_before
     finally:
         server.stop()
         owner.end_hosted_owner()
 
 
-@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace", "service"])
+@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
 def test_real_socket_owner_serialization(owner, short_state_dir, kind):
     from devlegate.ipc_client import request
     from devlegate.ipc_server import UnixIPCServer
@@ -948,8 +966,6 @@ def test_real_socket_owner_serialization(owner, short_state_dir, kind):
     owner.status_view()
     owner.begin_hosted_owner()
     identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
-    if kind == "service":
-        identifier = None
     socket = short_state_dir / "inspect.sock"
     server = UnixIPCServer(owner, socket)
     server.start()
@@ -979,7 +995,7 @@ def test_real_socket_owner_serialization(owner, short_state_dir, kind):
             execution = results[0]["observation"]
             assert execution["id"] == identifier
             assert execution["provenance_state"] == "proved"
-            assert execution["independent_generation"]["current_local"] == "unknown"
+            assert "worker_prompt" not in execution
         assert snapshot(owner.repo.parent) == before
     finally:
         server.stop()
@@ -989,8 +1005,7 @@ def test_real_socket_owner_serialization(owner, short_state_dir, kind):
 def test_large_workflow_owner_and_bounded_ticket_ipc(
     owner, short_state_dir, monkeypatch,
 ):
-    from devlegate import workflow_projection
-    from devlegate.ipc_client import IPCClientError
+    from devlegate import inspection, workflow_projection
     from devlegate.ipc_server import UnixIPCServer
     from devlegate.runtime import WorkflowBlockedError
 
@@ -1009,22 +1024,34 @@ def test_large_workflow_owner_and_bounded_ticket_ipc(
     cache._blobs.clear()
     runtime_before = owner._runtime_store.observe()
 
-    # Reproduce the rejected policy at the actual scheduling consumer, cold.
-    observe = cache.observe
-    with monkeypatch.context() as patch:
-        patch.setattr(cache, "observe", lambda oid: observe(oid, bounded=True))
-        with pytest.raises(WorkflowBlockedError, match="TOO_EXPENSIVE"):
-            owner._ticket_store(head=head, require_clean=True)
-    assert not cache._graphs and not cache._blobs
-
     socket = short_state_dir / "large.sock"
     server = UnixIPCServer(owner, socket)
     server.start()
     try:
-        # A cold independent query still refuses before materializing >4 MiB.
+        # Both cold and warm reads touch only the requested ticket body, without
+        # populating the scheduler cache or admitting any owner work.
         before = snapshot(owner.repo.parent)
-        with pytest.raises(IPCClientError, match="TOO_EXPENSIVE"):
-            request(socket, "inspect", {"object_type": "ticket", "object_id": "T-1"})
+        exact_calls = []
+        bounded = inspection.bounded_git
+
+        def exact(repo, *args, **kwargs):
+            exact_calls.append(args)
+            return bounded(repo, *args, **kwargs)
+
+        for temperature in ("cold", "warm"):
+            exact_calls.clear()
+            with monkeypatch.context() as patch:
+                patch.setattr(inspection, "bounded_git", exact)
+                view = request(socket, "inspect", {
+                    "object_type": "ticket", "object_id": "T-1",
+                })
+            assert view["observation"]["provenance"]["control_head"] == head
+            assert sum(args[:2] == ("cat-file", "blob") for args in exact_calls) == 1
+            assert len(json.dumps(view).encode()) < 2_000
+            assert owner._operator_observation is None
+            size = len(json.dumps(view).encode())
+            print(f"large ticket {temperature}: {size} bytes, "
+                  f"{len(exact_calls)} Git calls, owner admission=None")
         assert not cache._graphs and not cache._blobs
         assert snapshot(owner.repo.parent) == before
 
@@ -1052,14 +1079,41 @@ def test_large_workflow_owner_and_bounded_ticket_ipc(
         print(f"large workflow owner: {batches[0]} batch bytes, "
               f"{cold_calls} cold/{len(calls) - cold_calls} warm Git, "
               f"{elapsed:.2f} ms cold owner store")
-        # Shared immutable cache hits remain usable without rereading the batch.
+        # Malformed unrelated evidence invalidates scheduling, not this object.
+        (control / owner.todo_path / "BROKEN.md").write_text("not a ticket\n")
+        requested = control / owner.review_path / "T-1.md"
+        text = requested.read_text()
+        requested.write_text(text.replace(
+            "---\n", '---\n"depends_on": ["MISSING", "DUP"]\n', 1,
+        ))
+        for directory in (owner.todo_path, owner.backlog_path):
+            (control / directory / "DUP.md").write_text(text)
+        git(control, "add", ".")
+        git(control, "commit", "-m", "unrelated malformed ticket")
+        malformed_head = git(control, "rev-parse", "HEAD").stdout.strip()
+        cache._graphs.clear()
+        cache._blobs.clear()
         before = snapshot(owner.repo.parent)
-        view = request(socket, "inspect", {"object_type": "ticket", "object_id": "T-1"})
+        exact_calls.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(inspection, "bounded_git", exact)
+            view = request(socket, "inspect", {
+                "object_type": "ticket", "object_id": "T-1",
+            })
         assert view["observation"]["state"] == "review"
+        assert view["observation"]["provenance"]["control_head"] == malformed_head
+        assert {item["id"]: item["resolution"]
+                for item in view["observation"]["dependencies"]} == {
+            "MISSING": "missing", "DUP": "ambiguous",
+        }
+        assert not cache._graphs and not cache._blobs
+        assert sum(args[:2] == ("cat-file", "blob") for args in exact_calls) == 1
         assert view["informational"] and not view["mutation_authorized"]
         assert owner._operator_observation is None
         assert snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == runtime_before
+        with pytest.raises(WorkflowBlockedError):
+            owner._ticket_store(head=malformed_head, require_clean=True)
     finally:
         server.stop()
 
@@ -1160,10 +1214,11 @@ def test_independent_ticket_revision_capture_reopen(
         current = request(server.path, "inspect", payload)
         assert current["observation"]["state"] == "todo"
         assert current["observation"]["depends_on"] == ["missing"]
-        assert current["observation"]["dependency_graph"]["T-1"][0]["state"] == "todo"
+        assert current["observation"]["dependencies"] == [
+            {"id": "missing", "resolution": "missing", "entries": []},
+        ]
         assert current["observation"]["provenance"]["control_head"] == new
         assert current["observation"]["provenance"]["history"][0] == new
-        assert current["live_diagnostics"]["status"] == "unavailable"
         assert request(server.path, "inspect", payload) == current  # cache hit
         # A missing local execution workspace cannot invalidate committed tickets.
         workspace = owner.recovery_workspace_manager("T-1").path
@@ -1183,9 +1238,11 @@ def test_independent_ticket_revision_capture_reopen(
         owner.end_hosted_owner()
 
 
-@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
+@pytest.mark.parametrize(("kind", "include_prompt"), [
+    ("ticket", False), ("execution", False), ("execution", True), ("workspace", False),
+])
 def test_independent_ticket_admission_cancel_shutdown(
-    owner, short_state_dir, monkeypatch, kind,
+    owner, short_state_dir, monkeypatch, kind, include_prompt,
 ):
     import socket
     from types import SimpleNamespace
@@ -1211,8 +1268,8 @@ def test_independent_ticket_admission_cancel_shutdown(
     now = explorer.time.monotonic()
     monkeypatch.setattr(explorer, "time", SimpleNamespace(monotonic=lambda: now))
 
-    def held(_owner, _identifier, **_kwargs):
-        assert _identifier == identifier
+    def held(_owner, _identifier, *_args, **_kwargs):
+        assert getattr(_identifier, "execution_id", _identifier) == identifier
         deadline, is_cancelled = explorer.observation_budget.get()
         with lock:
             index = len(calls)
@@ -1228,7 +1285,8 @@ def test_independent_ticket_admission_cancel_shutdown(
         finally:
             retired[index].set()
 
-    endpoint = ("inspect_local_workspace" if kind == "workspace"
+    endpoint = ("_observe_prompt" if include_prompt
+                else "inspect_local_workspace" if kind == "workspace"
                 else f"inspect_committed_{kind}")
     monkeypatch.setattr(f"devlegate.inspection.{endpoint}", held)
     identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
@@ -1241,16 +1299,16 @@ def test_independent_ticket_admission_cancel_shutdown(
             stream = client.makefile("wb")
             send_frame(stream, encode_request(f"held-{index}", "inspect", {
                 "object_type": kind, "object_id": identifier,
+                "include_prompt": include_prompt,
             }))
             stream.close()
             assert entered[index].wait(2)
         with pytest.raises(IPCClientError, match="capacity exhausted"):
             request(server.path, "inspect", {
                 "object_type": kind, "object_id": identifier,
+                "include_prompt": include_prompt,
             })
-        assert request(server.path, "inspect", {
-            "object_type": "service", "object_id": None,
-        })["informational"]
+        assert request(server.path, "status")["service"]["instance_id"]
         clients[0].close()
         assert retired[0].wait(2)
         assert cancelled[0].is_set()
@@ -1314,9 +1372,7 @@ def test_independent_ticket_during_local_workspace_observation(
         assert request(server.path, "inspect", {
             "object_type": "ticket", "object_id": "T-1",
         })["observation"]["state"] == "review"
-        assert request(server.path, "inspect", {
-            "object_type": "service", "object_id": None,
-        })["informational"]
+        assert request(server.path, "status")["service"]["instance_id"]
         assert owner._operator_observation is None
         release.set()
         client.join(3)
@@ -1329,12 +1385,12 @@ def test_independent_ticket_during_local_workspace_observation(
         server.stop()
 
 
-def test_ticket_live_diagnostics_explicitly_unavailable(owner, monkeypatch):
+def test_ticket_does_not_read_mutable_diagnostics(owner, monkeypatch):
     # Even malformed mutable diagnostics are neither read nor interpreted as
     # committed evidence or mutation permission by the independent route.
     monkeypatch.setattr(owner, "_state", object())
     result = owner.submit_inspect("ticket", "T-1", request_id="diagnostics")
-    assert result["live_diagnostics"]["status"] == "unavailable"
+    assert "live_diagnostics" not in result
     assert "reset" not in result["observation"]
     assert "rework_conflict" not in result["observation"]
     assert "transfer_conflict" not in result["observation"]
@@ -1355,8 +1411,8 @@ def test_independent_execution_revision_reopen_and_retired_workspace(
     review_path.parent.mkdir(parents=True, exist_ok=True)
     review_path.write_text(
         f"<!-- devlegate-review-v1\nticket: T-1\nexecution: {identifier}\n"
-        f"checkpoint: {initial['checkpoint']['head']}\n"
-        f"control: {initial['checkpoint']['control_head']}\n"
+        f"checkpoint: {initial['report']['workspace_head']}\n"
+        f"control: {initial['report']['control_head']}\n"
         "disposition: accept\n-->\nAccepted prior cycle.\n"
     )
     git(control, "mv", f"{owner.review_path}/T-1.md", f"{owner.accepted_path}/T-1.md")
@@ -1401,7 +1457,7 @@ def test_independent_execution_revision_reopen_and_retired_workspace(
         monkeypatch.setattr(inspection, "_execution", describe)
         current = request(server.path, "inspect", payload)
         assert current["observation"]["control_head"] == new_head
-        for field in ("report", "publication", "review", "checkpoint", "history",
+        for field in ("report", "publication", "review", "artifact",
                       "worker_prompt"):
             assert current["observation"][field] == old["observation"][field]
         assert current["observation"]["worker_prompt"]["text"] == exact_prompt
@@ -1482,7 +1538,6 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
             value = request(server.path, "inspect", payload)
             observation = value["observation"]
             assert observation["provenance_state"] == "proved"
-            assert observation["independent_generation"]["state"] == "unproven"
             assert observation["worker_prompt"]["status"] == "unavailable"
             assert "text" not in observation["worker_prompt"]
         else:
@@ -1520,8 +1575,8 @@ def test_independent_execution_rework_prompt_exact_prior_review(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         f"<!-- devlegate-review-v1\nticket: T-1\nexecution: {previous}\n"
-        f"checkpoint: {first['checkpoint']['head']}\n"
-        f"control: {first['checkpoint']['control_head']}\n"
+        f"checkpoint: {first['report']['workspace_head']}\n"
+        f"control: {first['report']['control_head']}\n"
         "disposition: rework\n-->\nEXACT PRIOR REVIEW.\n"
     )
     git(control, "mv", f"{owner.review_path}/T-1.md", f"{owner.todo_path}/T-1.md")
@@ -1571,11 +1626,9 @@ def test_independent_execution_rework_prompt_exact_prior_review(
         new = request(server.path, "inspect", {
             "object_type": "execution", "object_id": current, "include_prompt": True,
         })["observation"]
-        assert old["latest_execution"] == "historical"
         assert old["review"]["state"] == "proved"
         assert old["worker_prompt"]["text"] == first["worker_prompt"]["text"]
         assert "EXACT PRIOR REVIEW" not in old["worker_prompt"]["text"]
-        assert new["latest_execution"] == "latest"
         assert new["provenance_state"] == "proved"
         assert new["review"]["state"] == "proved"
         assert new["worker_prompt"]["review_binding"] == "verified"
@@ -1638,16 +1691,18 @@ def test_independent_execution_rework_prompt_exact_prior_review(
             })
             observed = result["observation"]
             for key in ("report", "blob", "publication", "provenance_state",
-                        "control_head", "review", "checkpoint", "history"):
+                        "control_head", "review", "artifact"):
                 assert observed[key] == new[key]
+            if not include_prompt:
+                assert "worker_prompt" not in observed
+                assert refused == 0
+                continue
             assert observed["worker_prompt"]["status"] == "unavailable"
             assert "text" not in observed["worker_prompt"]
             assert "EXACT PRIOR REVIEW" not in json.dumps(observed["worker_prompt"])
             assert "PRIVATE-OPTIONAL-PROOF-DIAGNOSTIC" not in json.dumps(result)
-            if failure == "generation-admission":
-                assert observed["independent_generation"]["state"] == "unproven"
             assert owner._operator_observation is None
-        assert refused >= 2
+        assert refused >= 1
         assert snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == state
     finally:
@@ -1808,12 +1863,17 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             assert response.returncode == 0, response.stderr
             view = json.loads(response.stdout)
             assert view["informational"] and not view["mutation_authorized"]
-            version = 3 if kind == "workspace" else 1
+            version = 3 if kind == "workspace" else 2
             assert view["schema"] == f"devlegate.inspect-{kind}.v{version}"
             return view
 
-        diagnostics = inspect("service")["observation"]["diagnostic_snapshot"]
+        diagnostics = request(service.locator.socket_path, "status")
         assert diagnostics["execution"]["execution_id"] == active
+        assert "current worker remains under service supervision" in diagnostics[
+            "plan"
+        ]["reason"]
+        refused = service.cli("inspect", "service", "--json")
+        assert refused.returncode != 0 and "unknown command 'service'" in refused.stderr
         current = inspect("ticket", "T-2")["observation"]
         assert (current["id"], current["state"]) == ("T-2", "todo")
         other = inspect("ticket", "T-1")["observation"]
@@ -1832,9 +1892,6 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             assert request(service.locator.socket_path, "inspect", {
                 "object_type": "ticket", "object_id": "T-2",
             })["observation"]["id"] == "T-2"
-            assert request(service.locator.socket_path, "inspect", {
-                "object_type": "service", "object_id": None,
-            })["observation"]["owner"]
             assert request(service.locator.socket_path, "status")["execution"][
                 "execution_id"
             ] == active
@@ -1859,8 +1916,7 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
         assert execution["report"]["execution_id"] == historical
         assert execution["provenance_state"] == "proved"
         assert execution["review"]["state"] == "proved"
-        assert execution["independent_generation"]["current_local"] == "unknown"
-        assert "text" not in execution["worker_prompt"]
+        assert "worker_prompt" not in execution
         assert inspect("execution", historical, "--prompt")["observation"][
             "worker_prompt"
         ]["text"] == exact_prompt
@@ -1875,9 +1931,9 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             assert request(service.locator.socket_path, "inspect", {
                 "object_type": "ticket", "object_id": "T-2",
             })["observation"]["id"] == "T-2"
-            assert request(service.locator.socket_path, "inspect", {
-                "object_type": "service", "object_id": None,
-            })["informational"]
+            assert request(service.locator.socket_path, "status")["service"][
+                "instance_id"
+            ]
             assert worker_running()
             with pytest.raises(subprocess.TimeoutExpired):
                 slow.wait(timeout=max(0.85 - (perf_counter() - start), 0.001))
@@ -1909,7 +1965,10 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             with trace.open("rb") as events:
                 events.seek(0, os.SEEK_END)
                 start = perf_counter()
-                view = request(service.locator.socket_path, "inspect", payload)
+                view = (
+                    request(service.locator.socket_path, "status") if kind == "status"
+                    else request(service.locator.socket_path, "inspect", payload)
+                )
                 elapsed = (perf_counter() - start) * 1000
                 rows = [json.loads(line) for line in events]
             commands = [row["argv"] for row in rows if row["event"] == "start"]
@@ -1920,32 +1979,27 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             label = f"{kind} {identifier or ''}{' --prompt' if prompt else ''}".strip()
             print(f"{mode} {label}: {elapsed:.2f} ms IPC, {len(commands)} Git, "
                   f"{blobs} cat-file, {logs} log")
-            assert view["informational"] and not view["mutation_authorized"]
-            if kind == "service":
+            if kind == "status":
                 assert not commands
+            else:
+                assert view["informational"] and not view["mutation_authorized"]
             if kind == "ticket":
-                assert not blobs and logs == 1
-                assert sum("ls-tree" in argv and "-zt" in argv
-                           for argv in commands) == 1
-                assert sum("rev-parse" in argv and f"{control_head}^{{commit}}" in argv
-                           for argv in commands) == 1
+                assert blobs == 2 and logs == 1  # requested and direct dependency only
             return view
 
-        for _ in range(3):
-            assert measured("service")["observation"]["diagnostic_snapshot"][
-                "execution"
-            ]["execution_id"] == active
-            graph_ticket = measured("ticket", "S-209")["observation"]
-            assert graph_ticket["provenance"]["control_head"] == control_head
-            assert graph_ticket["provenance"]["history"] == [scale_publication]
-            assert len(graph_ticket["dependency_graph"]) == 212
-            assert graph_ticket["depends_on"] == ["S-208"]
-            assert measured("execution", historical)["observation"] == execution
-            assert measured("execution", historical, prompt=True)["observation"][
-                "worker_prompt"
-            ]["text"] == exact_prompt
-            current = measured("workspace", "T-2")["observation"]["resources"]
-            assert current["dirty"] == "unknown"
+        assert measured("status")["execution"]["execution_id"] == active
+        ticket = measured("ticket", "S-209")["observation"]
+        assert ticket["provenance"]["control_head"] == control_head
+        assert ticket["provenance"]["history"] == [scale_publication]
+        assert ticket["depends_on"] == ["S-208"]
+        assert len(ticket["dependencies"]) == 1
+        assert ticket["dependencies"][0]["resolution"] == "resolved"
+        assert measured("execution", historical)["observation"] == execution
+        assert measured("execution", historical, prompt=True)["observation"][
+            "worker_prompt"
+        ]["text"] == exact_prompt
+        current = measured("workspace", "T-2")["observation"]["resources"]
+        assert current["dirty"] == "unknown"
 
         for args, message in (
             (("inspect", "execution", active), "no unique canonical committed report"),
@@ -2040,6 +2094,9 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
                         "ticket_id": "T-2",
                     }, mutable=True)
                     assert ack["status"] == "stopping-worker"
+                    service.wait_for(lambda: request(
+                        service.locator.socket_path, "status",
+                    ).get("reset", {}).get("operation_id") == ack["operation_id"])
                     assert resetting.poll() is None and gate.exists()
                     print(f"reset during independent workspace observation: "
                           f"{(perf_counter() - start) * 1000:.2f} ms")
@@ -2084,12 +2141,58 @@ def test_missing_dependency_stays_visible(owner):
     before = snapshot(owner.repo.parent)
     view = inspect_object(owner, "ticket", "T-1")
     assert view["observation"]["depends_on"] == ["missing"]
-    assert "missing dependency: T-1 -> missing" in view["blockers"]
+    assert "direct dependency missing: missing" in view["blockers"]
     from devlegate.cli import _render_ticket_inspection
 
     rendered = _render_ticket_inspection(view)
-    assert "Direct dependency: missing" in rendered
-    assert "missing dependency: T-1 -> missing" in rendered
+    assert "Ticket: missing" in rendered
+    assert "direct dependency missing: missing" in rendered
+    assert snapshot(owner.repo.parent) == before
+
+
+@pytest.mark.parametrize(
+    "resolution", ["resolved", "missing", "ambiguous", "malformed"],
+)
+def test_direct_dependency_resolution_is_local(owner, monkeypatch, resolution):
+    from devlegate import inspection
+
+    control = owner.control_worktree
+    requested = control / owner.review_path / "T-1.md"
+    text = requested.read_text()
+    requested.write_text(text.replace(
+        "---\n", '---\n"depends_on": ["DEP"]\n', 1,
+    ))
+    dependency = control / owner.todo_path / "DEP.md"
+    if resolution != "missing":
+        dependency.write_bytes(
+            b"\xff" if resolution == "malformed" else text.replace(
+                "---\n", '---\n"depends_on": ["UNREAD-TRANSITIVE"]\n', 1,
+            ).encode(),
+        )
+    if resolution == "ambiguous":
+        (control / owner.review_path / "DEP.md").write_text(text)
+    unrelated = control / owner.todo_path / "UNREAD-TRANSITIVE.md"
+    unrelated.write_text("malformed unrelated/transitive body\n")
+    git(control, "add", ".")
+    git(control, "commit", "-m", "direct dependency evidence")
+    head = git(control, "rev-parse", "HEAD").stdout.strip()
+    forbidden = git(control, "rev-parse", f"{head}:{unrelated.relative_to(control)}")
+    runner = inspection.bounded_git
+
+    def local(repo, *args, **kwargs):
+        assert forbidden.stdout.strip() not in args
+        assert "--batch" not in args
+        return runner(repo, *args, **kwargs)
+
+    monkeypatch.setattr(inspection, "bounded_git", local)
+    before = snapshot(owner.repo.parent)
+    view = inspect_object(owner, "ticket", "T-1")
+    [dep] = view["observation"]["dependencies"]
+    assert dep["id"] == "DEP" and dep["resolution"] == resolution
+    if resolution in {"resolved", "malformed"}:
+        assert dep["entries"][0]["state"] == "todo"
+    assert view["observation"]["provenance"]["control_head"] == head
+    assert bool(view["blockers"]) == (resolution != "resolved")
     assert snapshot(owner.repo.parent) == before
 
 
@@ -2104,17 +2207,19 @@ def test_ticket_render_evidence_and_long_text(monkeypatch, columns):
     view = {"observation": {
         "id": "T-1", "title": "café 界", "type": "task", "state": "review",
         "path": "tickets/review/T-1.md", "blob": "b" * 40, "text": body,
-        "depends_on": ["T-2"], "dependency_graph": {"T-2": [entry, entry]},
+        "depends_on": ["T-2"], "dependencies": [
+            {"id": "T-2", "resolution": "ambiguous", "entries": [entry, entry]},
+        ],
         "provenance": {"control_head": "c" * 40, "history": ["d" * 40]},
-    }, "blockers": ["ambiguous dependency graph ticket: T-2"]}
+    }, "blockers": ["direct dependency T-2: ambiguous"]}
     text = _render_ticket_inspection(view)
-    assert text.index("Captured committed ticket") < text.index("Dependencies")
+    assert text.index("Captured committed ticket") < text.index("Direct dependencies")
     assert text.index("Blockers") < text.index("Control provenance")
     assert text.index("Ticket path history") < text.index("Ticket text")
     assert text.endswith(body)
     assert "café 界" in text and "\\u" not in text
     assert text.count("tickets/todo/T-2.md") == 2
-    assert "ambiguous dependency graph ticket: T-2" in text
+    assert "direct dependency T-2: ambiguous" in text
     assert all(sum(2 if unicodedata.east_asian_width(c) in "WF" else 1
                    for c in line) <= columns for line in text.splitlines())
 
@@ -2123,7 +2228,6 @@ def test_ticket_render_unavailable_evidence():
     from devlegate.cli import _render_ticket_inspection
 
     text = _render_ticket_inspection({"observation": {}})
-    assert "Graph: unavailable" in text
     assert "Blockers: unavailable" in text
     assert "History: unavailable" in text
     assert "Ticket text (captured committed blob)\nunavailable" in text

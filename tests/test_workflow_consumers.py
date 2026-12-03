@@ -106,13 +106,13 @@ def test_scheduler_status_and_inspection_share_committed_transitions(engine):
     (control / "audit.txt").write_text("non-workflow evidence\n")
     unrelated = commit(control, "unrelated control change")
     assert engine._committed_workflow(unrelated).graph is old.graph
-    at_head, _ = _committed_ticket(control, workflow, old.graph, head, "A")
+    at_head, _ = _committed_ticket(control, workflow, head, "A")
     assert inspect_object(engine, "ticket", "A")["observation"]["provenance"] == {
         "control_head": unrelated,
         "history": at_head["provenance"]["history"],
     }
     historical, _ = _committed_ticket(
-        control, workflow, engine._committed_workflow(original).graph, original, "A",
+        control, workflow, original, "A",
     )
     assert historical["state"] == "todo"
     assert historical["path"] == f"{workflow['todo']}/A.md"
@@ -197,16 +197,17 @@ def test_ref_advance_during_observation_refuses_mutation(engine, monkeypatch):
         engine._ticket_store(head=first, require_clean=True)
     # Independent inspection permits an older exact captured revision, unlike
     # mutation selection, which must reject an advance before authorization.
-    cache = engine._shared_workflow_cache()
-    observe = cache.observe
+    from devlegate import inspection
+
+    observe = inspection._committed_ticket
     captured = git(control, "rev-parse", "HEAD").stdout.strip()
 
-    def advance_read(head, **kwargs):
-        view = observe(head, **kwargs)
+    def advance_read(*args, **kwargs):
+        view = observe(*args, **kwargs)
         git(control, "commit", "--allow-empty", "-m", "advance during read")
         return view
 
-    monkeypatch.setattr(cache, "observe", advance_read)
+    monkeypatch.setattr(inspection, "_committed_ticket", advance_read)
     ticket = inspect_object(engine, "ticket", "T-1")
     assert ticket["observation"]["provenance"]["control_head"] == captured
     assert git(control, "rev-parse", "HEAD").stdout.strip() != captured
@@ -249,6 +250,26 @@ def test_custom_paths_and_exact_committed_text(tmp_path):
     assert view["text"].encode() == raw
     assert view["provenance"]["control_head"] == head
     assert view["path"] == "workflow/todo/CUSTOM.md"
+
+
+@pytest.mark.parametrize("kind", ["symlink", "directory", "executable"])
+def test_exact_requested_nonregular_ticket_is_refused(engine, kind):
+    from devlegate.abandonment_evidence import EvidenceError
+
+    control = engine.control_worktree
+    path = control / engine.todo_path / "T-1.md"
+    if kind == "executable":
+        path.chmod(0o755)
+    else:
+        path.unlink()
+        if kind == "symlink":
+            path.symlink_to("OTHER.md")
+        else:
+            path.mkdir()
+            (path / "body").write_text("not a canonical file\n")
+    commit(control, f"nonregular requested {kind}")
+    with pytest.raises(EvidenceError, match="non-regular"):
+        inspect_object(engine, "ticket", "T-1")
 
 
 def test_real_size_shared_committed_read_paths(engine, monkeypatch, tmp_path):
@@ -297,15 +318,15 @@ def test_real_size_shared_committed_read_paths(engine, monkeypatch, tmp_path):
         return inspect_object(engine, "ticket", "S-209")["observation"]
 
     cold, counts = measure("cold inspection", inspect)
-    assert counts[1:] == (1, 211)
+    assert counts[1:] == (2, 2)
     assert cold["provenance"]["control_head"] == head
     warm, counts = measure("warm inspection", inspect)
-    assert warm == cold and counts[1:] == (0, 0) and counts[0] < 25
-    status, counts = measure("warm status", engine.status_view)
+    assert warm == cold and counts[1:] == (2, 2) and counts[0] < 25
+    status, counts = measure("cold scheduler status", engine.status_view)
     assert dict(status.counts) == {
         state: 211 if state == "backlog" else 0 for state in workflow
     }
-    assert counts[1:] == (0, 0)
+    assert counts[1:] == (1, 211)
     result, counts = measure("warm idle iteration", lambda: run_test_iteration(engine))
     assert result == 0 and counts[1:] == (0, 0)
 
@@ -320,7 +341,7 @@ def test_real_size_shared_committed_read_paths(engine, monkeypatch, tmp_path):
     assert counts[1:] == (0, 0)
     unrelated_view, counts = measure("unrelated commit inspection", inspect)
     assert unrelated_view["provenance"]["control_head"] == unrelated
-    assert counts[1:] == (0, 0)
+    assert counts[1:] == (2, 2)
     assert engine._committed_workflow(unrelated).graph is previous.graph
 
     (control / workflow["backlog"] / "S-209.md").rename(
@@ -329,7 +350,7 @@ def test_real_size_shared_committed_read_paths(engine, monkeypatch, tmp_path):
     write_ticket(engine, "todo", "S-209", ("S-208",), title="Amended")
     updated = commit(control, "transition and amend")
     changed, counts = measure("changed tree inspection", inspect)
-    assert counts[1:] == (1, 1)
+    assert counts[1:] == (2, 2)
     assert changed["title"] == "Amended" and changed["state"] == "todo"
     assert changed["provenance"]["control_head"] == updated
     assert engine._committed_workflow(updated).graph is not previous.graph
