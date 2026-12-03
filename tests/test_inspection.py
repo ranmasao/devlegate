@@ -1552,9 +1552,14 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
         server.stop()
 
 
+@pytest.mark.parametrize("failure", [
+    None, "prior-report", "prior-publication", "prior-review", "generation-admission",
+])
 def test_independent_execution_rework_prompt_exact_prior_review(
-    owner, short_state_dir, monkeypatch,
+    owner, short_state_dir, monkeypatch, failure,
 ):
+    from devlegate import inspection
+    from devlegate.change_explorer import ObservationError, observation_timeout
     from devlegate.ipc_server import UnixIPCServer
 
     previous = owner._state["execution_id"]
@@ -1577,24 +1582,125 @@ def test_independent_execution_rework_prompt_exact_prior_review(
     assert run_test_iteration(owner) == 0
     current = owner._state["execution_id"]
     assert current != previous
+    current_report = inspect_object(owner, "execution", current)["observation"][
+        "report"
+    ]
+    current_review = control / f"reviews/T-1/{current}.md"
+    current_review.write_text(
+        f"<!-- devlegate-review-v1\nticket: T-1\nexecution: {current}\n"
+        f"checkpoint: {current_report['workspace_head']}\n"
+        f"control: {current_report['control_head']}\n"
+        "disposition: rework\n-->\nCURRENT EXACT REVIEW.\n"
+    )
+    git(control, "mv", f"{owner.review_path}/T-1.md", f"{owner.todo_path}/T-1.md")
+    git(control, "add", ".")
+    git(control, "commit", "-m", "Review current execution without another admission")
+    calls = []
+    prompt_offsets = []
+    real_git = inspection.bounded_git
+    real_observe_prompt = inspection._observe_prompt
+
+    def record_git(repo, *args, **kwargs):
+        calls.append(args)
+        return real_git(repo, *args, **kwargs)
+
+    def record_prompt(*args, **kwargs):
+        prompt_offsets.append(len(calls))
+        return real_observe_prompt(*args, **kwargs)
+
+    monkeypatch.setattr(inspection, "bounded_git", record_git)
+    monkeypatch.setattr(inspection, "_observe_prompt", record_prompt)
     monkeypatch.setattr(owner, "_state", object())
     server = UnixIPCServer(owner, short_state_dir / "rework-prompt.sock")
     server.start()
     try:
-        old, new = [request(server.path, "inspect", {
-            "object_type": "execution", "object_id": execution, "include_prompt": True,
-        })["observation"] for execution in (previous, current)]
+        old = request(server.path, "inspect", {
+            "object_type": "execution", "object_id": previous, "include_prompt": True,
+        })["observation"]
+        calls.clear()
+        prompt_offsets.clear()
+        new = request(server.path, "inspect", {
+            "object_type": "execution", "object_id": current, "include_prompt": True,
+        })["observation"]
         assert old["latest_execution"] == "historical"
         assert old["review"]["state"] == "proved"
         assert old["worker_prompt"]["text"] == first["worker_prompt"]["text"]
         assert "EXACT PRIOR REVIEW" not in old["worker_prompt"]["text"]
         assert new["latest_execution"] == "latest"
         assert new["provenance_state"] == "proved"
+        assert new["review"]["state"] == "proved"
         assert new["worker_prompt"]["review_binding"] == "verified"
         assert "EXACT PRIOR REVIEW" in new["worker_prompt"]["text"]
         assert (new["report"]["resource_generation"]
                 != old["report"]["resource_generation"])
         assert owner._operator_observation is None
+        if failure is None:
+            return
+
+        admission = new["report"]["control_head"]
+        target_path = {
+            "prior-report": f"executions/T-1/{previous}.json",
+            "prior-publication": f"executions/T-1/{previous}.json",
+            "prior-review": f"reviews/T-1/{previous}.md",
+            "generation-admission": f"{owner.todo_path}/T-1.md",
+        }[failure]
+        command = "log" if failure == "prior-publication" else "ls-tree"
+        # Select the actual bounded-runner command from the successful proof.
+        # The generation admission is the last matching tree read before prompt
+        # validation; lifecycle reads of that same ticket must remain available.
+        targets = [args for args in calls if args[0] == command
+                   and admission in args and args[-1] == target_path]
+        assert targets
+        target = targets[-1]
+        occurrence = 1
+        if failure == "generation-admission":
+            target = ("ls-tree", "-r", "-z", admission, "--", target_path)
+            occurrence = calls[:prompt_offsets[-1]].count(target)
+            assert occurrence > 0
+        state = owner._runtime_store.observe()
+        before = snapshot(owner.repo.parent)
+        hits = 0
+        refused = 0
+
+        def unavailable_git(repo, *args, **kwargs):
+            nonlocal hits, refused
+            if args == target:
+                hits += 1
+                if hits >= occurrence:
+                    # Run a real nonzero Git process through the bounded runner,
+                    # without damaging evidence or exhausting the request budget.
+                    assert observation_timeout() > 0
+                    try:
+                        return real_git(
+                            repo, "show", "PRIVATE-OPTIONAL-PROOF-DIAGNOSTIC", **kwargs,
+                        )
+                    except ObservationError as error:
+                        assert "UNAVAILABLE" in str(error)
+                        refused += 1
+                        raise
+            return real_git(repo, *args, **kwargs)
+
+        monkeypatch.setattr(inspection, "bounded_git", unavailable_git)
+        for include_prompt in (False, True):
+            hits = 0
+            result = request(server.path, "inspect", {
+                "object_type": "execution", "object_id": current,
+                "include_prompt": include_prompt,
+            })
+            observed = result["observation"]
+            for key in ("report", "blob", "publication", "provenance_state",
+                        "control_head", "review", "checkpoint", "history"):
+                assert observed[key] == new[key]
+            assert observed["worker_prompt"]["status"] == "unavailable"
+            assert "text" not in observed["worker_prompt"]
+            assert "EXACT PRIOR REVIEW" not in json.dumps(observed["worker_prompt"])
+            assert "PRIVATE-OPTIONAL-PROOF-DIAGNOSTIC" not in json.dumps(result)
+            if failure == "generation-admission":
+                assert observed["independent_generation"]["state"] == "unproven"
+            assert owner._operator_observation is None
+        assert refused >= 2
+        assert snapshot(owner.repo.parent) == before
+        assert owner._runtime_store.observe() == state
     finally:
         server.stop()
 

@@ -242,7 +242,7 @@ def _prompt_review(control, report, workflow, value, sections, *, runner) -> str
                     review_path=workflow["review"], runner=runner,
                 )):
             raise invalid
-    except _FAILURES as error:
+    except (*_FAILURES, ObservationError) as error:
         raise invalid from error
     for historical, resolver in ((False, resolve_rework_review),
                                  (True, resolve_amended_rework_review)):
@@ -251,7 +251,7 @@ def _prompt_review(control, report, workflow, value, sections, *, runner) -> str
                 control, admission, publication, prior, workflow_paths=workflow,
                 runner=runner,
             )
-        except _FAILURES:
+        except (*_FAILURES, ObservationError):
             continue
         if fields[2:] != (binding.path, binding.publication, binding.sha256):
             continue
@@ -487,6 +487,10 @@ def _execution(
         if intent["common"] == identity["common"]:
             prompt_admission = intent["base"], intent["ticket_blob"]
         generation["state"] = "observed"
+    except ObservationError:
+        # Optional local admission cannot hide independently proved committed
+        # evidence. Do not expose Git diagnostics supplied by local artifacts.
+        blockers.append("independent generation unproven: admission read unavailable")
     except _FAILURES as error:
         blockers.append(f"independent generation unproven: {error}")
     # Publication chronology determines latest; generation identity is separate.
