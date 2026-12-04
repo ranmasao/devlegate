@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "cfe1b2c7795e7c88a555652767cc4379dbeb5f13",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "1cfb5ec08fda44348f22165ae6b8d966",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the information-model replacement: publish after verified own publications, retire the committed cache and diagnostic queue copies, and implement attributed zero-Git ordinary inspection/status with opt-in exact reads.",
+    "Complete failure and freshness handling, lifecycle/IPC and mutation regressions, baseline measurements, documentation and exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/1cfb5ec08fda44348f22165ae6b8d966.md",
+  "report_sha256": "f9dc45c7595c9c488469f1453aa085cd97b8f9b5441b6869c44b8016b0464299",
+  "resource_generation": "6d9df71b6924bacccd42aaf1a1ba46fb707dd990c59d1f2d09a8af107343a270",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the information-model replacement: publish after verified own publications, retire the committed cache and diagnostic queue copies, and implement attributed zero-Git ordinary inspection/status with opt-in exact reads.",
+      "Complete failure and freshness handling, lifecycle/IPC and mutation regressions, baseline measurements, documentation and exact-checkpoint hosted CI."
+    ],
+    "report": "Stopped with the larger integration unfinished; this is transitional WIP and is not acceptance-ready. The matching-head scheduler path uses current SQLite facts, while a nonmatching or unavailable observation still falls back to the existing owner cache; ordinary inspection/status remain unchanged. Synchronization failures before facts acquisition do not yet mark prior observations unknown. The existing operational SQLite database is reused and its runtime authority rows are not rewritten by the new fact tables. No baseline comparison or hosted CI was performed for these edits.\n\nValidation: `./dev test tests/test_daemon_cross_layer.py::test_control_sync_publishes_facts_before_product_sync tests/test_daemon_cross_layer.py::test_control_sync_trace_covers_runtime_observations tests/test_control_scheduler.py::test_control_fast_forward_logs_generation_change tests/test_control_workspace.py::test_dirty_control_worktree_blocks_run_before_product_sync tests/test_git_state.py::test_code_sync_completes_before_invalid_control_workflow tests/test_workflow_projection.py` passed (25 tests). After adding the clean ticket-store assertion, `./dev test tests/test_daemon_cross_layer.py::test_control_sync_publishes_facts_before_product_sync` passed (1 test). Final `./dev lint` passed and `git diff --check` passed.",
+    "summary": "Connected current workflow fact publication to successful control synchronization and routed matching committed ticket-store reads through the relational facts. Added an owner-level real Git regression covering publication and clean ticket selection."
+  },
+  "workspace_head": "c5d58081036641785ff1cd129f4ed8849be54556"
+}
