@@ -1,0 +1,30 @@
+{
+  "code_base_head": "edf7b3d65ac63f370948a8acc5b4215626453693",
+  "conclusion": "completed",
+  "control_head": "8f39c987f5352f3ab79b58dc5ee745f2d841e4ac",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-240",
+  "execution_id": "92760710d1754e96bcd134ec3548fa0b",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-240",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-240/92760710d1754e96bcd134ec3548fa0b.md",
+  "report_sha256": "38e4d66ec7ba2c518d47652f5b5e5d66d3f78878f14a19cc33cb5c00bcb582d7",
+  "resource_generation": "a3aa35937f20063a49fa227b53b80aa94f3510a2249b251fc8f6e953873a3180",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-240",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Source trace: tests/test_licensing.py previously ran pip wheel against ROOT and setuptools build_sdist with the checkout as cwd, then removed ROOT/src/devlegate.egg-info; all three operations could affect other workers and cleanup could delete existing developer metadata. Backend dependencies were installed into a temporary --target, not the active interpreter. The distribution graph builds from a tracked staging tree; setup tests use disposable repositories and fake installation. runtime_identity calls importlib.metadata.distribution and rejects metadata not bound to the imported package. With ROOT/src first on PYTHONPATH, generated source egg-info can precede editable installed dist-info. The new test uses a disposable source copy and synthetic editable dist-info, observes pip/yes/present, explicitly interleaves observations after isolated wheel and sdist builds, then runs the former sdist boundary against that disposable source: installer changes to unknown, and returns to pip after egg-info removal. This demonstrates the mechanism but does not establish the hosted incident's actual writer or interleaving. Builds now copy required packaging inputs to a per-test source tree, excluding existing egg-info, and never clean shared metadata. Existing status pipe/file comparison exercises stable isolated project output through both real entrypoints; closed-reader version coverage exercises both buffering modes and both formats; status closed-reader, command-error subprocess and unrelated I/O propagation checks remain. Independent identity and package validator coverage remains. Commands: ./dev test -q tests/test_licensing.py::test_build_metadata_is_isolated_from_observer tests/test_licensing.py::test_built_wheel_and_sdist_carry_complete_license_boundaries tests/test_licensing.py::test_wheel_validator_rejects_injected_repository_integration tests/test_licensing.py::test_sdist_validator_rejects_injected_repository_integration tests/test_cli_broken_pipe.py tests/test_runtime_identity.py (38 passed); final ./dev test -q -n 4 --dist worksteal tests/test_licensing.py tests/test_cli_broken_pipe.py tests/test_runtime_identity.py tests/test_distribution_graph.py tests/test_dev_setup.py (92 passed); ./dev lint passed; git diff --check passed. Hosted CI at the exact checkpoint remains required by review policy and is outside worker authority.",
+    "summary": "Isolated licensing artifact builds from shared source metadata and removed redundant version stdout comparisons. Added an interleaved disposable reproduction of the metadata lookup hazard and preserved real stdout and packaging coverage."
+  },
+  "workspace_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d"
+}
