@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235", "TASK-238", "TASK-239"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235", "TASK-238", "TASK-239", "TASK-240"]
 ---
 
 ## Milestone
@@ -241,3 +241,7 @@ Integrated product b9445a8831cf767b494bdf41e957fde54992ce36; control a269253c3f1
 ## Information model and state ownership — 2026-12-03
 
 TASK-239 is a new bounded architecture audit, initially BACKLOG with TASK-235 dependency. Curator intends to select 6.2-astra temporarily for the audit; explicit manual promotion after model selection, no automatic dispatch or model/config change. The self-hosted inspect ticket first-call timeout persists after TASK-234. SQLite's current opaque runtime-state row and separate scheduler/inspection projections motivate a requirements-first information model, fact ownership/freshness and query/observation/decision/validation/effect audit. Use existing G0 and audit evidence; do not repeat them or mandate relational SQL as the conclusion. Review audit findings and obtain Curator decisions before scoping information-model-dependent G1–G5 and D/P/H0 substitutions or further ordinary inspection/TASK-163 read-path optimization. Preserve accepted canonical Git and operational/effect authority, single owner and WIP/recovery guarantees. Independent urgent F1, M11/containment, TASK-238, packaging-test isolation and native upgrade-boundary defects need not wait. TASK-165/168/181 remain final audits rather than substitutes for this early design input. TASK-235 currently in REVIEW is unchanged. No production change, implementation approval, release freeze or new compatibility/migration path.
+
+## CI isolation — 2026-12-04
+
+TASK-239 DONE, integrated product edf7b3d65ac63f370948a8acc5b4215626453693. TASK-240 independently promoted for the observed package metadata/stdout test failure (CI 47197884033 attempt 1, job 144580981543; attempt 2 green). Concrete competing writer not proved. This is a bounded test infrastructure fix, not TASK-168 or an information-model implementation; no change to G0 selection gates or release freeze.
