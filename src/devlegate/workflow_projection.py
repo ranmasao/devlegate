@@ -249,14 +249,10 @@ class WorkflowProjectionCache:
     def _build(
         self, directories: tuple[WorkflowDirectory, ...],
     ) -> CommittedWorkflowGraph:
-        diagnostics = []
         listing = {}
         claims = []
         for directory in directories:
             if directory.mode != "040000" or directory.object_id is None:
-                diagnostics.append(
-                    f"managed workflow directory is unavailable: {directory.path}"
-                )
                 continue
             oid = directory.object_id
             if oid not in listing:
@@ -272,6 +268,25 @@ class WorkflowProjectionCache:
         blobs.update(self._read_blobs(
             [oid for oid in oids if oid not in blobs],
         ))
+        graph = self._assemble(directories, claims, blobs)
+        observation_timeout()
+        for oid in oids:
+            _remember(self._blobs, oid, blobs[oid], self._blob_capacity)
+        return graph
+
+    def _assemble(
+        self,
+        directories: tuple[WorkflowDirectory, ...],
+        claims: list[tuple[WorkflowDirectory, str, str, str]],
+        blobs: Mapping[str, _ParsedBlob],
+    ) -> CommittedWorkflowGraph:
+        """Apply contextual and graph rules to already acquired workflow facts."""
+        diagnostics = [
+            f"managed workflow directory is unavailable: {directory.path}"
+            for directory in directories
+            if directory.mode != "040000" or directory.object_id is None
+        ]
+        regular = {"100644", "100755"}
         locations = defaultdict(list)
         tickets = []
         signatures: dict[str, list[str]] = defaultdict(list)
@@ -314,11 +329,7 @@ class WorkflowProjectionCache:
         store = None if diagnostics else TicketStore(
             tuple(sorted(tickets, key=lambda ticket: ticket.id))
         )
-        graph = CommittedWorkflowGraph(
+        return CommittedWorkflowGraph(
             tuple(diagnostics), store,
             _fingerprint(working_entries),
         )
-        observation_timeout()
-        for oid in oids:
-            _remember(self._blobs, oid, blobs[oid], self._blob_capacity)
-        return graph
