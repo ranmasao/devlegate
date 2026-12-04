@@ -249,3 +249,7 @@ TASK-239 DONE, integrated product edf7b3d65ac63f370948a8acc5b4215626453693. TASK
 ## Information-model-first priority — 2026-12-04
 
 Curator directs information model derivation and architecture replacement around reuse of already-known facts to take priority over standalone F1. F1 checkpoint refusal/replay correctness is incorporated into G5 candidate formation, not waived or expanded into G6. TASK-239/240 DONE; integrated product af41d38018be3d2e8fe48bc3752a46f61a4aea2d. See [information-model-first priority](../../docs/architecture/information-model-first-2026-12-04.md) for the recorded direction and architect discussion proposal. No concrete schema, changed inspection semantics, first implementation slice, release freeze or new promotion authorized by this entry. Independent urgent correctness work remains eligible.
+
+## IM1 scope preparation — 2026-12-04
+
+TASK-241 BACKLOG is the proposed first shared committed workflow replacement, based on the information model design and curator-confirmed natural ticket keys and no database versioning. The proposed ordinary last-observed inspection/status contract is still awaiting explicit curator disposition; do not promote until settled. No dependency added until promotion, no product changes or further broad audit. F1 remains within G5.
