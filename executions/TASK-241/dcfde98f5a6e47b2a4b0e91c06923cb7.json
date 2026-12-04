@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "3a2e679026d495767e3380e2f6e844b2294c5867",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "dcfde98f5a6e47b2a4b0e91c06923cb7",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the current-facts consumer path: initialize the store at the owner boundary, wire authenticated ordinary ticket IPC and explicit exact-evidence opt-in, and remove the current-owner LRU fallback while retaining historical reads.",
+    "Complete own-publication observation, status and queue replacement, required end-to-end regressions, baseline measurements, documentation, upgrade disposition and exact-checkpoint CI."
+  ],
+  "report_artifact": "executions/TASK-241/dcfde98f5a6e47b2a4b0e91c06923cb7.md",
+  "report_sha256": "a8f92fc3fb6e53b4cd88a0a463877032b16ae2b65103fe76bc7f0ec8aa9387e2",
+  "resource_generation": "22502d4e31786f6e44527e56e9efa824449ce7b8526d89b4fa51369fd2d25ee5",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the current-facts consumer path: initialize the store at the owner boundary, wire authenticated ordinary ticket IPC and explicit exact-evidence opt-in, and remove the current-owner LRU fallback while retaining historical reads.",
+      "Complete own-publication observation, status and queue replacement, required end-to-end regressions, baseline measurements, documentation, upgrade disposition and exact-checkpoint CI."
+    ],
+    "report": "The new current_ticket helper reads attribution, requested claims and direct dependencies in one SQLite transaction, binds contextual rules, and avoids reading dependency bodies. It is not yet wired to IPC; existing ordinary inspection still invokes Git. ControlGitWorkflowError and GitObservationError during _sync_control now mark the last successful observation unknown, retaining its claims. The current committed graph fallback and repeated schema initialization remain transitional. Focused command: ./dev test tests/test_workflow_projection.py tests/test_daemon_cross_layer.py::test_control_sync_publishes_facts_before_product_sync tests/test_daemon_cross_layer.py::test_failed_control_sync_marks_previous_facts_unknown \u2014 23 passed. ./dev lint passed; git diff --check passed. No authenticated IPC, publication-boundary, baseline comparison, or hosted exact-checkpoint CI validation was completed. The full integration and its coordinated CLI/IPC contract and authority checks were not completed in this execution.",
+    "summary": "Added a coherent object-local relational ticket lookup and marked retained workflow facts unknown when control synchronization fails. Added regressions for invalid graphs, snapshot consistency, and failed synchronization."
+  },
+  "workspace_head": "8bde6e7587d9d7ef85ba977590bbd64cb8cc1c97"
+}
