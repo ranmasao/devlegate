@@ -92,6 +92,25 @@ def _read(connection: sqlite3.Connection):
         raise
 
 
+def current_graph(
+    connection: sqlite3.Connection, repo: Path, paths: Mapping[str, str], head: str,
+):
+    """Return the graph only if the coherent current observation matches exactly."""
+    observation, directories, claims, blobs = _read(connection)
+    if observation != (head, PARSER_VERSION, "current"):
+        return None
+    reader = WorkflowProjectionCache(repo, paths)
+    if {d.state: d.path for d in directories} != dict(reader._paths):
+        return None
+    by_state = {directory.state: directory for directory in directories}
+    directories = tuple(by_state[state] for state, _ in reader._paths)
+    return reader._assemble(
+        directories,
+        [(by_state[state], name, mode, oid) for state, name, mode, oid in claims],
+        blobs,
+    )
+
+
 def observe(
     connection: sqlite3.Connection, repo: Path, paths: Mapping[str, str], head: str,
     *, parser_version: int = PARSER_VERSION,

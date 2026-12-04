@@ -7,6 +7,7 @@
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 
 from devlegate.ipc_server import UnixIPCServer
@@ -14,6 +15,25 @@ from devlegate.ipc_server import UnixIPCServer
 from _daemon_support import *  # noqa: F403,F405
 from _control_support import fresh_control_fixture
 from _ipc_support import request as ipc_request
+
+
+def test_control_sync_publishes_facts_before_product_sync(tmp_path, monkeypatch):
+    engine, _config, _state = make_engine(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        engine, "_shared_workflow_cache",
+        lambda: pytest.fail("matching committed facts must not use the old cache"),
+    )
+    head, _ = engine._sync_control()
+    with sqlite3.connect(engine._runtime_store.path) as connection:
+        assert connection.execute(
+            "SELECT control_head, latest_status FROM workflow_observation"
+        ).fetchone() == (head, "current")
+        assert connection.execute("SELECT count(*) FROM workflow_claim").fetchone()[0]
+    graph = engine._committed_workflow(head).graph
+    assert graph.store is not None
+    assert graph.store.by_id["T-1"].id == "T-1"
+    store = engine._ticket_store(head=head, require_clean=True)
+    assert store.selected().id == "T-1"
 
 
 def test_explicit_retry_intent_cannot_leak_to_next_iteration(tmp_path, monkeypatch):

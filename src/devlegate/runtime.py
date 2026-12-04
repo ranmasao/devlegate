@@ -3044,6 +3044,24 @@ class ServiceEngine:
         return self._stop_requested() or self._lifecycle_drain_pending()
 
     def _committed_workflow(self, head: str) -> WorkflowProjection:
+        from . import workflow_facts
+
+        self._assert_repository_owner()
+        if self._runtime_store.path.exists():
+            connection = self._runtime_store._connect(read_only=True)
+            try:
+                available = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'workflow_observation'"
+                ).fetchone()
+                if available:
+                    graph = workflow_facts.current_graph(
+                        connection, self.control_worktree, self._workflow_paths(), head,
+                    )
+                    if graph is not None:
+                        return WorkflowProjection(head, graph)
+            finally:
+                connection.close()
         return self._shared_workflow_cache().observe(head)
 
     def _shared_workflow_cache(self) -> WorkflowProjectionCache:
@@ -3555,7 +3573,7 @@ class ServiceEngine:
             if transaction is not None:
                 self._publish_abandonment_transaction(transaction)
         try:
-            return sync_control(
+            result = sync_control(
                 control_worktree=self.control_worktree,
                 control_branch=self.control_branch,
                 remote_name=self.remote_name,
@@ -3568,7 +3586,22 @@ class ServiceEngine:
                 accepted_integration=self._observe_accepted_control_integration,
                 log=_log,
             )
+            from . import workflow_facts
+
+            self._assert_repository_owner()
+            connection = self._runtime_store._connect(read_only=False)
+            try:
+                workflow_facts.initialize(connection)
+                workflow_facts.observe(
+                    connection, self.control_worktree, self._workflow_paths(),
+                    result[0],
+                )
+            finally:
+                connection.close()
+            return result
         except ControlGitWorkflowError as error:
+            raise WorkflowBlockedError(str(error)) from error
+        except GitObservationError as error:
             raise WorkflowBlockedError(str(error)) from error
 
     def run_iteration(self, intent: IterationIntent | None = None) -> int:
