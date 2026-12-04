@@ -1,0 +1,38 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "a5c4240bc4124730ef09771a53656c69b99f1bb7",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "16a47b3dce0247f1b99b5528fcc8068f",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the current SQLite information-model replacement: integrate observation after verified control synchronization and own publication, and switch scheduler, assignment, ordinary ticket inspection and status consumers to coherent shared facts.",
+    "Retire the owner-local committed caches and duplicate queue projections, implement the approved freshness and opt-in exact-read contracts, and preserve independent working and historical authority checks.",
+    "Complete required invalid-graph, failure, IPC, worker, recovery and real-effect regressions, comparable baseline measurements, documentation and quiescent upgrade disposition; obtain exact-checkpoint CI."
+  ],
+  "report_artifact": "executions/TASK-241/16a47b3dce0247f1b99b5528fcc8068f.md",
+  "report_sha256": "24c1ed478ce1a402d6038c54353fa2014fd1ca61c4ea6437e71ab961e3e4e10a",
+  "resource_generation": "f39ae06dd6888937537fb8983a2bd50b0c5a94b3fe1811ab3dccde4ff7a5fa66",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the current SQLite information-model replacement: integrate observation after verified control synchronization and own publication, and switch scheduler, assignment, ordinary ticket inspection and status consumers to coherent shared facts.",
+      "Retire the owner-local committed caches and duplicate queue projections, implement the approved freshness and opt-in exact-read contracts, and preserve independent working and historical authority checks.",
+      "Complete required invalid-graph, failure, IPC, worker, recovery and real-effect regressions, comparable baseline measurements, documentation and quiescent upgrade disposition; obtain exact-checkpoint CI."
+    ],
+    "report": "This is incomplete WIP, not a production replacement. src/devlegate/workflow_facts.py implements caller-owned SQLite tables for current directories, claims, intrinsic parsed blobs and dependencies, reuses unchanged directory and blob facts, removes unreferenced blobs, attributes successful heads, and publishes changed rows in one transaction after Git acquisition. It uses a temporary WorkflowProjectionCache instance solely for its existing private Git decoding and graph assembly methods; it is not connected to the runtime or IPC. The caller must initialize the schema and serialize and verify canonical observations. In particular, _ticket_store and _committed_workflow can be called for heads that are not established current observations, so blindly publishing there would misattribute historical or unverified heads. No production schema or operational state has been modified. Further implementation and validation are necessary before this partial path can safely replace the current one; stopping with integration and the other acceptance criteria unfinished.\n\nActual checks: ./dev test -q tests/test_workflow_projection.py passed (19 tests), including new disposable real-Git checks for unchanged head, unrelated commit, same-blob move, edited blob, restart, parser-version rebuild, failed acquisition, malformed duplicate claims and an interleaved SQLite WAL read transaction. ./dev lint passed after fixing initial formatting findings. git diff --check passed (Git does not include the new untracked file in that check). These checks do not prove actual owner/IPC behavior, complete acquisition-failure handling, layout changes, or the required performance comparison. No exact checkpoint CI was run.",
+    "summary": "Added a partial SQLite current-workflow fact acquisition and atomic publication implementation, with real Git and SQLite regression coverage. The retained graph assembly work remains available for evaluating acquired facts."
+  },
+  "workspace_head": "571f3c33b87fb0edaebad9f0caa5338e6496b02e"
+}
