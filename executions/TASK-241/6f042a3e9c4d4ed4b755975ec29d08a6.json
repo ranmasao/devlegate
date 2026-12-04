@@ -1,0 +1,38 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "d00dc0288cbde7393904c4eb709d3853ebe6a568",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "6f042a3e9c4d4ed4b755975ec29d08a6",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Implement the shared current SQLite workflow materialization with atomic publication, incremental acquisition, failure attribution and bounded retention; connect it to control synchronization and verified publication.",
+    "Move scheduler, assignment, ordinary ticket inspection and status to the shared facts, retire replaced caches and queue projections, and implement the selected opt-in exact observation contract.",
+    "Add assignment-wide real Git, IPC, atomicity, failure, authority and performance regressions; document upgrade and query semantics, obtain exact-checkpoint hosted CI, and complete the required baseline comparison."
+  ],
+  "report_artifact": "executions/TASK-241/6f042a3e9c4d4ed4b755975ec29d08a6.md",
+  "report_sha256": "6e19d5b9eddede88bdb0a83380887ee6bdac52365739be1e9de3cb74de460c5f",
+  "resource_generation": "7f5997480389035ca358c1948c51584da5151eb5eed33455070bbb801e14f01f",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Implement the shared current SQLite workflow materialization with atomic publication, incremental acquisition, failure attribution and bounded retention; connect it to control synchronization and verified publication.",
+      "Move scheduler, assignment, ordinary ticket inspection and status to the shared facts, retire replaced caches and queue projections, and implement the selected opt-in exact observation contract.",
+      "Add assignment-wide real Git, IPC, atomicity, failure, authority and performance regressions; document upgrade and query semantics, obtain exact-checkpoint hosted CI, and complete the required baseline comparison."
+    ],
+    "report": "The existing WorkflowProjectionCache combines Git acquisition, parsed-blob LRU, graph LRU and contextual graph construction; the refactoring isolates construction from acquired directory, claim and blob facts so a relational reader can invoke the same rules. No SQLite materialization or consumer replacement has been implemented, so the primary acceptance blocker remains. The assignment is too large to complete safely in this execution; this is preparatory work only. Validation: `./dev test -q tests/test_workflow_projection.py tests/test_workflow_consumers.py` passed (34 tests); `./dev lint` passed; `git diff --check` passed. No assignment-wide tests, baseline comparison or exact-checkpoint hosted CI were performed.",
+    "summary": "Separated committed workflow acquisition from contextual binding and graph evaluation, preserving the existing scheduler rules."
+  },
+  "workspace_head": "bd37c4f37f8aaa1a5930d3d831a4d97409ba6e44"
+}
