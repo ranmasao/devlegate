@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "befecf6c0a63e133d8ca6590473f054eded02840",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "60fb3f88806844358a0ca39976436d8b",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Integrate verified synchronization and own-publication observations into the production owner, replace the committed cache and queue copies with current-facts consumers, and preserve independent working and historical proofs.",
+    "Implement coherent zero-Git ordinary inspection and attributed status/failure semantics, then complete required owner/IPC/mutation regressions, baseline measurements, documentation and exact-checkpoint CI."
+  ],
+  "report_artifact": "executions/TASK-241/60fb3f88806844358a0ca39976436d8b.md",
+  "report_sha256": "6cace8165b7c47f3a7389229566f975fee537253b6be7af7a6b6054f5080af33",
+  "resource_generation": "ac4b863206512d2165dae2182c8eb9d45e1366e13b5ba156b3faa1229e835eea",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Integrate verified synchronization and own-publication observations into the production owner, replace the committed cache and queue copies with current-facts consumers, and preserve independent working and historical proofs.",
+      "Implement coherent zero-Git ordinary inspection and attributed status/failure semantics, then complete required owner/IPC/mutation regressions, baseline measurements, documentation and exact-checkpoint CI."
+    ],
+    "report": "No semantic worktree changes remain relative to HEAD. runtime.py:_sync_control returns the synchronized local and remote heads; _ticket_store also accepts historical or independently requested heads and therefore cannot safely publish them. _committed_workflow currently uses WorkflowProjectionCache; workflow_facts.observe constructs that cache and reassembles the entire graph, so a simple connection would add a parallel representation and redundant work rather than meet the replacement contract. The attempted integration was removed for that reason; completing the shared decoding/read path and replacing consumers together remains necessary. Inspection still uses inspection.py:_committed_ticket and status retains _publish_ticket_projection/_collect_status_attempt. No owner integration or IPC proof was completed in this execution. Validation: ./dev test -q tests/test_workflow_projection.py::test_current_relational_facts_incremental_and_failed_observation tests/test_workflow_projection.py::test_relational_publication_is_atomic_and_invalid_claims_survive passed (2 tests); ./dev lint passed; git diff --check passed. An earlier targeted test command used two nonexistent node IDs and ran no tests; corrected command above passed. Full assignment-focused tests and hosted CI were not run.",
+    "summary": "Assessed the retained workflow materialization and its owner integration boundaries; retained the existing checkpoint without semantic edits."
+  },
+  "workspace_head": "571f3c33b87fb0edaebad9f0caa5338e6496b02e"
+}
