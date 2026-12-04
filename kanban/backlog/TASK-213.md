@@ -245,3 +245,7 @@ TASK-239 is a new bounded architecture audit, initially BACKLOG with TASK-235 de
 ## CI isolation — 2026-12-04
 
 TASK-239 DONE, integrated product edf7b3d65ac63f370948a8acc5b4215626453693. TASK-240 independently promoted for the observed package metadata/stdout test failure (CI 47197884033 attempt 1, job 144580981543; attempt 2 green). Concrete competing writer not proved. This is a bounded test infrastructure fix, not TASK-168 or an information-model implementation; no change to G0 selection gates or release freeze.
+
+## Information-model-first priority — 2026-12-04
+
+Curator directs information model derivation and architecture replacement around reuse of already-known facts to take priority over standalone F1. F1 checkpoint refusal/replay correctness is incorporated into G5 candidate formation, not waived or expanded into G6. TASK-239/240 DONE; integrated product af41d38018be3d2e8fe48bc3752a46f61a4aea2d. See [information-model-first priority](../../docs/architecture/information-model-first-2026-12-04.md) for the recorded direction and architect discussion proposal. No concrete schema, changed inspection semantics, first implementation slice, release freeze or new promotion authorized by this entry. Independent urgent correctness work remains eligible.
