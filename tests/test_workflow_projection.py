@@ -172,6 +172,74 @@ def test_relational_publication_is_atomic_and_invalid_claims_survive(repo, tmp_p
     writer.close()
 
 
+def test_current_ticket_reads_local_facts_in_invalid_graph(repo, counts):
+    put(repo, "todo", "A", text("First", "DEP", "LOST"))
+    put(repo, "done", "DEP", text("Dependency"))
+    put(repo, "todo", "BAD", b"\xff")
+    head = commit(repo)
+    connection = sqlite3.connect(":memory:")
+    workflow_facts.initialize(connection)
+    assert workflow_facts.current_ticket(connection, repo, "A")["freshness"] == (
+        "initializing"
+    )
+    assert workflow_facts.observe(connection, repo, PATHS, head).store is None
+    counts[0].clear()
+    counts[1].clear()
+    result = workflow_facts.current_ticket(connection, repo, "A")
+    assert result["control_head"] == head
+    assert result["freshness"] == "current"
+    assert result["resolution"] == "resolved"
+    assert result["body"] == "Work.\n"
+    assert [(item["id"], item["resolution"]) for item in result["dependencies"]] == [
+        ("DEP", "resolved"), ("LOST", "missing"),
+    ]
+    assert "body" not in result["dependencies"][0]
+    assert workflow_facts.current_ticket(connection, repo, "BAD")["resolution"] == (
+        "malformed"
+    )
+    assert not counts[0] and not counts[1]
+    with pytest.raises(GitObservationError):
+        workflow_facts.observe(connection, repo, PATHS, "0" * 40)
+    result = workflow_facts.current_ticket(connection, repo, "A")
+    assert (result["control_head"], result["freshness"]) == (head, "unknown")
+    connection.close()
+
+
+def test_current_ticket_snapshot_remains_coherent_during_publication(repo, tmp_path):
+    put(repo, "todo", "A", text("Before", "DEP"))
+    put(repo, "done", "DEP", text("Before dependency"))
+    first = commit(repo)
+    database = tmp_path.parent / f"{tmp_path.name}.sqlite"
+    writer = sqlite3.connect(database)
+    writer.execute("PRAGMA journal_mode=WAL")
+    workflow_facts.initialize(writer)
+    workflow_facts.observe(writer, repo, PATHS, first)
+    put(repo, "todo", "A", text("After", "DEP"))
+    put(repo, "done", "DEP", text("After dependency"))
+    second = commit(repo)
+    reader = sqlite3.connect(database)
+    published = []
+
+    def interleave(sql):
+        if "SELECT c.name, c.state" in sql and not published:
+            published.append(True)
+            workflow_facts.observe(writer, repo, PATHS, second)
+
+    reader.set_trace_callback(interleave)
+    old = workflow_facts.current_ticket(reader, repo, "A")
+    reader.set_trace_callback(None)
+    assert published
+    assert (old["control_head"], old["title"], old["dependencies"][0]["title"]) == (
+        first, "Before", "Before dependency",
+    )
+    new = workflow_facts.current_ticket(reader, repo, "A")
+    assert (new["control_head"], new["title"], new["dependencies"][0]["title"]) == (
+        second, "After", "After dependency",
+    )
+    reader.close()
+    writer.close()
+
+
 def test_cancelled_blob_batch_can_be_retried(repo, monkeypatch):
     put(repo, "todo", "T-1", text("First"))
     put(repo, "todo", "T-2", text("Second"))

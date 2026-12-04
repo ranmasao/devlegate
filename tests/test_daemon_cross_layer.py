@@ -36,6 +36,23 @@ def test_control_sync_publishes_facts_before_product_sync(tmp_path, monkeypatch)
     assert store.selected().id == "T-1"
 
 
+def test_failed_control_sync_marks_previous_facts_unknown(tmp_path, monkeypatch):
+    engine, _config, _state = make_engine(tmp_path, monkeypatch)
+    head, _ = engine._sync_control()
+
+    def fail(**_kwargs):
+        raise runtime.ControlGitWorkflowError("fetch failed")
+
+    monkeypatch.setattr(runtime, "sync_control", fail)
+    with pytest.raises(runtime.WorkflowBlockedError, match="fetch failed"):
+        engine._sync_control()
+    with sqlite3.connect(engine._runtime_store.path) as connection:
+        assert connection.execute(
+            "SELECT control_head, latest_status FROM workflow_observation"
+        ).fetchone() == (head, "unknown")
+        assert connection.execute("SELECT count(*) FROM workflow_claim").fetchone()[0]
+
+
 def test_explicit_retry_intent_cannot_leak_to_next_iteration(tmp_path, monkeypatch):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
     intents = []

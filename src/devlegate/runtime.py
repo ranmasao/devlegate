@@ -3567,12 +3567,12 @@ class ServiceEngine:
 
     def _sync_control(self) -> tuple[str, str]:
         """Fetch and fast-forward the already initialized control checkout."""
-        publication = self._state.get("abandonment_publication")
-        if isinstance(publication, dict):
-            transaction = publication.get("terminal") or publication.get("proposal")
-            if transaction is not None:
-                self._publish_abandonment_transaction(transaction)
         try:
+            publication = self._state.get("abandonment_publication")
+            if isinstance(publication, dict):
+                transaction = publication.get("terminal") or publication.get("proposal")
+                if transaction is not None:
+                    self._publish_abandonment_transaction(transaction)
             result = sync_control(
                 control_worktree=self.control_worktree,
                 control_branch=self.control_branch,
@@ -3599,9 +3599,16 @@ class ServiceEngine:
             finally:
                 connection.close()
             return result
-        except ControlGitWorkflowError as error:
-            raise WorkflowBlockedError(str(error)) from error
-        except GitObservationError as error:
+        except (ControlGitWorkflowError, GitObservationError) as error:
+            from . import workflow_facts
+
+            self._assert_repository_owner()
+            connection = self._runtime_store._connect(read_only=False)
+            try:
+                workflow_facts.initialize(connection)
+                workflow_facts.mark_unknown(connection)
+            finally:
+                connection.close()
             raise WorkflowBlockedError(str(error)) from error
 
     def run_iteration(self, intent: IterationIntent | None = None) -> int:

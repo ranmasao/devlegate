@@ -14,7 +14,12 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .git import GitObservationError
-from .tickets import TicketContent, is_canonical_ticket_name
+from .tickets import (
+    TicketContent,
+    TicketError,
+    bind_ticket_content,
+    is_canonical_ticket_name,
+)
 from .workflow_projection import (
     WorkflowDirectory,
     WorkflowProjectionCache,
@@ -51,6 +56,23 @@ def initialize(connection: sqlite3.Connection) -> None:
             dependency TEXT NOT NULL, PRIMARY KEY (object_id, position)
         );
     """)
+
+
+def mark_unknown(
+    connection: sqlite3.Connection, *, parser_version: int = PARSER_VERSION,
+):
+    """Record a failed latest observation without replacing last known facts."""
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        connection.execute(
+            "INSERT INTO workflow_observation VALUES (1, NULL, ?, 'unknown') "
+            "ON CONFLICT(singleton) DO UPDATE SET latest_status = 'unknown' "
+            "WHERE latest_status != 'unknown'", (parser_version,),
+        )
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
 
 
 def _read(connection: sqlite3.Connection):
@@ -111,6 +133,93 @@ def current_graph(
     )
 
 
+def current_ticket(connection: sqlite3.Connection, repo: Path, name: str) -> dict:
+    """Read a ticket and direct dependencies from one committed SQL snapshot.
+
+    Graph-wide errors do not hide an individually valid ticket. A caller must
+    validate the canonical identity before using this object-local boundary.
+    """
+    connection.execute("BEGIN")
+    try:
+        observation = connection.execute(
+            "SELECT control_head, parser_version, latest_status "
+            "FROM workflow_observation"
+        ).fetchone()
+        result = {"id": name, "control_head": None, "freshness": "initializing",
+                  "resolution": "unknown", "entries": [], "dependencies": []}
+        if not observation or observation[0] is None:
+            if observation and observation[2] == "unknown":
+                result["freshness"] = "unknown"
+            connection.commit()
+            return result
+        head, version, status = observation
+        result.update(control_head=head, freshness=(
+            status if version == PARSER_VERSION else "unknown"
+        ))
+        rows = list(connection.execute(
+            "SELECT c.name, c.state, d.path, c.mode, c.object_id, "
+            "b.error, b.title, CASE WHEN c.name = ? THEN b.body END, "
+            "b.type, b.target, b.start_head, "
+            "b.abandonment_reason FROM workflow_claim c "
+            "JOIN workflow_directory d ON d.state = c.state "
+            "LEFT JOIN workflow_blob b ON b.object_id = c.object_id "
+            "WHERE c.name = ? OR c.name IN ("
+            "SELECT dependency || '.md' FROM workflow_dependency WHERE object_id IN ("
+            "SELECT object_id FROM workflow_claim WHERE name = ?)) "
+            "ORDER BY c.state, c.name", (name + ".md", name + ".md", name + ".md"),
+        ))
+        oids = {row[4] for row in rows}
+        dependencies = {}
+        # A join avoids both SQLite's variable limit and an N+1 query per blob.
+        for oid, dependency in connection.execute(
+            "SELECT object_id, dependency FROM workflow_dependency "
+            "WHERE object_id IN (SELECT object_id FROM workflow_claim WHERE name = ? "
+            "OR name IN (SELECT dependency || '.md' FROM workflow_dependency "
+            "WHERE object_id IN (SELECT object_id FROM workflow_claim "
+            "WHERE name = ?))) "
+            "ORDER BY object_id, position", (name + ".md", name + ".md"),
+        ):
+            if oid in oids:
+                dependencies.setdefault(oid, []).append(dependency)
+
+        def resolve(ticket_name):
+            matches = [row for row in rows if row[0] == ticket_name + ".md"]
+            entries = [{"state": row[1], "path": f"{row[2]}/{row[0]}",
+                        "blob": row[4], "mode": row[3]} for row in matches]
+            value = {"id": ticket_name, "entries": entries}
+            if len(matches) != 1:
+                value["resolution"] = "ambiguous" if matches else "missing"
+                return value
+            row = matches[0]
+            if (row[3] not in {"100644", "100755"} or row[5] is not None
+                    or row[6] is None):
+                value.update(resolution="malformed", diagnostic=row[5] or
+                             "invalid managed ticket entry")
+                return value
+            content = TicketContent(row[6], tuple(dependencies.get(row[4], ())),
+                                    row[7] or "", row[8], row[9], row[10], row[11])
+            try:
+                ticket = bind_ticket_content(repo / entries[0]["path"], row[1], content)
+            except TicketError as error:
+                value.update(resolution="malformed", diagnostic=str(error))
+                return value
+            value.update(resolution="resolved", state=ticket.state, title=ticket.title,
+                         type=ticket.type, path=entries[0]["path"],
+                         blob=row[4], depends_on=list(ticket.depends_on))
+            if ticket_name == name:
+                value["body"] = ticket.body
+            return value
+
+        ticket = resolve(name)
+        result.update(ticket)
+        result["dependencies"] = [resolve(dep) for dep in ticket.get("depends_on", ())]
+        connection.commit()
+        return result
+    except BaseException:
+        connection.rollback()
+        raise
+
+
 def observe(
     connection: sqlite3.Connection, repo: Path, paths: Mapping[str, str], head: str,
     *, parser_version: int = PARSER_VERSION,
@@ -163,17 +272,7 @@ def observe(
             blobs,
         )
     except GitObservationError:
-        connection.execute("BEGIN IMMEDIATE")
-        try:
-            connection.execute(
-                "INSERT INTO workflow_observation VALUES (1, NULL, ?, 'unknown') "
-                "ON CONFLICT(singleton) DO UPDATE SET latest_status = 'unknown' "
-                "WHERE latest_status != 'unknown'", (parser_version,),
-            )
-            connection.commit()
-        except BaseException:
-            connection.rollback()
-            raise
+        mark_unknown(connection, parser_version=parser_version)
         raise
 
     connection.execute("BEGIN IMMEDIATE")
