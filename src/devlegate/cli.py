@@ -421,6 +421,26 @@ def _render_ticket_inspection(result: dict) -> str:
                        ("State", "state"), ("Path", "path"), ("Blob", "blob")):
         field(label, observation.get(key))
 
+    if result.get("schema") == "devlegate.inspect-ticket.v3":
+        for label, key in (("Resolution", "resolution"), ("Freshness", "freshness"),
+                           ("Control HEAD", "control_head"),
+                           ("Diagnostic", "diagnostic")):
+            field(label, observation.get(key))
+        for entry in observation.get("entries", []):
+            field("Claim", f"{entry['state']} {entry['path']} {entry['blob']}")
+        lines.extend(["", "Direct dependencies"])
+        for dependency in observation.get("dependencies", []):
+            field("Ticket", dependency["id"])
+            field("Resolution", dependency["resolution"], "    ")
+            for entry in dependency["entries"]:
+                field("Claim", f"{entry['state']} {entry['path']} {entry['blob']}",
+                      "    ")
+            if dependency.get("diagnostic"):
+                field("Diagnostic", dependency["diagnostic"], "    ")
+        lines.extend(["", "Normalized body",
+                      safe(observation.get("body", "unavailable"))])
+        return "\n".join(lines)
+
     lines.extend(["", "Direct dependencies (captured committed evidence)"])
     for dependency in observation.get("dependencies", []):
         field("Ticket", dependency["id"])
@@ -676,6 +696,8 @@ def _inspect_daemon(env_file: Path, args) -> int:
         }
         if getattr(args, "prompt", False):
             payload["include_prompt"] = True
+        if getattr(args, "exact", False):
+            payload["exact"] = True
         result = request(locator.socket_path, "inspect", payload)
     except (RuntimeLocatorError, IPCClientError) as error:
         raise DevlegateError(str(error)) from error
@@ -3206,6 +3228,11 @@ def build_parser() -> argparse.ArgumentParser:
             object_parser.add_argument(
                 "--prompt", action="store_true",
                 help="show the exact retained worker prompt",
+            )
+        if object_type == "ticket":
+            object_parser.add_argument(
+                "--exact", action="store_true",
+                help="independently observe exact text and path history",
             )
         add_output_arguments(object_parser)
     abandonment_recover = commands.add_parser(

@@ -18,12 +18,14 @@ Contention, drain, shutdown and timeouts are reported as observation failures.
 Inspection does not start a service, launch a worker, or refresh the published
 status view.
 IPC `inspect` requires `object_type` and an exact `object_id`.
-Execution inspection supports the optional boolean `include_prompt`.
+Execution inspection supports the optional boolean `include_prompt`. Ticket
+inspection accepts boolean `exact`, selected by `--exact`, for an independent
+Git observation of original text and path history.
 Inspection is never mutation permission, a reset authorization, or a cleanup
 request. Every successful result has `informational: true` and
 `mutation_authorized: false`.
 
-Ticket and execution use `devlegate.inspect-<type>.v2`. Each envelope
+Execution and exact ticket inspection use `devlegate.inspect-<type>.v2`. Each envelope
 has `object_type`, `object_id`, `observation`, and `blockers`. Missing or ambiguous
 canonical objects are errors. Unavailable independent evidence is explicitly
 `unknown` or `unproven` and has blockers; it is never inferred from matching
@@ -31,7 +33,17 @@ names, paths, or SHAs.
 
 ## Ticket
 
-The exact ticket ID resolves to one committed workflow path and state. The view
+Ordinary ticket inspection uses `devlegate.inspect-ticket.v3`. Its observation
+contains `control_head`, `freshness` (`current`, `unknown`, or `initializing`),
+`resolution` (`resolved`, `missing`, `ambiguous`, `malformed`, or `unknown`),
+and the observed claims in `entries`. A resolved ticket includes its normalized
+`body`, state, title, type, path, blob, and direct dependency resolutions. An
+unknown latest observation can retain facts attributed to the last successful
+control head. An initializing result has no successful observation. This read
+does not launch Git or request an owner refresh; it does not establish remote
+freshness or authorize mutation.
+
+With `--exact`, the exact ticket ID resolves to one committed workflow path and state. The view
 contains the immutable path/blob and text, state/title/type, direct dependency IDs,
 and control commit and requested path history. `dependencies` resolves only those
 direct IDs, with `resolution` of `resolved`, `missing`, `ambiguous`, or `malformed`,
@@ -43,7 +55,7 @@ not replace committed ticket content. This view reads committed evidence only
 and does not require local workspace or remote availability.
 
 Ticket reads run independently of mutation-owner admission and worker polling.
-Each captures one verified canonical control revision; ordinary advancement
+The exact read captures one verified canonical control revision; ordinary advancement
 after capture does not invalidate that older attributed immutable result.
 Reset, transfer/rework conflict and working-copy annotations are not part of this
 committed observation. Use `status`

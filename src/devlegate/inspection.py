@@ -103,6 +103,7 @@ class WorkspaceObservation(TypedDict):
 
 def validate_identity(
     object_type: str, object_id: str | None, *, include_prompt: bool = False,
+    exact: bool = False,
 ) -> None:
     if object_type not in ("ticket", "execution", "workspace"):
         raise EvidenceError("unsupported inspection object type")
@@ -110,6 +111,8 @@ def validate_identity(
         include_prompt and object_type != "execution"
     ):
         raise EvidenceError("inspection prompt opt-in is boolean and execution-only")
+    if type(exact) is not bool or (exact and object_type != "ticket"):
+        raise EvidenceError("exact inspection opt-in is boolean and ticket-only")
     if not isinstance(object_id, str) or not re.fullmatch(
         r"[A-Za-z0-9][A-Za-z0-9_-]*", object_id,
     ):

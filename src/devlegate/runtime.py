@@ -1244,20 +1244,22 @@ class ServiceEngine:
 
     def submit_inspect(
         self, object_type: str, object_id: str | None, *, request_id: str,
-        include_prompt: bool = False,
+        include_prompt: bool = False, exact: bool = False,
     ) -> dict:
         """Read bounded observations independently of the repository owner."""
         from devlegate.inspection import validate_identity
 
-        validate_identity(object_type, object_id, include_prompt=include_prompt)
+        validate_identity(
+            object_type, object_id, include_prompt=include_prompt, exact=exact,
+        )
         if object_type in ("ticket", "execution", "workspace"):
             return self._independent_read(
-                object_type, object_id, include_prompt=include_prompt,
+                object_type, object_id, include_prompt=include_prompt, exact=exact,
             )
         raise DevlegateError("unsupported inspection object type")
 
     def _independent_read(
-        self, object_type, object_id, *, include_prompt=False, limit=10000,
+        self, object_type, object_id, *, include_prompt=False, exact=False, limit=10000,
     ):
         if object_type in ("inventory", "ticket", "execution", "workspace"):
             from devlegate.change_explorer import (
@@ -1290,7 +1292,8 @@ class ServiceEngine:
                 result = (
                     local_workspace_inventory(self, limit=limit)
                     if object_type == "inventory"
-                    else inspect_committed_ticket(self, object_id)
+                    else (inspect_committed_ticket(self, object_id) if exact
+                          else self._inspect_current_ticket(object_id))
                     if object_type == "ticket"
                     else inspect_local_workspace(self, object_id)
                     if object_type == "workspace"
@@ -1309,6 +1312,30 @@ class ServiceEngine:
                 if token is not None:
                     observation_budget.reset(token)
                 self._inspection_slots.release()
+
+    def _inspect_current_ticket(self, object_id: str) -> dict:
+        from . import workflow_facts
+
+        observation = {"id": object_id, "control_head": None,
+                       "freshness": "initializing", "resolution": "unknown",
+                       "entries": [], "dependencies": []}
+        if self._runtime_store.path.exists():
+            connection = self._runtime_store._connect(read_only=True)
+            try:
+                # TODO(TASK-241): remove probing after explicit store initialization.
+                if connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'workflow_observation'"
+                ).fetchone():
+                    observation = workflow_facts.current_ticket(
+                        connection, self.control_worktree, object_id,
+                        paths=self._workflow_paths(),
+                    )
+            finally:
+                connection.close()
+        return {"schema": "devlegate.inspect-ticket.v3", "object_type": "ticket",
+                "object_id": object_id, "observation": observation,
+                "informational": True, "mutation_authorized": False}
 
     def submit_reset(self, ticket_id: str, *, request_id: str) -> dict:
         """Submit a canonical ticket identity; transport IDs confer no authority."""
@@ -3062,6 +3089,8 @@ class ServiceEngine:
                         return WorkflowProjection(head, graph)
             finally:
                 connection.close()
+        # TODO(TASK-241): remove current-owner fallback once all publication
+        # boundaries materialize facts before scheduling.
         return self._shared_workflow_cache().observe(head)
 
     def _shared_workflow_cache(self) -> WorkflowProjectionCache:
@@ -3591,6 +3620,7 @@ class ServiceEngine:
             self._assert_repository_owner()
             connection = self._runtime_store._connect(read_only=False)
             try:
+                # TODO(TASK-241): initialize once when opening the owner store.
                 workflow_facts.initialize(connection)
                 workflow_facts.observe(
                     connection, self.control_worktree, self._workflow_paths(),

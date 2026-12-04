@@ -133,7 +133,8 @@ def current_graph(
     )
 
 
-def current_ticket(connection: sqlite3.Connection, repo: Path, name: str) -> dict:
+def current_ticket(connection: sqlite3.Connection, repo: Path, name: str, *,
+                   paths: Mapping[str, str] | None = None) -> dict:
     """Read a ticket and direct dependencies from one committed SQL snapshot.
 
     Graph-wide errors do not hide an individually valid ticket. A caller must
@@ -156,6 +157,12 @@ def current_ticket(connection: sqlite3.Connection, repo: Path, name: str) -> dic
         result.update(control_head=head, freshness=(
             status if version == PARSER_VERSION else "unknown"
         ))
+        if version != PARSER_VERSION or (paths is not None and dict(connection.execute(
+            "SELECT state, path FROM workflow_directory"
+        )) != dict(paths)):
+            result["freshness"] = "unknown"
+            connection.commit()
+            return result
         rows = list(connection.execute(
             "SELECT c.name, c.state, d.path, c.mode, c.object_id, "
             "b.error, b.title, CASE WHEN c.name = ? THEN b.body END, "

@@ -115,6 +115,7 @@ def dispatch_read_only(engine: object, request: IPCRequest) -> dict[str, object]
         if set(request.payload) not in (
             {"object_type", "object_id"},
             {"object_type", "object_id", "include_prompt"},
+            {"object_type", "object_id", "exact"},
         ):
             raise IPCProtocolError("invalid_request", "invalid inspection fields")
         try:

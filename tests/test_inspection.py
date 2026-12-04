@@ -930,10 +930,65 @@ def test_real_socket_inspection_while_mutation_owner_is_held(
             assert execution["id"] == identifier
             assert execution["provenance_state"] == "proved"
             assert "worker_prompt" not in execution
-        assert snapshot(owner.repo.parent) == before
+        after = snapshot(owner.repo.parent)
+        if kind == "ticket":
+            # SQLite read transactions update WAL shared-memory reader locks.
+            before = {path: value for path, value in before.items()
+                      if not path.endswith(".sqlite3-shm")}
+            after = {path: value for path, value in after.items()
+                     if not path.endswith(".sqlite3-shm")}
+        assert after == before
     finally:
         server.stop()
         owner.end_hosted_owner()
+
+
+def test_current_ticket_ipc_without_git_or_owner_refresh(owner, short_state_dir,
+                                                         monkeypatch):
+    from devlegate import workflow_facts
+    from devlegate.ipc_server import UnixIPCServer
+
+    head = git(owner.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    connection = owner._runtime_store._connect(read_only=False)
+    workflow_facts.initialize(connection)
+    connection.execute("DELETE FROM workflow_observation")
+    connection.commit()
+    owner.begin_hosted_owner()
+    server = UnixIPCServer(owner, short_state_dir / "current-ticket.sock")
+    server.start()
+    payload = {"object_type": "ticket", "object_id": "T-1"}
+    try:
+        def forbidden(*args, **kwargs):
+            pytest.fail("ordinary ticket read attempted Git or owner refresh")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "Popen", forbidden)
+            patch.setattr(owner, "_sync_control", forbidden)
+            initial = request(server.path, "inspect", payload)["observation"]
+            assert initial["resolution"] == "unknown"
+            assert initial["freshness"] == "initializing"
+
+        workflow_facts.observe(connection, owner.control_worktree,
+                               owner._workflow_paths(), head)
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "Popen", forbidden)
+            patch.setattr(owner, "_sync_control", forbidden)
+            with owner._operator_command_lock:
+                result = request(server.path, "inspect", payload)
+            assert result["schema"] == "devlegate.inspect-ticket.v3"
+            observation = result["observation"]
+            assert observation["control_head"] == head
+            assert observation["resolution"] == "resolved"
+            assert observation["freshness"] == "current"
+            workflow_facts.mark_unknown(connection)
+            failed = request(server.path, "inspect", payload)["observation"]
+            assert failed["control_head"] == head
+            assert failed["resolution"] == "resolved"
+            assert failed["freshness"] == "unknown"
+    finally:
+        server.stop()
+        owner.end_hosted_owner()
+        connection.close()
 
 
 def test_large_workflow_owner_and_bounded_ticket_ipc(
@@ -1111,7 +1166,7 @@ def test_independent_ticket_revision_capture_reopen(
     monkeypatch.setattr(inspection, "_committed_ticket", held)
     monkeypatch.setattr(owner, "_submit_operator_command",
                         lambda *_a, **_k: pytest.fail("entered owner slot"))
-    payload = {"object_type": "ticket", "object_id": "T-1"}
+    payload = {"object_type": "ticket", "object_id": "T-1", "exact": True}
     thread = threading.Thread(target=lambda: results.append(request(server.path,
                                                                    "inspect", payload)))
     try:
