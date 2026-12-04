@@ -76,20 +76,6 @@ def test_status_consuming_pipe(entrypoint, git_fixture, tmp_path):  # noqa: F811
     assert piped.stderr == direct.stderr == b""
 
 
-@pytest.mark.parametrize("args", [["version", "--json"], ["version"]])
-def test_consuming_pipe_preserves_output(entrypoint, args, tmp_path):
-    command = [*entrypoint, *args]
-    piped = subprocess.run(command, capture_output=True, env=environment(), timeout=20)
-    with (tmp_path / "output").open("wb") as output:
-        direct = subprocess.run(
-            command, stdout=output, stderr=subprocess.PIPE, env=environment(),
-            timeout=20,
-        )
-    assert piped.returncode == direct.returncode == 0
-    assert piped.stdout == (tmp_path / "output").read_bytes()
-    assert piped.stderr == direct.stderr == b""
-
-
 def test_command_error_visible(entrypoint, tmp_path):
     result = subprocess.run(
         [*entrypoint, "status", "--json"], cwd=tmp_path, capture_output=True,

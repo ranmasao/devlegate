@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -126,9 +127,23 @@ def test_copyable_static_material_is_not_embedded_in_eupl_source() -> None:
     assert (templates / "prompts/rework.txt").is_file()
 
 
-def _build_distribution_artifacts(root: Path) -> tuple[Path, Path]:
+def _copy_build_source(source: Path, target: Path) -> None:
+    target.mkdir()
+    for name in ("pyproject.toml", "MANIFEST.in", "README.md", "LICENSE", "NOTICE",
+                 "LICENSING.md", "CONTRIBUTING.md", "DCO"):
+        shutil.copy2(source / name, target / name)
+    shutil.copytree(source / "LICENSES", target / "LICENSES")
+    shutil.copytree(
+        source / "src", target / "src",
+        ignore=shutil.ignore_patterns("*.egg-info", "__pycache__", "*.pyc"),
+    )
+
+
+def _build_distribution_artifacts(root: Path, source: Path = ROOT) -> tuple[Path, Path]:
     output = root / "artifacts"
     output.mkdir()
+    build_source = root / "source"
+    _copy_build_source(source, build_source)
     backend = root / "backend"
     backend.mkdir()
     subprocess.run(
@@ -164,7 +179,7 @@ def _build_distribution_artifacts(root: Path) -> tuple[Path, Path]:
             "--disable-pip-version-check",
             "--wheel-dir",
             str(output),
-            str(ROOT),
+            str(build_source),
         ],
         check=True,
         stdout=subprocess.PIPE,
@@ -185,9 +200,62 @@ def _build_distribution_artifacts(root: Path) -> tuple[Path, Path]:
         stderr=subprocess.STDOUT,
         text=True,
         env=environment,
+        cwd=build_source,
     )
-    shutil.rmtree(ROOT / "src/devlegate.egg-info", ignore_errors=True)
     return next(output.glob("*.whl")), next(output.glob("*.tar.gz"))
+
+
+def test_build_metadata_is_isolated_from_observer(tmp_path, monkeypatch) -> None:
+    observer = tmp_path / "observer"
+    _copy_build_source(ROOT, observer)
+    site = tmp_path / "site"
+    dist = site / f"devlegate-{__version__}.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text(f"Name: devlegate\nVersion: {__version__}\n")
+    (dist / "INSTALLER").write_text("pip\n")
+    (dist / "direct_url.json").write_text(json.dumps({
+        "url": observer.as_uri(), "dir_info": {"editable": True},
+    }))
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(observer / "src"), str(site)]),
+    }
+
+    def observe():
+        result = subprocess.run(
+            [sys.executable, "-m", "devlegate", "version", "--json"],
+            cwd=tmp_path, env=env, check=True, capture_output=True, text=True,
+        )
+        return json.loads(result.stdout)["distribution"]
+
+    expected = observe()
+    assert (expected["installer"], expected["editable"], expected["direct_url"]) == (
+        "pip", "yes", "present"
+    )
+    run = subprocess.run
+
+    def interleaved(*args, **kwargs):
+        result = run(*args, **kwargs)
+        command = args[0]
+        if "wheel" in command or any("build_sdist" in str(arg) for arg in command):
+            assert observe() == expected
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", interleaved)
+        _build_distribution_artifacts(tmp_path, observer)
+    assert observe() == expected
+
+    # Reproduce the old boundary in a disposable checkout, not the real one.
+    backend_env = {**env, "PYTHONPATH": str(tmp_path / "backend")}
+    run(
+        [sys.executable, "-c", "from setuptools.build_meta import build_sdist; "
+         "import sys; build_sdist(sys.argv[1])", str(tmp_path / "artifacts")],
+        cwd=observer, env=backend_env, check=True, capture_output=True,
+    )
+    assert observe()["installer"] == "unknown"
+    shutil.rmtree(observer / "src/devlegate.egg-info")
+    assert observe() == expected
 
 
 def test_built_wheel_and_sdist_carry_complete_license_boundaries(tmp_path) -> None:
