@@ -2,6 +2,7 @@
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
 
+import sqlite3
 from dataclasses import FrozenInstanceError
 from subprocess import run
 from time import monotonic, perf_counter
@@ -9,7 +10,7 @@ from time import monotonic, perf_counter
 import pytest
 from git_support import git
 
-from devlegate import clean_preview, tickets
+from devlegate import clean_preview, tickets, workflow_facts
 from devlegate import workflow_projection as projection
 from devlegate.change_explorer import ObservationExpired, observation_budget
 from devlegate.git import GitObservationError
@@ -82,6 +83,93 @@ def counts(monkeypatch):
     monkeypatch.setattr(projection, "parse_ticket_content", parse)
     monkeypatch.setattr(tickets, "parse_ticket_content", parse)
     return calls, parses, batches
+
+
+def test_current_relational_facts_incremental_and_failed_observation(
+    repo, counts, tmp_path,
+):
+    source = put(repo, "todo", "A", text("First", "DEP"))
+    put(repo, "done", "DEP", text("Done"))
+    first = commit(repo)
+    database = tmp_path.parent / f"{tmp_path.name}.sqlite"
+    connection = sqlite3.connect(database)
+    workflow_facts.initialize(connection)
+    calls, parses, _ = counts
+    graph = workflow_facts.observe(connection, repo, PATHS, first)
+    assert graph.selected().id == "A"
+    assert len(parses) == 2
+    changes = connection.total_changes
+    calls.clear()
+    parses.clear()
+    workflow_facts.observe(connection, repo, PATHS, first)
+    assert connection.total_changes == changes
+    assert calls == ["rev-parse", "ls-tree"]
+    assert not parses
+
+    (repo / "notes").write_text("unrelated")
+    unrelated = commit(repo)
+    workflow_facts.observe(connection, repo, PATHS, unrelated)
+    assert connection.total_changes == changes + 1
+    assert not parses
+    source.rename(repo / "kanban/review/A.md")
+    moved = commit(repo)
+    calls.clear()
+    workflow_facts.observe(connection, repo, PATHS, moved)
+    assert calls.count("ls-tree") == 3
+    assert not parses
+    put(repo, "review", "A", text("Edited"))
+    edited = commit(repo)
+    connection.close()
+    connection = sqlite3.connect(database)
+    graph = workflow_facts.observe(connection, repo, PATHS, edited)
+    assert graph.store.by_id["A"].title == "Edited"
+    assert len(parses) == 1
+    assert connection.execute("SELECT count(*) FROM workflow_blob").fetchone() == (2,)
+    with pytest.raises(GitObservationError):
+        workflow_facts.observe(connection, repo, PATHS, "0" * 40)
+    assert connection.execute(
+        "SELECT control_head, latest_status FROM workflow_observation"
+    ).fetchone() == (edited, "unknown")
+    assert connection.execute("SELECT count(*) FROM workflow_claim").fetchone() == (2,)
+    parses.clear()
+    workflow_facts.observe(connection, repo, PATHS, edited, parser_version=2)
+    assert len(parses) == 2
+    assert connection.execute("SELECT count(*) FROM workflow_blob").fetchone() == (2,)
+    connection.close()
+
+
+def test_relational_publication_is_atomic_and_invalid_claims_survive(repo, tmp_path):
+    source = put(repo, "todo", "A", text("First"))
+    first = commit(repo)
+    database = tmp_path.parent / f"{tmp_path.name}.sqlite"
+    writer = sqlite3.connect(database)
+    writer.execute("PRAGMA journal_mode=WAL")
+    workflow_facts.initialize(writer)
+    with pytest.raises(GitObservationError):
+        workflow_facts.observe(writer, repo, PATHS, "0" * 40)
+    assert writer.execute(
+        "SELECT control_head, latest_status FROM workflow_observation"
+    ).fetchone() == (None, "unknown")
+    workflow_facts.observe(writer, repo, PATHS, first)
+    reader = sqlite3.connect(database)
+    reader.execute("BEGIN")
+    sql = "SELECT control_head FROM workflow_observation"
+    assert reader.execute(sql).fetchone() == (first,)
+    source.write_bytes(b"\xff")
+    put(repo, "backlog", "A", text("Duplicate"))
+    second = commit(repo)
+    graph = workflow_facts.observe(writer, repo, PATHS, second)
+    assert graph.store is None
+    assert reader.execute(sql).fetchone() == (first,)
+    assert reader.execute("SELECT count(*) FROM workflow_claim").fetchone() == (1,)
+    reader.commit()
+    assert reader.execute(sql).fetchone() == (second,)
+    assert reader.execute("SELECT count(*) FROM workflow_claim").fetchone() == (2,)
+    assert reader.execute(
+        "SELECT error FROM workflow_blob WHERE error IS NOT NULL"
+    ).fetchone() == ("ticket text is not UTF-8",)
+    reader.close()
+    writer.close()
 
 
 def test_cancelled_blob_batch_can_be_retried(repo, monkeypatch):

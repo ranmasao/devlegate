@@ -1,0 +1,217 @@
+# Copyright (c) 2026 Daniil Romanov
+# Licensed under the EUPL-1.2.
+# SPDX-License-Identifier: EUPL-1.2
+"""Current committed workflow facts, prepared before atomic publication.
+
+This boundary is independent of operational runtime authority. Its caller owns
+the connection and must serialize observations and verify the control identity.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Mapping
+from pathlib import Path
+
+from .git import GitObservationError
+from .tickets import TicketContent, is_canonical_ticket_name
+from .workflow_projection import (
+    WorkflowDirectory,
+    WorkflowProjectionCache,
+    _ParsedBlob,
+)
+
+# Increment whenever intrinsic parsing semantics change.
+PARSER_VERSION = 1
+
+
+def initialize(connection: sqlite3.Connection) -> None:
+    """Create the current-facts tables in a database owned by the caller."""
+    connection.executescript("""
+        CREATE TABLE IF NOT EXISTS workflow_observation (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            control_head TEXT, parser_version INTEGER NOT NULL,
+            latest_status TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workflow_directory (
+            state TEXT PRIMARY KEY, path TEXT NOT NULL,
+            mode TEXT, object_id TEXT
+        );
+        CREATE TABLE IF NOT EXISTS workflow_claim (
+            state TEXT NOT NULL, name TEXT NOT NULL, mode TEXT NOT NULL,
+            object_id TEXT NOT NULL, PRIMARY KEY (state, name)
+        );
+        CREATE TABLE IF NOT EXISTS workflow_blob (
+            object_id TEXT PRIMARY KEY, digest TEXT NOT NULL, error TEXT,
+            title TEXT, body TEXT, type TEXT, target TEXT, start_head TEXT,
+            abandonment_reason TEXT
+        );
+        CREATE TABLE IF NOT EXISTS workflow_dependency (
+            object_id TEXT NOT NULL, position INTEGER NOT NULL,
+            dependency TEXT NOT NULL, PRIMARY KEY (object_id, position)
+        );
+    """)
+
+
+def _read(connection: sqlite3.Connection):
+    """Copy one coherent observation; no read transaction survives Git work."""
+    connection.execute("BEGIN")
+    try:
+        observation = connection.execute(
+            "SELECT control_head, parser_version, latest_status "
+            "FROM workflow_observation"
+        ).fetchone()
+        directories = tuple(WorkflowDirectory(*row) for row in connection.execute(
+            "SELECT state, path, mode, object_id FROM workflow_directory ORDER BY rowid"
+        ))
+        claims = list(connection.execute(
+            "SELECT state, name, mode, object_id FROM workflow_claim "
+            "ORDER BY state, name"
+        ))
+        dependencies: dict[str, list[str]] = {}
+        for oid, dependency in connection.execute(
+            "SELECT object_id, dependency FROM workflow_dependency "
+            "ORDER BY object_id, position"
+        ):
+            dependencies.setdefault(oid, []).append(dependency)
+        blobs = {}
+        for row in connection.execute(
+            "SELECT object_id, digest, error, title, body, type, target, start_head, "
+            "abandonment_reason FROM workflow_blob"
+        ):
+            oid, digest, error, title, body, kind, target, start_head, reason = row
+            content = None if error is not None else TicketContent(
+                title, tuple(dependencies.get(oid, ())), body, kind,
+                target, start_head, reason,
+            )
+            blobs[oid] = _ParsedBlob(content, error, digest)
+        connection.commit()
+        return observation, directories, claims, blobs
+    except BaseException:
+        connection.rollback()
+        raise
+
+
+def observe(
+    connection: sqlite3.Connection, repo: Path, paths: Mapping[str, str], head: str,
+    *, parser_version: int = PARSER_VERSION,
+):
+    """Acquire an exact commit and atomically replace only changed current facts.
+
+    The caller must independently verify that head is the intended canonical
+    control observation. Acquisition errors mark latest status unknown without
+    replacing the last successful observation.
+    """
+    previous, old_directories, old_claims, old_blobs = _read(connection)
+    # This temporary helper supplies the existing verified Git decoders and graph
+    # assembly only; its process-local caches are neither populated nor retained.
+    reader = WorkflowProjectionCache(repo, paths)
+    try:
+        from .workflow_projection import _OID
+
+        if not _OID.fullmatch(head) or reader._git(
+            "rev-parse", "--verify", f"{head}^{{commit}}",
+        ) != head.encode("ascii") + b"\n":
+            raise GitObservationError(f"not an exact control commit: {head}")
+        tree = reader._tree(head, *dict.fromkeys(paths.values()))
+        directories = tuple(
+            WorkflowDirectory(state, path, *tree.get(path, (None, None)))
+            for state, path in reader._paths
+        )
+        old_by_state = {directory.state: directory for directory in old_directories}
+        claims = []
+        listings = {}
+        for directory in directories:
+            if old_by_state.get(directory.state) == directory:
+                claims.extend(row for row in old_claims if row[0] == directory.state)
+            elif directory.mode == "040000" and directory.object_id is not None:
+                oid = directory.object_id
+                if oid not in listings:
+                    listings[oid] = reader._tree(oid, recursive=True)
+                claims.extend(
+                    (directory.state, name, mode, obj)
+                    for name, (mode, obj) in sorted(listings[oid].items())
+                    if "/" not in name and is_canonical_ticket_name(name)
+                )
+        required = {obj for _, _, mode, obj in claims if mode in {"100644", "100755"}}
+        reusable = old_blobs if previous and previous[1] == parser_version else {}
+        blobs = {oid: reusable[oid] for oid in required if oid in reusable}
+        blobs.update(reader._read_blobs(sorted(required - blobs.keys())))
+        by_state = {directory.state: directory for directory in directories}
+        graph = reader._assemble(
+            directories,
+            [(by_state[state], name, mode, oid) for state, name, mode, oid in claims],
+            blobs,
+        )
+    except GitObservationError:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            connection.execute(
+                "INSERT INTO workflow_observation VALUES (1, NULL, ?, 'unknown') "
+                "ON CONFLICT(singleton) DO UPDATE SET latest_status = 'unknown' "
+                "WHERE latest_status != 'unknown'", (parser_version,),
+            )
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        raise
+
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        old_d = {
+            d.state: (d.state, d.path, d.mode, d.object_id) for d in old_directories
+        }
+        new_d = {d.state: (d.state, d.path, d.mode, d.object_id) for d in directories}
+        for state in old_d.keys() - new_d.keys():
+            connection.execute(
+                "DELETE FROM workflow_directory WHERE state = ?", (state,),
+            )
+        for state, row in new_d.items():
+            if old_d.get(state) != row:
+                connection.execute(
+                    "INSERT OR REPLACE INTO workflow_directory VALUES (?, ?, ?, ?)",
+                    row,
+                )
+        for row in set(old_claims) - set(claims):
+            connection.execute(
+                "DELETE FROM workflow_claim WHERE state = ? AND name = ?", row[:2],
+            )
+        for row in set(claims) - set(old_claims):
+            connection.execute("INSERT INTO workflow_claim VALUES (?, ?, ?, ?)", row)
+        for oid in old_blobs.keys() - required:
+            connection.execute(
+                "DELETE FROM workflow_dependency WHERE object_id = ?", (oid,),
+            )
+            connection.execute("DELETE FROM workflow_blob WHERE object_id = ?", (oid,))
+        for oid in required - reusable.keys():
+            parsed = blobs[oid]
+            content = parsed.content
+            connection.execute(
+                "DELETE FROM workflow_dependency WHERE object_id = ?", (oid,),
+            )
+            connection.execute(
+                "INSERT OR REPLACE INTO workflow_blob "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (oid, parsed.digest, parsed.error, content.title if content else None,
+                 content.body if content else None, content.type if content else None,
+                 content.target if content else None,
+                 content.start_head if content else None,
+                 content.abandonment_reason if content else None),
+            )
+            if content:
+                connection.executemany(
+                    "INSERT INTO workflow_dependency VALUES (?, ?, ?)",
+                    [(oid, index, dep) for index, dep in enumerate(content.depends_on)],
+                )
+        if previous != (head, parser_version, "current"):
+            connection.execute(
+                "INSERT OR REPLACE INTO workflow_observation "
+                "VALUES (1, ?, ?, 'current')",
+                (head, parser_version),
+            )
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    return graph
