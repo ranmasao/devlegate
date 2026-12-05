@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "b2828964dff27744eb959d1ea17fd9a3d5dded91",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "239abef344894a88be2268d8c5f44e1a",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the shared current-facts replacement: cover every verified owner publication boundary, retire the committed graph cache fallback and duplicate queue/status maintenance, and preserve working and historical authority paths.",
+    "Classify and resolve the remaining exact-checkpoint CI failures against the approved contract; complete real IPC/contention/acquisition-failure regressions, comparable baseline measurements, documentation, upgrade disposition, and final focused checks before checkpoint CI."
+  ],
+  "report_artifact": "executions/TASK-241/239abef344894a88be2268d8c5f44e1a.md",
+  "report_sha256": "bcc357efd424269f18a3dbcd44933951efbcfde4b08ed950898cc550cf25414e",
+  "resource_generation": "2f1e4edcafb86601deed1702e12711b54b6dcb5e37b09cbe97e4cb7be05a5654",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the shared current-facts replacement: cover every verified owner publication boundary, retire the committed graph cache fallback and duplicate queue/status maintenance, and preserve working and historical authority paths.",
+      "Classify and resolve the remaining exact-checkpoint CI failures against the approved contract; complete real IPC/contention/acquisition-failure regressions, comparable baseline measurements, documentation, upgrade disposition, and final focused checks before checkpoint CI."
+    ],
+    "report": "Stopped because the available execution budget is insufficient to trace and safely verify all remaining owner publication, status, retry and recovery paths; removing the fallback now would risk rejecting legitimate evidence or using stale facts. Execution lifecycle now marks the latest workflow observation unknown before replay can change local control, then verifies control checkout identity and HEAD and materializes on successful push or already-published replay. This does not cover every publication or synchronization failure boundary, and remote freshness is not yet fully represented. The existing committed cache fallback and status/queue copies remain. The previously failing local-workspace inspection fixture now verifies review state, current freshness and exact local HEAD; real lifecycle recovery also checks current attribution after successful publication and unknown freshness after fast-forward followed by simulated validation failure. Commands: `./dev test -q tests/test_inspection.py::test_independent_ticket_during_local_workspace_observation tests/test_control_recovery.py::test_lifecycle_reconciles_compatible_control_descendant_without_worker tests/test_control_recovery.py::test_lifecycle_recovery_replays_after_fast_forwarded_validation_failure` => 6 passed in 28.35s; `./dev lint` => All checks passed; `git diff --check` => passed. These focused results are not whole-assignment validation; hosted exact-checkpoint CI has not been run for these edits.",
+    "summary": "Materialized committed workflow facts after verified execution lifecycle publication and replay, and marked prior facts unknown while lifecycle control changes are in progress. Added lifecycle recovery and independent ticket attribution checks."
+  },
+  "workspace_head": "ecae1a9b35b82a7f8a9c324233b30416c6fb8877"
+}
