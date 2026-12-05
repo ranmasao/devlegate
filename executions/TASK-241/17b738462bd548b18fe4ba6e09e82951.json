@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "19263487c0db9d37b7fff9ff14c75bd63317f6bd",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "17b738462bd548b18fe4ba6e09e82951",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the cross-layer hosted status contract: implement attributed, freshness-aware workflow facts through status representation, IPC and CLI, remove duplicate queue maintenance and display-only working reconstruction, and preserve independent mutation and retry evidence.",
+    "Complete verified publication and initialization boundaries, diagnose and repair stale-observation and repeated parsing paths, update affected tests and documentation, collect comparable measurements, and run all required focused checks and exact-checkpoint CI."
+  ],
+  "report_artifact": "executions/TASK-241/17b738462bd548b18fe4ba6e09e82951.md",
+  "report_sha256": "8d41ed8c5cbc81ccc3518c3ebe09d936603086173537a154a5d9840f4af2be63",
+  "resource_generation": "f816194528f7f546ecf95736c9c28b37abe96f87dc2cb67c8603236762fd80ed",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the cross-layer hosted status contract: implement attributed, freshness-aware workflow facts through status representation, IPC and CLI, remove duplicate queue maintenance and display-only working reconstruction, and preserve independent mutation and retry evidence.",
+      "Complete verified publication and initialization boundaries, diagnose and repair stale-observation and repeated parsing paths, update affected tests and documentation, collect comparable measurements, and run all required focused checks and exact-checkpoint CI."
+    ],
+    "report": "Stopped with the primary status consumer replacement and other assignment requirements unimplemented; the retained implementation still maintains owner-published queue copies in _publish_ticket_projection and _publish_status_snapshot, and _collect_status_attempt reconstructs working evidence for display. The early rejection is only preparatory and is not the final selective-field status read. Validation: ./dev test -q tests/test_workflow_projection.py passed (22); ./dev lint passed; git diff --check passed. ./dev test -q tests/test_workflow_consumers.py failed (8 failed, 9 passed): several tests expect removed graph identity/history or call _committed_workflow before materialization, including two ref-race tests that need real observation setup rather than weakening the checks. The cost regression measured warm idle iteration at 112 Git launches, 2 cat-file invocations and 422 ticket parses, against its expected zero cat-file and parses. _ticket_store falls back to a newly constructed WorkflowProjectionCache when current facts are unavailable; establish why facts are unavailable at those boundaries and fix the production or fixture boundary before changing cost assertions. No complete assignment-wide focused suite or exact-checkpoint CI was run.",
+    "summary": "Avoided reconstructing committed ticket graphs when the requested observation is mismatched, stale, or uses different parser semantics. Added coverage for early rejection while retaining the interleaved SQLite publication regression."
+  },
+  "workspace_head": "7d7564d5cc6317bbde7a2ebb277f259d1510432a"
+}
