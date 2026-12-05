@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "524c84819cbb2829741f0b09c45c58db711dba52",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "1d52832efd514200b7f7ff370b942be2",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the information-model replacement: make hosted status independently available before a guarded status snapshot, retire display-only working reconstruction and retained diagnostic queue copies, and preserve independent retry and mutation evidence.",
+    "Finish the original assignment's required real-Git, IPC, lifecycle, historical-evidence and cost-comparison coverage; resolve the held-worker inspection regression and obtain exact-checkpoint CI."
+  ],
+  "report_artifact": "executions/TASK-241/1d52832efd514200b7f7ff370b942be2.md",
+  "report_sha256": "1816a01c579e015bbab7eea4f60531e699c8bcb6e719dccae6ba3fd8b07197b5",
+  "resource_generation": "1c64372ac7cc051fca8d169badf2c9d3bc91010b2edbc87112c75cb2df1f8028",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the information-model replacement: make hosted status independently available before a guarded status snapshot, retire display-only working reconstruction and retained diagnostic queue copies, and preserve independent retry and mutation evidence.",
+      "Finish the original assignment's required real-Git, IPC, lifecycle, historical-evidence and cost-comparison coverage; resolve the held-worker inspection regression and obtain exact-checkpoint CI."
+    ],
+    "report": "This rework removed ServiceSnapshot's maintained counts/runnable/review/accepted fields and replaced _publish_ticket_projection with progress-only publication. Hosted status derives eligible graph-runnable tickets from the same SQLite graph as its counts, review and accepted lists; invalid or unavailable graphs leave the lists unavailable. The human heading and docs distinguish graph runnable from operational admission. The retained StatusSnapshot and its owner-side status collection still reconstruct and retain workflow data, and published_status_payload returns only unavailable diagnostics when no guarded snapshot exists. The IPC status decoder currently requires a non-null code Git observation, so satisfying startup status requires coordinated schema/client and lifecycle changes; this work has not been completed. The broader assignment and comparable baseline/replacement cost evidence remain unverified. Validation: ./dev test tests/test_service_snapshot.py tests/test_ipc_transport.py passed (66 tests); ./dev lint passed after fixing one line-length finding; git diff --check passed. Hosted exact-checkpoint CI was not run.",
+    "summary": "Removed the duplicate workflow queues from service progress publication. Hosted status now exposes graph-runnable tickets from committed facts and labels them as distinct from admission."
+  },
+  "workspace_head": "73853e54a9cb678502d64687039e243f521dde8c"
+}
