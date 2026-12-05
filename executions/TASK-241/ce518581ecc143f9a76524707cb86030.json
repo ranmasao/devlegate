@@ -1,0 +1,38 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "03222f841f0a0a4490c3d360a6d2db701debb12f",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "ce518581ecc143f9a76524707cb86030",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the shared current-facts replacement: trace accepted-completion and abandonment publication boundaries, eliminate the current-owner cache fallback and maintained diagnostic queue copies, and separate status display from retry and mutation proofs.",
+    "Complete remote freshness attribution, explicit store initialization, bounded ordinary IPC contention handling, canonical regression coverage, baseline comparison, and updated documentation and upgrade disposition.",
+    "Resolve the nine hosted failures against the selected contract and run the complete assignment-focused checks before requesting exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/ce518581ecc143f9a76524707cb86030.md",
+  "report_sha256": "e61d14b763e74f238f2328ab5fde398877e27ba6ed2ae620b6e3511aab1b6269",
+  "resource_generation": "b2c9496d886c912fb05c2b21bf8da5ed1b672f37d62e3242daf90745093fb5ce",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the shared current-facts replacement: trace accepted-completion and abandonment publication boundaries, eliminate the current-owner cache fallback and maintained diagnostic queue copies, and separate status display from retry and mutation proofs.",
+      "Complete remote freshness attribution, explicit store initialization, bounded ordinary IPC contention handling, canonical regression coverage, baseline comparison, and updated documentation and upgrade disposition.",
+      "Resolve the nine hosted failures against the selected contract and run the complete assignment-focused checks before requesting exact-checkpoint hosted CI."
+    ],
+    "report": "The retained lifecycle path marks prior facts unknown before Git work; previously a Git or SQLite failure in derived acquisition after an already verified push or replay propagated through lifecycle settlement. The new post-publication wrapper logs those failures without changing the existing effect settlement; the earlier unknown marker preserves honest freshness. A disposable real Git test injects acquisition failure after publication and checks idle settlement, unknown freshness, and matching local and remote control heads. This is a partial safety correction, not the requested architecture replacement; the current-owner cache fallback and duplicate status queues remain and publication coverage is incomplete. Execution stopped before the remaining replacement and validation could be completed. Local commands: `./dev test -q tests/test_control_recovery.py::test_published_lifecycle_settles_when_fact_acquisition_fails tests/test_control_recovery.py::test_lifecycle_reconciles_compatible_control_descendant_without_worker tests/test_workflow_projection.py::test_current_relational_facts_incremental_and_failed_observation` passed (6 tests); `./dev lint` passed; `git diff --check` passed. These checks cover only the partial change, not the whole assignment. Hosted exact-checkpoint CI has not been run.",
+    "summary": "Protected execution lifecycle settlement from derived workflow observation failures after a verified publication or replay. Added a real Git regression covering a successful remote publication with failed fact acquisition and an honestly unknown observation."
+  },
+  "workspace_head": "d7a7ffcf39c220ee63fc8cc807a01e7d23812ad2"
+}
