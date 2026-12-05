@@ -46,6 +46,7 @@ def test_published_workflow_status_is_independently_attributed(tmp_path, monkeyp
     assert known["workflow_observation"]["control_head"] == head
     assert known["workflow_observation"]["freshness"] == "current"
     assert known["tickets"]["counts"]["todo"] == 1
+    assert [ticket["id"] for ticket in known["tickets"]["eligible"]] == ["T-1"]
     assert decode_status(known).review == ()
     assert decode_status(known).accepted == ()
     engine._mark_workflow_facts_unknown()
@@ -276,8 +277,6 @@ def test_service_snapshot_is_deeply_immutable_and_replaced(tmp_path, monkeypatch
     engine, _state = make_engine(tmp_path, monkeypatch)
     first = engine.service_snapshot()
 
-    with pytest.raises(AttributeError):
-        first.counts.append(("todo", 1))  # type: ignore[attr-defined]
     with pytest.raises(dataclasses.FrozenInstanceError):
         first.lifecycle = "worker"  # type: ignore[misc]
 

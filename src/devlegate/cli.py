@@ -2565,7 +2565,11 @@ def _render_status_text(
     if unavailable:
         lines.append("Workflow lists unavailable: " + ", ".join(unavailable))
     if eligible:
-        lines.extend(["", render_grid("Eligible", ("Ticket", "Title"), eligible)])
+        heading = (
+            "Graph runnable (not admission)"
+            if snapshot.workflow_observation else "Eligible"
+        )
+        lines.extend(["", render_grid(heading, ("Ticket", "Title"), eligible)])
         if workflow_section == "eligible":
             append_decision()
     if snapshot.blocked:

@@ -158,10 +158,11 @@ Internal lifecycle identity continues to use `ping`.
 Hosted machine status includes `workflow_observation` with `control_head`,
 `freshness` and graph `diagnostics` from one committed-facts read. Its ticket
 counts are null when no valid graph is available; an unknown latest observation
-may retain counts attributed to the last successful control head. The eligible,
-blocked, review and accepted lists are null in this informational view: they do
-not assert current selection or retry authorization. The owner-published plan and
-repository observations have their own sampling boundary.
+may retain facts attributed to the last successful control head. The `eligible`
+list contains graph-runnable tickets, in workflow order, and does not assert
+operational admission or retry authorization. Counts and ticket lists are null
+when the graph is unavailable or invalid; `blocked` remains unavailable. The
+owner-published plan and repository observations have their own sampling boundary.
 Published cleanup timestamps and worker idle ages use integer seconds in JSON and
 YAML. Human output escapes terminal controls; machine formats preserve the same
 semantic data without invoking human renderers.

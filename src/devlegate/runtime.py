@@ -483,10 +483,6 @@ class ServiceSnapshot:
     execution_id: str | None
     product: GitObservation | None
     control: GitObservation | None
-    counts: tuple[tuple[str, int], ...]
-    runnable: tuple[tuple[str, str], ...]
-    review: tuple[tuple[str, str], ...]
-    accepted: tuple[tuple[str, str], ...]
     blocked_reason: str | None
 
     def as_dict(self) -> dict[str, object]:
@@ -504,21 +500,6 @@ class ServiceSnapshot:
             "observation": {
                 "product": self.product.as_dict() if self.product else None,
                 "control": self.control.as_dict() if self.control else None,
-            },
-            "workflow": {
-                "counts": dict(self.counts),
-                "runnable": [
-                    {"id": ticket_id, "title": title}
-                    for ticket_id, title in self.runnable
-                ],
-                "review": [
-                    {"id": ticket_id, "title": title}
-                    for ticket_id, title in self.review
-                ],
-                "accepted": [
-                    {"id": ticket_id, "title": title}
-                    for ticket_id, title in self.accepted
-                ],
             },
             "blocked_reason": self.blocked_reason,
         }
@@ -847,10 +828,6 @@ class ServiceEngine:
             ),
             product=None,
             control=None,
-            counts=(),
-            runnable=(),
-            review=(),
-            accepted=(),
             blocked_reason=None,
         )
 
@@ -1116,7 +1093,9 @@ class ServiceEngine:
         result["tickets"] = {
             "counts": ({state: sum(t.state == state for t in store.tickets)
                         for state in WORKFLOW_STATES} if store is not None else None),
-            "eligible": None, "blocked": None,
+            "eligible": ([{"id": t.id, "title": t.title} for t in store.runnable]
+                         if store is not None else None),
+            "blocked": None,
             "review": ([{"id": t.id, "title": t.title} for t in store.tickets
                         if t.state == "review"] if store is not None else None),
             "accepted": ([{"id": t.id, "title": t.title} for t in store.tickets
@@ -2697,10 +2676,6 @@ class ServiceEngine:
         worker_running: bool | None = None,
         product: GitObservation | None | object = _UNSET,
         control: GitObservation | None | object = _UNSET,
-        counts: tuple[tuple[str, int], ...] | object = _UNSET,
-        runnable: tuple[tuple[str, str], ...] | object = _UNSET,
-        review: tuple[tuple[str, str], ...] | object = _UNSET,
-        accepted: tuple[tuple[str, str], ...] | object = _UNSET,
         blocked_reason: str | None | object = _UNSET,
     ) -> None:
         with self._snapshot_lock:
@@ -2730,10 +2705,6 @@ class ServiceEngine:
                 ),
                 product=(current.product if product is _UNSET else product),
                 control=(current.control if control is _UNSET else control),
-                counts=(current.counts if counts is _UNSET else counts),
-                runnable=(current.runnable if runnable is _UNSET else runnable),
-                review=(current.review if review is _UNSET else review),
-                accepted=(current.accepted if accepted is _UNSET else accepted),
                 blocked_reason=(
                     current.blocked_reason
                     if blocked_reason is _UNSET
@@ -2832,10 +2803,6 @@ class ServiceEngine:
             lifecycle=lifecycle,
             product=snapshot.code,
             control=snapshot.control,
-            counts=snapshot.counts,
-            runnable=snapshot.runnable,
-            review=snapshot.review,
-            accepted=snapshot.accepted,
             blocked_reason=blocked_reason,
         )
         with self._snapshot_lock:
@@ -2893,42 +2860,6 @@ class ServiceEngine:
         if reset_fields:
             log_progress(self._state["ticket_reset"], "fresh execution started")
         self._refresh_published_status()
-
-    def _publish_ticket_projection(
-        self,
-        ticket_store: TicketStore,
-        *,
-        product: GitObservation,
-        control: GitObservation | None,
-        blocked_reason: str | None = None,
-    ) -> None:
-        counts = tuple(
-            (
-                state,
-                sum(ticket.state == state for ticket in ticket_store.tickets),
-            )
-            for state in WORKFLOW_STATES
-        )
-        self._publish_service_snapshot(
-            lifecycle="blocked" if blocked_reason else "processing",
-            product=product,
-            control=control,
-            counts=counts,
-            runnable=tuple(
-                (ticket.id, ticket.title) for ticket in ticket_store.runnable
-            ),
-            review=tuple(
-                (ticket.id, ticket.title)
-                for ticket in ticket_store.tickets
-                if ticket.state == "review"
-            ),
-            accepted=tuple(
-                (ticket.id, ticket.title)
-                for ticket in ticket_store.tickets
-                if ticket.state == "accepted"
-            ),
-            blocked_reason=blocked_reason,
-        )
 
     def _workflow_paths(self) -> dict[str, str]:
         return {
@@ -4197,8 +4128,8 @@ class ServiceEngine:
             },
             include_preparation_refusals=True,
         )
-        self._publish_ticket_projection(
-            ticket_store,
+        self._publish_service_snapshot(
+            lifecycle="blocked" if execution_plan.action == "blocked" else "processing",
             product=execution_plan.code,
             control=execution_plan.control,
             blocked_reason=(
