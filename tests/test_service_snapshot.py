@@ -24,6 +24,32 @@ def make_engine(tmp_path, monkeypatch):
     return ServiceEngine(config), state
 
 
+def test_published_workflow_status_is_independently_attributed(tmp_path, monkeypatch):
+    from devlegate.ipc_client import decode_status
+
+    engine, _ = make_engine(tmp_path, monkeypatch)
+    engine.status_view()
+    initial = engine.published_status_payload()
+    assert initial["workflow_observation"]["freshness"] == "initializing"
+    assert initial["tickets"]["counts"] is None
+    assert decode_status(initial).as_dict()["tickets"]["eligible"] is None
+
+    head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    engine._observe_workflow_facts(head)
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *a, **k: pytest.fail("Git launched")
+    )
+    known = engine.published_status_payload()
+    assert known["workflow_observation"]["control_head"] == head
+    assert known["workflow_observation"]["freshness"] == "current"
+    assert known["tickets"]["counts"]["todo"] == 1
+    engine._mark_workflow_facts_unknown()
+    failed = engine.published_status_payload()
+    assert failed["workflow_observation"]["freshness"] == "unknown"
+    assert failed["workflow_observation"]["control_head"] == head
+    assert failed["tickets"]["counts"] == known["tickets"]["counts"]
+
+
 def test_progress_publication_real_lifecycle(tmp_path, monkeypatch):
     engine, _state = make_engine(tmp_path, monkeypatch)
     launches = []

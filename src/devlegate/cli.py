@@ -2533,9 +2533,9 @@ def _render_status_text(
             "",
             textwrap.fill(
                 "Workflow  "
-                + "  \u00b7  ".join(
+                + ("  \u00b7  ".join(
                     f"{state.title()}: {count}" for state, count in snapshot.counts
-                ),
+                ) if snapshot.counts is not None else "unavailable"),
                 width=(
                     max(20, shutil.get_terminal_size(fallback=(80, 24)).columns)
                     if sys.stdout.isatty() else 10000
@@ -2546,6 +2546,14 @@ def _render_status_text(
             ),
         ]
     )
+    if snapshot.workflow_observation is not None:
+        observation = snapshot.workflow_observation
+        lines.append(
+            f"Workflow observation: {observation.get('freshness')} "
+            f"at {observation.get('control_head') or 'unknown'}"
+        )
+        for diagnostic in observation.get("diagnostics", []):
+            lines.append(f"  {diagnostic}")
     eligible = tuple(
         (ticket, mark_selected(ticket, title)) for ticket, title in snapshot.eligible
     )

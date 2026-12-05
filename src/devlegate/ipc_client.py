@@ -245,7 +245,9 @@ def decode_status(value: dict[str, object]) -> StatusSnapshot:
         execution = _mapping(value["execution"], "execution")
         observation = _mapping(value["observation"], "observation")
         tickets = _mapping(value["tickets"], "tickets")
-        blocked = _blocked(tickets["blocked"])
+        informational = value.get("workflow_observation") is not None
+        blocked = (() if informational and tickets["blocked"] is None
+                   else _blocked(tickets["blocked"]))
         return StatusSnapshot(
             phase=_text(execution["phase"], "execution phase"),
             bound_ticket_id=_optional_text(
@@ -258,12 +260,16 @@ def decode_status(value: dict[str, object]) -> StatusSnapshot:
             control=_optional_observation(
                 observation.get("control"), "control observation"
             ),
-            counts=_counts(tickets["counts"]),
+            counts=(_counts(tickets["counts"])
+                    if tickets["counts"] is not None else None),
             runnable=(),
-            eligible=_ticket_pairs(tickets["eligible"], "eligible"),
+            eligible=(() if informational and tickets["eligible"] is None
+                      else _ticket_pairs(tickets["eligible"], "eligible")),
             blocked=blocked,
-            review=_ticket_pairs(tickets["review"], "review"),
-            accepted=_ticket_pairs(tickets["accepted"], "accepted"),
+            review=(() if informational and tickets["review"] is None
+                    else _ticket_pairs(tickets["review"], "review")),
+            accepted=(() if informational and tickets["accepted"] is None
+                      else _ticket_pairs(tickets["accepted"], "accepted")),
             next_ticket=_optional_pair(tickets["next"], "next ticket"),
             plan=decode_plan(value["plan"] if isinstance(value["plan"], dict) else {}),
             failed_executions=_failures(value["failed_executions"]),
@@ -280,6 +286,9 @@ def decode_status(value: dict[str, object]) -> StatusSnapshot:
             lifecycle_integration=_lifecycle_integration(value.get("lifecycle")),
             workspace_cleanup=_optional_mapping(
                 value.get("workspace_cleanup"), "workspace cleanup"
+            ),
+            workflow_observation=_optional_mapping(
+                value.get("workflow_observation"), "workflow observation"
             ),
         )
     except (KeyError, TypeError, ValueError) as error:

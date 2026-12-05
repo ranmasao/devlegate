@@ -383,7 +383,7 @@ class StatusSnapshot:
     persisted_body_present: bool
     code: GitObservation
     control: GitObservation | None
-    counts: tuple[tuple[str, int], ...]
+    counts: tuple[tuple[str, int], ...] | None
     runnable: tuple[tuple[str, str], ...] = dataclasses.field(compare=False)
     blocked: tuple[tuple[str, str, BlockedReason], ...]
     review: tuple[tuple[str, str], ...]
@@ -398,6 +398,7 @@ class StatusSnapshot:
     lifecycle_integration: tuple[str, str] | None = None
     eligible: tuple[tuple[str, str], ...] = ()
     workspace_cleanup: dict[str, object] | None = None
+    workflow_observation: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         cleanup = self.workspace_cleanup
@@ -420,12 +421,12 @@ class StatusSnapshot:
                 "control": self.control.as_dict() if self.control else None,
             },
             "tickets": {
-                "counts": dict(self.counts),
-                "eligible": [
+                "counts": dict(self.counts) if self.counts is not None else None,
+                "eligible": None if self.workflow_observation is not None else [
                     {"id": ticket_id, "title": title}
                     for ticket_id, title in self.eligible
                 ],
-                "blocked": [
+                "blocked": None if self.workflow_observation is not None else [
                     {
                         "id": ticket_id,
                         "title": title,
@@ -433,11 +434,11 @@ class StatusSnapshot:
                     }
                     for ticket_id, title, reason in self.blocked
                 ],
-                "review": [
+                "review": None if self.workflow_observation is not None else [
                     {"id": ticket_id, "title": title}
                     for ticket_id, title in self.review
                 ],
-                "accepted": [
+                "accepted": None if self.workflow_observation is not None else [
                     {"id": ticket_id, "title": title}
                     for ticket_id, title in self.accepted
                 ],
@@ -453,6 +454,8 @@ class StatusSnapshot:
             ],
             "reconciliation": self.reconciliation,
             "workspace_cleanup": cleanup,
+            **({"workflow_observation": self.workflow_observation}
+               if self.workflow_observation is not None else {}),
             **(
                 {
                     "lifecycle": {
@@ -1087,6 +1090,34 @@ class ServiceEngine:
             return {"diagnostics": {"state": "unavailable",
                                     "source": "no owner publication yet"}}
         result = snapshot.as_dict()
+        # Workflow facts have their own publication boundary and attribution;
+        # the guarded status snapshot is not proof of the current committed graph.
+        from . import workflow_facts
+
+        head, freshness, graph = None, "initializing", None
+        if self._runtime_store.path.exists():
+            connection = self._runtime_store._connect(read_only=True)
+            try:
+                if connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'workflow_observation'"
+                ).fetchone():
+                    head, freshness, graph = workflow_facts.observed_graph(
+                        connection, self.control_worktree, self._workflow_paths(),
+                    )
+            finally:
+                connection.close()
+        store = graph.store if graph is not None else None
+        result["workflow_observation"] = {
+            "control_head": head, "freshness": freshness,
+            "diagnostics": list(graph.diagnostics) if graph is not None else [],
+        }
+        result["tickets"] = {
+            "counts": ({state: sum(t.state == state for t in store.tickets)
+                        for state in WORKFLOW_STATES} if store is not None else None),
+            "eligible": None, "blocked": None, "review": None, "accepted": None,
+            "next": None,
+        }
         result["diagnostics"] = {"state": "published",
                                  "source": "last owner publication; may be stale"}
         if reset is not None:
