@@ -154,6 +154,10 @@ status, with associated `reset` progress when present. `diagnostics` labels the 
 publication as potentially stale. Before a publication exists it is explicitly
 unavailable; observed service identity and lifecycle remain visible without invented
 project diagnostics. Hosted status performs no Git work or owner queue admission.
+The `owner_progress` object is an independently published service snapshot; its
+runtime phase and execution stage may be newer than the guarded status fields.
+Before guarded status is available, `owner_progress`, `workflow_observation` and
+the corresponding `tickets` facts are still included, with diagnostics unavailable.
 Internal lifecycle identity continues to use `ping`.
 Hosted machine status includes `workflow_observation` with `control_head`,
 `freshness` and graph `diagnostics` from one committed-facts read. Its ticket

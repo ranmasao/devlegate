@@ -94,6 +94,27 @@ def test_many_read_only_clients_overlap_without_mutating_runtime(
     finally:
         server.stop()
 
+
+def test_status_before_guarded_publication_exposes_progress_without_refresh(
+    tmp_path, monkeypatch, short_state_dir
+):
+    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
+    monkeypatch.setattr(
+        engine, "status_view", lambda: pytest.fail("status must not refresh the owner")
+    )
+    server = UnixIPCServer(engine, engine.ipc_socket_path)
+    server.start()
+    try:
+        response = request(engine.ipc_socket_path, "status-startup", "status")
+        assert response.ok
+        assert response.result["diagnostics"]["state"] == "unavailable"
+        assert response.result["owner_progress"]["runtime"]["phase"] == "idle"
+        assert response.result["workflow_observation"]["freshness"] in {
+            "initializing", "unknown", "current"
+        }
+    finally:
+        server.stop()
+
 def test_foreign_socket_directory_owner_fails_closed(
     tmp_path, monkeypatch, short_state_dir
 ):

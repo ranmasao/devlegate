@@ -1060,13 +1060,12 @@ class ServiceEngine:
     def published_status_payload(self) -> dict[str, object]:
         with self._snapshot_lock:
             snapshot = self._published_status_snapshot
+            progress = self._published_snapshot
             live_execution = self._published_live_execution
             watchdog = self._watchdog_view
             reset = self._published_reset
-        if snapshot is None:
-            return {"diagnostics": {"state": "unavailable",
-                                    "source": "no owner publication yet"}}
-        result = snapshot.as_dict()
+        result = snapshot.as_dict() if snapshot is not None else {}
+        result["owner_progress"] = progress.as_dict()
         # Workflow facts have their own publication boundary and attribution;
         # the guarded status snapshot is not proof of the current committed graph.
         from . import workflow_facts
@@ -1102,13 +1101,19 @@ class ServiceEngine:
                           if t.state == "accepted"] if store is not None else None),
             "next": None,
         }
-        result["diagnostics"] = {"state": "published",
-                                 "source": "last owner publication; may be stale"}
+        result["diagnostics"] = (
+            {"state": "published", "source": "last owner publication; may be stale"}
+            if snapshot is not None else
+            {"state": "unavailable", "source": "no guarded status publication yet"}
+        )
         if reset is not None:
             result["reset"] = dict(reset)
         if live_execution is not None:
             result["live_execution"] = dict(live_execution)
-        if watchdog is not None and watchdog[0] == snapshot.execution_id:
+        if (
+            snapshot is not None and watchdog is not None
+            and watchdog[0] == snapshot.execution_id
+        ):
             if watchdog[1] is None:
                 result["worker_liveness"] = {"state": "stalled/recovering"}
             elif snapshot.execution_stage == "worker-running":
@@ -2828,6 +2833,7 @@ class ServiceEngine:
 
     def _refresh_published_status(self) -> None:
         """Refresh the owner-published view without weakening fail-closed reads."""
+        self._publish_service_snapshot()
         try:
             self.status_view()
         except (DevlegateError, OSError, subprocess.CalledProcessError):

@@ -128,6 +128,8 @@ class ReadOnlyView:
     worker_liveness: dict[str, object] | None = None
     diagnostics: dict[str, object] | None = None
     reset: dict[str, object] | None = None
+    owner_progress: dict[str, object] | None = None
+    initial_workflow: dict[str, object] | None = None
 
 
 def _service_metadata(response: dict[str, object]) -> dict[str, object]:
@@ -219,6 +221,13 @@ def _read_only_view(env_file: Path) -> ReadOnlyView:
                 diagnostics=diagnostics if isinstance(diagnostics, dict) else None,
                 reset=response.get("reset") if isinstance(response.get("reset"), dict)
                 else None,
+                owner_progress=(response.get("owner_progress") if isinstance(
+                    response.get("owner_progress"), dict
+                ) else None),
+                initial_workflow=({
+                    "workflow_observation": response.get("workflow_observation"),
+                    "tickets": response.get("tickets"),
+                } if unavailable else None),
             )
         except IPCClientError as decode_error:
             raise DevlegateError(str(decode_error)) from decode_error
@@ -3638,7 +3647,10 @@ def _main() -> int:
                     "service": {"state": view.service_state,
                                 **(view.service_metadata or {})},
                     "diagnostics": view.diagnostics,
+                    **(view.initial_workflow or {}),
                 }
+                if view.owner_progress is not None:
+                    payload["owner_progress"] = view.owner_progress
                 text = ""
                 if args.output_format == "table":
                     text = render_grid("Service (observed at request)",
@@ -3647,8 +3659,22 @@ def _main() -> int:
                         for key, value in payload["service"].items()
                     ]) + (
                         "\nPublished diagnostics: unavailable "
-                        "(no owner publication yet)"
+                        "(no guarded status publication yet)"
                     )
+                    if view.owner_progress is not None:
+                        text += "\n" + render_grid(
+                            "Owner progress", ("Field", "Observation"), [
+                                (key, json.dumps(value, ensure_ascii=True))
+                                for key, value in view.owner_progress.items()
+                            ],
+                        )
+                    if view.initial_workflow is not None:
+                        text += "\n" + render_grid(
+                            "Workflow observation", ("Field", "Observation"), [
+                                (key, json.dumps(value, ensure_ascii=True))
+                                for key, value in view.initial_workflow.items()
+                            ],
+                        )
                 emit(payload, args.output_format, text)
                 return 1
             assert isinstance(snapshot, StatusSnapshot)
@@ -3666,6 +3692,8 @@ def _main() -> int:
                 payload["service"]["failure"] = view.service_failure
             if view.diagnostics is not None:
                 payload["diagnostics"] = view.diagnostics
+            if view.owner_progress is not None:
+                payload["owner_progress"] = view.owner_progress
             if view.reset is not None:
                 payload["reset"] = view.reset
             payload["execution"] = {

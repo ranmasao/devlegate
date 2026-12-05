@@ -230,7 +230,8 @@ def test_progress_remains_detached_during_lifecycle_git_read(tmp_path, monkeypat
         started = time.monotonic()
         progress = engine.service_snapshot()
         payload = engine.published_status_payload()
-        assert progress.execution_stage == "post-publication"
+        assert progress.execution_stage == "lifecycle"
+        assert payload["owner_progress"]["runtime"]["execution_stage"] == "lifecycle"
         assert not progress.worker_running
         assert payload["execution"]["stage"] == "publishing"
         assert payload["live_execution"]["stage"] == "publishing"
@@ -543,7 +544,10 @@ def test_status_and_service_publication_can_be_observed_between_generations(
     try:
         assert entered.wait(10)
         assert engine.service_snapshot().phase == "agent_running"
-        assert engine.published_status_payload() == old_status
+        status = engine.published_status_payload()
+        assert status.pop("owner_progress")["runtime"]["phase"] == "agent_running"
+        old_status.pop("owner_progress")
+        assert status == old_status
     finally:
         release.set()
         thread.join(10)
