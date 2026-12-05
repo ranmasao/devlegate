@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "e396d1172f5ce2e9f9681f6f8359ead98c505e1e",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "fb79614fc6574c11b4e712ecd21cc3d7",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete ordinary status replacement: connect the attributed graph read to IPC, update status decoding and rendering to represent unknown and invalid facts honestly, remove duplicate queue maintenance and display-only working reconstruction while retaining guarded retry and mutation proofs.",
+    "Resolve the reviewed failing regressions, complete owner publication/freshness boundaries and documentation, demonstrate comparable end-to-end costs, and run all assignment-focused checks and exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/fb79614fc6574c11b4e712ecd21cc3d7.md",
+  "report_sha256": "58885bd5ee1c135d012b19bad518fada5ab20d227d2b0d39d004ed1f0cad3de5",
+  "resource_generation": "92ba6ca4228015e73f3ff4f8e9b2396387ea617a5d1a92fd7602328d1c585686",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete ordinary status replacement: connect the attributed graph read to IPC, update status decoding and rendering to represent unknown and invalid facts honestly, remove duplicate queue maintenance and display-only working reconstruction while retaining guarded retry and mutation proofs.",
+      "Resolve the reviewed failing regressions, complete owner publication/freshness boundaries and documentation, demonstrate comparable end-to-end costs, and run all assignment-focused checks and exact-checkpoint hosted CI."
+    ],
+    "report": "Stopped because the available execution time was insufficient to safely complete and verify the cross-layer status contract and the remaining acceptance criteria. The current IPC decoder in src/devlegate/ipc_client.py constructs StatusSnapshot and requires counts, eligible, blocked, review, accepted and next fields; its representation cannot express unavailable counts. A payload-only replacement would break the CLI or fabricate empty facts. The retained status and queue implementation therefore remains unchanged; the new observed_graph helper is preparatory, not completion of the primary review request. It reads observation and graph inputs in one SQLite transaction, preserves last successful graph with unknown freshness after failure, and current_graph still refuses anything except an exact current head. Validation: ./dev test -q tests/test_workflow_projection.py::test_observed_graph_attribution_and_atomic_read tests/test_workflow_projection.py::test_current_relational_facts_incremental_and_failed_observation tests/test_workflow_projection.py::test_current_ticket_reads_local_facts_in_invalid_graph: 3 passed in 1.67s. ./dev lint: passed. git diff --check: passed. The full reviewed failures, active-worker status IPC, cost comparison, and exact-checkpoint CI were not verified.",
+    "summary": "Added a coherent attributed committed-graph read and reused it for exact current-graph lookup. Added an interleaved SQLite publication regression covering attribution and failed-observation freshness."
+  },
+  "workspace_head": "1c1b834abb72e91d83bc652f86cbc916bc0b4499"
+}
