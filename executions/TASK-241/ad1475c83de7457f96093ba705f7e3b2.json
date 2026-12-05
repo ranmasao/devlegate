@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "90d32e03c5c6e1e715043e2159ff23b25fe09ac2",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "ad1475c83de7457f96093ba705f7e3b2",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the hosted status replacement: remove display-only guarded working workflow reconstruction from _refresh_published_status while preserving guarded retry, cleanup, lifecycle and standalone consumers; eliminate redundant retained workflow data and complete the client contract.",
+    "Complete the assignment's comparative cost measurements, full focused regression coverage, upgrade disposition and exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/ad1475c83de7457f96093ba705f7e3b2.md",
+  "report_sha256": "1d4fc0d6877fdbcb228353d3699a0d0cc22fedf14d948111c895b217df3a963d",
+  "resource_generation": "1867d4eec1761fb0e11b065b3812a2e32898e33a54b1e9b6eae11cbc4e787f3d",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the hosted status replacement: remove display-only guarded working workflow reconstruction from _refresh_published_status while preserving guarded retry, cleanup, lifecycle and standalone consumers; eliminate redundant retained workflow data and complete the client contract.",
+      "Complete the assignment's comparative cost measurements, full focused regression coverage, upgrade disposition and exact-checkpoint hosted CI."
+    ],
+    "report": "The main acceptance blocker remains: _refresh_published_status still calls status_view, which invokes _collect_status_attempt and reconstructs/validates working workflow for display. Existing retry candidate publication and several lifecycle/cleanup callers depend on the guarded snapshot, so deleting that call without separating those consumers would weaken behavior. The new startup IPC response exposes facts and owner_progress, but the client still treats guarded diagnostics as unavailable and returns a nonzero status in that case; this is only partial progress toward the requested contract. Validation: ./dev test tests/test_ipc_cross_layer.py tests/test_service_snapshot.py passed (46 tests); ./dev lint passed; git diff --check passed. A broader run adding tests/test_cli_ipc.py exceeded its 120-second timeout after the first two files passed and 48 CLI tests had progressed; it did not complete. The startup IPC test checks an actual socket, no status_view refresh, and exposes progress/freshness, but does not establish all required startup, active-worker, lifecycle, comparative-cost or effect-safety regressions. Hosted exact-checkpoint CI has not been run by this worker.",
+    "summary": "Hosted status now exposes independently published owner progress and attributed workflow facts before guarded status is available. The CLI carries those observations through and documents their separate sampling boundaries."
+  },
+  "workspace_head": "6257a52ea87e8ed381c328cecebc39e22f0252d4"
+}
