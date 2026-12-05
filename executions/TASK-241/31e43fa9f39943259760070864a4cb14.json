@@ -1,0 +1,38 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "a2251394c0f669ff3193f81e080dafe8457c5946",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "31e43fa9f39943259760070864a4cb14",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the information-model-first replacement: derive informational runnable status from coherent facts, retire maintained queue projections and display-only working reconstruction, and connect bounded hosted reads before owner publication.",
+    "Resolve the remaining acceptance criteria and reported suite failures, including adapting the held-worker inspection regression to the v3 ticket contract without weakening its IPC, lifecycle and evidence assertions; verify publication/freshness boundaries, mutation and historical proofs, benchmarks, documentation and upgrade disposition.",
+    "Run the final focused assignment-wide regressions and obtain authoritative exact-checkpoint CI before claiming completion."
+  ],
+  "report_artifact": "executions/TASK-241/31e43fa9f39943259760070864a4cb14.md",
+  "report_sha256": "193d1c32329c29d84564a6462d0f126e86e840042994acb515e418deaac3c0bb",
+  "resource_generation": "4ac60c70d17e4356e2c03b27772222f6b7a6e6278476c6231ce253e323277d40",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the information-model-first replacement: derive informational runnable status from coherent facts, retire maintained queue projections and display-only working reconstruction, and connect bounded hosted reads before owner publication.",
+      "Resolve the remaining acceptance criteria and reported suite failures, including adapting the held-worker inspection regression to the v3 ticket contract without weakening its IPC, lifecycle and evidence assertions; verify publication/freshness boundaries, mutation and historical proofs, benchmarks, documentation and upgrade disposition.",
+      "Run the final focused assignment-wide regressions and obtain authoritative exact-checkpoint CI before claiming completion."
+    ],
+    "report": "Focused command `./dev test -q tests/test_service_snapshot.py::test_published_workflow_status_is_independently_attributed tests/test_service_snapshot.py::test_progress_publication_real_lifecycle tests/test_ipc_client.py tests/test_output.py` passed (113 tests). `./dev test -q tests/test_ipc_transport.py::test_ping_and_status_work_and_plan_is_rejected_over_unix_socket tests/test_cli_ipc.py::test_real_service_process_executes_retry_from_real_cli tests/test_inspection.py::test_live_worker_inspection` yielded 2 passed and 2 failed: both held-worker variants stop at the old v2 ticket schema assertion before subsequent evidence checks. `./dev lint` and `git diff --check` passed after edits. The hosted status still relies on an existing owner status snapshot before reading workflow facts, retains duplicate owner queue fields, and does not yet expose runnable facts. This is a partial rework, not a validated complete replacement; existing broader failures and required comparative measurements remain unresolved.",
+    "summary": "Restored hosted review and accepted queues from attributed workflow facts, omitted ticket bodies from status graph reads, and preserved unavailable lists through IPC and human output. Updated the socket status regression to assert the independently attributed hosted contract."
+  },
+  "workspace_head": "439ee99ffc7a017cb21e8dff04bb5ad4e4b5af8b"
+}
