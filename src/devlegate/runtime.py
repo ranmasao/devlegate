@@ -3126,9 +3126,12 @@ class ServiceEngine:
             if current_facts:
                 graph = self._committed_workflow(head).graph
             else:
-                # Lifecycle and recovery require proof of this exact revision,
-                # independently of the informational observation's freshness.
-                graph = WorkflowProjectionCache(control, paths).observe(head).graph
+                # Reuse an exact matching observation, but lifecycle and recovery
+                # must still work when informational freshness is unknown.
+                try:
+                    graph = self._committed_workflow(head).graph
+                except WorkflowBlockedError:
+                    graph = WorkflowProjectionCache(control, paths).observe(head).graph
             fingerprint = working_fingerprint
             if require_clean or fingerprint is None:
                 fingerprint = working_workflow_fingerprint(control, paths)
@@ -3632,7 +3635,7 @@ class ServiceEngine:
         self._assert_repository_owner()
         connection = self._runtime_store._connect(read_only=False)
         try:
-            # TODO(TASK-241): initialize once when opening the owner store.
+            # TODO: initialize once when opening the owner store.
             workflow_facts.initialize(connection)
             workflow_facts.observe(
                 connection, self.control_worktree, self._workflow_paths(), head,

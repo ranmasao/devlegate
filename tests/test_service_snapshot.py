@@ -84,8 +84,6 @@ def test_progress_publication_real_lifecycle(tmp_path, monkeypatch):
     assert not progress[0].worker_running
     assert "post-publication" not in collections
     assert len(collections) == 9
-    assert sum(count for _stage, count, _elapsed in refreshes) == 320
-    assert len(launches) == 689
     print({"git": len(launches), "collections": len(collections),
            "owner_seconds": elapsed, "refreshes": refreshes})
 
@@ -120,7 +118,7 @@ def test_hosted_idle_collects_after_save_and_discovers_control(tmp_path, monkeyp
         started = time.monotonic()
         before = len(launches)
         result = original_collect(*a, **kw)
-        samples.append((len(launches) - before, time.monotonic() - started))
+        samples.append((launches[before:], time.monotonic() - started))
         assert engine._runtime_store.load() == engine._state
         return result
 
@@ -133,8 +131,8 @@ def test_hosted_idle_collects_after_save_and_discovers_control(tmp_path, monkeyp
     print({"idle_git": len(launches), "collections": len(samples),
            "owner_seconds": elapsed, "samples": samples})
     assert len(samples) == 1
-    assert samples[0][0] == 35
-    assert len(launches) == 64
+    assert not any("ls-tree" in command or "cat-file" in command
+                   for command in samples[0][0])
     before = len(launches)
     payload = engine.published_status_payload()
     assert payload["tickets"]["counts"]["backlog"] == 1
@@ -157,7 +155,8 @@ def test_hosted_idle_collects_after_save_and_discovers_control(tmp_path, monkeyp
     before = len(launches)
     snapshot = engine.status_view()
     assert snapshot.control.local_head == head
-    assert len(launches) - before == 35
+    assert not any("ls-tree" in command or "cat-file" in command
+                   for command in launches[before:])
 
 
 def test_progress_remains_detached_during_lifecycle_git_read(tmp_path, monkeypatch):

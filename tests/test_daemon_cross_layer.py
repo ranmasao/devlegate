@@ -50,6 +50,24 @@ def test_exact_workflow_proof_is_independent_of_unknown_current_facts(
         engine._ticket_store(head=head, require_clean=True)
 
 
+def test_exact_workflow_reuses_matching_facts_with_worktree_proof(
+    tmp_path, monkeypatch,
+):
+    engine, _config, _state = make_engine(tmp_path, monkeypatch)
+    head, _ = engine._sync_control()
+
+    def unexpected_acquisition(*_args, **_kwargs):
+        raise AssertionError("matching facts must not reacquire committed blobs")
+
+    monkeypatch.setattr(
+        runtime.WorkflowProjectionCache, "observe", unexpected_acquisition,
+    )
+    assert engine._ticket_store(head=head, require_clean=True).selected().id == "T-1"
+    (engine.control_worktree / "kanban/todo/T-1.md").write_text("dirty\n")
+    with pytest.raises(runtime.WorkflowBlockedError, match="dirty"):
+        engine._ticket_store(head=head, require_clean=True)
+
+
 def test_failed_control_sync_marks_previous_facts_unknown(tmp_path, monkeypatch):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
     head, _ = engine._sync_control()
