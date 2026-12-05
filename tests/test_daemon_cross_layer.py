@@ -19,10 +19,6 @@ from _ipc_support import request as ipc_request
 
 def test_control_sync_publishes_facts_before_product_sync(tmp_path, monkeypatch):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        engine, "_shared_workflow_cache",
-        lambda: pytest.fail("matching committed facts must not use the old cache"),
-    )
     head, _ = engine._sync_control()
     with sqlite3.connect(engine._runtime_store.path) as connection:
         assert connection.execute(
@@ -32,8 +28,26 @@ def test_control_sync_publishes_facts_before_product_sync(tmp_path, monkeypatch)
     graph = engine._committed_workflow(head).graph
     assert graph.store is not None
     assert graph.store.by_id["T-1"].id == "T-1"
-    store = engine._ticket_store(head=head, require_clean=True)
+    store = engine._ticket_store(head=head, require_clean=True, current_facts=True)
     assert store.selected().id == "T-1"
+
+
+def test_exact_workflow_proof_is_independent_of_unknown_current_facts(
+    tmp_path, monkeypatch,
+):
+    engine, _config, _state = make_engine(tmp_path, monkeypatch)
+    head, _ = engine._sync_control()
+    engine._mark_workflow_facts_unknown()
+    with pytest.raises(runtime.WorkflowBlockedError, match="unavailable or stale"):
+        engine._ticket_store(head=head, require_clean=True, current_facts=True)
+    assert engine._ticket_store(head=head, require_clean=True).selected().id == "T-1"
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "_branch_runtime", lambda _repo: "different-branch")
+        with pytest.raises(runtime.WorkflowBlockedError, match="configured branch"):
+            engine._ticket_store(head=head, require_clean=True)
+    (engine.control_worktree / "kanban/todo/T-1.md").write_text("dirty\n")
+    with pytest.raises(runtime.WorkflowBlockedError, match="dirty"):
+        engine._ticket_store(head=head, require_clean=True)
 
 
 def test_failed_control_sync_marks_previous_facts_unknown(tmp_path, monkeypatch):

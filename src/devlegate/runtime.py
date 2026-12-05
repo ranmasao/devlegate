@@ -766,7 +766,6 @@ class ServiceEngine:
         self.control_worktree = (
             self.state_dir / "worktrees" / self._state_key / "control"
         )
-        self._workflow_cache: WorkflowProjectionCache | None = None
         self._inspection_slots = threading.BoundedSemaphore(2)
         self.execution_worktree_root = self.state_dir / "worktrees" / self._state_key
         self._state: dict[str, object] = {"phase": "idle"}
@@ -3090,22 +3089,13 @@ class ServiceEngine:
                         return WorkflowProjection(head, graph)
             finally:
                 connection.close()
-        # TODO(TASK-241): remove current-owner fallback once all publication
-        # boundaries materialize facts before scheduling.
-        return self._shared_workflow_cache().observe(head)
-
-    def _shared_workflow_cache(self) -> WorkflowProjectionCache:
-        """Reuse the scheduler cache only on the serialized repository owner."""
-        self._assert_repository_owner()
-        if self._workflow_cache is None:
-            self._workflow_cache = WorkflowProjectionCache(
-                self.control_worktree, self._workflow_paths(),
-            )
-        return self._workflow_cache
+        raise WorkflowBlockedError(
+            "current committed workflow observation is unavailable or stale"
+        )
 
     def _ticket_store(
         self, *, head: str | None = None, require_clean: bool = False,
-        working_fingerprint: str | None = None,
+        working_fingerprint: str | None = None, current_facts: bool = False,
     ) -> TicketStore:
         """Reuse the committed graph only when fresh working evidence agrees."""
         self._assert_repository_owner()
@@ -3133,7 +3123,12 @@ class ServiceEngine:
                 head = self._resolve_commit_runtime(control, "HEAD")
                 if head is None:
                     raise WorkflowBlockedError("control HEAD could not be resolved")
-            graph = self._committed_workflow(head).graph
+            if current_facts:
+                graph = self._committed_workflow(head).graph
+            else:
+                # Lifecycle and recovery require proof of this exact revision,
+                # independently of the informational observation's freshness.
+                graph = WorkflowProjectionCache(control, paths).observe(head).graph
             fingerprint = working_fingerprint
             if require_clean or fingerprint is None:
                 fingerprint = working_workflow_fingerprint(control, paths)
@@ -4104,7 +4099,9 @@ class ServiceEngine:
                 return 1
         if self._stop_before_admission():
             return 0
-        ticket_store = self._ticket_store(head=control_head, require_clean=True)
+        ticket_store = self._ticket_store(
+            head=control_head, require_clean=True, current_facts=True,
+        )
         publication = self._state.get("abandonment_publication")
         if isinstance(publication, dict) and publication.get("terminal") is not None:
             self._finish_abandonment()
