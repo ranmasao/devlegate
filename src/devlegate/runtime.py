@@ -3665,7 +3665,9 @@ class ServiceEngine:
         """
         try:
             self._observe_workflow_facts(head)
-        except (GitObservationError, sqlite3.Error, OSError) as error:
+        except (
+            GitObservationError, RuntimeStoreError, sqlite3.Error, OSError,
+        ) as error:
             _log(f"published workflow observation unavailable: {error}")
 
     def run_iteration(self, intent: IterationIntent | None = None) -> int:

@@ -434,7 +434,12 @@ def test_once_worker_completes_one_lifecycle_attempt(tmp_path):
     assert list((control / "executions/T-1").glob("*.json"))
 
 
-def test_published_lifecycle_settles_when_fact_acquisition_fails(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["git", "database_open"])
+def test_published_lifecycle_settles_when_fact_acquisition_fails(
+    tmp_path, monkeypatch, failure,
+):
+    import sqlite3
+
     from devlegate.git import GitObservationError
 
     working, config, state = control_fixture(tmp_path)
@@ -447,7 +452,15 @@ def test_published_lifecycle_settles_when_fact_acquisition_fails(tmp_path, monke
     def fail_after_publication(head):
         if list((devlegate.control_worktree / "executions/T-1").glob("*.json")):
             failures.append(head)
-            raise GitObservationError("injected fact acquisition failure")
+            if failure == "git":
+                raise GitObservationError("injected fact acquisition failure")
+            with monkeypatch.context() as patch:
+                def fail_connect(*_args, **_kwargs):
+                    raise sqlite3.OperationalError("injected database open failure")
+
+                patch.setattr(sqlite3, "connect", fail_connect)
+                observe(head)
+            pytest.fail("database open failure was not raised")
         observe(head)
 
     monkeypatch.setattr(devlegate, "_observe_workflow_facts", fail_after_publication)
