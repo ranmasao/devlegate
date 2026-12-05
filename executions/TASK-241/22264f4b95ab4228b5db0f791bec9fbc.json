@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "406ce28b9044796430b4a1687892a16fea2ace22",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "22264f4b95ab4228b5db0f791bec9fbc",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the information-model replacement: remove duplicate queue maintenance and display-only working reconstruction while retaining guarded retry and mutation evidence; implement the remaining publication and freshness boundaries.",
+    "Resolve the outstanding suite failures, add real hosted IPC and required acquisition/recovery regressions, measure comparable baseline and replacement paths, document quiescent upgrade disposition, and obtain exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/22264f4b95ab4228b5db0f791bec9fbc.md",
+  "report_sha256": "49fb1da3a724591fc41d9c4e64a55412f25b54bdd62fa7ba24eed7452cea933e",
+  "resource_generation": "bf37c3244bec8020481c7f067ae12fb9595593a7e91b3885ab805107df290048",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the information-model replacement: remove duplicate queue maintenance and display-only working reconstruction while retaining guarded retry and mutation evidence; implement the remaining publication and freshness boundaries.",
+      "Resolve the outstanding suite failures, add real hosted IPC and required acquisition/recovery regressions, measure comparable baseline and replacement paths, document quiescent upgrade disposition, and obtain exact-checkpoint hosted CI."
+    ],
+    "report": "This is retained work in progress, not the complete assignment. The new status still depends on an owner-published guarded snapshot for progress and plan, and the old queue producer and working status reconstruction remain; selection lists in the informational status are explicitly null. The complete acceptance regressions, comparable measurements, and exact-checkpoint CI were not performed in this execution; further implementation and verification are required. Focused command: ./dev test tests/test_service_snapshot.py::test_published_workflow_status_is_independently_attributed tests/test_service_snapshot.py::test_progress_publication_real_lifecycle tests/test_ipc_client.py tests/test_output.py \u2014 113 passed. Earlier ./dev test tests/test_service_snapshot.py tests/test_ipc_client.py tests/test_output.py \u2014 144 passed before the final test and nullable-list adjustments. Final ./dev lint passed; git diff --check passed. The added test exercises initial unknown counts, successful attribution without Git subprocesses, and retained facts after a failed observation, but does not establish real hosted IPC coverage.",
+    "summary": "Hosted status now attributes committed workflow counts to an independent SQLite observation and represents unavailable counts explicitly. The IPC decoder, CLI rendering, documentation, and a focused regression cover the new status representation."
+  },
+  "workspace_head": "c469ce94059457c60d3c28b5d09b3420f67882e8"
+}
