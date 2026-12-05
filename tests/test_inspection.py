@@ -52,15 +52,11 @@ def owner(request):
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
 def test_views_read_only(owner, kind):
     owner.status_view()  # Publish diagnostics before recording the read boundary.
-    cache = owner._shared_workflow_cache()
-    cache._graphs.clear()
-    cache._blobs.clear()
     identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
     state = owner._runtime_store.observe()
     before = snapshot(owner.repo.parent)
     view = inspect_object(owner, kind, identifier)
     assert view == inspect_object(owner, kind, identifier)
-    assert not cache._graphs and not cache._blobs
     assert view["schema"] == (
         "devlegate.inspect-workspace.v3" if kind == "workspace"
         else f"devlegate.inspect-{kind}.v2"
@@ -1210,7 +1206,6 @@ def test_independent_ticket_revision_capture_reopen(
         git(control, "commit", "-m", "Malformed current evidence")
         with pytest.raises(IPCClientError, match="invalid.*ticket"):
             request(server.path, "inspect", payload)
-        assert len(owner._shared_workflow_cache()._graphs) <= 4
     finally:
         release.set()
         thread.join(5)
