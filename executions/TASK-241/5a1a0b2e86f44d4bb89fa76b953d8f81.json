@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "86556e227b112cf37f0a48100ad82ac5d92eb2f7",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "5a1a0b2e86f44d4bb89fa76b953d8f81",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the hosted status architecture: replace owner-published display-only StatusSnapshot collection with independently published owner progress and shared attributed workflow facts, while preserving guarded retry, cleanup, lifecycle and standalone status evidence.",
+    "Resolve the remaining reported suite failures and complete the original assignment's end-to-end IPC, lifecycle, effect-safety, comparative cost, documentation and checkpoint CI requirements."
+  ],
+  "report_artifact": "executions/TASK-241/5a1a0b2e86f44d4bb89fa76b953d8f81.md",
+  "report_sha256": "289eedebffc8703293df8f24134997dd5d5aea5deb95a75eb827a7916796dd8d",
+  "resource_generation": "714beb687766a7279be5c076e578ff08ebde4172ade5cfdc17800ee777100b7c",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the hosted status architecture: replace owner-published display-only StatusSnapshot collection with independently published owner progress and shared attributed workflow facts, while preserving guarded retry, cleanup, lifecycle and standalone status evidence.",
+      "Resolve the remaining reported suite failures and complete the original assignment's end-to-end IPC, lifecycle, effect-safety, comparative cost, documentation and checkpoint CI requirements."
+    ],
+    "report": "Review of runtime.py found _refresh_published_status calls status_view, which calls _collect_status_attempt and retains a full StatusSnapshot; ensure_hosted_views and polling startup also invoke status_view. The retained snapshot additionally supplies published retry candidates, workspace cleanup and lifecycle diagnostics, so removing collection without splitting those consumers would risk their guarantees. This primary review outcome remains unimplemented. workflow_facts.observe previously constructed WorkflowProjectionCache outside its error handler and caught only GitObservationError; an ObservationExpired during acquisition/assembly or TicketError for invalid layout could retain a misleading current freshness. The change marks the prior observation unknown for those errors and OSError, without replacing its facts. Focused command: ./dev test tests/test_workflow_projection.py::test_failed_preparation_marks_previous_facts_unknown tests/test_workflow_projection.py::test_current_relational_facts_incremental_and_failed_observation tests/test_workflow_projection.py::test_relational_publication_is_atomic_and_invalid_claims_survive \u2014 4 passed in 1.98s on Python 3.14.10. ./dev lint passed; git diff --check passed. These checks cover only this partial change, not the complete assignment; hosted exact-checkpoint CI has not been run.",
+    "summary": "Updated workflow fact acquisition to mark retained observations unknown when preparation times out, encounters an OS error, or rejects the configured layout. Added regression coverage for timed-out preparation and invalid layouts."
+  },
+  "workspace_head": "ba4a32a5969060ef3b7e3278478d66cc39302b4a"
+}
