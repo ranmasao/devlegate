@@ -433,6 +433,34 @@ def test_once_worker_completes_one_lifecycle_attempt(tmp_path):
     control = next((state / "worktrees").glob("*/control"))
     assert list((control / "executions/T-1").glob("*.json"))
 
+
+def test_published_lifecycle_settles_when_fact_acquisition_fails(tmp_path, monkeypatch):
+    from devlegate.git import GitObservationError
+
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+    observe = devlegate._observe_workflow_facts
+    failures = []
+
+    def fail_after_publication(head):
+        if list((devlegate.control_worktree / "executions/T-1").glob("*.json")):
+            failures.append(head)
+            raise GitObservationError("injected fact acquisition failure")
+        observe(head)
+
+    monkeypatch.setattr(devlegate, "_observe_workflow_facts", fail_after_publication)
+    assert run_test_iteration(devlegate) == 1
+    assert failures
+    assert state_payload(state)["phase"] == "idle"
+    observed = devlegate.submit_inspect("ticket", "T-1", request_id="facts-failure")
+    assert observed["observation"]["freshness"] == "unknown"
+    control = devlegate.control_worktree
+    assert git(control, "rev-parse", "HEAD").stdout.strip() == failures[0]
+    remote = git(control, "ls-remote", "origin", "refs/heads/devlegate/control")
+    assert remote.stdout.split()[0] == failures[0]
+
 @pytest.mark.parametrize("amend_ticket", [False, True])
 @pytest.mark.parametrize("successful", [False, True])
 def test_lifecycle_reconciles_compatible_control_descendant_without_worker(

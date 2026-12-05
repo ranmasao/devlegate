@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -3654,6 +3655,18 @@ class ServiceEngine:
             workflow_facts.mark_unknown(connection)
         finally:
             connection.close()
+
+    def _observe_published_workflow_facts(self, head: str) -> None:
+        """Refresh diagnostics after settlement without changing effect authority.
+
+        The lifecycle marks the prior sample unknown before doing any Git work.
+        A failed derived observation must not turn an already published effect
+        into a failed publication or prevent its existing settlement path.
+        """
+        try:
+            self._observe_workflow_facts(head)
+        except (GitObservationError, sqlite3.Error, OSError) as error:
+            _log(f"published workflow observation unavailable: {error}")
 
     def run_iteration(self, intent: IterationIntent | None = None) -> int:
         """Execute exactly one scheduler iteration under host authority."""
@@ -9830,7 +9843,7 @@ class ServiceEngine:
                         "control HEAD changed during lifecycle replay"
                     )
                 self._validate_control_worktree()
-                self._observe_workflow_facts(head)
+                self._observe_published_workflow_facts(head)
                 return head
             if local_head != report.control_head:
                 try:
@@ -9913,7 +9926,7 @@ class ServiceEngine:
                     raise WorkflowBlockedError(
                         "control HEAD changed during lifecycle publication"
                     )
-                self._observe_workflow_facts(lifecycle_head)
+                self._observe_published_workflow_facts(lifecycle_head)
                 return lifecycle_head
             _log(
                 f"lifecycle push raced with control update; retrying ({_attempt + 1}/3)"
