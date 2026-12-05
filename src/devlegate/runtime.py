@@ -1322,7 +1322,7 @@ class ServiceEngine:
         if self._runtime_store.path.exists():
             connection = self._runtime_store._connect(read_only=True)
             try:
-                # TODO(TASK-241): remove probing after explicit store initialization.
+                # TODO: remove probing once the facts schema is initialized at startup.
                 if connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' "
                     "AND name = 'workflow_observation'"

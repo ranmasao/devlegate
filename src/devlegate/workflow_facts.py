@@ -118,19 +118,30 @@ def current_graph(
     connection: sqlite3.Connection, repo: Path, paths: Mapping[str, str], head: str,
 ):
     """Return the graph only if the coherent current observation matches exactly."""
+    observed_head, status, graph = observed_graph(connection, repo, paths)
+    return graph if observed_head == head and status == "current" else None
+
+
+def observed_graph(
+    connection: sqlite3.Connection, repo: Path, paths: Mapping[str, str],
+):
+    """Return attribution and graph from the same read transaction, without Git."""
     observation, directories, claims, blobs = _read(connection)
-    if observation != (head, PARSER_VERSION, "current"):
-        return None
+    if not observation or observation[0] is None:
+        return None, "unknown" if observation else "initializing", None
+    head, version, status = observation
     reader = WorkflowProjectionCache(repo, paths)
-    if {d.state: d.path for d in directories} != dict(reader._paths):
-        return None
+    if (version != PARSER_VERSION
+            or {d.state: d.path for d in directories} != dict(reader._paths)):
+        return head, "unknown", None
     by_state = {directory.state: directory for directory in directories}
-    directories = tuple(by_state[state] for state, _ in reader._paths)
-    return reader._assemble(
-        directories,
+    ordered = tuple(by_state[state] for state, _ in reader._paths)
+    graph = reader._assemble(
+        ordered,
         [(by_state[state], name, mode, oid) for state, name, mode, oid in claims],
         blobs,
     )
+    return head, status, graph
 
 
 def current_ticket(connection: sqlite3.Connection, repo: Path, name: str, *,

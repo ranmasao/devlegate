@@ -240,6 +240,49 @@ def test_current_ticket_snapshot_remains_coherent_during_publication(repo, tmp_p
     writer.close()
 
 
+def test_observed_graph_attribution_and_atomic_read(repo, tmp_path, counts):
+    put(repo, "todo", "A", text("Before"))
+    first = commit(repo)
+    database = tmp_path.parent / f"{tmp_path.name}.sqlite"
+    writer = sqlite3.connect(database)
+    writer.execute("PRAGMA journal_mode=WAL")
+    workflow_facts.initialize(writer)
+    assert workflow_facts.observed_graph(writer, repo, PATHS) == (
+        None, "initializing", None,
+    )
+    workflow_facts.observe(writer, repo, PATHS, first)
+    put(repo, "todo", "A", text("After"))
+    second = commit(repo)
+    reader = sqlite3.connect(database)
+    published = []
+
+    def interleave(sql):
+        if "SELECT state, path, mode" in sql and not published:
+            published.append(True)
+            workflow_facts.observe(writer, repo, PATHS, second)
+
+    reader.set_trace_callback(interleave)
+    head, freshness, graph = workflow_facts.observed_graph(reader, repo, PATHS)
+    reader.set_trace_callback(None)
+    assert published and (head, freshness) == (first, "current")
+    assert graph.store.by_id["A"].title == "Before"
+    counts[0].clear()
+    counts[1].clear()
+    head, freshness, graph = workflow_facts.observed_graph(reader, repo, PATHS)
+    assert (head, freshness, graph.store.by_id["A"].title) == (
+        second, "current", "After",
+    )
+    assert not counts[0] and not counts[1]
+    workflow_facts.mark_unknown(writer)
+    head, freshness, graph = workflow_facts.observed_graph(reader, repo, PATHS)
+    assert (head, freshness, graph.store.by_id["A"].title) == (
+        second, "unknown", "After",
+    )
+    assert workflow_facts.current_graph(reader, repo, PATHS, second) is None
+    reader.close()
+    writer.close()
+
+
 def test_cancelled_blob_batch_can_be_retried(repo, monkeypatch):
     put(repo, "todo", "T-1", text("First"))
     put(repo, "todo", "T-2", text("Second"))
