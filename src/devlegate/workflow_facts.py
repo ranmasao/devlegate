@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
 
+from .change_explorer import ObservationExpired
 from .git import GitObservationError
 from .tickets import (
     TicketContent,
@@ -268,8 +269,8 @@ def observe(
     previous, old_directories, old_claims, old_blobs = _read(connection)
     # This temporary helper supplies the existing verified Git decoders and graph
     # assembly only; its process-local caches are neither populated nor retained.
-    reader = WorkflowProjectionCache(repo, paths)
     try:
+        reader = WorkflowProjectionCache(repo, paths)
         from .workflow_projection import _OID
 
         if not _OID.fullmatch(head) or reader._git(
@@ -306,7 +307,7 @@ def observe(
             [(by_state[state], name, mode, oid) for state, name, mode, oid in claims],
             blobs,
         )
-    except GitObservationError:
+    except (GitObservationError, ObservationExpired, OSError, TicketError):
         mark_unknown(connection, parser_version=parser_version)
         raise
 

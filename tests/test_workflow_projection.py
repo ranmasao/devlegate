@@ -138,6 +138,35 @@ def test_current_relational_facts_incremental_and_failed_observation(
     connection.close()
 
 
+@pytest.mark.parametrize("failure", ["timeout", "invalid-layout"])
+def test_failed_preparation_marks_previous_facts_unknown(repo, monkeypatch, failure):
+    put(repo, "todo", "A", text("Previously observed"))
+    head = commit(repo)
+    connection = sqlite3.connect(":memory:")
+    workflow_facts.initialize(connection)
+    workflow_facts.observe(connection, repo, PATHS, head)
+
+    paths = PATHS
+    if failure == "timeout":
+        def expire(*args, **kwargs):
+            raise ObservationExpired("observation timed out")
+
+        monkeypatch.setattr(WorkflowProjectionCache, "_tree", expire)
+        error = ObservationExpired
+    else:
+        paths = {**PATHS, "todo": "../invalid"}
+        error = TicketError
+    with pytest.raises(error):
+        workflow_facts.observe(connection, repo, paths, head)
+
+    result = workflow_facts.current_ticket(connection, repo, "A", paths=PATHS)
+    assert (result["control_head"], result["freshness"], result["title"]) == (
+        head, "unknown", "Previously observed",
+    )
+    assert connection.execute("SELECT count(*) FROM workflow_claim").fetchone() == (1,)
+    connection.close()
+
+
 def test_relational_publication_is_atomic_and_invalid_claims_survive(repo, tmp_path):
     source = put(repo, "todo", "A", text("First"))
     first = commit(repo)
