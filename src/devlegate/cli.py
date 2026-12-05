@@ -2454,7 +2454,7 @@ def _render_status_text(
             ("review", snapshot.review),
             ("accepted", snapshot.accepted),
         ):
-            if any(item[0] == plan.ticket_id for item in entries):
+            if any(item[0] == plan.ticket_id for item in entries or ()):
                 workflow_section = name
                 break
         if workflow_section is None:
@@ -2555,8 +2555,15 @@ def _render_status_text(
         for diagnostic in observation.get("diagnostics", []):
             lines.append(f"  {diagnostic}")
     eligible = tuple(
-        (ticket, mark_selected(ticket, title)) for ticket, title in snapshot.eligible
+        (ticket, mark_selected(ticket, title))
+        for ticket, title in snapshot.eligible or ()
     )
+    unavailable = [name for name, value in (
+        ("eligible", snapshot.eligible), ("blocked", snapshot.blocked),
+        ("review", snapshot.review), ("accepted", snapshot.accepted),
+    ) if value is None]
+    if unavailable:
+        lines.append("Workflow lists unavailable: " + ", ".join(unavailable))
     if eligible:
         lines.extend(["", render_grid("Eligible", ("Ticket", "Title"), eligible)])
         if workflow_section == "eligible":

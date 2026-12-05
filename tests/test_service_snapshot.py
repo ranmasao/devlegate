@@ -32,7 +32,10 @@ def test_published_workflow_status_is_independently_attributed(tmp_path, monkeyp
     initial = engine.published_status_payload()
     assert initial["workflow_observation"]["freshness"] == "initializing"
     assert initial["tickets"]["counts"] is None
-    assert decode_status(initial).as_dict()["tickets"]["eligible"] is None
+    decoded_initial = decode_status(initial)
+    assert decoded_initial.eligible is None
+    assert decoded_initial.review is None
+    assert decoded_initial.as_dict()["tickets"]["eligible"] is None
 
     head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
     engine._observe_workflow_facts(head)
@@ -43,6 +46,8 @@ def test_published_workflow_status_is_independently_attributed(tmp_path, monkeyp
     assert known["workflow_observation"]["control_head"] == head
     assert known["workflow_observation"]["freshness"] == "current"
     assert known["tickets"]["counts"]["todo"] == 1
+    assert decode_status(known).review == ()
+    assert decode_status(known).accepted == ()
     engine._mark_workflow_facts_unknown()
     failed = engine.published_status_payload()
     assert failed["workflow_observation"]["freshness"] == "unknown"
@@ -105,6 +110,10 @@ def test_progress_publication_real_lifecycle(tmp_path, monkeypatch):
     elapsed = time.monotonic() - started
     assert engine._runtime_store.load()["phase"] == "idle"
     assert engine.published_status_payload()["tickets"]["counts"]["review"] == 1
+    payload = engine.published_status_payload()
+    assert len(payload["tickets"]["review"]) == 1
+    from devlegate.ipc_client import decode_status
+    assert len(decode_status(payload).review) == 1
     assert len(progress) == 1
     assert progress[0].execution_stage == "post-publication"
     assert not progress[0].worker_running

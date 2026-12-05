@@ -246,7 +246,7 @@ def decode_status(value: dict[str, object]) -> StatusSnapshot:
         observation = _mapping(value["observation"], "observation")
         tickets = _mapping(value["tickets"], "tickets")
         informational = value.get("workflow_observation") is not None
-        blocked = (() if informational and tickets["blocked"] is None
+        blocked = (None if informational and tickets["blocked"] is None
                    else _blocked(tickets["blocked"]))
         return StatusSnapshot(
             phase=_text(execution["phase"], "execution phase"),
@@ -263,12 +263,12 @@ def decode_status(value: dict[str, object]) -> StatusSnapshot:
             counts=(_counts(tickets["counts"])
                     if tickets["counts"] is not None else None),
             runnable=(),
-            eligible=(() if informational and tickets["eligible"] is None
+            eligible=(None if informational and tickets["eligible"] is None
                       else _ticket_pairs(tickets["eligible"], "eligible")),
             blocked=blocked,
-            review=(() if informational and tickets["review"] is None
+            review=(None if informational and tickets["review"] is None
                     else _ticket_pairs(tickets["review"], "review")),
-            accepted=(() if informational and tickets["accepted"] is None
+            accepted=(None if informational and tickets["accepted"] is None
                       else _ticket_pairs(tickets["accepted"], "accepted")),
             next_ticket=_optional_pair(tickets["next"], "next ticket"),
             plan=decode_plan(value["plan"] if isinstance(value["plan"], dict) else {}),

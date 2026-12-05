@@ -385,9 +385,9 @@ class StatusSnapshot:
     control: GitObservation | None
     counts: tuple[tuple[str, int], ...] | None
     runnable: tuple[tuple[str, str], ...] = dataclasses.field(compare=False)
-    blocked: tuple[tuple[str, str, BlockedReason], ...]
-    review: tuple[tuple[str, str], ...]
-    accepted: tuple[tuple[str, str], ...]
+    blocked: tuple[tuple[str, str, BlockedReason], ...] | None
+    review: tuple[tuple[str, str], ...] | None
+    accepted: tuple[tuple[str, str], ...] | None
     next_ticket: tuple[str, str] | None
     plan: ExecutionPlan
     failed_executions: tuple["FailedExecution", ...] = ()
@@ -396,7 +396,7 @@ class StatusSnapshot:
     execution_id: str | None = None
     bound_ticket_title: str | None = None
     lifecycle_integration: tuple[str, str] | None = None
-    eligible: tuple[tuple[str, str], ...] = ()
+    eligible: tuple[tuple[str, str], ...] | None = ()
     workspace_cleanup: dict[str, object] | None = None
     workflow_observation: dict[str, object] | None = None
 
@@ -422,11 +422,11 @@ class StatusSnapshot:
             },
             "tickets": {
                 "counts": dict(self.counts) if self.counts is not None else None,
-                "eligible": None if self.workflow_observation is not None else [
+                "eligible": None if self.eligible is None else [
                     {"id": ticket_id, "title": title}
                     for ticket_id, title in self.eligible
                 ],
-                "blocked": None if self.workflow_observation is not None else [
+                "blocked": None if self.blocked is None else [
                     {
                         "id": ticket_id,
                         "title": title,
@@ -434,11 +434,11 @@ class StatusSnapshot:
                     }
                     for ticket_id, title, reason in self.blocked
                 ],
-                "review": None if self.workflow_observation is not None else [
+                "review": None if self.review is None else [
                     {"id": ticket_id, "title": title}
                     for ticket_id, title in self.review
                 ],
-                "accepted": None if self.workflow_observation is not None else [
+                "accepted": None if self.accepted is None else [
                     {"id": ticket_id, "title": title}
                     for ticket_id, title in self.accepted
                 ],
@@ -1104,6 +1104,7 @@ class ServiceEngine:
                 ).fetchone():
                     head, freshness, graph = workflow_facts.observed_graph(
                         connection, self.control_worktree, self._workflow_paths(),
+                        include_bodies=False,
                     )
             finally:
                 connection.close()
@@ -1115,7 +1116,11 @@ class ServiceEngine:
         result["tickets"] = {
             "counts": ({state: sum(t.state == state for t in store.tickets)
                         for state in WORKFLOW_STATES} if store is not None else None),
-            "eligible": None, "blocked": None, "review": None, "accepted": None,
+            "eligible": None, "blocked": None,
+            "review": ([{"id": t.id, "title": t.title} for t in store.tickets
+                        if t.state == "review"] if store is not None else None),
+            "accepted": ([{"id": t.id, "title": t.title} for t in store.tickets
+                          if t.state == "accepted"] if store is not None else None),
             "next": None,
         }
         result["diagnostics"] = {"state": "published",

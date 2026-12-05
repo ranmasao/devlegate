@@ -75,7 +75,8 @@ def mark_unknown(
         raise
 
 
-def _read(connection: sqlite3.Connection, *, required_head: str | None = None):
+def _read(connection: sqlite3.Connection, *, required_head: str | None = None,
+          include_bodies: bool = True):
     """Copy one coherent observation; no read transaction survives Git work."""
     connection.execute("BEGIN")
     try:
@@ -103,9 +104,10 @@ def _read(connection: sqlite3.Connection, *, required_head: str | None = None):
         ):
             dependencies.setdefault(oid, []).append(dependency)
         blobs = {}
+        body_column = "body" if include_bodies else "''"
         for row in connection.execute(
-            "SELECT object_id, digest, error, title, body, type, target, start_head, "
-            "abandonment_reason FROM workflow_blob"
+            f"SELECT object_id, digest, error, title, {body_column}, type, target, "
+            "start_head, abandonment_reason FROM workflow_blob"
         ):
             oid, digest, error, title, body, kind, target, start_head, reason = row
             content = None if error is not None else TicketContent(
@@ -132,11 +134,11 @@ def current_graph(
 
 def observed_graph(
     connection: sqlite3.Connection, repo: Path, paths: Mapping[str, str],
-    *, required_head: str | None = None,
+    *, required_head: str | None = None, include_bodies: bool = True,
 ):
     """Return attribution and graph from the same read transaction, without Git."""
     observation, directories, claims, blobs = _read(
-        connection, required_head=required_head,
+        connection, required_head=required_head, include_bodies=include_bodies,
     )
     if not observation or observation[0] is None:
         return None, "unknown" if observation else "initializing", None

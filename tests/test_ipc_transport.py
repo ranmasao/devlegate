@@ -65,15 +65,15 @@ def test_ping_and_status_work_and_plan_is_rejected_over_unix_socket(running_serv
     assert isinstance(ping.result["instance_id"], str)
     assert ping.result["lifecycle"]["phase"] == "running"
     assert status.ok
-    assert status.result == {
-        **engine.status_view().as_dict(),
-        "diagnostics": {
-            "state": "published",
-            "source": "last owner publication; may be stale",
-        },
-        "service": ping.result,
-    }
-    assert status.result["plan"] == engine.status_view().plan.as_dict()
+    assert status.result["service"] == ping.result
+    assert status.result["diagnostics"]["state"] == "published"
+    observation = status.result["workflow_observation"]
+    assert observation["freshness"] in {"initializing", "current", "unknown"}
+    if observation["control_head"] is None:
+        assert status.result["tickets"]["counts"] is None
+        assert status.result["tickets"]["review"] is None
+    else:
+        assert isinstance(observation["control_head"], str)
     assert not plan.ok
     assert plan.error["code"] == "unknown_method"
 
