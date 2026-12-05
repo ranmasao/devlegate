@@ -1,0 +1,38 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "ed2a1b21ade4dc2d0531e414fb4095524f294570",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "5e73d6c5d6f74f2fb0cd8531a953acf7",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the shared-facts architectural replacement: separate current-owner and independent lifecycle/historical observations, cover all verified publication boundaries, and remove the current-owner LRU fallback without weakening working-tree and ref proofs.",
+    "Replace maintained status queue copies with attributed shared-facts reads; address synchronization and pre-publication freshness failures, remaining regressions, baseline measurements, documentation, and upgrade disposition.",
+    "Investigate the status Git-count differences and other previously reported suite failures against the approved contract, then run the focused whole-assignment checks and obtain exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/5e73d6c5d6f74f2fb0cd8531a953acf7.md",
+  "report_sha256": "e6f5f994ac0d43f32a29d478e101ebab72e33c1f37b96a98ed33bebd8d269701",
+  "resource_generation": "bb1a07440626d365bf59227ccc585a7e8888606e0cac5145d316497e3166d7b5",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the shared-facts architectural replacement: separate current-owner and independent lifecycle/historical observations, cover all verified publication boundaries, and remove the current-owner LRU fallback without weakening working-tree and ref proofs.",
+      "Replace maintained status queue copies with attributed shared-facts reads; address synchronization and pre-publication freshness failures, remaining regressions, baseline measurements, documentation, and upgrade disposition.",
+      "Investigate the status Git-count differences and other previously reported suite failures against the approved contract, then run the focused whole-assignment checks and obtain exact-checkpoint hosted CI."
+    ],
+    "report": "The current lifecycle replay marks workflow facts unknown before reconciliation, then _apply_lifecycle_once calls _ticket_store with require_clean=True; that path currently depends on the owner LRU fallback. Publication and recovery boundaries are not yet sufficiently separated to remove it safely. This execution stops with that architectural dependency unresolved; the change is transitional and does not demonstrate the required mechanism retirement or structural savings. The new parameterized regression injects sqlite3.OperationalError at sqlite3.connect during post-publication observation, exercising SQLiteRuntimeStore._connect translation into RuntimeStoreError, and verifies settled idle state, unknown prior observation, and matching local/remote published SHA. Commands: ./dev test tests/test_control_recovery.py::test_published_lifecycle_settles_when_fact_acquisition_fails \u2014 2 passed; ./dev test tests/test_workflow_projection.py \u2014 21 passed; ./dev test tests/test_service_snapshot.py \u2014 31 passed, 2 failed: lifecycle refresh Git launches 302 versus expected 320, hosted idle collection 33 versus 35 (62 total); semantics and baseline attribution of these differences remain uninvestigated. ./dev lint passed after fixing an initial line-length failure; git diff --check passed. Hosted CI and full assignment verification were not run.",
+    "summary": "Protected proved lifecycle publication settlement from translated runtime database connection failures, and extended the recovery regression to exercise the real SQLite connection error translation."
+  },
+  "workspace_head": "c2af15688f8f1a1b2a81925d842d0c25a6a6a655"
+}
