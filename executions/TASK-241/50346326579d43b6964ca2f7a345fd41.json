@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "0fb8c228b82dd29c17b2ed1486b589d2f32138d3",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "50346326579d43b6964ca2f7a345fd41",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the shared-facts replacement: classify remaining ticket-store callers by proof need, eliminate redundant exact acquisition for current consumers, retire maintained diagnostic queues, and cover verified accepted-completion and abandonment publication boundaries.",
+    "Adapt obsolete cache and ordinary-inspection tests while preserving mutation and historical proof guarantees; complete canonical regressions, baseline cost measurements, documentation and upgrade disposition, and final focused validation and hosted checkpoint CI."
+  ],
+  "report_artifact": "executions/TASK-241/50346326579d43b6964ca2f7a345fd41.md",
+  "report_sha256": "22b06e623d1710bd015b38c4c63f830319d698d170824716e693dc871e2b7125",
+  "resource_generation": "f9f723069ebaa56b00c7eddbd1060cc32de4a1d76685f6f3468e67a92cfa96c1",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the shared-facts replacement: classify remaining ticket-store callers by proof need, eliminate redundant exact acquisition for current consumers, retire maintained diagnostic queues, and cover verified accepted-completion and abandonment publication boundaries.",
+      "Adapt obsolete cache and ordinary-inspection tests while preserving mutation and historical proof guarantees; complete canonical regressions, baseline cost measurements, documentation and upgrade disposition, and final focused validation and hosted checkpoint CI."
+    ],
+    "report": "Stopped due to execution time available for this attempt; the larger replacement and review requirements remain unfinished. The new exact-proof path constructs a short-lived WorkflowProjectionCache per call, so non-scheduler callers can incur repeated Git acquisition and parsing; this is not the final intended performance outcome. Existing tests including tests/test_workflow_consumers.py and tests/test_inspection.py still reference removed owner-cache behavior and require substantive adaptation; the hosted nine failures were not investigated in full. Focused command `./dev test tests/test_daemon_cross_layer.py::test_control_sync_publishes_facts_before_product_sync tests/test_daemon_cross_layer.py::test_exact_workflow_proof_is_independent_of_unknown_current_facts tests/test_control_recovery.py::test_lifecycle_reconciles_compatible_control_descendant_without_worker tests/test_control_recovery.py::test_lifecycle_recovery_replays_after_fast_forwarded_validation_failure` passed 7 tests. `./dev test tests/test_control_cross_layer.py::test_accepted_ticket_is_fast_forward_integrated_and_completed tests/test_control_recovery.py::test_published_lifecycle_settles_when_fact_acquisition_fails tests/test_workflow_consumers.py::test_warm_graph_cannot_authorize_dirty_or_conflicting_workflow` passed 8 tests before the final test-only branch assertion edit. Final `./dev lint` and `git diff --check` passed. No baseline cost comparison or exact-checkpoint hosted CI was performed.",
+    "summary": "Separated exact lifecycle and recovery workflow proof from the current informational observation, removed the persistent owner-local workflow cache, and made ordinary scheduling require matching current facts. Added focused coverage for unknown informational freshness, clean and dirty working trees, and branch mismatch."
+  },
+  "workspace_head": "170a6e063eae87267325da3586c5b635b10672fa"
+}
