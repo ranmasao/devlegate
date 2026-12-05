@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "5d1b2de82f91227bb99401956195abb3234f69c3",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "c661ccaa93ec49b2beadc13d7d843c14",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Implement hosted status using coherent attributed workflow facts across representation, IPC and CLI, retire duplicate queue maintenance and display-only working reconstruction while preserving guarded retry and mutation evidence.",
+    "Redesign the real-size benchmark around verified owner synchronization, separately measure cold and warmed paths and trace pre-sync cleanup evidence; resolve remaining affected failures, publication and freshness gaps, documentation and required regressions, then obtain exact-checkpoint CI."
+  ],
+  "report_artifact": "executions/TASK-241/c661ccaa93ec49b2beadc13d7d843c14.md",
+  "report_sha256": "1696dd878d276b84ec93eefa9586d02c4d311ee05e2ea35c0119f95189a7fd7a",
+  "resource_generation": "20de5a2c86509378baa0744ca0b1a81b92967107a11436688fd246e5c3d5c4f3",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Implement hosted status using coherent attributed workflow facts across representation, IPC and CLI, retire duplicate queue maintenance and display-only working reconstruction while preserving guarded retry and mutation evidence.",
+      "Redesign the real-size benchmark around verified owner synchronization, separately measure cold and warmed paths and trace pre-sync cleanup evidence; resolve remaining affected failures, publication and freshness gaps, documentation and required regressions, then obtain exact-checkpoint CI."
+    ],
+    "report": "Stopped with only a small test repair: the primary status replacement requires separating display facts from StatusSnapshot's coupled execution-plan, retry and working-tree authority; that integration and its real IPC coverage have not been implemented or verified in this execution. _refresh_published_status still calls status_view, and both _publish_ticket_projection and _publish_status_snapshot still maintain queue copies. _reconcile_workspace_backlog runs before _sync_control and invokes historical cleanup dry-run and apply, so its independent cleanup evidence must be investigated before reusing a later synchronized observation. The large workflow test still references the removed _shared_workflow_cache and assumes the obsolete exact-inspection default; it requires behavioral redesign, not merely changed counts. Commands: ./dev test tests/test_workflow_projection.py tests/test_service_snapshot.py: 55 passed; ./dev test 'tests/test_inspection.py::test_views_read_only': 3 passed; ./dev test tests/test_inspection.py::test_independent_ticket_revision_capture_reopen: 1 passed. ./dev test tests/test_inspection.py -x: 87 passed then failed at test_large_workflow_owner_and_bounded_ticket_ipc due to removed _shared_workflow_cache. Earlier combined daemon/inspection/control run timed out at 120 seconds after daemon tests passed and three cache-instrumentation failures before the repair; no complete result. ./dev lint passed; git diff --check passed. Comparable baseline measurements, final focused checks for the assignment, and exact checkpoint CI are not available.",
+    "summary": "Updated inspection regressions to remove references to the retired workflow cache while preserving read-only and exact-revision assertions."
+  },
+  "workspace_head": "c2ced76b744905b266c3407645d9f8d39d4773fd"
+}
