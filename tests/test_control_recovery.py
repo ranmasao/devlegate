@@ -496,6 +496,12 @@ def test_lifecycle_reconciles_compatible_control_descendant_without_worker(
     assert (control / "kanban/todo/T-2.md").is_file()
     lifecycle = git(control, "rev-parse", "HEAD").stdout.strip()
     assert git(control, "rev-parse", f"{lifecycle}^").stdout.strip() == descendant
+    observed = recovered.submit_inspect("ticket", "T-1", request_id="lifecycle")
+    assert observed["observation"]["control_head"] == lifecycle
+    assert observed["observation"]["freshness"] == "current"
+    assert observed["observation"]["state"] == (
+        "review" if successful else "todo"
+    )
     report_path = next((control / "executions/T-1").glob("*.json"))
     report = json.loads(report_path.read_text())
     assert report["control_head"] == original_control
@@ -549,6 +555,9 @@ def test_lifecycle_recovery_replays_after_fast_forwarded_validation_failure(
         run_test_iteration(recovered)
     control = next((state / "worktrees").glob("*/control"))
     assert git(control, "rev-parse", "HEAD").stdout.strip() == descendant
+    observed = recovered.submit_inspect("ticket", "T-1", request_id="failed-replay")
+    assert observed["observation"]["freshness"] == "unknown"
+    assert observed["observation"]["control_head"] != descendant
 
     recovered = Devlegate(config)
     monkeypatch.setattr(

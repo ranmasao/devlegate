@@ -1324,6 +1324,7 @@ def test_independent_ticket_during_local_workspace_observation(
     from devlegate.ipc_server import UnixIPCServer
 
     owner.status_view()
+    published_head = git(owner.control_worktree, "rev-parse", "HEAD").stdout.strip()
     server = UnixIPCServer(owner, short_state_dir / "owner-history.sock")
     server.start()
     entered, release = (threading.Event() for _ in range(2))
@@ -1352,9 +1353,12 @@ def test_independent_ticket_during_local_workspace_observation(
         assert entered.wait(2)
         # A causal local observation gate beyond the former owner budget.
         assert not release.wait(0.8)
-        assert request(server.path, "inspect", {
+        ticket = request(server.path, "inspect", {
             "object_type": "ticket", "object_id": "T-1",
-        })["observation"]["state"] == "review"
+        })["observation"]
+        assert ticket["state"] == "review"
+        assert ticket["control_head"] == published_head
+        assert ticket["freshness"] == "current"
         assert request(server.path, "status")["service"]["instance_id"]
         release.set()
         client.join(3)

@@ -3615,19 +3615,7 @@ class ServiceEngine:
                 accepted_integration=self._observe_accepted_control_integration,
                 log=_log,
             )
-            from . import workflow_facts
-
-            self._assert_repository_owner()
-            connection = self._runtime_store._connect(read_only=False)
-            try:
-                # TODO(TASK-241): initialize once when opening the owner store.
-                workflow_facts.initialize(connection)
-                workflow_facts.observe(
-                    connection, self.control_worktree, self._workflow_paths(),
-                    result[0],
-                )
-            finally:
-                connection.close()
+            self._observe_workflow_facts(result[0])
             return result
         except (ControlGitWorkflowError, GitObservationError) as error:
             from . import workflow_facts
@@ -3640,6 +3628,32 @@ class ServiceEngine:
             finally:
                 connection.close()
             raise WorkflowBlockedError(str(error)) from error
+
+    def _observe_workflow_facts(self, head: str) -> None:
+        """Publish facts for a control head already verified by the owner."""
+        from . import workflow_facts
+
+        self._assert_repository_owner()
+        connection = self._runtime_store._connect(read_only=False)
+        try:
+            # TODO(TASK-241): initialize once when opening the owner store.
+            workflow_facts.initialize(connection)
+            workflow_facts.observe(
+                connection, self.control_worktree, self._workflow_paths(), head,
+            )
+        finally:
+            connection.close()
+
+    def _mark_workflow_facts_unknown(self) -> None:
+        from . import workflow_facts
+
+        self._assert_repository_owner()
+        connection = self._runtime_store._connect(read_only=False)
+        try:
+            workflow_facts.initialize(connection)
+            workflow_facts.mark_unknown(connection)
+        finally:
+            connection.close()
 
     def run_iteration(self, intent: IterationIntent | None = None) -> int:
         """Execute exactly one scheduler iteration under host authority."""
@@ -9741,6 +9755,9 @@ class ServiceEngine:
         else:
             self._report_matches_execution_state(report)
         self._validate_control_worktree()
+        # A replay can fast-forward or create a local commit before publication.
+        # Do not advertise the previous sample as current during that interval.
+        self._mark_workflow_facts_unknown()
         for _attempt in range(3):
             status = self._status_runtime(self.control_worktree)
             if status:
@@ -9807,7 +9824,14 @@ class ServiceEngine:
                             raise WorkflowBlockedError(
                                 "cannot fast-forward control worktree"
                             )
-                return self._resolve_commit_runtime(self.control_worktree, "HEAD") or ""
+                head = self._resolve_commit_runtime(self.control_worktree, "HEAD")
+                if head != remote_head:
+                    raise WorkflowBlockedError(
+                        "control HEAD changed during lifecycle replay"
+                    )
+                self._validate_control_worktree()
+                self._observe_workflow_facts(head)
+                return head
             if local_head != report.control_head:
                 try:
                     admitted_local = is_ancestor(
@@ -9881,6 +9905,15 @@ class ServiceEngine:
                 runner=self._git_runtime,
             )
             if pushed.returncode == 0:
+                self._validate_control_worktree()
+                if (
+                    self._resolve_commit_runtime(self.control_worktree, "HEAD")
+                    != lifecycle_head
+                ):
+                    raise WorkflowBlockedError(
+                        "control HEAD changed during lifecycle publication"
+                    )
+                self._observe_workflow_facts(lifecycle_head)
                 return lifecycle_head
             _log(
                 f"lifecycle push raced with control update; retrying ({_attempt + 1}/3)"
