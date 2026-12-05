@@ -273,12 +273,23 @@ def test_observed_graph_attribution_and_atomic_read(repo, tmp_path, counts):
         second, "current", "After",
     )
     assert not counts[0] and not counts[1]
+    statements = []
+    reader.set_trace_callback(statements.append)
+    assert workflow_facts.current_graph(reader, repo, PATHS, first) is None
+    reader.set_trace_callback(None)
+    assert not any("workflow_blob" in sql or "workflow_claim" in sql
+                   for sql in statements)
     workflow_facts.mark_unknown(writer)
     head, freshness, graph = workflow_facts.observed_graph(reader, repo, PATHS)
     assert (head, freshness, graph.store.by_id["A"].title) == (
         second, "unknown", "After",
     )
+    statements.clear()
+    reader.set_trace_callback(statements.append)
     assert workflow_facts.current_graph(reader, repo, PATHS, second) is None
+    reader.set_trace_callback(None)
+    assert not any("workflow_blob" in sql or "workflow_claim" in sql
+                   for sql in statements)
     reader.close()
     writer.close()
 

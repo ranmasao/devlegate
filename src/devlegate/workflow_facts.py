@@ -75,7 +75,7 @@ def mark_unknown(
         raise
 
 
-def _read(connection: sqlite3.Connection):
+def _read(connection: sqlite3.Connection, *, required_head: str | None = None):
     """Copy one coherent observation; no read transaction survives Git work."""
     connection.execute("BEGIN")
     try:
@@ -83,6 +83,12 @@ def _read(connection: sqlite3.Connection):
             "SELECT control_head, parser_version, latest_status "
             "FROM workflow_observation"
         ).fetchone()
+        if required_head is not None and (
+            not observation or observation[0] != required_head
+            or observation[1] != PARSER_VERSION or observation[2] != "current"
+        ):
+            connection.commit()
+            return observation, (), [], {}
         directories = tuple(WorkflowDirectory(*row) for row in connection.execute(
             "SELECT state, path, mode, object_id FROM workflow_directory ORDER BY rowid"
         ))
@@ -118,18 +124,27 @@ def current_graph(
     connection: sqlite3.Connection, repo: Path, paths: Mapping[str, str], head: str,
 ):
     """Return the graph only if the coherent current observation matches exactly."""
-    observed_head, status, graph = observed_graph(connection, repo, paths)
+    observed_head, status, graph = observed_graph(
+        connection, repo, paths, required_head=head,
+    )
     return graph if observed_head == head and status == "current" else None
 
 
 def observed_graph(
     connection: sqlite3.Connection, repo: Path, paths: Mapping[str, str],
+    *, required_head: str | None = None,
 ):
     """Return attribution and graph from the same read transaction, without Git."""
-    observation, directories, claims, blobs = _read(connection)
+    observation, directories, claims, blobs = _read(
+        connection, required_head=required_head,
+    )
     if not observation or observation[0] is None:
         return None, "unknown" if observation else "initializing", None
     head, version, status = observation
+    if required_head is not None and (
+        head != required_head or version != PARSER_VERSION or status != "current"
+    ):
+        return head, status, None
     reader = WorkflowProjectionCache(repo, paths)
     if (version != PARSER_VERSION
             or {d.state: d.path for d in directories} != dict(reader._paths)):
