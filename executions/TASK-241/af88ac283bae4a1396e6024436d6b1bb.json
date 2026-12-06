@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "27fbb7c33ae7abfcde680031329713082de7c153",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "af88ac283bae4a1396e6024436d6b1bb",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the hosted startup and polling status replacement: publish retry, recovery, blocker and execution diagnostics at their owning operations, connect bounded informational reads, and retire display-only status_view acquisition and the retained snapshot publisher.",
+    "Complete the original assignment's end-to-end regressions, comparable baseline/replacement cost measurements, documentation and upgrade disposition; run the required focused tests, ./dev lint and git diff --check, and obtain exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/af88ac283bae4a1396e6024436d6b1bb.md",
+  "report_sha256": "d9677c1caf64c1a2c85a47c1148dcf1fd8b5c76e0e8aca3a5bf00600c3c48df6",
+  "resource_generation": "28c99b558e9ed2cbd217013ac24f05c4accd266f85c851f2e783381da3c8940a",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the hosted startup and polling status replacement: publish retry, recovery, blocker and execution diagnostics at their owning operations, connect bounded informational reads, and retire display-only status_view acquisition and the retained snapshot publisher.",
+      "Complete the original assignment's end-to-end regressions, comparable baseline/replacement cost measurements, documentation and upgrade disposition; run the required focused tests, ./dev lint and git diff --check, and obtain exact-checkpoint hosted CI."
+    ],
+    "report": "No implementation edits were made and no tests were run. In src/devlegate/runtime.py, ensure_hosted_views invokes status_view at startup (lines 1059\u20131063), and _run_polling invokes it before the loop and after owner work (lines 10046\u201310053 and 10193\u201310199). _publish_status_snapshot currently produces _published_retry_candidates, retains recovery and workspace preparation blocker diagnostics, and updates service lifecycle and execution observations (lines 2734\u20132845); simply deleting these calls would lose those behaviors. _make_execution_plan publishes an actual owner plan during scheduling (lines 4133\u20134168), but _status_failures also performs failure-history evaluation (lines 11784\u201311828) and needs an owner-operation publication boundary preserving independent retry authorization. The current published_status_payload reads accepted integration state and workflow facts in one SQLite read transaction (lines 1079\u20131101); preserve this transaction and its unsuccessful-save isolation. The hosted response still labels guarded diagnostics unavailable and leaves blocked/next unknown (lines 1111\u20131126). The required coherent replacement and its validation were not completed.",
+    "summary": "Assessed the retained hosted status publication and its dependencies on owner planning and lifecycle observations."
+  },
+  "workspace_head": "2e56ff51b90abcca502ef4e8076aa50d9030095a"
+}
