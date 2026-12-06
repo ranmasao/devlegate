@@ -12095,11 +12095,6 @@ class ServiceEngine:
         for failure in failures:
             if failure.retryable:
                 candidates.append((failure.ticket_id, failure.title, failure.reason))
-        with self._snapshot_lock:
-            self._published_retry_candidates = tuple(
-                {"id": ticket_id, "title": title, "reason": reason, "kind": "failed"}
-                for ticket_id, title, reason in candidates
-            )
         return tuple(candidates)
 
     def _interactive_retry_candidates(self) -> tuple[RetryCandidate, ...]:

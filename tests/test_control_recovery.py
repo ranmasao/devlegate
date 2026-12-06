@@ -3700,11 +3700,14 @@ def test_retry_candidates_do_not_construct_status_view(tmp_path, monkeypatch):
         raise AssertionError("retry candidate acquisition constructed a status view")
 
     monkeypatch.setattr(engine, "_make_status_snapshot", unexpected)
+    # Guarded selection must not publish a second, differently timed display view.
+    engine._published_retry_candidates = None
     assert engine._retry_candidates() == expected
-    assert engine.published_retry_candidates_view() == tuple(
-        {"id": ticket_id, "title": title, "reason": reason, "kind": "failed"}
-        for ticket_id, title, reason in expected
-    )
+    with pytest.raises(DevlegateError, match="not ready"):
+        engine.published_retry_candidates_view()
+    engine._published_retry_candidates = ()
+    assert engine._retry_candidates() == expected
+    assert engine.published_retry_candidates_view() == ()
 
 @pytest.mark.parametrize(
     ("barrier_state", "expected_action"),
