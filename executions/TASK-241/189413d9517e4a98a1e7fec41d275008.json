@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "00c2bdcaf15642415960f2748af29ec721327a4a",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "189413d9517e4a98a1e7fec41d275008",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Replace the remaining guarded status publisher and startup/polling collections with coherent owner planning and lifecycle observations, and expose attributed lifecycle, blocker, plan and retry diagnostics to hosted consumers while preserving independent authorization.",
+    "Complete the full assignment\u2019s regression coverage, baseline cost comparison, documentation and upgrade disposition; fix outstanding failures and obtain exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/189413d9517e4a98a1e7fec41d275008.md",
+  "report_sha256": "272bfbf05ef208c9e1e3ed8d5558f321c432d8f8404bca338d889b925f4b41cd",
+  "resource_generation": "09595c12b22eb533a0ecfa71d8c4f7a4dd71a439c4d694587000ea7666bb16e2",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Replace the remaining guarded status publisher and startup/polling collections with coherent owner planning and lifecycle observations, and expose attributed lifecycle, blocker, plan and retry diagnostics to hosted consumers while preserving independent authorization.",
+      "Complete the full assignment\u2019s regression coverage, baseline cost comparison, documentation and upgrade disposition; fix outstanding failures and obtain exact-checkpoint hosted CI."
+    ],
+    "report": "At both accepted-integration branches in runtime.py, status construction now uses the already acquired execution-plan Git observations and ticket store after the integration state is established. This is partial: _publish_status_snapshot remains, startup and loop-tail still invoke status_view and guarded acquisition, and hosted published_status_payload currently exposes diagnostics as unavailable without a plan. The live integration regression therefore still fails with KeyError 'plan'; it reached the integration pause before failing. No claim is made that the overall architecture or acceptance criteria are complete.\n\nValidation: ./dev test tests/test_control_cross_layer.py::test_accepted_ticket_is_fast_forward_integrated_and_completed tests/test_cli_cross_layer.py::test_live_accepted_integration_window_precedes_dependent_scheduling tests/test_service_snapshot.py::test_accepted_integration_takes_plan_and_status_precedence: 2 passed, 1 failed (missing hosted plan). ./dev test tests/test_daemon_lifecycle.py::test_started_accepted_integration_drains_before_stop tests/test_control_cross_layer.py::test_integrated_ticket_does_not_suppress_next_runnable_ticket: 2 passed. ./dev lint passed; git diff --check passed. Comparable baseline costs and exact-checkpoint CI were not established.",
+    "summary": "Accepted-integration status publication now reuses the owner\u2019s planning observations and ticket store instead of performing a separate guarded status acquisition at that boundary."
+  },
+  "workspace_head": "03e3e0f430b44f135db0b946eb25606482cf3cbe"
+}
