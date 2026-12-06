@@ -1,0 +1,38 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "6f1051242371f16edd324973662615ff4bcc5604",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "7f7f349645994439ba3c970e9154b675",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete consumer replacement, especially reuse of applicable committed information across independently guarded standalone cleanup effect boundaries without weakening fresh proofs.",
+    "Restore and verify independently attributed operation diagnostics, retry discovery, reset, lifecycle and recovery; reconcile active-worker and inspection/workspace cost regressions with the current contract.",
+    "Measure comparable baseline and replacement paths, finish documentation and required focused regressions, and obtain exact-checkpoint hosted CI through Devlegate."
+  ],
+  "report_artifact": "executions/TASK-241/7f7f349645994439ba3c970e9154b675.md",
+  "report_sha256": "9c0cc78151beca770ee79cd8bcc9190fcce1fec6e7b44140dc8ac5da0f45a0be",
+  "resource_generation": "7c0861ea972054038cf8666749dcd3d803f6f164fbcc4c3cac032ff3da3e6226",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete consumer replacement, especially reuse of applicable committed information across independently guarded standalone cleanup effect boundaries without weakening fresh proofs.",
+      "Restore and verify independently attributed operation diagnostics, retry discovery, reset, lifecycle and recovery; reconcile active-worker and inspection/workspace cost regressions with the current contract.",
+      "Measure comparable baseline and replacement paths, finish documentation and required focused regressions, and obtain exact-checkpoint hosted CI through Devlegate."
+    ],
+    "report": "Focused checks: `./dev test -q tests/test_service_snapshot.py` passed (36); `./dev test -q tests/test_workflow_consumers.py --maxfail=2` passed (17); `./dev lint` passed after edits; `git diff --check` passed. `./dev test -q tests/test_control_workspace.py -x` failed at test_cleanup_eligible_real_git_trace: apply performed 20 projection Git calls and 4 parses across four fresh workflow scans instead of the former expected 8 calls and no parses, demonstrating unresolved redundant acquisition. `./dev test -q tests/test_inspection.py::test_live_worker_inspection -x` initially failed because status lacked execution identity; after the change it reaches a failure because the published plan still describes the prior scheduling decision rather than worker supervision. This is not yet a passing active-worker regression. `./dev test -q tests/test_daemon_recovery.py --maxfail=3` had 15 passes and two 3-second thread-join failures while other Git-heavy suites ran concurrently; load sensitivity is plausible but unverified, so these remain unresolved. Concurrent full-file inspection and control-workspace runs timed out at 120 seconds and do not establish results. Controlled baseline/replacement cost measurements and exact-checkpoint CI remain outstanding. Stopping with a limited diagnostic improvement because the remaining cross-boundary replacement and validation have not been completed.",
+    "summary": "Hosted status exposes execution identity and stage from the attributed owner-progress sample. The status documentation and publication regression reflect that attribution."
+  },
+  "workspace_head": "c14db5ba08e0144a4c465e6e618a971b67fbabbc"
+}
