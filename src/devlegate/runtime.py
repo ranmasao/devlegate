@@ -4158,6 +4158,25 @@ class ServiceEngine:
         )
         with self._snapshot_lock:
             self._published_plan = execution_plan
+        # Retry discovery is display-only.  Reuse the scheduler's already
+        # verified observations; admission still obtains its own guarded proof.
+        try:
+            failures, _ = self._status_failures(
+                self._state,
+                {"code": execution_plan.code, "control": execution_plan.control},
+                ticket_store,
+                execution_plan,
+            )
+        except (DevlegateError, OSError):
+            candidates = None
+        else:
+            candidates = tuple(
+                {"id": failure.ticket_id, "title": failure.title,
+                 "reason": failure.reason, "kind": "failed"}
+                for failure in failures if failure.retryable
+            )
+        with self._snapshot_lock:
+            self._published_retry_candidates = candidates
         self._publish_service_snapshot(
             lifecycle="blocked" if execution_plan.action == "blocked" else "processing",
             product=execution_plan.code,
@@ -10241,6 +10260,7 @@ class ServiceEngine:
     def _publish_workflow_blocker(self, message: str) -> None:
         with self._snapshot_lock:
             self._published_plan = ExecutionPlan("blocked", message)
+            self._published_retry_candidates = None
         self._publish_service_snapshot(
             lifecycle="blocked", worker_running=False, blocked_reason=message,
         )

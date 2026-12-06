@@ -79,6 +79,9 @@ def test_progress_publication_real_lifecycle(tmp_path, monkeypatch):
                           len(launches) - before, time.monotonic() - started))
 
     def worker(workspace, _prompt, **_kw):
+        # Scheduler observations publish discovery before the worker returns;
+        # no guarded status refresh is needed while it is active.
+        assert engine.published_retry_candidates_view() == ()
         (workspace.path / "progress.txt").write_text("implemented\n")
         return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
 
