@@ -4236,7 +4236,11 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     "accepted integration lacks fresh Git observations"
                 )
-            self.status_view()
+            self._publish_status_snapshot(self._make_status_snapshot(
+                self._state,
+                {"code": execution_plan.code, "control": execution_plan.control},
+                ticket_store,
+            ))
             control_head = self._integrate_accepted(
                 str(pending_ticket), execution_plan.code, execution_plan.control
             )
@@ -4268,7 +4272,11 @@ class ServiceEngine:
                     "control_predecessor": execution_plan.control.local_head,
                 },
             )
-            self.status_view()
+            self._publish_status_snapshot(self._make_status_snapshot(
+                self._state,
+                {"code": execution_plan.code, "control": execution_plan.control},
+                ticket_store,
+            ))
             try:
                 control_head = self._integrate_accepted(
                     execution_plan.ticket_id,
