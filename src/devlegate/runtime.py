@@ -1059,12 +1059,11 @@ class ServiceEngine:
 
     def published_status_payload(self) -> dict[str, object]:
         with self._snapshot_lock:
-            snapshot = self._published_status_snapshot
             progress = self._published_snapshot
             live_execution = self._published_live_execution
             watchdog = self._watchdog_view
             reset = self._published_reset
-        result = snapshot.as_dict() if snapshot is not None else {}
+        result: dict[str, object] = {}
         result["owner_progress"] = progress.as_dict()
         # Workflow facts have their own publication boundary and attribution;
         # the guarded status snapshot is not proof of the current committed graph.
@@ -1101,22 +1100,20 @@ class ServiceEngine:
                           if t.state == "accepted"] if store is not None else None),
             "next": None,
         }
-        result["diagnostics"] = (
-            {"state": "published", "source": "last owner publication; may be stale"}
-            if snapshot is not None else
-            {"state": "unavailable", "source": "no guarded status publication yet"}
-        )
+        result["diagnostics"] = {
+            "state": "unavailable",
+            "source": "guarded diagnostics not collected for status",
+        }
         if reset is not None:
             result["reset"] = dict(reset)
         if live_execution is not None:
             result["live_execution"] = dict(live_execution)
         if (
-            snapshot is not None and watchdog is not None
-            and watchdog[0] == snapshot.execution_id
+            watchdog is not None and watchdog[0] == progress.execution_id
         ):
             if watchdog[1] is None:
                 result["worker_liveness"] = {"state": "stalled/recovering"}
-            elif snapshot.execution_stage == "worker-running":
+            elif progress.execution_stage == "worker-running":
                 activity = watchdog[1].snapshot()
                 if activity is not None:
                     idle = activity[0]
@@ -2832,13 +2829,18 @@ class ServiceEngine:
             self._published_drop_candidates = self._drop_candidate_from_state()
 
     def _refresh_published_status(self) -> None:
-        """Refresh the owner-published view without weakening fail-closed reads."""
+        """Publish owner progress without acquiring guarded workflow evidence."""
         self._publish_service_snapshot()
-        try:
-            self.status_view()
-        except (DevlegateError, OSError, subprocess.CalledProcessError):
-            # Keep the last coherent generation when observation cannot be proven.
-            return
+        live_execution = self.live_execution_evidence()
+        with self._snapshot_lock:
+            self._published_live_execution = live_execution
+            reset = self._state.get("ticket_reset")
+            if isinstance(reset, dict):
+                from devlegate.ticket_reset import response
+
+                self._published_reset = response(reset)
+            else:
+                self._published_reset = None
 
     def _record_worker_identity(
         self, identity: WorkerProcessIdentity, *, reset_admission: dict | None = None,

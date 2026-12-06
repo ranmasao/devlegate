@@ -25,17 +25,12 @@ def make_engine(tmp_path, monkeypatch):
 
 
 def test_published_workflow_status_is_independently_attributed(tmp_path, monkeypatch):
-    from devlegate.ipc_client import decode_status
-
     engine, _ = make_engine(tmp_path, monkeypatch)
     engine.status_view()
     initial = engine.published_status_payload()
     assert initial["workflow_observation"]["freshness"] == "initializing"
     assert initial["tickets"]["counts"] is None
-    decoded_initial = decode_status(initial)
-    assert decoded_initial.eligible is None
-    assert decoded_initial.review is None
-    assert decoded_initial.as_dict()["tickets"]["eligible"] is None
+    assert initial["tickets"]["eligible"] is None
 
     head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
     engine._observe_workflow_facts(head)
@@ -47,8 +42,8 @@ def test_published_workflow_status_is_independently_attributed(tmp_path, monkeyp
     assert known["workflow_observation"]["freshness"] == "current"
     assert known["tickets"]["counts"]["todo"] == 1
     assert [ticket["id"] for ticket in known["tickets"]["eligible"]] == ["T-1"]
-    assert decode_status(known).review == ()
-    assert decode_status(known).accepted == ()
+    assert known["tickets"]["review"] == []
+    assert known["tickets"]["accepted"] == []
     engine._mark_workflow_facts_unknown()
     failed = engine.published_status_payload()
     assert failed["workflow_observation"]["freshness"] == "unknown"
@@ -92,13 +87,10 @@ def test_progress_publication_real_lifecycle(tmp_path, monkeypatch):
         original_publish(**kw)
         if engine._state.get("execution_stage") == "post-publication":
             progress.append(engine.service_snapshot())
-            # The recovery boundary is committed, while the independent full
-            # diagnostic remains the preceding coherent sample, not a new plan
-            # manufactured from old Git evidence and a new stage.
             assert engine._runtime_store.load()["execution_stage"] == "post-publication"
             payload = engine.published_status_payload()
-            assert payload["execution"]["stage"] == "publishing"
-            assert payload["live_execution"]["stage"] == "publishing"
+            assert (payload["owner_progress"]["runtime"]["execution_stage"]
+                    == "post-publication")
             assert len(launches) == before
 
     monkeypatch.setattr(subprocess, "Popen", popen)
@@ -113,13 +105,11 @@ def test_progress_publication_real_lifecycle(tmp_path, monkeypatch):
     assert engine.published_status_payload()["tickets"]["counts"]["review"] == 1
     payload = engine.published_status_payload()
     assert len(payload["tickets"]["review"]) == 1
-    from devlegate.ipc_client import decode_status
-    assert len(decode_status(payload).review) == 1
     assert len(progress) == 1
     assert progress[0].execution_stage == "post-publication"
     assert not progress[0].worker_running
     assert "post-publication" not in collections
-    assert len(collections) == 9
+    assert all(count == 0 for _, count, _ in refreshes)
     print({"git": len(launches), "collections": len(collections),
            "owner_seconds": elapsed, "refreshes": refreshes})
 
@@ -186,8 +176,8 @@ def test_hosted_idle_collects_after_save_and_discovers_control(tmp_path, monkeyp
     git(publisher, "push", "origin", "HEAD:refs/heads/devlegate/control")
     head = git(publisher, "rev-parse", "HEAD").stdout.strip()
     assert engine.serve(threading.Event(), once=True) == 0
-    observed_control = engine.published_status_payload()["observation"]["control"]
-    assert observed_control["local_head"] == head
+    assert (engine.published_status_payload()["workflow_observation"]["control_head"]
+            == head)
     before = len(launches)
     snapshot = engine.status_view()
     assert snapshot.control.local_head == head
@@ -233,9 +223,6 @@ def test_progress_remains_detached_during_lifecycle_git_read(tmp_path, monkeypat
         assert progress.execution_stage == "lifecycle"
         assert payload["owner_progress"]["runtime"]["execution_stage"] == "lifecycle"
         assert not progress.worker_running
-        assert payload["execution"]["stage"] == "publishing"
-        assert payload["live_execution"]["stage"] == "publishing"
-        assert "identity_state" not in payload["live_execution"]
         assert "worker_liveness" not in payload
         engine.request_lifecycle("stop", "slow-status-stop")
         assert engine.lifecycle_status_payload()["intent"] == "stop"
@@ -583,11 +570,9 @@ def test_long_worker_publishes_live_snapshot_before_blocking(tmp_path, monkeypat
     assert snapshot.selected_ticket_id == "T-1"
     assert snapshot.execution_id
     published = engine.published_status_payload()
-    assert published["execution"]["bound_ticket"] == "T-1"
-    assert published["execution"]["execution_id"] == snapshot.execution_id
-    assert published["execution"]["stage"] == snapshot.execution_stage
-    assert published["live_execution"]["execution_id"] == snapshot.execution_id
-    assert published["live_execution"]["stage"] == snapshot.execution_stage
+    assert published["owner_progress"]["runtime"]["selected_ticket_id"] == "T-1"
+    assert (published["owner_progress"]["runtime"]["execution_id"]
+            == snapshot.execution_id)
 
     worker_release.set()
     thread.join(10)

@@ -66,7 +66,8 @@ def test_ping_and_status_work_and_plan_is_rejected_over_unix_socket(running_serv
     assert ping.result["lifecycle"]["phase"] == "running"
     assert status.ok
     assert status.result["service"] == ping.result
-    assert status.result["diagnostics"]["state"] == "published"
+    assert status.result["diagnostics"]["state"] == "unavailable"
+    assert "owner_progress" in status.result
     observation = status.result["workflow_observation"]
     assert observation["freshness"] in {"initializing", "current", "unknown"}
     if observation["control_head"] is None:

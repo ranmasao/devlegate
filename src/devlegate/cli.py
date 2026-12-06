@@ -3651,6 +3651,12 @@ def _main() -> int:
                 }
                 if view.owner_progress is not None:
                     payload["owner_progress"] = view.owner_progress
+                if view.live_execution is not None:
+                    payload["live_execution"] = view.live_execution
+                if view.worker_liveness is not None:
+                    payload["worker_liveness"] = view.worker_liveness
+                if view.reset is not None:
+                    payload["reset"] = view.reset
                 text = ""
                 if args.output_format == "table":
                     text = render_grid("Service (observed at request)",
@@ -3658,8 +3664,7 @@ def _main() -> int:
                         (key, json.dumps(value, ensure_ascii=True))
                         for key, value in payload["service"].items()
                     ]) + (
-                        "\nPublished diagnostics: unavailable "
-                        "(no guarded status publication yet)"
+                        "\nGuarded diagnostics: unavailable"
                     )
                     if view.owner_progress is not None:
                         text += "\n" + render_grid(
@@ -3676,7 +3681,7 @@ def _main() -> int:
                             ],
                         )
                 emit(payload, args.output_format, text)
-                return 1
+                return 0
             assert isinstance(snapshot, StatusSnapshot)
             execution = _execution_projection(
                 snapshot, view.live_execution, view.service_state

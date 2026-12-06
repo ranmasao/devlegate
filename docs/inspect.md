@@ -149,15 +149,12 @@ precondition for [reset](reset.md).
 ## Status
 
 `status` is the public project/service/active-operation diagnostic path. It adds
-request-time service identity and lifecycle readiness to the existing owner-published
-status, with associated `reset` progress when present. `diagnostics` labels the last
-publication as potentially stale. Before a publication exists it is explicitly
-unavailable; observed service identity and lifecycle remain visible without invented
-project diagnostics. Hosted status performs no Git work or owner queue admission.
-The `owner_progress` object is an independently published service snapshot; its
-runtime phase and execution stage may be newer than the guarded status fields.
-Before guarded status is available, `owner_progress`, `workflow_observation` and
-the corresponding `tickets` facts are still included, with diagnostics unavailable.
+request-time service identity and lifecycle readiness to independently published
+`owner_progress` and committed workflow facts, with associated `reset` progress when
+present. Hosted `diagnostics` is unavailable because guarded working observations
+are not collected for display. A successful informational response exits zero even
+when workflow facts are initializing or their latest observation is unknown.
+Hosted status performs no Git work or owner queue admission.
 Internal lifecycle identity continues to use `ping`.
 Hosted machine status includes `workflow_observation` with `control_head`,
 `freshness` and graph `diagnostics` from one committed-facts read. Its ticket
@@ -166,8 +163,8 @@ may retain facts attributed to the last successful control head. The `eligible`
 list contains graph-runnable tickets, in workflow order, and does not assert
 operational admission or retry authorization. Counts and ticket lists are null
 when the graph is unavailable or invalid; `blocked` remains unavailable. The
-owner-published plan and repository observations have their own sampling boundary.
-Published cleanup timestamps and worker idle ages use integer seconds in JSON and
+Guarded plans and cleanup inventory retain their separate operational boundaries.
+Published worker idle ages use integer seconds in JSON and
 YAML. Human output escapes terminal controls; machine formats preserve the same
 semantic data without invoking human renderers.
 
