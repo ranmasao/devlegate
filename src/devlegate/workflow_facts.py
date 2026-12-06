@@ -79,7 +79,9 @@ def mark_unknown(
 def _read(connection: sqlite3.Connection, *, required_head: str | None = None,
           include_bodies: bool = True):
     """Copy one coherent observation; no read transaction survives Git work."""
-    connection.execute("BEGIN")
+    own_transaction = not connection.in_transaction
+    if own_transaction:
+        connection.execute("BEGIN")
     try:
         observation = connection.execute(
             "SELECT control_head, parser_version, latest_status "
@@ -89,7 +91,8 @@ def _read(connection: sqlite3.Connection, *, required_head: str | None = None,
             not observation or observation[0] != required_head
             or observation[1] != PARSER_VERSION or observation[2] != "current"
         ):
-            connection.commit()
+            if own_transaction:
+                connection.commit()
             return observation, (), [], {}
         directories = tuple(WorkflowDirectory(*row) for row in connection.execute(
             "SELECT state, path, mode, object_id FROM workflow_directory ORDER BY rowid"
@@ -116,10 +119,12 @@ def _read(connection: sqlite3.Connection, *, required_head: str | None = None,
                 target, start_head, reason,
             )
             blobs[oid] = _ParsedBlob(content, error, digest)
-        connection.commit()
+        if own_transaction:
+            connection.commit()
         return observation, directories, claims, blobs
     except BaseException:
-        connection.rollback()
+        if own_transaction:
+            connection.rollback()
         raise
 
 

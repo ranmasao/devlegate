@@ -1069,23 +1069,26 @@ class ServiceEngine:
             watchdog = self._watchdog_view
             reset = self._published_reset
             plan = self._published_plan
-        intent = self._state.get("accepted_integration")
-        integration = intent.get("ticket_id") if isinstance(intent, dict) else None
         result: dict[str, object] = {}
         result["owner_progress"] = progress.as_dict()
         result["plan"] = plan.as_dict() if plan is not None else None
-        result["integration"] = (
-            {"ticket_id": integration, "state": "in-progress"}
-            if integration is not None else None
-        )
         # Workflow facts have their own publication boundary and attribution;
         # the guarded status snapshot is not proof of the current committed graph.
         from . import workflow_facts
 
-        head, freshness, graph = None, "initializing", None
+        head, freshness, graph, integration = None, "initializing", None, None
         if self._runtime_store.path.exists():
             connection = self._runtime_store._connect(read_only=True)
             try:
+                connection.execute("BEGIN")
+                row = connection.execute(
+                    "SELECT payload FROM runtime_state WHERE id = 1"
+                ).fetchone()
+                if row is not None:
+                    state = json.loads(row[0])
+                    intent = state.get("accepted_integration")
+                    if isinstance(intent, dict):
+                        integration = intent.get("ticket_id")
                 if connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' "
                     "AND name = 'workflow_observation'"
@@ -1096,6 +1099,10 @@ class ServiceEngine:
                     )
             finally:
                 connection.close()
+        result["integration"] = (
+            {"ticket_id": integration, "state": "in-progress"}
+            if integration is not None else None
+        )
         store = graph.store if graph is not None else None
         result["workflow_observation"] = {
             "control_head": head, "freshness": freshness,

@@ -755,6 +755,56 @@ def test_accepted_integration_takes_plan_and_status_precedence(tmp_path, monkeyp
     assert engine.published_status_payload()["integration"] is None
 
 
+def test_status_integration_uses_durable_state_after_failed_save(tmp_path, monkeypatch):
+    engine, _state = make_engine(tmp_path, monkeypatch)
+    head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    checkpoint = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
+    engine._save_state("idle", accepted_integration={
+        "ticket_id": "T-1", "checkpoint": checkpoint, "control_head": head,
+    })
+    # An owner operation may mutate nested state before a save is attempted.
+    engine._state["accepted_integration"]["ticket_id"] = "T-2"
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeStoreError("injected failure")
+
+    monkeypatch.setattr(engine._runtime_store, "replace", fail)
+    with pytest.raises(DevlegateError, match="injected failure"):
+        engine._save_state("idle")
+    assert engine.published_status_payload()["integration"] == {
+        "ticket_id": "T-1", "state": "in-progress",
+    }
+
+
+def test_status_reads_integration_and_workflow_in_one_snapshot(tmp_path, monkeypatch):
+    from devlegate import workflow_facts
+
+    engine, _state = make_engine(tmp_path, monkeypatch)
+    head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    checkpoint = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
+    engine._observe_workflow_facts(head)
+    engine._save_state("idle", accepted_integration={
+        "ticket_id": "T-1", "checkpoint": checkpoint, "control_head": head,
+    })
+    original = workflow_facts.observed_graph
+
+    def interleaved(connection, *args, **kwargs):
+        writer = engine._runtime_store._connect(read_only=False)
+        try:
+            writer.execute(
+                "UPDATE workflow_observation SET control_head = ?", ("f" * 40,)
+            )
+            writer.commit()
+        finally:
+            writer.close()
+        return original(connection, *args, **kwargs)
+
+    monkeypatch.setattr(workflow_facts, "observed_graph", interleaved)
+    payload = engine.published_status_payload()
+    assert payload["integration"]["ticket_id"] == "T-1"
+    assert payload["workflow_observation"]["control_head"] == head
+
+
 def test_live_superseding_execution_hides_only_its_historical_failure(
     tmp_path, monkeypatch
 ):
