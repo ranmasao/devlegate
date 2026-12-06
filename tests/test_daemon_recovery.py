@@ -238,23 +238,23 @@ def test_hosted_safe_control_descendant_adoption_survives_status_refresh(
     git(control, "push", "origin", "devlegate/control")
 
     preparation_attempted = threading.Event()
-    refreshed_after_adoption = threading.Event()
+    worker_progress_published = threading.Event()
     attempts = []
     original_prepare = engine._prepare_execution_workspace
-    original_publish = engine._publish_status_snapshot
+    original_publish = engine._publish_service_snapshot
 
     def prepare(plan):
         attempts.append(plan)
         preparation_attempted.set()
         return original_prepare(plan)
 
-    def publish(snapshot):
-        original_publish(snapshot)
-        if preparation_attempted.is_set():
-            refreshed_after_adoption.set()
+    def publish(**kwargs):
+        original_publish(**kwargs)
+        if preparation_attempted.is_set() and engine.service_snapshot().worker_running:
+            worker_progress_published.set()
 
     monkeypatch.setattr(engine, "_prepare_execution_workspace", prepare)
-    monkeypatch.setattr(engine, "_publish_status_snapshot", publish)
+    monkeypatch.setattr(engine, "_publish_service_snapshot", publish)
     monkeypatch.setattr(
         engine._workers, "run",
         lambda *_args, stop_request, **_kwargs: (
@@ -265,7 +265,7 @@ def test_hosted_safe_control_descendant_adoption_survives_status_refresh(
     thread = threading.Thread(target=lambda: engine.serve(stop_event), daemon=True)
     thread.start()
     assert preparation_attempted.wait(10)
-    assert refreshed_after_adoption.wait(10)
+    assert worker_progress_published.wait(10)
 
     snapshot = engine.service_snapshot()
     dispatch_read_only(engine, IPCRequest(1, "status", "status", {}))
@@ -296,6 +296,7 @@ def test_hosted_preparation_refusal_recovers_same_execution_without_restart(
     tmp_path, monkeypatch
 ):
     engine, _config, state = make_engine(tmp_path, monkeypatch)
+    engine.poll_interval = "1"
     base = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
     from _control_support import fixture_workspace
 
@@ -320,7 +321,7 @@ def test_hosted_preparation_refusal_recovers_same_execution_without_restart(
     prepare_calls = []
     launched = []
     original_prepare = engine._prepare_execution_workspace
-    original_publish = engine._publish_status_snapshot
+    original_publish = engine._publish_service_snapshot
 
     def prepare(plan):
         prepare_calls.append(plan)
@@ -331,8 +332,8 @@ def test_hosted_preparation_refusal_recovers_same_execution_without_restart(
             )
         return original_prepare(plan)
 
-    def publish(snapshot):
-        original_publish(snapshot)
+    def publish(**kwargs):
+        original_publish(**kwargs)
         if (
             preparation_refused.is_set()
             and engine.published_status_payload()["plan"]["action"] == "blocked"
@@ -351,7 +352,7 @@ def test_hosted_preparation_refusal_recovers_same_execution_without_restart(
         return WorkerRunResult(1, None, None, None)
 
     monkeypatch.setattr(engine, "_prepare_execution_workspace", prepare)
-    monkeypatch.setattr(engine, "_publish_status_snapshot", publish)
+    monkeypatch.setattr(engine, "_publish_service_snapshot", publish)
     monkeypatch.setattr(engine._workers, "run", worker)
     stop_event = threading.Event()
     thread = threading.Thread(target=lambda: engine.serve(stop_event), daemon=True)

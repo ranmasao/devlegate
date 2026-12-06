@@ -218,7 +218,6 @@ from devlegate.transfer_transaction import (
     ReworkTransfer,
     automatic_target,
     origin_digest,
-    waiting_message,
 )
 from devlegate.worker_activity import (
     WatchdogPolicy,
@@ -798,7 +797,6 @@ class ServiceEngine:
         self._validate()
         self._state = self._load_state()
         self._snapshot_lock = threading.Lock()
-        self._published_status_snapshot: StatusSnapshot | None = None
         self._published_plan: ExecutionPlan | None = None
         cleanup = self._state.get("workspace_cleanup")
         self._published_workspace_cleanup = (
@@ -1057,10 +1055,9 @@ class ServiceEngine:
             )
 
     def ensure_hosted_views(self) -> None:
-        with self._snapshot_lock:
-            ready = self._published_status_snapshot is not None
-        if not ready:
-            self.status_view()
+        # Startup has not necessarily observed a coherent workflow yet. Publish
+        # progress without manufacturing a guarded status observation.
+        self._refresh_published_status()
 
     def published_status_payload(self) -> dict[str, object]:
         with self._snapshot_lock:
@@ -2730,119 +2727,6 @@ class ServiceEngine:
                 ),
             )
             self._published_snapshot = replacement
-
-    def _publish_status_snapshot(self, snapshot: StatusSnapshot) -> None:
-        service_snapshot = self.service_snapshot()
-        blocked_reason = (
-            snapshot.plan.reason if snapshot.plan.action == "blocked" else None
-        )
-        if snapshot.lifecycle_integration is not None:
-            # Preserve a recovery refusal published by the owning iteration.
-            # A read-only status refresh only knows that recovery is pending.
-            blocked_reason = (
-                service_snapshot.blocked_reason
-                if service_snapshot.lifecycle == "blocked"
-                and service_snapshot.blocked_reason is not None
-                else snapshot.plan.reason
-            )
-            if blocked_reason != snapshot.plan.reason:
-                snapshot = dataclasses.replace(
-                    snapshot,
-                    plan=dataclasses.replace(
-                        snapshot.plan, action="blocked", reason=blocked_reason
-                    ),
-                )
-        worker_running = service_snapshot.worker_running
-        preparation_blocker = self._workspace_preparation_blocker
-        progress = self._state.get("transfer_progress") or {}
-        active_transfer = progress.get("active_binding")
-        if (
-            preparation_blocker is None and isinstance(progress.get("conflict"), dict)
-        ):
-            message = waiting_message(
-                progress["conflict"], "update-base" if active_transfer else "REWORK",
-                progress.get("resolution_error"),
-            )
-            preparation_blocker = (self._state.get("execution_id"), message)
-        if (
-            preparation_blocker is not None
-            and self._state.get("execution_id") == preparation_blocker[0]
-            and (
-                self._has_pending_reconciliation()
-                or self._has_recoverable_execution_stage()
-                or (self._state.get("phase") == "agent_pending"
-                    and snapshot.plan.action in {"run-worker", "blocked"})
-            )
-        ):
-            # Preparation refusals leave durable execution identity unchanged.
-            # Retain only that owner-scoped diagnostic across read-only refreshes.
-            blocked_reason = preparation_blocker[1]
-            snapshot = dataclasses.replace(
-                snapshot,
-                plan=dataclasses.replace(
-                    snapshot.plan, action="blocked", reason=blocked_reason
-                ),
-            )
-        lifecycle_intent = self.lifecycle_intent()
-        lifecycle = (
-            "restarting"
-            if lifecycle_intent == "restart"
-            else "stopping"
-            if lifecycle_intent == "stop"
-            else (
-                "worker"
-                if worker_running
-                else ("blocked" if blocked_reason else "ready")
-            )
-        )
-        if worker_running:
-            blocked_reason = None
-            if "startup reconciliation is blocked" in snapshot.plan.reason:
-                snapshot = dataclasses.replace(
-                    snapshot, plan=dataclasses.replace(
-                        snapshot.plan,
-                        reason=("current worker remains under service supervision; "
-                                "retained startup admission observation: "
-                                + snapshot.plan.reason),
-                    ),
-                )
-        retry_candidates = [
-            {
-                "id": failure.ticket_id,
-                "title": failure.title,
-                "reason": failure.reason,
-                "kind": "failed",
-            }
-            for failure in snapshot.failed_executions
-            if failure.retryable
-        ]
-        live_execution = self.live_execution_evidence()
-        self._publish_service_snapshot(
-            lifecycle=lifecycle,
-            product=snapshot.code,
-            control=snapshot.control,
-            blocked_reason=blocked_reason,
-        )
-        with self._snapshot_lock:
-            self._published_status_snapshot = snapshot
-            reset = self._state.get("ticket_reset")
-            if isinstance(reset, dict):
-                from devlegate.ticket_reset import response
-
-                self._published_reset = response(reset)
-            else:
-                self._published_reset = None
-            self._published_live_execution = (
-                {
-                    key: value
-                    for key, value in live_execution.items()
-                    if key != "worker_identity"
-                }
-                if isinstance(live_execution, dict)
-                else None
-            )
-            self._published_retry_candidates = tuple(retry_candidates)
-            self._published_drop_candidates = self._drop_candidate_from_state()
 
     def _refresh_published_status(self) -> None:
         """Publish owner progress without acquiring guarded workflow evidence."""
@@ -10062,14 +9946,6 @@ class ServiceEngine:
         )
         with self._stop_context(stop_event), authority:
             self._publish_service_snapshot(lifecycle="polling", worker_running=False)
-            if not once and not (stop_event is not None and stop_event.is_set()):
-                with self._snapshot_lock:
-                    published = self._published_status_snapshot
-                if published is None:
-                    try:
-                        self.status_view()
-                    except DevlegateError:
-                        pass
             while True:
                 if self._lifecycle_exit_ready():
                     self._service_shutdown.set()
@@ -10204,18 +10080,13 @@ class ServiceEngine:
                     ):
                         _log("workflow is valid again")
                         self._workflow_blocker_fingerprint = None
+                        self._publish_service_snapshot(blocked_reason=None)
                 finally:
                     if operator_command is not None:
                         self._release_operator_command()
                     elif scheduler_active:
                         self._release_scheduler_iteration()
-                if (
-                    operator_command is not None
-                ) or scheduler_active:
-                    try:
-                        self.status_view()
-                    except DevlegateError:
-                        pass
+                self._refresh_published_status()
                 if status and not workflow_blocked:
                     diagnostic = self._iteration_diagnostic
                     if diagnostic is None:
@@ -10258,6 +10129,16 @@ class ServiceEngine:
                     self._service_wake.clear()
 
     def _publish_workflow_blocker(self, message: str) -> None:
+        if self._state.get("phase") == "agent_pending":
+            try:
+                workspace = self._inspect_bound_execution_workspace(self._state)
+            except (DevlegateError, OSError, ExecutionWorkspaceError):
+                pass
+            else:
+                if workspace.classification == "UNSAFE":
+                    message += (
+                        "; bound execution workspace is unsafe: " + workspace.reason
+                    )
         with self._snapshot_lock:
             self._published_plan = ExecutionPlan("blocked", message)
             self._published_retry_candidates = None
@@ -12095,14 +11976,9 @@ class ServiceEngine:
             except SnapshotChanged:
                 continue
         else:
-            with self._snapshot_lock:
-                snapshot = self._published_status_snapshot
-            if snapshot is None:
-                raise DevlegateError(
-                    "project state changed while status snapshot was being collected"
-                )
-            return snapshot
-        self._publish_status_snapshot(snapshot)
+            raise DevlegateError(
+                "project state changed while status snapshot was being collected"
+            )
         return snapshot
 
     def _retry_candidates(self) -> tuple[tuple[str, str, str], ...]:

@@ -117,7 +117,7 @@ def test_progress_publication_real_lifecycle(tmp_path, monkeypatch):
            "owner_seconds": elapsed, "refreshes": refreshes})
 
 
-def test_hosted_idle_collects_after_save_and_discovers_control(tmp_path, monkeypatch):
+def test_hosted_idle_reuses_observations_and_discovers_control(tmp_path, monkeypatch):
     engine, _state = make_engine(tmp_path, monkeypatch)
     control = engine.control_worktree
     ticket = control / "kanban/todo/T-1.md"
@@ -159,9 +159,7 @@ def test_hosted_idle_collects_after_save_and_discovers_control(tmp_path, monkeyp
     elapsed = time.monotonic() - started
     print({"idle_git": len(launches), "collections": len(samples),
            "owner_seconds": elapsed, "samples": samples})
-    assert len(samples) == 1
-    assert not any("ls-tree" in command or "cat-file" in command
-                   for command in samples[0][0])
+    assert not samples
     before = len(launches)
     payload = engine.published_status_payload()
     assert payload["tickets"]["counts"]["backlog"] == 1
@@ -510,7 +508,6 @@ def test_status_and_service_publication_can_be_observed_between_generations(
     tmp_path, monkeypatch
 ):
     engine, _state = make_engine(tmp_path, monkeypatch)
-    snapshot = engine.status_view()
     old_status = engine.published_status_payload()
     _persist_active_execution(engine, "agent_running", "worker-launch")
     entered, release = threading.Event(), threading.Event()
@@ -524,7 +521,7 @@ def test_status_and_service_publication_can_be_observed_between_generations(
 
     def refresh():
         try:
-            engine._publish_status_snapshot(snapshot)
+            engine._refresh_published_status()
         except Exception as error:
             errors.append(error)
 
@@ -746,8 +743,7 @@ def test_accepted_integration_takes_plan_and_status_precedence(tmp_path, monkeyp
     assert snapshot.lifecycle_integration == ("T-1", "in-progress")
     assert snapshot.plan.action == "none"
     assert "accepted integration recovery in progress" in snapshot.plan.reason
-    assert engine.service_snapshot().lifecycle == "blocked"
-    assert engine.service_snapshot().blocked_reason == snapshot.plan.reason
+    assert engine.service_snapshot().lifecycle == "initialized"
 
     engine._publish_workflow_blocker("recovery refused")
     payload = engine.published_status_payload()
@@ -847,7 +843,7 @@ def test_live_superseding_execution_hides_only_its_historical_failure(
     assert {failure.ticket_id for failure in ended.failed_executions} == {"T-1", "T-99"}
 
 
-def test_blocked_reason_is_published_and_cleared(tmp_path, monkeypatch):
+def test_guarded_status_does_not_publish_owner_progress(tmp_path, monkeypatch):
     engine, state = make_engine(tmp_path, monkeypatch)
     control = next((state / "worktrees").glob("*/control"))
     (control / "kanban/todo/T-1.md").write_text("invalid workflow\n")
@@ -855,8 +851,8 @@ def test_blocked_reason_is_published_and_cleared(tmp_path, monkeypatch):
     blocked = engine.status_view()
     snapshot = engine.service_snapshot()
     assert blocked.plan.action == "blocked"
-    assert snapshot.lifecycle == "blocked"
-    assert snapshot.blocked_reason
+    assert snapshot.lifecycle == "initialized"
+    assert snapshot.blocked_reason is None
     assert snapshot.worker_running is False
 
     (control / "kanban/todo/T-1.md").write_text(
