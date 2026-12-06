@@ -1,0 +1,38 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "b7607a28458d454add67ac06378b76547e1c3469",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "8de5af217f9f4582a805447420b21778",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the informational hosted status replacement across all owner publication boundaries, including recovery, blockers, execution progress and retry information; remove display-only guarded startup and polling acquisitions and retire the retained publisher while preserving independent operational authorization.",
+    "Add real authenticated IPC and CLI coverage for the integration observation, validate freshness and failure boundaries, complete the assigned real-Git/recovery regression matrix and comparable baseline/replacement cost measurements, and update architecture and upgrade documentation.",
+    "Run the final focused assignment-wide tests and obtain required exact-checkpoint hosted CI before claiming completion."
+  ],
+  "report_artifact": "executions/TASK-241/8de5af217f9f4582a805447420b21778.md",
+  "report_sha256": "74c178ffe971eeec69dadc936eadf293848d6689b52b234757179227fad4cf12",
+  "resource_generation": "e3b9210d692ec654600aedcfbee6ccb44bdad192fb5f3c5f38a71b056b4cec53",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the informational hosted status replacement across all owner publication boundaries, including recovery, blockers, execution progress and retry information; remove display-only guarded startup and polling acquisitions and retire the retained publisher while preserving independent operational authorization.",
+      "Add real authenticated IPC and CLI coverage for the integration observation, validate freshness and failure boundaries, complete the assigned real-Git/recovery regression matrix and comparable baseline/replacement cost measurements, and update architecture and upgrade documentation.",
+      "Run the final focused assignment-wide tests and obtain required exact-checkpoint hosted CI before claiming completion."
+    ],
+    "report": "The live paused-integration test exercises a real owner thread and Git effects but reads published_status_payload directly, not IPC or the CLI. The plan is the actual owner scheduling decision and carries its Git observations; integration is separately published when the durable integration intent exists. Startup ensure_hosted_views and the polling tail still call status_view; _publish_status_snapshot and its retry/drop candidate maintenance remain, so the review's primary outcome and structural simplification are not yet met. No comparable cost measurements or exact-checkpoint CI were performed. Local checks: ./dev test -q tests/test_cli_cross_layer.py::test_live_accepted_integration_window_precedes_dependent_scheduling tests/test_service_snapshot.py::test_accepted_integration_takes_plan_and_status_precedence: 2 passed; ./dev test -q tests/test_service_snapshot.py tests/test_ipc_cross_layer.py: 46 passed before the final small retry-plan publication and documentation edit; ./dev lint: passed after edits; git diff --check: passed after edits. Stopping with a limited vertical-slice implementation; remaining lifecycle and retry replacement needs additional implementation and validation.",
+    "summary": "Published the owner\u2019s actual scheduling plan and accepted-integration progress without constructing a full status snapshot at the integration boundary. Exposed these observations in hosted status and CLI output and adapted the paused-integration regression."
+  },
+  "workspace_head": "b07317dd9a398fa4ad091cd7bf02f0bc6ce1c122"
+}
