@@ -800,7 +800,6 @@ class ServiceEngine:
         self._snapshot_lock = threading.Lock()
         self._published_status_snapshot: StatusSnapshot | None = None
         self._published_plan: ExecutionPlan | None = None
-        self._published_integration: str | None = None
         cleanup = self._state.get("workspace_cleanup")
         self._published_workspace_cleanup = (
             json.loads(json.dumps(cleanup)) if isinstance(cleanup, dict) else None
@@ -1070,7 +1069,8 @@ class ServiceEngine:
             watchdog = self._watchdog_view
             reset = self._published_reset
             plan = self._published_plan
-            integration = self._published_integration
+        intent = self._state.get("accepted_integration")
+        integration = intent.get("ticket_id") if isinstance(intent, dict) else None
         result: dict[str, object] = {}
         result["owner_progress"] = progress.as_dict()
         result["plan"] = plan.as_dict() if plan is not None else None
@@ -3756,9 +3756,6 @@ class ServiceEngine:
             self._state.get("phase") == "idle"
             and self._state.get("accepted_integration") is not None
         ):
-            plan = self.status_view().plan
-            if plan.action == "none":
-                _log(f"no worker scheduled: {plan.reason}")
             return self._recover_accepted_integration()
         reconciliation = self._state.get("reconciliation") or {}
         if (
@@ -4249,8 +4246,6 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     "accepted integration lacks fresh Git observations"
                 )
-            with self._snapshot_lock:
-                self._published_integration = str(pending_ticket)
             control_head = self._integrate_accepted(
                 str(pending_ticket), execution_plan.code, execution_plan.control
             )
@@ -4266,7 +4261,6 @@ class ServiceEngine:
             )
             self._finish_integrated_workspace_cleanup()
             with self._snapshot_lock:
-                self._published_integration = None
                 self._published_plan = None
             self._publish_service_snapshot(lifecycle="ready", worker_running=False)
             self._refresh_published_status()
@@ -4285,8 +4279,6 @@ class ServiceEngine:
                     "control_predecessor": execution_plan.control.local_head,
                 },
             )
-            with self._snapshot_lock:
-                self._published_integration = execution_plan.ticket_id
             try:
                 control_head = self._integrate_accepted(
                     execution_plan.ticket_id,
@@ -4307,7 +4299,6 @@ class ServiceEngine:
             )
             self._finish_integrated_workspace_cleanup()
             with self._snapshot_lock:
-                self._published_integration = None
                 self._published_plan = None
             self._publish_service_snapshot(lifecycle="ready", worker_running=False)
             self._refresh_published_status()
@@ -10241,6 +10232,8 @@ class ServiceEngine:
                     self._service_wake.clear()
 
     def _publish_workflow_blocker(self, message: str) -> None:
+        with self._snapshot_lock:
+            self._published_plan = ExecutionPlan("blocked", message)
         self._publish_service_snapshot(
             lifecycle="blocked", worker_running=False, blocked_reason=message,
         )

@@ -735,6 +735,9 @@ def test_accepted_integration_takes_plan_and_status_precedence(tmp_path, monkeyp
         },
     )
 
+    assert engine.published_status_payload()["integration"] == {
+        "ticket_id": "T-1", "state": "in-progress",
+    }
     snapshot = engine.status_view()
 
     assert snapshot.lifecycle_integration == ("T-1", "in-progress")
@@ -742,6 +745,14 @@ def test_accepted_integration_takes_plan_and_status_precedence(tmp_path, monkeyp
     assert "accepted integration recovery in progress" in snapshot.plan.reason
     assert engine.service_snapshot().lifecycle == "blocked"
     assert engine.service_snapshot().blocked_reason == snapshot.plan.reason
+
+    engine._publish_workflow_blocker("recovery refused")
+    payload = engine.published_status_payload()
+    assert payload["integration"]["ticket_id"] == "T-1"
+    assert payload["plan"]["action"] == "blocked"
+    assert payload["plan"]["reason"] == "recovery refused"
+    engine._save_state("idle", accepted_integration=None)
+    assert engine.published_status_payload()["integration"] is None
 
 
 def test_live_superseding_execution_hides_only_its_historical_failure(
