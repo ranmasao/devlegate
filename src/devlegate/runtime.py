@@ -2834,10 +2834,6 @@ class ServiceEngine:
         live_execution = self.live_execution_evidence()
         with self._snapshot_lock:
             self._published_live_execution = live_execution
-            cleanup = self._state.get("workspace_cleanup")
-            self._published_workspace_cleanup = (
-                json.loads(json.dumps(cleanup)) if isinstance(cleanup, dict) else None
-            )
             reset = self._state.get("ticket_reset")
             if isinstance(reset, dict):
                 from devlegate.ticket_reset import response
@@ -3401,6 +3397,13 @@ class ServiceEngine:
                     clear_pre_worker_generation=clear_pre_worker_generation,
                     **fields,
                 )
+                if "workspace_cleanup" in fields:
+                    cleanup = self._state.get("workspace_cleanup")
+                    with self._snapshot_lock:
+                        self._published_workspace_cleanup = (
+                            json.loads(json.dumps(cleanup))
+                            if isinstance(cleanup, dict) else None
+                        )
             finally:
                 self._state_write_active.saving = False
 
@@ -5624,10 +5627,6 @@ class ServiceEngine:
                 workspace_cleanup_cursor=self._state.get("workspace_cleanup_cursor"),
                 workspace_cleanup=cleanup,
             )
-        with self._snapshot_lock:
-            unpublished = self._published_status_snapshot is None
-        if cleanup != previous or unpublished:
-            self._refresh_published_status()
         old_decisions = (
             previous.get("decisions", []) if isinstance(previous, dict) else []
         )
