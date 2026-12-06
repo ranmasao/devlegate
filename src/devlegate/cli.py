@@ -130,6 +130,8 @@ class ReadOnlyView:
     reset: dict[str, object] | None = None
     owner_progress: dict[str, object] | None = None
     initial_workflow: dict[str, object] | None = None
+    owner_plan: dict[str, object] | None = None
+    integration: dict[str, object] | None = None
 
 
 def _service_metadata(response: dict[str, object]) -> dict[str, object]:
@@ -228,6 +230,10 @@ def _read_only_view(env_file: Path) -> ReadOnlyView:
                     "workflow_observation": response.get("workflow_observation"),
                     "tickets": response.get("tickets"),
                 } if unavailable else None),
+                owner_plan=(response.get("plan") if isinstance(
+                    response.get("plan"), dict) else None),
+                integration=(response.get("integration") if isinstance(
+                    response.get("integration"), dict) else None),
             )
         except IPCClientError as decode_error:
             raise DevlegateError(str(decode_error)) from decode_error
@@ -3651,6 +3657,8 @@ def _main() -> int:
                 }
                 if view.owner_progress is not None:
                     payload["owner_progress"] = view.owner_progress
+                payload["plan"] = view.owner_plan
+                payload["integration"] = view.integration
                 if view.live_execution is not None:
                     payload["live_execution"] = view.live_execution
                 if view.worker_liveness is not None:
@@ -3678,6 +3686,20 @@ def _main() -> int:
                             "Workflow observation", ("Field", "Observation"), [
                                 (key, json.dumps(value, ensure_ascii=True))
                                 for key, value in view.initial_workflow.items()
+                            ],
+                        )
+                    if view.owner_plan is not None:
+                        text += "\n" + render_grid(
+                            "Last owner plan", ("Field", "Observation"), [
+                                (key, json.dumps(value, ensure_ascii=True))
+                                for key, value in view.owner_plan.items()
+                            ],
+                        )
+                    if view.integration is not None:
+                        text += "\n" + render_grid(
+                            "Integration", ("Field", "Observation"), [
+                                (key, json.dumps(value, ensure_ascii=True))
+                                for key, value in view.integration.items()
                             ],
                         )
                 emit(payload, args.output_format, text)

@@ -383,17 +383,13 @@ def test_live_accepted_integration_window_precedes_dependent_scheduling(
             == pending["checkpoint"]
         )
 
-        snapshot = engine._published_status_snapshot
-        assert snapshot is not None
-        assert engine.published_status_payload()["plan"]["action"] == "none"
-        assert snapshot.eligible == ()
-        assert snapshot.blocked == (
-            (
-                "T-2",
-                "Dependent",
-                BlockedReason("integration-in-progress", ticket_id="T-1"),
-            ),
-        )
+        published = engine.published_status_payload()
+        assert published["plan"]["action"] == "integrate"
+        assert published["plan"]["ticket"]["id"] == "T-1"
+        assert published["integration"] == {
+            "ticket_id": "T-1", "state": "in-progress",
+        }
+        assert published["tickets"]["eligible"] == []
         assert attempts.read_text().splitlines() == ["attempt"]
 
         release.set()

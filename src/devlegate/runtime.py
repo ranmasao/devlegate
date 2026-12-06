@@ -799,6 +799,8 @@ class ServiceEngine:
         self._state = self._load_state()
         self._snapshot_lock = threading.Lock()
         self._published_status_snapshot: StatusSnapshot | None = None
+        self._published_plan: ExecutionPlan | None = None
+        self._published_integration: str | None = None
         cleanup = self._state.get("workspace_cleanup")
         self._published_workspace_cleanup = (
             json.loads(json.dumps(cleanup)) if isinstance(cleanup, dict) else None
@@ -1067,8 +1069,15 @@ class ServiceEngine:
             live_execution = self._published_live_execution
             watchdog = self._watchdog_view
             reset = self._published_reset
+            plan = self._published_plan
+            integration = self._published_integration
         result: dict[str, object] = {}
         result["owner_progress"] = progress.as_dict()
+        result["plan"] = plan.as_dict() if plan is not None else None
+        result["integration"] = (
+            {"ticket_id": integration, "state": "in-progress"}
+            if integration is not None else None
+        )
         # Workflow facts have their own publication boundary and attribution;
         # the guarded status snapshot is not proof of the current committed graph.
         from . import workflow_facts
@@ -4143,6 +4152,8 @@ class ServiceEngine:
             },
             include_preparation_refusals=True,
         )
+        with self._snapshot_lock:
+            self._published_plan = execution_plan
         self._publish_service_snapshot(
             lifecycle="blocked" if execution_plan.action == "blocked" else "processing",
             product=execution_plan.code,
@@ -4201,6 +4212,8 @@ class ServiceEngine:
                 execution_plan.code,
                 execution_plan.control,
             )
+            with self._snapshot_lock:
+                self._published_plan = execution_plan
         if execution_plan.action == "blocked":
             if pending_agent_execution and execution_plan.reason.startswith(
                 (
@@ -4236,11 +4249,8 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     "accepted integration lacks fresh Git observations"
                 )
-            self._publish_status_snapshot(self._make_status_snapshot(
-                self._state,
-                {"code": execution_plan.code, "control": execution_plan.control},
-                ticket_store,
-            ))
+            with self._snapshot_lock:
+                self._published_integration = str(pending_ticket)
             control_head = self._integrate_accepted(
                 str(pending_ticket), execution_plan.code, execution_plan.control
             )
@@ -4255,6 +4265,9 @@ class ServiceEngine:
                 accepted_integration=None,
             )
             self._finish_integrated_workspace_cleanup()
+            with self._snapshot_lock:
+                self._published_integration = None
+                self._published_plan = None
             self._publish_service_snapshot(lifecycle="ready", worker_running=False)
             self._refresh_published_status()
             _log(f"accepted ticket {pending_ticket} integrated")
@@ -4272,11 +4285,8 @@ class ServiceEngine:
                     "control_predecessor": execution_plan.control.local_head,
                 },
             )
-            self._publish_status_snapshot(self._make_status_snapshot(
-                self._state,
-                {"code": execution_plan.code, "control": execution_plan.control},
-                ticket_store,
-            ))
+            with self._snapshot_lock:
+                self._published_integration = execution_plan.ticket_id
             try:
                 control_head = self._integrate_accepted(
                     execution_plan.ticket_id,
@@ -4296,6 +4306,9 @@ class ServiceEngine:
                 accepted_integration=None,
             )
             self._finish_integrated_workspace_cleanup()
+            with self._snapshot_lock:
+                self._published_integration = None
+                self._published_plan = None
             self._publish_service_snapshot(lifecycle="ready", worker_running=False)
             self._refresh_published_status()
             _log(f"accepted ticket {execution_plan.ticket_id} integrated")

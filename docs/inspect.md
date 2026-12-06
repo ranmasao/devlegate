@@ -63,6 +63,13 @@ for the separately published runtime plan (including a waiting conflict candidat
 and reset progress. These diagnostics may be older than lifecycle identity and
 never authorize a mutation or replace mutation-time identity checks.
 
+Hosted status exposes `plan` as the owner's last actual scheduling decision,
+including the Git observations on which it was based; it can be null before a
+decision and is not a fresh admission proof. `integration` separately identifies
+an accepted ticket whose integration is in progress, or is null. Workflow counts
+and eligibility are attributed independently by `workflow_observation` and do
+not imply that the owner can currently admit work.
+
 The human view separates the current committed ticket and its text from control
 HEAD and path history. It summarizes direct dependencies and their committed
 evidence. Path history lists commits affecting the requested ticket paths, not
