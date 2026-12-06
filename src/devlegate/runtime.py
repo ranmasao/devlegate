@@ -1068,6 +1068,16 @@ class ServiceEngine:
             plan = self._published_plan
         result: dict[str, object] = {}
         result["owner_progress"] = progress.as_dict()
+        # This is the owner's published progress, not a freshly guarded Git
+        # observation. Keep its execution identity available while a worker is
+        # running even when full diagnostics have not been collected.
+        result["execution"] = {
+            "phase": progress.phase,
+            "stage": progress.execution_stage,
+            "execution_id": progress.execution_id,
+            "bound_ticket": progress.selected_ticket_id,
+            "source": "owner_progress",
+        }
         result["plan"] = plan.as_dict() if plan is not None else None
         # Workflow facts have their own publication boundary and attribution;
         # the guarded status snapshot is not proof of the current committed graph.

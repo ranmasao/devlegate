@@ -534,6 +534,11 @@ def test_status_and_service_publication_can_be_observed_between_generations(
         status = engine.published_status_payload()
         assert status.pop("owner_progress")["runtime"]["phase"] == "agent_running"
         old_status.pop("owner_progress")
+        execution = status.pop("execution")
+        assert execution["phase"] == "agent_running"
+        assert execution["stage"] == "worker-launch"
+        assert execution["source"] == "owner_progress"
+        old_status.pop("execution")
         assert status == old_status
     finally:
         release.set()

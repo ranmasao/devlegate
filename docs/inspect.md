@@ -162,6 +162,9 @@ present. Hosted `diagnostics` is unavailable because guarded working observation
 are not collected for display. A successful informational response exits zero even
 when workflow facts are initializing or their latest observation is unknown.
 Hosted status performs no Git work or owner queue admission.
+Its `execution` identity and stage are copied from the same published
+`owner_progress` sample and carry `source: owner_progress`; they are not a
+fresh guarded observation. The separately published plan may be older.
 Internal lifecycle identity continues to use `ping`.
 Hosted machine status includes `workflow_observation` with `control_head`,
 `freshness` and graph `diagnostics` from one committed-facts read. Its ticket
@@ -169,7 +172,7 @@ counts are null when no valid graph is available; an unknown latest observation
 may retain facts attributed to the last successful control head. The `eligible`
 list contains graph-runnable tickets, in workflow order, and does not assert
 operational admission or retry authorization. Counts and ticket lists are null
-when the graph is unavailable or invalid; `blocked` remains unavailable. The
+when the graph is unavailable or invalid; `blocked` remains unavailable.
 Guarded plans and cleanup inventory retain their separate operational boundaries.
 Published worker idle ages use integer seconds in JSON and
 YAML. Human output escapes terminal controls; machine formats preserve the same
