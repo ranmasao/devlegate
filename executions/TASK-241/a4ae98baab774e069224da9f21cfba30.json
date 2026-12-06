@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "527c4d44f50716255f6790c5e4c7d79ddbb342fd",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "a4ae98baab774e069224da9f21cfba30",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the information-model replacement: reconcile standalone cleanup's repeated workflow acquisition with verified materialization and preserve independent effect checks; update the large-workflow inspection regression for the current IPC contract, then investigate and resolve any further failures.",
+    "Finish hosted lifecycle, recovery and IPC validation; produce controlled comparable baseline/replacement measurements including SQLite writes, restart and materialization costs; complete documentation and exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/a4ae98baab774e069224da9f21cfba30.md",
+  "report_sha256": "e89097e00b01118e0206b916f08eb2ea57e27af3d073cfa2aab99ae35650bdb1",
+  "resource_generation": "245b790ffa51829fc9938e69f58ceebb8df657f53fb61b299bdcd405d71b0b6c",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the information-model replacement: reconcile standalone cleanup's repeated workflow acquisition with verified materialization and preserve independent effect checks; update the large-workflow inspection regression for the current IPC contract, then investigate and resolve any further failures.",
+      "Finish hosted lifecycle, recovery and IPC validation; produce controlled comparable baseline/replacement measurements including SQLite writes, restart and materialization costs; complete documentation and exact-checkpoint hosted CI."
+    ],
+    "report": "Focused evidence: `./dev test -q tests/test_workflow_consumers.py` passed 17 tests after changes; `./dev test -q tests/test_workflow_projection.py` passed 24; `./dev test -q tests/test_service_snapshot.py tests/test_ipc_cross_layer.py tests/test_ipc_transport.py` passed 80. `./dev test -q tests/test_control_workspace.py::test_cleanup_screening_shares_ref_advance_refusal tests/test_control_workspace.py::test_historical_cadence_excludes_non_done_and_reconsiders_done tests/test_inspection.py::test_status_does_not_enter_owner_queue` passed 3. `./dev lint` passed and `git diff --check` passed after edits. Broader `tests/test_control_workspace.py` run: 131 passed, 3 failed; two obsolete assertions were subsequently fixed and their focused tests passed. The remaining `test_cleanup_eligible_real_git_trace` observed 20 projection Git calls and 4 parses versus its former warm-cache expectation of 8 calls and no parses across four independent cleanup proofs; do not simply weaken the cost assertion without resolving the regression. `./dev test -q -x tests/test_inspection.py` stopped after 87 passed at `test_large_workflow_owner_and_bounded_ticket_ipc`, which still calls removed `_shared_workflow_cache`; later cases remain unverified. `tests/test_daemon_recovery.py tests/test_daemon_cross_layer.py` had 67 passed and one thread-join timeout under concurrent heavy test load; the failed `test_hosted_safe_control_descendant_adoption_survives_status_refresh` passed alone. `tests/test_control_recovery.py` exceeded 600 seconds after 135 progress dots without a final result. Exact-checkpoint hosted CI and controlled comparative measurements were not run. The assignment remains incomplete because these failures and required proof/measurements remain unresolved.",
+    "summary": "Updated workflow consumer regressions to use verified current materialization and current-only attribution, and aligned status and cleanup tests with the removed snapshot. Added current observation and quiescent-upgrade guidance to the development documentation."
+  },
+  "workspace_head": "2509b0c3d4184870972b52a3c55ca900354edc74"
+}
