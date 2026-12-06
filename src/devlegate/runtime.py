@@ -806,7 +806,7 @@ class ServiceEngine:
         self._published_live_execution: dict[str, object] | None = None
         self._published_reset: dict | None = None
         self._watchdog_view: tuple[str, WorkerActivity | None] | None = None
-        self._published_retry_candidates: tuple[dict[str, str], ...] = ()
+        self._published_retry_candidates: tuple[dict[str, str], ...] | None = None
         self._published_drop_candidates: tuple[dict[str, str], ...] = ()
         self._automatic_drop_recovery_execution: str | None = None
         self._published_snapshot = ServiceSnapshot(
@@ -1132,7 +1132,7 @@ class ServiceEngine:
 
     def published_retry_candidates_view(self) -> tuple[dict[str, str], ...]:
         with self._snapshot_lock:
-            if self._published_status_snapshot is None:
+            if self._published_retry_candidates is None:
                 raise DevlegateError("service retry candidates are not ready")
             return tuple(
                 dict(candidate) for candidate in self._published_retry_candidates
@@ -12059,6 +12059,11 @@ class ServiceEngine:
         for failure in snapshot.failed_executions:
             if failure.retryable:
                 candidates.append((failure.ticket_id, failure.title, failure.reason))
+        with self._snapshot_lock:
+            self._published_retry_candidates = tuple(
+                {"id": ticket_id, "title": title, "reason": reason, "kind": "failed"}
+                for ticket_id, title, reason in candidates
+            )
         return tuple(candidates)
 
     def _interactive_retry_candidates(self) -> tuple[RetryCandidate, ...]:
