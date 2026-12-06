@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "6248435133bb67efcfbb44c8038481bdda47cf86",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "0552189904f24ce8acc4c92acd2bbe23",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the coherent hosted status and operator-view contract: move owner diagnostics and retry publication to actual planning and lifecycle observation boundaries, remove the retained full status snapshot and display-only acquisition, and carry the changes through startup, polling, and hosted clients.",
+    "Resolve the outstanding regression failures and complete the original assignment's focused lifecycle, IPC, Git, recovery, cost-comparison, documentation, and exact-checkpoint CI acceptance requirements."
+  ],
+  "report_artifact": "executions/TASK-241/0552189904f24ce8acc4c92acd2bbe23.md",
+  "report_sha256": "da99b27ce4328a3ffd1bc53b4a334f7c2cb5c48fbcf75f170861dc25b20f8863",
+  "resource_generation": "ef0f1ab02285f249582de3ba130348c0403d08b5637552cbbdcb566d78b724fe",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the coherent hosted status and operator-view contract: move owner diagnostics and retry publication to actual planning and lifecycle observation boundaries, remove the retained full status snapshot and display-only acquisition, and carry the changes through startup, polling, and hosted clients.",
+      "Resolve the outstanding regression failures and complete the original assignment's focused lifecycle, IPC, Git, recovery, cost-comparison, documentation, and exact-checkpoint CI acceptance requirements."
+    ],
+    "report": "Inspection found that _retry_candidates performed guarded workflow acquisition for retry selection and independently overwrote _published_retry_candidates, while _publish_status_snapshot also published that view. Removed the selection-time write without changing its fresh guarded acquisition or failure evaluation. The remaining publisher still depends on the retained full status snapshot; its safe replacement requires coordinated planning, lifecycle, startup and client changes and has not been implemented. Validation after the edits: ./dev test tests/test_control_recovery.py::test_retry_candidates_do_not_construct_status_view tests/test_control_recovery.py::test_dirty_product_blocks_current_retryability \u2014 2 passed; ./dev lint \u2014 passed; git diff --check \u2014 passed. These focused checks do not establish the remaining acceptance criteria; the review's reported suite failures and containment failure have not been investigated in this attempt.",
+    "summary": "Separated guarded retry candidate calculation from publication of the hosted candidate view. Added regression coverage for unobserved and known-empty published views."
+  },
+  "workspace_head": "64a5a0e4146c911630a2ab00beb617955a2454b8"
+}
