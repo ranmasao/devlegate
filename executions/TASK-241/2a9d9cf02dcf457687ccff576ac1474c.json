@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "6acf14025461b7dd0112f412d0a2dcd9ccec5cd8",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "2a9d9cf02dcf457687ccff576ac1474c",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the hosted status and retry producer replacement: consolidate retry candidate publication at an attributable owner observation boundary, eliminate the retained guarded status snapshot and startup display-only acquisition, and provide meaningful lifecycle, blocker, recovery and retry diagnostics from coherent facts and owner observations.",
+    "Complete and verify the full assignment, including real IPC and active-worker freshness behavior, acquisition and write-count regressions, comparable baseline/replacement cost measurements, upgrade documentation, and exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/2a9d9cf02dcf457687ccff576ac1474c.md",
+  "report_sha256": "311fbc6c0a18606200a081d3e570a70946657dcbb4f5a5ffdd6cc90557e24aa6",
+  "resource_generation": "83c5e9ff12691e578a194a815314e01d982c28919dc48562fb815cbb02e44235",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the hosted status and retry producer replacement: consolidate retry candidate publication at an attributable owner observation boundary, eliminate the retained guarded status snapshot and startup display-only acquisition, and provide meaningful lifecycle, blocker, recovery and retry diagnostics from coherent facts and owner observations.",
+      "Complete and verify the full assignment, including real IPC and active-worker freshness behavior, acquisition and write-count regressions, comparable baseline/replacement cost measurements, upgrade documentation, and exact-checkpoint hosted CI."
+    ],
+    "report": "The guarded workflow observation remains necessary for fresh retry selection and independent mutation checks. Retry candidate evaluation now calls the same failure filtering and execution-plan logic as standalone status, but does not construct its display view. The existing _publish_status_snapshot and _retry_candidates paths still both publish candidates, and _published_status_snapshot remains retained; the requested structural outcome is therefore not complete. Hosted status still reports guarded diagnostics unavailable. No claim is made about overall acquisition savings or exact-checkpoint CI. Further work must design and validate a single owner publication boundary without weakening fresh retry authorization or lifecycle recovery.\n\nValidation: ./dev test tests/test_control_recovery.py::test_retry_candidates_do_not_construct_status_view tests/test_control_recovery.py::test_dirty_product_blocks_current_retryability tests/test_control_recovery.py::test_clean_local_product_advance_invalidates_retry tests/test_control_recovery.py::test_retry_cannot_bypass_serial_barrier \u2014 5 passed. ./dev test tests/test_service_snapshot.py tests/test_ipc_cross_layer.py \u2014 46 passed. ./dev lint \u2014 passed. git diff --check \u2014 passed. These checks cover the partial change, not the entire assignment.",
+    "summary": "Separated guarded workflow acquisition and failure evaluation from full status construction, allowing retry candidate collection to avoid constructing a StatusSnapshot. Replaced the mocked readiness test with a real Git-backed failed-execution regression."
+  },
+  "workspace_head": "cdc4c8549e477abee0c1906c93c27910d76fc0cf"
+}
