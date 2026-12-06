@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "7a35f9110c61e296b3902c11e23e2cc066c979bc",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "97ce1f5afbd0451fb3dcda473bfe3833",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the informational status replacement: publish retry candidates and lifecycle, recovery, blocker and progress diagnostics at their actual owner boundaries, remove remaining display-only guarded acquisition and transitional representations, and adapt and run the real service lifecycle regressions.",
+    "Finish the original assignment's end-to-end semantic, acquisition, atomicity, performance comparison, documentation and upgrade-disposition requirements; investigate the remaining failures identified by review and obtain exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/97ce1f5afbd0451fb3dcda473bfe3833.md",
+  "report_sha256": "bfd2754aa47ac39a7b4baac375eeb0499531f2baf71489abf42f3e046c79e7dd",
+  "resource_generation": "cc7f06bc29652f5db2fb7f033845e79175a2e2d5820716f559ccef2a2e93cb1d",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the informational status replacement: publish retry candidates and lifecycle, recovery, blocker and progress diagnostics at their actual owner boundaries, remove remaining display-only guarded acquisition and transitional representations, and adapt and run the real service lifecycle regressions.",
+      "Finish the original assignment's end-to-end semantic, acquisition, atomicity, performance comparison, documentation and upgrade-disposition requirements; investigate the remaining failures identified by review and obtain exact-checkpoint hosted CI."
+    ],
+    "report": "The retained workspace_cleanup_status read _published_status_snapshot, while _publish_workspace_cleanup_inventory now calls _refresh_published_status, which does not refresh that guarded snapshot. The inventory reader now uses a separately copied owner publication, initialized from durable runtime state; _refresh_published_status republishes it after reconciliation. This addresses that specific stale/readiness dependency but does not resolve the other retained snapshot consumers or the review's reported 69 failures. Validation: ./dev test tests/test_service_snapshot.py: 34 passed; ./dev test tests/test_control_workspace.py -k 'workspace_cleanup_status or retirement_event_does_not_replace_aggregate_inventory or workspace_cleanup_inventory_surfaces_unsafe_skip_as_blocked': 4 passed, 130 deselected; ./dev lint: passed; git diff --check: passed. The full suite and exact-checkpoint hosted CI were not run. The substantial remaining contract and regression work prevents a completion claim.",
+    "summary": "Published workspace cleanup inventory independently of the guarded status snapshot, including the last durable inventory on restart. Updated cleanup regressions to cover initialization without guarded status collection and isolation of returned inventory."
+  },
+  "workspace_head": "ec2a5ba9a522b4e1c523c0ba92e1c217604aafa1"
+}
