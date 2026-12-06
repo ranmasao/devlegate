@@ -799,6 +799,10 @@ class ServiceEngine:
         self._state = self._load_state()
         self._snapshot_lock = threading.Lock()
         self._published_status_snapshot: StatusSnapshot | None = None
+        cleanup = self._state.get("workspace_cleanup")
+        self._published_workspace_cleanup = (
+            json.loads(json.dumps(cleanup)) if isinstance(cleanup, dict) else None
+        )
         self._published_live_execution: dict[str, object] | None = None
         self._published_reset: dict | None = None
         self._watchdog_view: tuple[str, WorkerActivity | None] | None = None
@@ -1377,15 +1381,11 @@ class ServiceEngine:
         """Return the last owner-published cleanup inventory.
 
         Read-only IPC must not perform repository observation beside the owner
-        thread. The owner publishes this projection with its normal status
-        snapshot after each reconciliation pass.
+        thread. The owner publishes this observation after reconciliation.
         """
         del limit
         with self._snapshot_lock:
-            snapshot = self._published_status_snapshot
-            if snapshot is None:
-                raise DevlegateError("service status view is not ready")
-            cleanup = snapshot.workspace_cleanup
+            cleanup = self._published_workspace_cleanup
             if cleanup is None:
                 return {
                     "status": "initializing",
@@ -2834,6 +2834,10 @@ class ServiceEngine:
         live_execution = self.live_execution_evidence()
         with self._snapshot_lock:
             self._published_live_execution = live_execution
+            cleanup = self._state.get("workspace_cleanup")
+            self._published_workspace_cleanup = (
+                json.loads(json.dumps(cleanup)) if isinstance(cleanup, dict) else None
+            )
             reset = self._state.get("ticket_reset")
             if isinstance(reset, dict):
                 from devlegate.ticket_reset import response

@@ -1643,13 +1643,15 @@ def test_workspace_cleanup_status_is_aggregate_not_last_bounded_pass(tmp_path):
         "T-2",
         "T-3",
     }
+    # IPC callers must not be able to mutate the owner's published inventory.
+    status["decisions"].clear()
+    assert len(engine.workspace_cleanup_status()["decisions"]) == 3
 
 
 def test_workspace_cleanup_status_never_claims_clean_before_first_scan(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
-    engine.status_view()
 
     status = engine.workspace_cleanup_status()
 
