@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "a6c0d84b9b042af0e93b248a6e43d39b5cfc2d4d",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "37ade9564ee34f1fad3c4e71751756ba",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the hosted status and retry-candidate replacement: separate operational retry observation from guarded status readiness, restore meaningful lifecycle, blocker, recovery and operator views, and retire the redundant snapshot without weakening admission or historical proofs.",
+    "Investigate the blackboard crash handoff timeout and remaining hosted-suite failures; validate the full assignment's real IPC, recovery, workflow semantics, freshness, acquisition costs and upgrade documentation, then run required final focused checks and exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/37ade9564ee34f1fad3c4e71751756ba.md",
+  "report_sha256": "2cd673cc83a3e2f4123db536b0be3d706153f19c40e290edecfc894e7de282fa",
+  "resource_generation": "cb359da5df08502a0f1357455b58f1a81c7c94ebc668bbb19e952a0a759c98fd",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the hosted status and retry-candidate replacement: separate operational retry observation from guarded status readiness, restore meaningful lifecycle, blocker, recovery and operator views, and retire the redundant snapshot without weakening admission or historical proofs.",
+      "Investigate the blackboard crash handoff timeout and remaining hosted-suite failures; validate the full assignment's real IPC, recovery, workflow semantics, freshness, acquisition costs and upgrade documentation, then run required final focused checks and exact-checkpoint hosted CI."
+    ],
+    "report": "Changed src/devlegate/runtime.py so successful _save_state calls explicitly carrying workspace_cleanup publish an isolated copy under the snapshot lock; startup still initializes from durable state. Unchanged inventory no longer invokes _refresh_published_status merely because _published_status_snapshot is absent, and ordinary progress refresh no longer copies cleanup inventory. Failed state saves do not publish a new cleanup view. Commands: ./dev test tests/test_control_workspace.py -k 'workspace_cleanup_status or retirement_event_does_not_replace or cleanup_inventory_surfaces or cleanup_inventory_cadence' tests/test_service_snapshot.py::test_cleanup_inventory_save_failure_leaves_memory_ahead_of_sqlite: 4 passed, 131 deselected (the -k filter also excluded the named service test); ./dev test tests/test_control_workspace.py::test_historical_cadence_excludes_non_done_and_reconsiders_done tests/test_service_snapshot.py::test_cleanup_inventory_save_failure_leaves_memory_ahead_of_sqlite: 2 passed. ./dev lint passed; git diff --check passed. This is a focused partial correction: _published_status_snapshot remains used for retry readiness, guarded fallback and initial polling, and ordinary hosted status still lacks required lifecycle and diagnostic information. The reported hosted failures and blackboard timeout were not independently reproduced or resolved; comparative costs and complete assignment checks were not established.",
+    "summary": "Publish cleanup inventory when its durable state changes rather than copying it on unrelated progress refreshes. Remove the guarded-status readiness dependency from unchanged cleanup inventory publication."
+  },
+  "workspace_head": "75a57b97145103873da6f0eea043bb6eab9b4eb7"
+}
