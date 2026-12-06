@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "1eb90d0db6a72101b57bf8ddaa955de18883f768",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "205661b873f340af8fd4d686c9cf418c",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the information-model replacement and hosted status contract: eliminate display-only guarded startup/polling acquisition and redundant retained snapshots while preserving retry and cleanup operational consumers; verify actual CLI/IPC lifecycle behavior and all assignment regressions.",
+    "Investigate the previously reported full-suite failures, complete comparable baseline/replacement cost evidence and upgrade disposition, and run final focused checks and exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/205661b873f340af8fd4d686c9cf418c.md",
+  "report_sha256": "d25f70171dfb9fd1311b9111a47291a7bf563c5502f138b49fad5769b6d20f63",
+  "resource_generation": "9b0e2316ffe90b9bac99afdbdca72de1d114e869eb68ebc72d4c3aeb41b8e2d9",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the information-model replacement and hosted status contract: eliminate display-only guarded startup/polling acquisition and redundant retained snapshots while preserving retry and cleanup operational consumers; verify actual CLI/IPC lifecycle behavior and all assignment regressions.",
+      "Investigate the previously reported full-suite failures, complete comparable baseline/replacement cost evidence and upgrade disposition, and run final focused checks and exact-checkpoint hosted CI."
+    ],
+    "report": "Changed _refresh_published_status to publish progress and live execution/reset information without calling status_view; hosted status no longer serializes the retained guarded snapshot. Operational status_view and its retained snapshot are still used by retry/cleanup and startup; ensure_hosted_views and a polling startup status_view remain and require boundary analysis before removal. The CLI currently uses the informational branch when guarded diagnostics are unavailable; broader consumers and the complete informational view have not been independently proven. Validation: pytest -q tests/test_service_snapshot.py tests/test_ipc_cross_layer.py tests/test_cli_parser.py: 103 passed. pytest -q tests/test_daemon_cross_layer.py tests/test_ipc_transport.py: 82 passed, 1 failed due to the prior 'published' diagnostics expectation; after updating that expectation, pytest -q tests/test_ipc_transport.py::test_ping_and_status_work_and_plan_is_rejected_over_unix_socket passed. ./dev lint passed after fixing four line-length findings; git diff --check passed. These checks do not establish the full assignment, comparative costs, or hosted checkpoint CI.",
+    "summary": "Hosted status now presents independently published owner progress and committed workflow facts without refreshing guarded status at each progress transition. The CLI treats the informational hosted response as successful, and status documentation and focused tests reflect the changed response."
+  },
+  "workspace_head": "f9bca3400f6ac90a2a1680112a894d6666832013"
+}
