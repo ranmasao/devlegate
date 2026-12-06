@@ -3679,6 +3679,33 @@ def test_dirty_product_blocks_current_retryability(tmp_path, monkeypatch):
     assert failure.nonretryable_reason == "code or control working tree is dirty"
     assert devlegate._retry_candidates() == ()
 
+
+def test_retry_candidates_do_not_construct_status_view(tmp_path, monkeypatch):
+    working, config, _state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    engine = Devlegate(config)
+    monkeypatch.setattr(
+        engine._workers, "run",
+        lambda _workspace, _prompt, **_kwargs: WorkerRunResult(1, None, None, None),
+    )
+    assert run_test_iteration(engine) == 1
+    expected = tuple(
+        (failure.ticket_id, failure.title, failure.reason)
+        for failure in engine.status_view().failed_executions if failure.retryable
+    )
+    assert expected
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("retry candidate acquisition constructed a status view")
+
+    monkeypatch.setattr(engine, "_make_status_snapshot", unexpected)
+    assert engine._retry_candidates() == expected
+    assert engine.published_retry_candidates_view() == tuple(
+        {"id": ticket_id, "title": title, "reason": reason, "kind": "failed"}
+        for ticket_id, title, reason in expected
+    )
+
 @pytest.mark.parametrize(
     ("barrier_state", "expected_action"),
     (("review", "none"), ("accepted", "integrate")),

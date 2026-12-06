@@ -10552,6 +10552,15 @@ class ServiceEngine:
     def _collect_status_attempt(
         self, *, allow_workflow_blocked: bool = False
     ) -> StatusSnapshot:
+        state, git, store, error = self._collect_guarded_workflow(
+            allow_workflow_blocked=allow_workflow_blocked
+        )
+        return self._make_status_snapshot(state, git, store, workflow_error=error)
+
+    def _collect_guarded_workflow(
+        self, *, allow_workflow_blocked: bool = False
+    ) -> tuple[dict[str, object], dict[str, GitObservation | None],
+               TicketStore | None, DevlegateError | None]:
         state_before, state_token_before = self._status_state_observation()
         self._status_snapshot_hook("after-state-before")
         try:
@@ -10606,9 +10615,7 @@ class ServiceEngine:
             raise SnapshotChanged
         if ticket_error is not None and not allow_workflow_blocked:
             raise ticket_error
-        return self._make_status_snapshot(
-            state_after, git_after, ticket_store, workflow_error=ticket_error
-        )
+        return state_after, git_after, ticket_store, ticket_error
 
     def _observe_abandonment_admission(
         self, store: TicketStore, control_head: str, product_head: str,
@@ -11651,42 +11658,9 @@ class ServiceEngine:
             observation=git_observation,
             include_preparation_refusals=True,
         )
-        admission_reason = (
-            None if plan.action == "run-worker" and not plan.bound else plan.reason
+        failed_executions, selected_failure = self._status_failures(
+            state, git_observation, ticket_store, plan
         )
-        failures = state.get("failed_executions", {})
-        failed_executions = self._evaluate_failed_executions(
-            failures, ticket_store, code, control, admission_reason
-        )
-        selected_failure = None
-        current_failures = []
-        for failure in failed_executions:
-            metadata = failures.get(failure.ticket_id)
-            history = self._failed_ticket_history(failure.ticket_id, metadata, control)
-            if (plan.action == "run-worker" and not plan.bound
-                    and failure.ticket_id == plan.ticket_id
-                    and not self._failure_superseded(
-                        failure.ticket_id, metadata, state, control, code,
-                        history=history,
-                    )):
-                selected_failure = failure
-            if not self._historical_failure_retired(
-                failure.ticket_id, metadata, state, history
-            ):
-                current_failures.append(failure)
-        failed_executions = tuple(current_failures)
-        live_evidence = self.live_execution_evidence()
-        if isinstance(live_evidence, dict):
-            active_ticket_id = live_evidence.get("ticket_id")
-            failed_executions = tuple(
-                failure
-                for failure in failed_executions
-                if failure.ticket_id != active_ticket_id
-                or not isinstance(failures, dict)
-                or not isinstance(failures.get(failure.ticket_id), dict)
-                or failures[failure.ticket_id].get("execution_id")
-                == live_evidence.get("execution_id")
-            )
         if selected_failure is not None:
             reason = selected_failure.nonretryable_reason
             plan = dataclasses.replace(
@@ -11785,6 +11759,52 @@ class ServiceEngine:
                 else None
             ),
         )
+
+    def _status_failures(
+        self, state: dict[str, object],
+        git_observation: dict[str, GitObservation | None],
+        ticket_store: TicketStore, plan: ExecutionPlan,
+    ) -> tuple[tuple[FailedExecution, ...], FailedExecution | None]:
+        code = git_observation["code"]
+        control = git_observation["control"]
+        assert code is not None
+        admission_reason = (
+            None if plan.action == "run-worker" and not plan.bound else plan.reason
+        )
+        failures = state.get("failed_executions", {})
+        failed_executions = self._evaluate_failed_executions(
+            failures, ticket_store, code, control, admission_reason
+        )
+        selected_failure = None
+        current_failures = []
+        for failure in failed_executions:
+            metadata = failures.get(failure.ticket_id)
+            history = self._failed_ticket_history(failure.ticket_id, metadata, control)
+            if (plan.action == "run-worker" and not plan.bound
+                    and failure.ticket_id == plan.ticket_id
+                    and not self._failure_superseded(
+                        failure.ticket_id, metadata, state, control, code,
+                        history=history,
+                    )):
+                selected_failure = failure
+            if not self._historical_failure_retired(
+                failure.ticket_id, metadata, state, history
+            ):
+                current_failures.append(failure)
+        failed_executions = tuple(current_failures)
+        live_evidence = self.live_execution_evidence()
+        if isinstance(live_evidence, dict):
+            active_ticket_id = live_evidence.get("ticket_id")
+            failed_executions = tuple(
+                failure
+                for failure in failed_executions
+                if failure.ticket_id != active_ticket_id
+                or not isinstance(failures, dict)
+                or not isinstance(failures.get(failure.ticket_id), dict)
+                or failures[failure.ticket_id].get("execution_id")
+                == live_evidence.get("execution_id")
+            )
+        return failed_executions, selected_failure
 
     def _make_execution_plan(
         self,
@@ -12047,7 +12067,7 @@ class ServiceEngine:
     def _retry_candidates(self) -> tuple[tuple[str, str, str], ...]:
         for _attempt in range(3):
             try:
-                snapshot = self._collect_status_attempt(allow_workflow_blocked=False)
+                state, git, store, _error = self._collect_guarded_workflow()
                 break
             except SnapshotChanged:
                 continue
@@ -12055,8 +12075,24 @@ class ServiceEngine:
             raise DevlegateError(
                 "project state changed while retry candidates were being collected"
             )
+        assert store is not None
+        code, control = git["code"], git["control"]
+        assert code is not None
+        dirty = not code.working_tree_clean or not (
+            control and control.working_tree_clean
+        )
+        branch_ok = (
+            not code.detached and code.branch == self.remote_branch
+            and control is not None and not control.detached
+            and control.branch == self.control_branch
+        )
+        plan = self._make_execution_plan(
+            state, store, dirty, branch_ok, observation=git,
+            include_preparation_refusals=True,
+        )
+        failures, _selected = self._status_failures(state, git, store, plan)
         candidates: list[tuple[str, str, str]] = []
-        for failure in snapshot.failed_executions:
+        for failure in failures:
             if failure.retryable:
                 candidates.append((failure.ticket_id, failure.title, failure.reason))
         with self._snapshot_lock:

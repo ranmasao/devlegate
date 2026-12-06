@@ -503,26 +503,6 @@ def test_failed_status_refresh_retains_last_published_view(tmp_path, monkeypatch
     assert engine._runtime_store.load()["local_head"] == "new-generation"
 
 
-def test_retry_observation_publishes_independently_of_status(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    engine, _state = make_engine(tmp_path, monkeypatch)
-    with pytest.raises(DevlegateError, match="retry candidates are not ready"):
-        engine.published_retry_candidates_view()
-    failure = SimpleNamespace(
-        ticket_id="TASK-1", title="Example", reason="failed", retryable=True
-    )
-    monkeypatch.setattr(
-        engine, "_collect_status_attempt",
-        lambda **_kwargs: SimpleNamespace(failed_executions=[failure]),
-    )
-    assert engine._retry_candidates() == (("TASK-1", "Example", "failed"),)
-    assert engine._published_status_snapshot is None
-    assert engine.published_retry_candidates_view() == ({
-        "id": "TASK-1", "title": "Example", "reason": "failed", "kind": "failed"
-    },)
-
-
 def test_status_and_service_publication_can_be_observed_between_generations(
     tmp_path, monkeypatch
 ):
