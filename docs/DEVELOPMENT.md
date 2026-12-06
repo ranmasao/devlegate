@@ -300,6 +300,26 @@ Runs the CLI from this checkout with the selected interpreter.
 
 ## Committed workflow observations
 
+The following cache-era consumer map and measurements are historical; they do not
+describe the current hosted ticket and status contract. The owner now publishes
+current committed workflow facts in the existing project SQLite database after
+control synchronization or verified lifecycle publication. Ordinary hosted
+ticket and status reads use those attributed facts without Git or owner admission;
+see [inspection](inspect.md). The materialization is derived, current-only data,
+not mutation authority. Scheduler admission still verifies the working checkout,
+registration and canonical ref; historical and explicit exact reads remain
+independent. Guarded standalone status and retry authorization still acquire
+their required fresh evidence.
+
+Upgrade at the quiescent boundary above with matching CLI and service artifacts,
+preserving the operational SQLite database and WAL and all other authority
+evidence. The new derived tables are created by the owner; do not delete or
+replace operational state. Any local conversion needed for an incompatible
+installation requires separate operator disposition. After restart check the new
+ready instance and attributed workflow observation before scheduling.
+
+### Historical projection-cache design
+
 `ServiceEngine` owns one lazy `WorkflowProjectionCache(control_repo,
 workflow_paths)` on its serialized repository path. Consumers pass the full
 local control commit ID already resolved by the caller. The returned

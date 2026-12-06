@@ -311,7 +311,7 @@ def test_cleanup_screening_shares_ref_advance_refusal(
         git(working, "branch", f"devlegate/work/T-{number}")
     head = git(control, "rev-parse", "HEAD").stdout.strip()
     original = engine._committed_workflow
-    original(head)
+    assert engine._sync_control()[0] == head
     cleanup_workflow_trace.clear()
 
     def advance(revision):
@@ -324,7 +324,7 @@ def test_cleanup_screening_shares_ref_advance_refusal(
     assert [(item["status"], item["reason"]) for item in decisions] == [
         ("skipped", "canonical control changed during workflow observation"),
     ] * 4
-    assert cleanup_workflow_trace == {"projection Git": 2, "working scan": 1}
+    assert cleanup_workflow_trace == {"working scan": 1}
     assert git(control, "rev-parse", "HEAD^").stdout.strip() == head
 
 
@@ -2009,7 +2009,6 @@ def test_historical_cadence_excludes_non_done_and_reconsiders_done(
     monkeypatch.setattr(restarted, "_git_runtime", count_restarted)
     previous = restarted._state["workspace_cleanup"]
     assert previous["observed_at_unix"] == 1700000000.125
-    assert restarted._published_status_snapshot is None
     restarted._reconcile_workspace_backlog()
     assert restarted_commands
     assert restarted._state["workspace_cleanup"] == previous

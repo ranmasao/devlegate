@@ -532,7 +532,8 @@ def test_status_does_not_enter_owner_queue(owner, monkeypatch):
             ).result(timeout=2)
     finally:
         owner.end_hosted_owner()
-    assert view["diagnostics"]["state"] == "published"
+    assert view["diagnostics"]["state"] == "unavailable"
+    assert view["workflow_observation"]["control_head"]
     assert view["service"]["instance_id"]
 
 

@@ -70,6 +70,7 @@ def test_scheduler_status_and_inspection_share_committed_transitions(engine):
     original = commit(control, "dependency and reservation fixture")
 
     def observe(head, state, expected):
+        assert engine._sync_control()[0] == head
         store = engine._ticket_store(head=head, require_clean=True)
         assert store == tickets.load_ticket_store(control, workflow)
         assert runnable(store) == expected
@@ -83,7 +84,7 @@ def test_scheduler_status_and_inspection_share_committed_transitions(engine):
         assert ticket["text"] == moving.read_text()
         blob = git(control, "rev-parse", f"{head}:{ticket['path']}").stdout.strip()
         assert ticket["blob"] == blob
-        assert engine._committed_workflow(head).graph.store is store
+        assert engine._committed_workflow(head).graph.store == store
         return view
 
     git(control, "push", "origin", "HEAD")
@@ -105,7 +106,9 @@ def test_scheduler_status_and_inspection_share_committed_transitions(engine):
     old = engine._committed_workflow(head)
     (control / "audit.txt").write_text("non-workflow evidence\n")
     unrelated = commit(control, "unrelated control change")
-    assert engine._committed_workflow(unrelated).graph is old.graph
+    git(control, "push", "origin", "HEAD")
+    assert engine._sync_control()[0] == unrelated
+    assert engine._committed_workflow(unrelated).graph == old.graph
     at_head, _ = _committed_ticket(control, workflow, head, "A")
     assert inspect_object(engine, "ticket", "A")["observation"]["provenance"] == {
         "control_head": unrelated,
@@ -163,7 +166,8 @@ def test_warm_graph_cannot_authorize_dirty_or_conflicting_workflow(engine, chang
 def test_changed_commit_cannot_reuse_valid_graph(engine, change, pattern):
     control = engine.control_worktree
     first = git(control, "rev-parse", "HEAD").stdout.strip()
-    previous = engine._ticket_store(head=first, require_clean=True)
+    assert engine._sync_control()[0] == first
+    engine._ticket_store(head=first, require_clean=True)
     if change == "malformed":
         write_ticket(engine, "todo", "A").write_text("invalid\n")
     elif change == "duplicate":
@@ -174,17 +178,21 @@ def test_changed_commit_cannot_reuse_valid_graph(engine, change, pattern):
         write_ticket(engine, "todo", "A", ("B",))
         write_ticket(engine, "todo", "B", ("A",))
     current = commit(control, change)
+    git(control, "push", "origin", "HEAD")
+    assert engine._sync_control()[0] == current
     with pytest.raises(WorkflowBlockedError, match=pattern):
         engine._ticket_store(head=current, require_clean=True)
     assert engine.status_view().plan.action == "blocked"
-    assert engine._committed_workflow(first).graph.store is previous
+    with pytest.raises(WorkflowBlockedError, match="unavailable or stale"):
+        engine._committed_workflow(first)
+    assert engine._committed_workflow(current).graph.store is None
 
 
 def test_ref_advance_during_observation_refuses_mutation(engine, monkeypatch):
     control = engine.control_worktree
     first = git(control, "rev-parse", "HEAD").stdout.strip()
     original = engine._committed_workflow
-    original(first)
+    assert engine._sync_control()[0] == first
 
     def advance(head):
         view = original(head)
@@ -218,7 +226,7 @@ def test_ref_advance_during_observation_refuses_mutation(engine, monkeypatch):
 def test_scheduler_refuses_advance_after_selection(engine, monkeypatch):
     control = engine.control_worktree
     first = git(control, "rev-parse", "HEAD").stdout.strip()
-    engine._committed_workflow(first)
+    assert engine._sync_control()[0] == first
     lookup = engine._execution_remote_head
 
     def advance(branch):
@@ -327,6 +335,8 @@ def test_real_size_shared_committed_read_paths(engine, monkeypatch, tmp_path):
         state: 211 if state == "backlog" else 0 for state in workflow
     }
     assert counts[1:] == (1, 211)
+    _, counts = measure("initial materialization", engine._sync_control)
+    assert counts[1:] == (1, 211)
     result, counts = measure("warm idle iteration", lambda: run_test_iteration(engine))
     assert result == 0 and counts[1:] == (0, 0)
 
@@ -342,17 +352,20 @@ def test_real_size_shared_committed_read_paths(engine, monkeypatch, tmp_path):
     unrelated_view, counts = measure("unrelated commit inspection", inspect)
     assert unrelated_view["provenance"]["control_head"] == unrelated
     assert counts[1:] == (2, 2)
-    assert engine._committed_workflow(unrelated).graph is previous.graph
+    assert engine._committed_workflow(unrelated).graph == previous.graph
 
     (control / workflow["backlog"] / "S-209.md").rename(
         control / workflow["todo"] / "S-209.md",
     )
     write_ticket(engine, "todo", "S-209", ("S-208",), title="Amended")
     updated = commit(control, "transition and amend")
+    git(control, "push", "origin", "HEAD")
+    _, counts = measure("changed tree materialization", engine._sync_control)
+    assert counts[1:] == (1, 1)
     changed, counts = measure("changed tree inspection", inspect)
     assert counts[1:] == (2, 2)
     assert changed["title"] == "Amended" and changed["state"] == "todo"
     assert changed["provenance"]["control_head"] == updated
-    assert engine._committed_workflow(updated).graph is not previous.graph
+    assert engine._committed_workflow(updated).graph != previous.graph
     status, counts = measure("warm changed status", engine.status_view)
     assert not status.runnable and counts[1:] == (0, 0)
