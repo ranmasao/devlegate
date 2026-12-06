@@ -1,0 +1,38 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "d1b847251ae69216a9e0c37b8290c5ab0cb3fc20",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "d503ac26c2c54a99991c91f571df89d2",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the information-model replacement and recovery/lifecycle diagnostic publication: audit owner observation boundaries, reconcile remaining consumers and tests with current-only materialization, and preserve independently guarded retry authorization.",
+    "Fix the eight failing workflow consumer regressions while retaining real ref-race, graph-invalidity and scheduling guarantees; update obsolete cache-identity assumptions and rebuild comparative measurements at the actual materialization boundaries.",
+    "Complete assignment-wide focused IPC, recovery, dirty-workflow and observation regressions, documentation, comparable baseline/replacement measurements, and exact-checkpoint hosted CI before claiming completion."
+  ],
+  "report_artifact": "executions/TASK-241/d503ac26c2c54a99991c91f571df89d2.md",
+  "report_sha256": "05cdf639e2b1a65207e6099e16b39dcaf1d842d3fdcd62b18b1b6d0944f6eaa5",
+  "resource_generation": "eab14e2570a91ad8b793647c81d008afb46227998d36cd082c7e9669f1e1f028",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the information-model replacement and recovery/lifecycle diagnostic publication: audit owner observation boundaries, reconcile remaining consumers and tests with current-only materialization, and preserve independently guarded retry authorization.",
+      "Fix the eight failing workflow consumer regressions while retaining real ref-race, graph-invalidity and scheduling guarantees; update obsolete cache-identity assumptions and rebuild comparative measurements at the actual materialization boundaries.",
+      "Complete assignment-wide focused IPC, recovery, dirty-workflow and observation regressions, documentation, comparable baseline/replacement measurements, and exact-checkpoint hosted CI before claiming completion."
+    ],
+    "report": "Validation: `./dev test -q tests/test_service_snapshot.py tests/test_daemon_recovery.py` passed (53 tests); `./dev test -q tests/test_workflow_projection.py tests/test_workflow_consumers.py` failed (8 failed, 33 passed). Failures include direct `_committed_workflow` reads before materialization, assertions that historical graphs remain cached, and a 211-ticket measurement that assumes guarded status warms the owner graph. These require contract-aware revision rather than reinstating the old cache. `./dev lint` passed; `git diff --check` passed. A single observed idle fixture after the hosted collection removal used 29 Git launches and zero guarded status collections (0.134 s); the existing development document records 64 launches and one collection in an earlier fixture run, so this is not yet a controlled comparative measurement. Full acceptance, remaining lifecycle diagnostic dependencies, other affected tests, and CI have not been verified. Stopping with actionable work outstanding; the current changes are not a completed replacement.",
+    "summary": "Removed hosted full-status acquisition and its snapshot publisher, publishing owner progress directly instead. Recovery blockers now include independently observed unsafe workspace topology, and descendant-adoption coverage observes worker progress."
+  },
+  "workspace_head": "f0867e3ef67a35cee786e5e0a768a15a923e2259"
+}
