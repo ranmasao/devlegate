@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "1f2eaf7a699a7076bb7e8a2affed595a5646897c",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "6b9fa1bbeecb492da04b61522f13543e",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the information-model-first replacement: implement independently attributed retry-candidate observation and hosted lifecycle, recovery and blocker views without retaining a full guarded workflow snapshot, while preserving guarded mutation authorization.",
+    "Finish the original assignment's end-to-end scheduler, status and query integration, safety regressions, comparable acquisition-cost measurements, documentation and upgrade disposition; obtain exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/6b9fa1bbeecb492da04b61522f13543e.md",
+  "report_sha256": "8e208ed03ea32f400244b2d44d0d4767bfff8c89014487ff66e158a3e1aef8c1",
+  "resource_generation": "b78cdf8667ed23a46d5452262225488bfe0666118ab8690d9c89d5a3ce25fdef",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the information-model-first replacement: implement independently attributed retry-candidate observation and hosted lifecycle, recovery and blocker views without retaining a full guarded workflow snapshot, while preserving guarded mutation authorization.",
+      "Finish the original assignment's end-to-end scheduler, status and query integration, safety regressions, comparable acquisition-cost measurements, documentation and upgrade disposition; obtain exact-checkpoint hosted CI."
+    ],
+    "report": "The current retry observation still calls _collect_status_attempt and builds a guarded StatusSnapshot; this change only separates candidate readiness and publishes the result of that existing operational path. ensure_hosted_views and status_view still retain a full guarded snapshot, and hosted status diagnostics remain unavailable, so the review outcome and original acceptance criteria are not met. The prior cleanup publication correction was left intact. Validation: ./dev test tests/test_service_snapshot.py::test_retry_observation_publishes_independently_of_status passed (1 test); ./dev lint passed; git diff --check passed. No complete assignment-focused regression suite, comparative cost measurement, or hosted checkpoint CI was run. Stopping with substantial architecture and verification work outstanding; this partial change is not a completed replacement.",
+    "summary": "Decoupled hosted retry-candidate readiness from the retained status snapshot and publish candidates after successful guarded retry observations. Added a regression for independent readiness and publication."
+  },
+  "workspace_head": "186350bbe6957e1ea74e245d57c1817875361d51"
+}
