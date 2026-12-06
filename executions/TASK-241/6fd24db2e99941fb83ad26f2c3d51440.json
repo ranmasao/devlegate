@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "1ae3cd9d0198e6c673a6d762c6148ad280554783",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "6fd24db2e99941fb83ad26f2c3d51440",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the startup and polling replacement of the guarded status publisher: produce retry candidates and owner diagnostics at their authoritative operations, connect hosted consumers, and remove display-only status_view calls and the retained status snapshot.",
+    "Complete the full assignment's lifecycle, recovery, IPC, acquisition-cost, documentation, upgrade-disposition and comparable-baseline validation, then obtain exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/6fd24db2e99941fb83ad26f2c3d51440.md",
+  "report_sha256": "aacc818453e1f5753882784a3cea4fc10f4bf089c7d2a45404fa79caac455ceb",
+  "resource_generation": "cf52373182d59b2d648321b20aaec22aa2a970fbd114e7cd124360907d7e322b",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the startup and polling replacement of the guarded status publisher: produce retry candidates and owner diagnostics at their authoritative operations, connect hosted consumers, and remove display-only status_view calls and the retained status snapshot.",
+      "Complete the full assignment's lifecycle, recovery, IPC, acquisition-cost, documentation, upgrade-disposition and comparable-baseline validation, then obtain exact-checkpoint hosted CI."
+    ],
+    "report": "The retained publisher remains in ensure_hosted_views and _run_polling; removing it without moving retry and recovery diagnostics would regress hosted behavior, so the connected replacement is not complete. Validation: ./dev test tests/test_service_snapshot.py::test_status_reads_integration_and_workflow_in_one_snapshot tests/test_service_snapshot.py::test_status_integration_uses_durable_state_after_failed_save tests/test_service_snapshot.py::test_accepted_integration_takes_plan_and_status_precedence tests/test_service_snapshot.py::test_published_workflow_status_is_independently_attributed tests/test_workflow_projection.py: 28 passed. ./dev lint: passed after fixing one line-length finding. git diff --check: passed. These focused checks do not establish the full assignment or hosted CI; no baseline comparison was performed in this attempt.",
+    "summary": "Hosted status now reads accepted integration intent from durable SQLite state in the same read transaction as committed workflow facts. Added regressions for a failed save and an interleaved workflow publication."
+  },
+  "workspace_head": "2e56ff51b90abcca502ef4e8076aa50d9030095a"
+}
