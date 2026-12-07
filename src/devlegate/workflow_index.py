@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-"""Current committed workflow facts, prepared before atomic publication.
+"""Derived current committed workflow index, prepared before atomic publication.
 
 This boundary is independent of operational runtime authority. Its caller owns
 the connection and must serialize observations and verify the control identity.

@@ -78,7 +78,7 @@ def test_fresh_observation_read_only(owner):
 
 
 def test_workspace_read_cost(owner, monkeypatch):
-    from devlegate import workflow_facts
+    from devlegate import workflow_index
 
     calls = []
     original = subprocess.Popen
@@ -89,7 +89,7 @@ def test_workspace_read_cost(owner, monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", popen)
     monkeypatch.setattr(Path, "rglob", lambda *_a, **_kw: pytest.fail("evidence walk"))
-    monkeypatch.setattr(workflow_facts, "observe",
+    monkeypatch.setattr(workflow_index, "observe",
                         lambda *_a, **_kw: pytest.fail("full workflow reconstruction"))
     started = time.monotonic()
     result = owner.submit_inspect("workspace", "T-1", request_id="measure")

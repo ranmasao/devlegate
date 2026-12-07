@@ -302,7 +302,8 @@ Runs the CLI from this checkout with the selected interpreter.
 
 The following cache-era consumer map and measurements are historical; they do not
 describe the current hosted ticket and status contract. The owner now publishes
-current committed workflow facts in the existing project SQLite database after
+current committed workflow facts through `workflow_index.py`, a derived persistent
+index in the existing project SQLite database, after
 control synchronization or verified lifecycle publication. Ordinary hosted
 ticket and status reads use those attributed facts without Git or owner admission;
 see [inspection](inspect.md). The materialization is derived, current-only data,
@@ -310,6 +311,13 @@ not mutation authority. Scheduler admission still verifies the working checkout,
 registration and canonical ref; historical and explicit exact reads remain
 independent. Guarded standalone status and retry authorization still acquire
 their required fresh evidence.
+
+Hosted status uses `published_status_payload()` directly over authenticated IPC;
+it reports attributed workflow observations and owner progress, with guarded
+diagnostics unavailable. It never serializes or decodes a guarded `status_view()`
+over IPC. The guarded standalone producer and renderer remain independent, used
+only under the existing service-absence guard. Retry acknowledgements and
+candidate responses retain their own validation and authority boundaries.
 
 Upgrade at the quiescent boundary above with matching CLI and service artifacts,
 preserving the operational SQLite database and WAL and all other authority

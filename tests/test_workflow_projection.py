@@ -10,7 +10,7 @@ from time import monotonic, perf_counter
 import pytest
 from git_support import git
 
-from devlegate import clean_preview, tickets, workflow_facts
+from devlegate import clean_preview, tickets, workflow_index
 from devlegate import workflow_projection as projection
 from devlegate.change_explorer import ObservationExpired, observation_budget
 from devlegate.git import GitObservationError
@@ -93,46 +93,46 @@ def test_current_relational_facts_incremental_and_failed_observation(
     first = commit(repo)
     database = tmp_path.parent / f"{tmp_path.name}.sqlite"
     connection = sqlite3.connect(database)
-    workflow_facts.initialize(connection)
+    workflow_index.initialize(connection)
     calls, parses, _ = counts
-    graph = workflow_facts.observe(connection, repo, PATHS, first)
+    graph = workflow_index.observe(connection, repo, PATHS, first)
     assert graph.selected().id == "A"
     assert len(parses) == 2
     changes = connection.total_changes
     calls.clear()
     parses.clear()
-    workflow_facts.observe(connection, repo, PATHS, first)
+    workflow_index.observe(connection, repo, PATHS, first)
     assert connection.total_changes == changes
     assert calls == ["rev-parse", "ls-tree"]
     assert not parses
 
     (repo / "notes").write_text("unrelated")
     unrelated = commit(repo)
-    workflow_facts.observe(connection, repo, PATHS, unrelated)
+    workflow_index.observe(connection, repo, PATHS, unrelated)
     assert connection.total_changes == changes + 1
     assert not parses
     source.rename(repo / "kanban/review/A.md")
     moved = commit(repo)
     calls.clear()
-    workflow_facts.observe(connection, repo, PATHS, moved)
+    workflow_index.observe(connection, repo, PATHS, moved)
     assert calls.count("ls-tree") == 3
     assert not parses
     put(repo, "review", "A", text("Edited"))
     edited = commit(repo)
     connection.close()
     connection = sqlite3.connect(database)
-    graph = workflow_facts.observe(connection, repo, PATHS, edited)
+    graph = workflow_index.observe(connection, repo, PATHS, edited)
     assert graph.store.by_id["A"].title == "Edited"
     assert len(parses) == 1
     assert connection.execute("SELECT count(*) FROM workflow_blob").fetchone() == (2,)
     with pytest.raises(GitObservationError):
-        workflow_facts.observe(connection, repo, PATHS, "0" * 40)
+        workflow_index.observe(connection, repo, PATHS, "0" * 40)
     assert connection.execute(
         "SELECT control_head, latest_status FROM workflow_observation"
     ).fetchone() == (edited, "unknown")
     assert connection.execute("SELECT count(*) FROM workflow_claim").fetchone() == (2,)
     parses.clear()
-    workflow_facts.observe(connection, repo, PATHS, edited, parser_version=2)
+    workflow_index.observe(connection, repo, PATHS, edited, parser_version=2)
     assert len(parses) == 2
     assert connection.execute("SELECT count(*) FROM workflow_blob").fetchone() == (2,)
     connection.close()
@@ -142,7 +142,7 @@ def test_owner_observation_avoids_unused_graph_and_unchanged_write(repo, monkeyp
     put(repo, "todo", "A", text("First"))
     first = commit(repo)
     connection = sqlite3.connect(":memory:")
-    workflow_facts.initialize(connection)
+    workflow_index.initialize(connection)
     statements = []
     connection.set_trace_callback(statements.append)
 
@@ -151,20 +151,20 @@ def test_owner_observation_avoids_unused_graph_and_unchanged_write(repo, monkeyp
 
     with monkeypatch.context() as patch:
         patch.setattr(WorkflowProjectionCache, "_assemble", no_assembly)
-        workflow_facts.observe(connection, repo, PATHS, first, assemble_graph=False)
+        workflow_index.observe(connection, repo, PATHS, first, assemble_graph=False)
         statements.clear()
-        workflow_facts.observe(connection, repo, PATHS, first, assemble_graph=False)
+        workflow_index.observe(connection, repo, PATHS, first, assemble_graph=False)
         assert not any(sql == "BEGIN IMMEDIATE" for sql in statements)
         assert any("SELECT object_id, digest, error, title, ''" in sql
                    for sql in statements)
         put(repo, "todo", "B", text("Second"))
         second = commit(repo)
-        workflow_facts.observe(connection, repo, PATHS, second, assemble_graph=False)
+        workflow_index.observe(connection, repo, PATHS, second, assemble_graph=False)
 
-    result = workflow_facts.current_ticket(connection, repo, "A", paths=PATHS)
+    result = workflow_index.current_ticket(connection, repo, "A", paths=PATHS)
     assert result["body"] == "Work.\n"
     assert result["control_head"] == second
-    graph = workflow_facts.current_graph(connection, repo, PATHS, second)
+    graph = workflow_index.current_graph(connection, repo, PATHS, second)
     assert graph.store is not None
     connection.close()
 
@@ -174,8 +174,8 @@ def test_failed_preparation_marks_previous_facts_unknown(repo, monkeypatch, fail
     put(repo, "todo", "A", text("Previously observed"))
     head = commit(repo)
     connection = sqlite3.connect(":memory:")
-    workflow_facts.initialize(connection)
-    workflow_facts.observe(connection, repo, PATHS, head)
+    workflow_index.initialize(connection)
+    workflow_index.observe(connection, repo, PATHS, head)
 
     paths = PATHS
     if failure == "timeout":
@@ -188,9 +188,9 @@ def test_failed_preparation_marks_previous_facts_unknown(repo, monkeypatch, fail
         paths = {**PATHS, "todo": "../invalid"}
         error = TicketError
     with pytest.raises(error):
-        workflow_facts.observe(connection, repo, paths, head)
+        workflow_index.observe(connection, repo, paths, head)
 
-    result = workflow_facts.current_ticket(connection, repo, "A", paths=PATHS)
+    result = workflow_index.current_ticket(connection, repo, "A", paths=PATHS)
     assert (result["control_head"], result["freshness"], result["title"]) == (
         head, "unknown", "Previously observed",
     )
@@ -204,13 +204,13 @@ def test_relational_publication_is_atomic_and_invalid_claims_survive(repo, tmp_p
     database = tmp_path.parent / f"{tmp_path.name}.sqlite"
     writer = sqlite3.connect(database)
     writer.execute("PRAGMA journal_mode=WAL")
-    workflow_facts.initialize(writer)
+    workflow_index.initialize(writer)
     with pytest.raises(GitObservationError):
-        workflow_facts.observe(writer, repo, PATHS, "0" * 40)
+        workflow_index.observe(writer, repo, PATHS, "0" * 40)
     assert writer.execute(
         "SELECT control_head, latest_status FROM workflow_observation"
     ).fetchone() == (None, "unknown")
-    workflow_facts.observe(writer, repo, PATHS, first)
+    workflow_index.observe(writer, repo, PATHS, first)
     reader = sqlite3.connect(database)
     reader.execute("BEGIN")
     sql = "SELECT control_head FROM workflow_observation"
@@ -218,7 +218,7 @@ def test_relational_publication_is_atomic_and_invalid_claims_survive(repo, tmp_p
     source.write_bytes(b"\xff")
     put(repo, "backlog", "A", text("Duplicate"))
     second = commit(repo)
-    graph = workflow_facts.observe(writer, repo, PATHS, second)
+    graph = workflow_index.observe(writer, repo, PATHS, second)
     assert graph.store is None
     assert reader.execute(sql).fetchone() == (first,)
     assert reader.execute("SELECT count(*) FROM workflow_claim").fetchone() == (1,)
@@ -238,14 +238,14 @@ def test_current_ticket_reads_local_facts_in_invalid_graph(repo, counts):
     put(repo, "todo", "BAD", b"\xff")
     head = commit(repo)
     connection = sqlite3.connect(":memory:")
-    workflow_facts.initialize(connection)
-    assert workflow_facts.current_ticket(connection, repo, "A")["freshness"] == (
+    workflow_index.initialize(connection)
+    assert workflow_index.current_ticket(connection, repo, "A")["freshness"] == (
         "initializing"
     )
-    assert workflow_facts.observe(connection, repo, PATHS, head).store is None
+    assert workflow_index.observe(connection, repo, PATHS, head).store is None
     counts[0].clear()
     counts[1].clear()
-    result = workflow_facts.current_ticket(connection, repo, "A")
+    result = workflow_index.current_ticket(connection, repo, "A")
     assert result["control_head"] == head
     assert result["freshness"] == "current"
     assert result["resolution"] == "resolved"
@@ -254,13 +254,13 @@ def test_current_ticket_reads_local_facts_in_invalid_graph(repo, counts):
         ("DEP", "resolved"), ("LOST", "missing"),
     ]
     assert "body" not in result["dependencies"][0]
-    assert workflow_facts.current_ticket(connection, repo, "BAD")["resolution"] == (
+    assert workflow_index.current_ticket(connection, repo, "BAD")["resolution"] == (
         "malformed"
     )
     assert not counts[0] and not counts[1]
     with pytest.raises(GitObservationError):
-        workflow_facts.observe(connection, repo, PATHS, "0" * 40)
-    result = workflow_facts.current_ticket(connection, repo, "A")
+        workflow_index.observe(connection, repo, PATHS, "0" * 40)
+    result = workflow_index.current_ticket(connection, repo, "A")
     assert (result["control_head"], result["freshness"]) == (head, "unknown")
     connection.close()
 
@@ -272,8 +272,8 @@ def test_current_ticket_snapshot_remains_coherent_during_publication(repo, tmp_p
     database = tmp_path.parent / f"{tmp_path.name}.sqlite"
     writer = sqlite3.connect(database)
     writer.execute("PRAGMA journal_mode=WAL")
-    workflow_facts.initialize(writer)
-    workflow_facts.observe(writer, repo, PATHS, first)
+    workflow_index.initialize(writer)
+    workflow_index.observe(writer, repo, PATHS, first)
     put(repo, "todo", "A", text("After", "DEP"))
     put(repo, "done", "DEP", text("After dependency"))
     second = commit(repo)
@@ -283,16 +283,16 @@ def test_current_ticket_snapshot_remains_coherent_during_publication(repo, tmp_p
     def interleave(sql):
         if "SELECT c.name, c.state" in sql and not published:
             published.append(True)
-            workflow_facts.observe(writer, repo, PATHS, second)
+            workflow_index.observe(writer, repo, PATHS, second)
 
     reader.set_trace_callback(interleave)
-    old = workflow_facts.current_ticket(reader, repo, "A")
+    old = workflow_index.current_ticket(reader, repo, "A")
     reader.set_trace_callback(None)
     assert published
     assert (old["control_head"], old["title"], old["dependencies"][0]["title"]) == (
         first, "Before", "Before dependency",
     )
-    new = workflow_facts.current_ticket(reader, repo, "A")
+    new = workflow_index.current_ticket(reader, repo, "A")
     assert (new["control_head"], new["title"], new["dependencies"][0]["title"]) == (
         second, "After", "After dependency",
     )
@@ -306,11 +306,11 @@ def test_observed_graph_attribution_and_atomic_read(repo, tmp_path, counts):
     database = tmp_path.parent / f"{tmp_path.name}.sqlite"
     writer = sqlite3.connect(database)
     writer.execute("PRAGMA journal_mode=WAL")
-    workflow_facts.initialize(writer)
-    assert workflow_facts.observed_graph(writer, repo, PATHS) == (
+    workflow_index.initialize(writer)
+    assert workflow_index.observed_graph(writer, repo, PATHS) == (
         None, "initializing", None,
     )
-    workflow_facts.observe(writer, repo, PATHS, first)
+    workflow_index.observe(writer, repo, PATHS, first)
     put(repo, "todo", "A", text("After"))
     second = commit(repo)
     reader = sqlite3.connect(database)
@@ -319,34 +319,34 @@ def test_observed_graph_attribution_and_atomic_read(repo, tmp_path, counts):
     def interleave(sql):
         if "SELECT state, path, mode" in sql and not published:
             published.append(True)
-            workflow_facts.observe(writer, repo, PATHS, second)
+            workflow_index.observe(writer, repo, PATHS, second)
 
     reader.set_trace_callback(interleave)
-    head, freshness, graph = workflow_facts.observed_graph(reader, repo, PATHS)
+    head, freshness, graph = workflow_index.observed_graph(reader, repo, PATHS)
     reader.set_trace_callback(None)
     assert published and (head, freshness) == (first, "current")
     assert graph.store.by_id["A"].title == "Before"
     counts[0].clear()
     counts[1].clear()
-    head, freshness, graph = workflow_facts.observed_graph(reader, repo, PATHS)
+    head, freshness, graph = workflow_index.observed_graph(reader, repo, PATHS)
     assert (head, freshness, graph.store.by_id["A"].title) == (
         second, "current", "After",
     )
     assert not counts[0] and not counts[1]
     statements = []
     reader.set_trace_callback(statements.append)
-    assert workflow_facts.current_graph(reader, repo, PATHS, first) is None
+    assert workflow_index.current_graph(reader, repo, PATHS, first) is None
     reader.set_trace_callback(None)
     assert not any("workflow_blob" in sql or "workflow_claim" in sql
                    for sql in statements)
-    workflow_facts.mark_unknown(writer)
-    head, freshness, graph = workflow_facts.observed_graph(reader, repo, PATHS)
+    workflow_index.mark_unknown(writer)
+    head, freshness, graph = workflow_index.observed_graph(reader, repo, PATHS)
     assert (head, freshness, graph.store.by_id["A"].title) == (
         second, "unknown", "After",
     )
     statements.clear()
     reader.set_trace_callback(statements.append)
-    assert workflow_facts.current_graph(reader, repo, PATHS, second) is None
+    assert workflow_index.current_graph(reader, repo, PATHS, second) is None
     reader.set_trace_callback(None)
     assert not any("workflow_blob" in sql or "workflow_claim" in sql
                    for sql in statements)
@@ -543,12 +543,12 @@ def test_selection_matches_store_with_reservations_and_terminal_dependencies(rep
     request = put(repo, "todo", "R", abandonment("A"))
     cache = WorkflowProjectionCache(repo, PATHS)
     connection = sqlite3.connect(":memory:")
-    workflow_facts.initialize(connection)
+    workflow_index.initialize(connection)
 
     def observe():
         head = commit(repo)
         historical = cache.observe(head).graph
-        current = workflow_facts.observe(connection, repo, PATHS, head)
+        current = workflow_index.observe(connection, repo, PATHS, head)
         assert current == historical
         return current
 

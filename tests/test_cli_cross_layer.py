@@ -416,41 +416,10 @@ def test_status_reports_nested_code_and_control_observations(git_fixture):
     assert payload["observation"]["control"]["branch"] == "devlegate/control"
     assert payload["tickets"]["next"]["id"] == "T-1"
 
-def test_status_table_and_machine_formats_share_service_state(monkeypatch, capsys):
-    observation = GitObservation(
-        "main", False, "local", "origin/main", "remote", True, "fingerprint"
-    )
-    plan = ExecutionPlan("none", "no runnable tickets", code=observation)
-    snapshot = StatusSnapshot(
-        "idle",
-        None,
-        False,
-        observation,
-        None,
-        (("backlog", 0), ("todo", 0), ("review", 0), ("accepted", 0), ("done", 0),
-         ("abandoned", 0)),
-        (),
-        (),
-        (),
-        (),
-        None,
-        plan,
-    )
-    monkeypatch.setattr(
-        "devlegate.cli._read_only_view",
-        lambda _env: ReadOnlyView(snapshot, "running"),
-    )
-    monkeypatch.setattr(
-        "devlegate.cli._project_target",
-        lambda **_kwargs: ProjectTarget(
-            "test",
-            Path("/tmp/test-project/.env"),
-            Path("/tmp/test-project"),
-            RuntimeLocator(
-                Path("/tmp/test-project"), Path("/tmp/test-state"), "a" * 64
-            ),
-        ),
-    )
+def test_status_table_and_machine_formats_share_service_state(
+    cli_daemon, monkeypatch, capsys,
+):
+    expected = cli_daemon.published_status_payload()
 
     monkeypatch.setattr(sys, "argv", ["devlegate", "status"])
     assert main() == 0
@@ -466,9 +435,11 @@ def test_status_table_and_machine_formats_share_service_state(monkeypatch, capsy
     assert main() == 0
     yaml_value = nanoyaml.loads(capsys.readouterr().out)
     assert yaml_value == json_value
-    assert json_value["service"] == {"state": "running"}
+    assert json_value["service"]["state"] == "running"
 
-    assert yaml_value["plan"] == plan.as_dict()
+    assert yaml_value["plan"] == expected["plan"]
+    assert yaml_value["workflow_observation"] == expected["workflow_observation"]
+    assert yaml_value["diagnostics"]["state"] == "unavailable"
 
 def test_missing_control_blocks_without_product_mutation(git_fixture):
     control = git_fixture["control"]

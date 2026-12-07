@@ -8,7 +8,6 @@ import json
 import pytest
 
 from devlegate.cli import _execution_projection, _render_check_text, _render_status_text
-from devlegate.ipc_client import decode_status
 from devlegate.output import render_grid, render_table
 from devlegate.runtime import (
     BlockedReason,
@@ -163,17 +162,6 @@ def test_running_service_with_complete_execution_shape_requires_recovery_evidenc
     assert _execution_projection(snapshot, None, "running")["state"] == (
         "recovery-required"
     )
-
-
-def test_old_status_payload_without_live_evidence_is_unverified():
-    snapshot = _execution_snapshot("agent_running", "worker-running")
-    payload = snapshot.as_dict()
-    payload["execution"].pop("stage")
-    payload["execution"].pop("execution_id")
-
-    decoded = decode_status(payload)
-
-    assert _execution_projection(decoded, None, "running")["state"] == "unverified"
 
 
 def test_unverified_execution_remains_diagnosable_in_active_grid():
@@ -531,7 +519,6 @@ def test_global_blocking_reason_has_no_fabricated_ticket_dependency():
 
     payload = snapshot.as_dict()
     assert payload["tickets"]["blocked"][0]["reason"] == {"kind": "repository"}
-    assert decode_status(payload).blocked == snapshot.blocked
     output = _render_status_text(
         snapshot, "stopped", _execution_projection(snapshot, None, "stopped")
     )
@@ -781,9 +768,8 @@ def test_unicode_width_policy_and_minimum_overflow(monkeypatch):
 
 
 @pytest.mark.parametrize("output_format", ["json", "yaml"])
-@pytest.mark.parametrize("published", [True, False])
-def test_machine_status_round_trip_is_independent_of_table_layout(
-    tmp_path, monkeypatch, capsys, output_format, published
+def test_standalone_machine_status_is_independent_of_table_layout(
+    tmp_path, monkeypatch, capsys, output_format
 ):
     from types import SimpleNamespace
 
@@ -804,15 +790,11 @@ def test_machine_status_round_trip_is_independent_of_table_layout(
     assert dataclasses.replace(snapshot, workspace_cleanup={
         "status": "clean", "observed_at_unix": 1700000000,
     }).as_dict() == payload
-    diagnostics = {"state": "published" if published else "unavailable"}
-    reset = {"ticket_id": "LAB-2", "status": "started"}
     monkeypatch.setattr(cli, "_project_target", lambda **_kw: SimpleNamespace(
         env_file=tmp_path / ".env",
     ))
     monkeypatch.setattr(cli, "_read_only_view", lambda _: cli.ReadOnlyView(
-        snapshot if published else None, "running",
-        service_metadata={"instance_id": "observed-instance"},
-        diagnostics=diagnostics, reset=reset if published else None,
+        snapshot, "stopped",
     ))
 
     def forbidden(*_args, **_kwargs):
@@ -829,20 +811,9 @@ def test_machine_status_round_trip_is_independent_of_table_layout(
         decoded = json.loads(serialized)
     else:
         decoded = nanoyaml.loads(serialized)
-    assert decoded["service"] == {
-        "state": "running", "instance_id": "observed-instance",
-    }
-    assert decoded["diagnostics"] == diagnostics
-    if not published:
-        assert set(decoded) == {
-            "client", "service", "diagnostics", "plan", "execution", "integration",
-            "reconciliation",
-        }
-        assert decoded["plan"] is None
-        assert decoded["execution"] is None
-        assert decoded["integration"] is None
-        return
-    assert decoded["reset"] == reset
+    assert decoded["service"] == {"state": "stopped"}
     assert decoded["tickets"]["eligible"] == [{"id": "LAB-2", "title": title}]
     assert decoded["tickets"]["blocked"][0]["reason"] == {"kind": "repository"}
-    assert decode_status(decoded).as_dict() == payload
+    assert {key: decoded[key] for key in payload if key != "execution"} == {
+        key: value for key, value in payload.items() if key != "execution"
+    }

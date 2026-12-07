@@ -39,7 +39,6 @@ from devlegate.ipc_client import (
     decode_reconcile_control_ack,
     decode_retry_ack,
     decode_retry_candidates,
-    decode_status,
     request,
 )
 from devlegate.launcher import LaunchCommand, product_launcher
@@ -129,7 +128,7 @@ class ReadOnlyView:
     diagnostics: dict[str, object] | None = None
     reset: dict[str, object] | None = None
     owner_progress: dict[str, object] | None = None
-    initial_workflow: dict[str, object] | None = None
+    committed_workflow: dict[str, object] | None = None
     owner_plan: dict[str, object] | None = None
     integration: dict[str, object] | None = None
     observed_execution: dict[str, object] | None = None
@@ -198,51 +197,45 @@ def _read_only_view(env_file: Path) -> ReadOnlyView:
                 raise DevlegateError(str(ipc_error)) from ipc_error
             raise DevlegateError(str(error)) from ipc_error
         assert response is not None
-        try:
-            diagnostics = response.get("diagnostics")
-            unavailable = (isinstance(diagnostics, dict)
-                           and diagnostics.get("state") == "unavailable")
-            value = None if unavailable else decode_status(response)
-            live_execution = response.get("live_execution")
-            if not isinstance(live_execution, dict):
-                live_execution = None
-            elif "worker_identity" in live_execution:
-                live_execution = {
-                    key: item
-                    for key, item in live_execution.items()
-                    if key != "worker_identity"
-                }
-            return ReadOnlyView(
-                value,
-                "running",
-                live_execution,
-                service_metadata=_service_metadata(response),
-                worker_liveness=(
-                    liveness if isinstance(
-                        liveness := response.get("worker_liveness"), dict
-                    ) else None
-                ),
-                diagnostics=diagnostics if isinstance(diagnostics, dict) else None,
-                reset=response.get("reset") if isinstance(response.get("reset"), dict)
-                else None,
-                owner_progress=(response.get("owner_progress") if isinstance(
-                    response.get("owner_progress"), dict
-                ) else None),
-                initial_workflow=({
-                    "workflow_observation": response.get("workflow_observation"),
-                    "tickets": response.get("tickets"),
-                } if unavailable else None),
-                owner_plan=(response.get("plan") if isinstance(
-                    response.get("plan"), dict) else None),
-                integration=(response.get("integration") if isinstance(
-                    response.get("integration"), dict) else None),
-                observed_execution=(response.get("execution") if isinstance(
-                    response.get("execution"), dict) else None),
-                reconciliation=(response.get("reconciliation") if isinstance(
-                    response.get("reconciliation"), dict) else None),
-            )
-        except IPCClientError as decode_error:
-            raise DevlegateError(str(decode_error)) from decode_error
+        diagnostics = response.get("diagnostics")
+        live_execution = response.get("live_execution")
+        if not isinstance(live_execution, dict):
+            live_execution = None
+        elif "worker_identity" in live_execution:
+            live_execution = {
+                key: item
+                for key, item in live_execution.items()
+                if key != "worker_identity"
+            }
+        return ReadOnlyView(
+            None,
+            "running",
+            live_execution,
+            service_metadata=_service_metadata(response),
+            worker_liveness=(
+                liveness if isinstance(
+                    liveness := response.get("worker_liveness"), dict
+                ) else None
+            ),
+            diagnostics=diagnostics if isinstance(diagnostics, dict) else None,
+            reset=response.get("reset") if isinstance(response.get("reset"), dict)
+            else None,
+            owner_progress=(response.get("owner_progress") if isinstance(
+                response.get("owner_progress"), dict
+            ) else None),
+            committed_workflow={
+                "workflow_observation": response.get("workflow_observation"),
+                "tickets": response.get("tickets"),
+            },
+            owner_plan=(response.get("plan") if isinstance(
+                response.get("plan"), dict) else None),
+            integration=(response.get("integration") if isinstance(
+                response.get("integration"), dict) else None),
+            observed_execution=(response.get("execution") if isinstance(
+                response.get("execution"), dict) else None),
+            reconciliation=(response.get("reconciliation") if isinstance(
+                response.get("reconciliation"), dict) else None),
+        )
     except RuntimeLocatorError as error:
         raise DevlegateError(str(error)) from error
 
@@ -3643,7 +3636,7 @@ def _main() -> int:
                     "service": {"state": view.service_state,
                                 **(view.service_metadata or {})},
                     "diagnostics": view.diagnostics,
-                    **(view.initial_workflow or {}),
+                    **(view.committed_workflow or {}),
                     "execution": view.observed_execution,
                 }
                 if view.owner_progress is not None:
@@ -3685,11 +3678,11 @@ def _main() -> int:
                                 for key, value in view.owner_progress.items()
                             ],
                         )
-                    if view.initial_workflow is not None:
+                    if view.committed_workflow is not None:
                         text += "\n" + render_grid(
                             "Workflow observation", ("Field", "Observation"), [
                                 (key, json.dumps(value, ensure_ascii=True))
-                                for key, value in view.initial_workflow.items()
+                                for key, value in view.committed_workflow.items()
                             ],
                         )
                     if view.owner_plan is not None:
@@ -3720,26 +3713,13 @@ def _main() -> int:
                 "service": {"state": view.service_state},
                 **snapshot.as_dict(),
             }
-            if view.service_metadata is not None:
-                payload["service"].update(view.service_metadata)
             if view.service_failure is not None:
                 payload["service"]["failure"] = view.service_failure
-            if view.diagnostics is not None:
-                payload["diagnostics"] = view.diagnostics
-            if view.owner_progress is not None:
-                payload["owner_progress"] = view.owner_progress
-            if view.reset is not None:
-                payload["reset"] = view.reset
             payload["execution"] = {
                 **payload["execution"],
                 "state": execution["state"],
                 "ticket_title": execution["ticket_title"],
             }
-            if view.live_execution is not None:
-                payload["live_execution"] = view.live_execution
-            if view.worker_liveness is not None:
-                execution["worker_liveness"] = view.worker_liveness
-                payload["execution"]["worker_liveness"] = view.worker_liveness
             text = ""
             if args.output_format == "table":
                 text = _render_status_text(
@@ -3749,34 +3729,12 @@ def _main() -> int:
                     view.service_failure,
                     view.service_metadata,
                 )
-                if view.diagnostics is not None:
-                    text += "\nDiagnostics: last owner publication; may be stale"
-                if view.reset is not None:
-                    text += "\n" + render_grid(
-                        "Reset (associated owner publication)",
-                        ("Field", "Observation"),
-                        [(key, json.dumps(value, ensure_ascii=True))
-                         for key, value in view.reset.items()],
-                    )
             emit(payload, args.output_format, text)
             return (
                 1
                 if (
                     view.service_failure is not None
-                    or (
-                        snapshot.plan.action == "blocked"
-                        and snapshot.bound_ticket_id is None
-                    )
-                    or (
-                        snapshot.plan.action == "blocked"
-                        and snapshot.bound_ticket_id is not None
-                        and not (
-                            isinstance(view.service_metadata, dict)
-                            and isinstance(view.service_metadata.get("lifecycle"), dict)
-                            and view.service_metadata["lifecycle"].get("intent")
-                            in {"stop", "restart"}
-                        )
-                    )
+                    or snapshot.plan.action == "blocked"
                 )
                 else 0
             )

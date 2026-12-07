@@ -37,7 +37,7 @@ def test_exact_workflow_proof_is_independent_of_unknown_current_facts(
 ):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
     head, _ = engine._sync_control()
-    engine._mark_workflow_facts_unknown()
+    engine._mark_workflow_index_unknown()
     with pytest.raises(runtime.WorkflowBlockedError, match="unavailable or stale"):
         engine._ticket_store(head=head, require_clean=True, current_facts=True)
     assert engine._ticket_store(head=head, require_clean=True).selected().id == "T-1"

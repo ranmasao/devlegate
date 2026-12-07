@@ -446,7 +446,7 @@ def test_published_lifecycle_settles_when_fact_acquisition_fails(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    observe = devlegate._observe_workflow_facts
+    observe = devlegate._observe_workflow_index
     failures = []
 
     def fail_after_publication(head):
@@ -463,7 +463,7 @@ def test_published_lifecycle_settles_when_fact_acquisition_fails(
             pytest.fail("database open failure was not raised")
         observe(head)
 
-    monkeypatch.setattr(devlegate, "_observe_workflow_facts", fail_after_publication)
+    monkeypatch.setattr(devlegate, "_observe_workflow_index", fail_after_publication)
     assert run_test_iteration(devlegate) == 1
     assert failures
     assert state_payload(state)["phase"] == "idle"

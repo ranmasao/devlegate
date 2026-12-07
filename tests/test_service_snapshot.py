@@ -60,7 +60,7 @@ def test_published_workflow_status_is_independently_attributed(tmp_path, monkeyp
     assert initial["tickets"]["eligible"] is None
 
     head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
-    engine._observe_workflow_facts(head)
+    engine._observe_workflow_index(head)
     monkeypatch.setattr(
         subprocess, "Popen", lambda *a, **k: pytest.fail("Git launched")
     )
@@ -71,7 +71,7 @@ def test_published_workflow_status_is_independently_attributed(tmp_path, monkeyp
     assert [ticket["id"] for ticket in known["tickets"]["eligible"]] == ["T-1"]
     assert known["tickets"]["review"] == []
     assert known["tickets"]["accepted"] == []
-    engine._mark_workflow_facts_unknown()
+    engine._mark_workflow_index_unknown()
     failed = engine.published_status_payload()
     assert failed["workflow_observation"]["freshness"] == "unknown"
     assert failed["workflow_observation"]["control_head"] == head
@@ -92,11 +92,11 @@ def test_unchanged_owner_publication_does_not_acquire_write_transaction(
         return connection
 
     monkeypatch.setattr(engine._runtime_store, "_connect", traced_connect)
-    engine._observe_workflow_facts(head)
+    engine._observe_workflow_index(head)
     assert any("BEGIN IMMEDIATE" in sql for sql in statements)
     statements.clear()
     # Each publication opens a fresh connection, as does a restarted owner.
-    engine._observe_workflow_facts(head)
+    engine._observe_workflow_index(head)
     assert not any("BEGIN IMMEDIATE" in sql for sql in statements)
     assert not any(sql.lstrip().startswith(("CREATE", "INSERT", "UPDATE", "DELETE"))
                    for sql in statements)
@@ -106,7 +106,7 @@ def test_unchanged_owner_publication_does_not_acquire_write_transaction(
 
 
 def test_status_during_initial_database_creation_is_unknown(tmp_path, monkeypatch):
-    from devlegate import workflow_facts
+    from devlegate import workflow_index
 
     engine, _ = make_engine(tmp_path, monkeypatch)
     engine._runtime_store._path = tmp_path / "starting.sqlite3"
@@ -124,7 +124,7 @@ def test_status_during_initial_database_creation_is_unknown(tmp_path, monkeypatc
                     assert release.wait(5)
 
             connection.set_trace_callback(pause)
-            workflow_facts.initialize(connection)
+            workflow_index.initialize(connection)
         except BaseException as error:
             errors.append(error)
         finally:
@@ -884,16 +884,16 @@ def test_status_integration_uses_durable_state_after_failed_save(tmp_path, monke
 
 
 def test_status_reads_integration_and_workflow_in_one_snapshot(tmp_path, monkeypatch):
-    from devlegate import workflow_facts
+    from devlegate import workflow_index
 
     engine, _state = make_engine(tmp_path, monkeypatch)
     head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
     checkpoint = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
-    engine._observe_workflow_facts(head)
+    engine._observe_workflow_index(head)
     engine._save_state("idle", accepted_integration={
         "ticket_id": "T-1", "checkpoint": checkpoint, "control_head": head,
     })
-    original = workflow_facts.observed_graph
+    original = workflow_index.observed_graph
 
     def interleaved(connection, *args, **kwargs):
         writer = engine._runtime_store._connect(read_only=False)
@@ -906,7 +906,7 @@ def test_status_reads_integration_and_workflow_in_one_snapshot(tmp_path, monkeyp
             writer.close()
         return original(connection, *args, **kwargs)
 
-    monkeypatch.setattr(workflow_facts, "observed_graph", interleaved)
+    monkeypatch.setattr(workflow_index, "observed_graph", interleaved)
     payload = engine.published_status_payload()
     assert payload["integration"]["ticket_id"] == "T-1"
     assert payload["workflow_observation"]["control_head"] == head

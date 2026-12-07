@@ -329,7 +329,10 @@ def test_status_uses_daemon_ipc_without_fallback(
     cli_daemon, git_fixture, monkeypatch, capsys
 ):
     config = _short_runtime_config(git_fixture)
-    expected = cli_daemon.status_view().as_dict()
+    expected = cli_daemon.published_status_payload()
+    monkeypatch.setattr(cli_daemon, "status_view", lambda: pytest.fail(
+        "hosted informational status requested guarded diagnostics"
+    ))
     monkeypatch.setattr(
         "devlegate.cli._service_engine",
         lambda *_args, **_kwargs: pytest.fail("direct fallback used"),
@@ -340,7 +343,7 @@ def test_status_uses_daemon_ipc_without_fallback(
         ["devlegate", "--env", str(config), "status"],
     )
 
-    assert main() == (1 if expected["plan"]["action"] == "blocked" else 0)
+    assert main() == 0
     human = capsys.readouterr().out
     assert f"Service version: {__version__}" in human
     assert "Warning: the running service uses a different" not in human
@@ -350,33 +353,26 @@ def test_status_uses_daemon_ipc_without_fallback(
         "argv",
         ["devlegate", "--env", str(config), "status", "--json"],
     )
-    assert main() == (1 if expected["plan"]["action"] == "blocked" else 0)
+    assert main() == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["client"] == {"version": __version__}
     assert payload["service"]["state"] == "running"
     assert payload["service"]["version"] == __version__
     assert isinstance(payload["service"]["pid"], int)
     assert set(payload) == {"client", "service", *expected}
-    assert payload["execution"] == {
-        **expected["execution"],
-        "state": "idle",
-    }
+    assert payload["execution"] == expected["execution"]
     for key, value in expected.items():
         if key not in {"execution", "service"}:
             assert payload[key] == value
 
 @pytest.mark.parametrize("output", ["json", "yaml", "table"])
+@pytest.mark.parametrize("cli_daemon", [False], indirect=True)
 def test_status_before_diagnostics_preserves_live_identity(
     cli_daemon, git_fixture, monkeypatch, capsys, output,
 ):
     from devlegate._vendor import nanoyaml
-    from devlegate.service import ServiceEngine
 
     config = _short_runtime_config(git_fixture)
-    cli_daemon._published_status_snapshot = None
-    monkeypatch.setattr(cli_daemon, "published_status_payload", lambda: (
-        ServiceEngine.published_status_payload(cli_daemon)
-    ))
     monkeypatch.setattr(cli, "_service_engine",
                         lambda *_a, **_kw: pytest.fail("direct fallback used"))
     monkeypatch.setattr(sys, "argv", [
@@ -404,7 +400,10 @@ def test_status_plan_uses_daemon_ipc_without_fallback(
     cli_daemon, git_fixture, monkeypatch, capsys
 ):
     config = _short_runtime_config(git_fixture)
-    expected = cli_daemon.status_view().plan.as_dict()
+    with redirect_stdout(io.StringIO()):
+        assert cli_daemon.run_iteration() == 0
+    expected = cli_daemon.published_status_payload()["plan"]
+    assert expected is not None
     monkeypatch.setattr(
         "devlegate.cli._service_engine",
         lambda *_args, **_kwargs: pytest.fail("direct fallback used"),
@@ -431,6 +430,8 @@ def test_blocked_dependency_status_uses_daemon_semantics(
     )
     git(control, "add", ".")
     git(control, "commit", "-m", "add blocked dependency")
+    git(control, "push", "origin", "HEAD:devlegate/control")
+    head, _ = cli_daemon._sync_control()
     config = _short_runtime_config(git_fixture)
     monkeypatch.setattr(
         "devlegate.cli._service_engine",
@@ -439,14 +440,18 @@ def test_blocked_dependency_status_uses_daemon_semantics(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["devlegate", "--env", str(config), "status"],
+        ["devlegate", "--env", str(config), "status", "--json"],
     )
 
     assert main() == 0
-    output = capsys.readouterr().out
-    assert "T-1" in output
-    assert "Waiting" in output
-    assert "D-1 unfinished (review)" in output
+    output = json.loads(capsys.readouterr().out)
+    assert output["workflow_observation"] == {
+        "control_head": head, "freshness": "current", "diagnostics": [],
+    }
+    assert output["tickets"]["counts"]["todo"] == 1
+    assert output["tickets"]["eligible"] == []
+    assert output["tickets"]["review"] == [{"id": "D-1", "title": "Dependency"}]
+    assert output["tickets"]["blocked"] is None
 
 def test_retry_uses_daemon_authority_and_never_constructs_cli_engine(
     cli_daemon, git_fixture, monkeypatch, capsys
@@ -896,7 +901,7 @@ def test_daemon_application_error_is_authoritative(
     def fail_status():
         raise DevlegateError("authoritative daemon failure")
 
-    monkeypatch.setattr(cli_daemon, "status_view", fail_status)
+    monkeypatch.setattr(cli_daemon, "published_status_payload", fail_status)
     monkeypatch.setattr(
         "devlegate.cli._service_engine",
         lambda *_args, **_kwargs: pytest.fail("direct fallback used"),

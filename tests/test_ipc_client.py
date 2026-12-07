@@ -3,15 +3,12 @@
 # SPDX-License-Identifier: EUPL-1.2
 import socket
 import threading
-from copy import deepcopy
 
 import pytest
 
 from devlegate.cli import _execution_projection, _render_status_text
 from devlegate.ipc_client import (
     IPCClientError,
-    decode_plan,
-    decode_status,
     request,
 )
 from devlegate.ipc_protocol import (
@@ -183,7 +180,7 @@ def representative_plan():
     )
 
 
-def test_status_round_trip_preserves_complete_view():
+def test_standalone_status_serializes_complete_view():
     plan = representative_plan()
     snapshot = StatusSnapshot(
         "agent_running",
@@ -249,16 +246,33 @@ def test_status_round_trip_preserves_complete_view():
         "ticket_id": "T-1",
         "reason": "execution worktree is dirty",
     }
-    assert decode_status(payload) == snapshot
+    assert payload["tickets"]["blocked"] == [{
+        "id": "T-2", "title": "Waiting",
+        "reason": {"kind": "dependencies", "tickets": [
+            {"id": "D-1", "state": "review"},
+        ]},
+    }]
+    assert payload["failed_executions"] == [{
+        "id": "F-1", "title": "Failed", "reason": "broken",
+        "retryable": True, "nonretryable_reason": None,
+        "interruption_kind": "operator_abort", "manual_retry_required": False,
+    }]
 
 
-def test_plan_round_trip_preserves_complete_view():
+def test_standalone_plan_serializes_complete_view():
     plan = representative_plan()
 
-    assert decode_plan(plan.as_dict()) == plan
+    payload = plan.as_dict()
+    assert payload["action"] == "run-worker"
+    assert payload["reason"] == plan.reason
+    assert payload["ticket"] == {"id": "T-1", "title": "Ticket", "state": "todo"}
+    assert payload["bound"] is True
+    assert payload["observation"] == {
+        "code": plan.code.as_dict(), "control": plan.control.as_dict(),
+    }
 
 
-def test_status_text_is_identical_after_ipc_round_trip():
+def test_standalone_status_text_renders_dependencies():
     snapshot = StatusSnapshot(
         "idle",
         None,
@@ -281,14 +295,12 @@ def test_status_text_is_identical_after_ipc_round_trip():
         representative_plan(),
     )
 
-    ipc_snapshot = decode_status(snapshot.as_dict())
-    ipc_text = _render_status_text(
-        ipc_snapshot, "stopped", _execution_projection(ipc_snapshot, None)
-    )
     direct_text = _render_status_text(
         snapshot, "stopped", _execution_projection(snapshot, None)
     )
-    assert ipc_text == direct_text
+    assert "T-2" in direct_text
+    assert "D-1" in direct_text
+    assert "review" in direct_text
 
 
 @pytest.mark.parametrize("status", ["pending", "resolved"])
@@ -335,78 +347,3 @@ def test_reconciliation_text_distinguishes_actionable_history(status):
         assert "Reconciliation required:" not in text
         assert "  ticket: T-1" not in text
     assert snapshot.plan.action == "run-worker"
-
-
-def test_counts_decode_in_canonical_order():
-    value = StatusSnapshot(
-        "idle",
-        None,
-        False,
-        representative_observation(),
-        None,
-        (("backlog", 1), ("todo", 2), ("review", 3), ("accepted", 4), ("done", 5),
-         ("abandoned", 6)),
-        (),
-        (),
-        (),
-        (),
-        None,
-        ExecutionPlan("none", "none", code=representative_observation()),
-    ).as_dict()
-    value["tickets"]["counts"] = {
-        "abandoned": 6,
-        "done": 5,
-        "accepted": 4,
-        "review": 3,
-        "todo": 2,
-        "backlog": 1,
-    }
-
-    assert decode_status(value).counts == (
-        ("backlog", 1),
-        ("todo", 2),
-        ("review", 3),
-        ("accepted", 4),
-        ("done", 5),
-        ("abandoned", 6),
-    )
-
-
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        lambda value: value["tickets"]["blocked"][0]["reason"]["tickets"][0].pop(
-            "state"
-        ),
-        lambda value: value["tickets"]["counts"].pop("todo"),
-        lambda value: value["tickets"]["counts"].update({"unexpected": 1}),
-        lambda value: value["tickets"]["counts"].update({"todo": True}),
-    ],
-)
-def test_malformed_status_nested_shapes_raise_ipc_error(mutate):
-    snapshot = StatusSnapshot(
-        "idle",
-        None,
-        False,
-        representative_observation(),
-        None,
-        (("backlog", 1), ("todo", 2), ("review", 3), ("accepted", 4), ("done", 5),
-         ("abandoned", 6)),
-        (),
-        (
-            (
-                "T-2",
-                "Waiting",
-                BlockedReason("dependencies", tickets=(("D-1", "review"),)),
-            ),
-        ),
-        (),
-        (),
-        None,
-        ExecutionPlan("none", "none", code=representative_observation()),
-    )
-    value = deepcopy(snapshot.as_dict())
-    mutate(value)
-
-    with pytest.raises(IPCClientError):
-        decode_status(value)

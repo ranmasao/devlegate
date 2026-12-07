@@ -1078,7 +1078,7 @@ class ServiceEngine:
         result["plan"] = plan.as_dict() if plan is not None else None
         # Workflow facts have their own publication boundary and attribution;
         # the guarded status snapshot is not proof of the current committed graph.
-        from . import workflow_facts
+        from . import workflow_index
 
         head, freshness, graph, integration = None, "initializing", None, None
         reconciliation = None
@@ -1104,7 +1104,7 @@ class ServiceEngine:
                     if isinstance(intent, dict):
                         integration = intent.get("ticket_id")
                 if "workflow_observation" in tables:
-                    head, freshness, graph = workflow_facts.observed_graph(
+                    head, freshness, graph = workflow_index.observed_graph(
                         connection, self.control_worktree, self._workflow_paths(),
                         include_bodies=False,
                     )
@@ -1363,7 +1363,7 @@ class ServiceEngine:
                 self._inspection_slots.release()
 
     def _inspect_current_ticket(self, object_id: str) -> dict:
-        from . import workflow_facts
+        from . import workflow_index
 
         observation = {"id": object_id, "control_head": None,
                        "freshness": "initializing", "resolution": "unknown",
@@ -1376,7 +1376,7 @@ class ServiceEngine:
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' "
                     "AND name = 'workflow_observation'"
                 ).fetchone():
-                    observation = workflow_facts.current_ticket(
+                    observation = workflow_index.current_ticket(
                         connection, self.control_worktree, object_id,
                         paths=self._workflow_paths(),
                     )
@@ -2961,7 +2961,7 @@ class ServiceEngine:
         return self._stop_requested() or self._lifecycle_drain_pending()
 
     def _committed_workflow(self, head: str) -> WorkflowProjection:
-        from . import workflow_facts
+        from . import workflow_index
 
         self._assert_repository_owner()
         if self._runtime_store.path.exists():
@@ -2972,7 +2972,7 @@ class ServiceEngine:
                     "AND name = 'workflow_observation'"
                 ).fetchone()
                 if available:
-                    graph = workflow_facts.current_graph(
+                    graph = workflow_index.current_graph(
                         connection, self.control_worktree, self._workflow_paths(), head,
                     )
                     if graph is not None:
@@ -3529,47 +3529,47 @@ class ServiceEngine:
                 accepted_integration=self._observe_accepted_control_integration,
                 log=_log,
             )
-            self._observe_workflow_facts(result[0])
+            self._observe_workflow_index(result[0])
             return result
         except (ControlGitWorkflowError, GitObservationError) as error:
-            from . import workflow_facts
+            from . import workflow_index
 
             self._assert_repository_owner()
             connection = self._runtime_store._connect(read_only=False)
             try:
-                workflow_facts.initialize(connection)
-                workflow_facts.mark_unknown(connection)
+                workflow_index.initialize(connection)
+                workflow_index.mark_unknown(connection)
             finally:
                 connection.close()
             raise WorkflowBlockedError(str(error)) from error
 
-    def _observe_workflow_facts(self, head: str) -> None:
+    def _observe_workflow_index(self, head: str) -> None:
         """Publish facts for a control head already verified by the owner."""
-        from . import workflow_facts
+        from . import workflow_index
 
         self._assert_repository_owner()
         connection = self._runtime_store._connect(read_only=False)
         try:
-            workflow_facts.initialize(connection)
-            workflow_facts.observe(
+            workflow_index.initialize(connection)
+            workflow_index.observe(
                 connection, self.control_worktree, self._workflow_paths(), head,
                 assemble_graph=False,
             )
         finally:
             connection.close()
 
-    def _mark_workflow_facts_unknown(self) -> None:
-        from . import workflow_facts
+    def _mark_workflow_index_unknown(self) -> None:
+        from . import workflow_index
 
         self._assert_repository_owner()
         connection = self._runtime_store._connect(read_only=False)
         try:
-            workflow_facts.initialize(connection)
-            workflow_facts.mark_unknown(connection)
+            workflow_index.initialize(connection)
+            workflow_index.mark_unknown(connection)
         finally:
             connection.close()
 
-    def _observe_published_workflow_facts(self, head: str) -> None:
+    def _observe_published_workflow_index(self, head: str) -> None:
         """Refresh diagnostics after settlement without changing effect authority.
 
         The lifecycle marks the prior sample unknown before doing any Git work.
@@ -3577,7 +3577,7 @@ class ServiceEngine:
         into a failed publication or prevent its existing settlement path.
         """
         try:
-            self._observe_workflow_facts(head)
+            self._observe_workflow_index(head)
         except (
             GitObservationError, RuntimeStoreError, sqlite3.Error, OSError,
         ) as error:
@@ -9750,7 +9750,7 @@ class ServiceEngine:
         self._validate_control_worktree()
         # A replay can fast-forward or create a local commit before publication.
         # Do not advertise the previous sample as current during that interval.
-        self._mark_workflow_facts_unknown()
+        self._mark_workflow_index_unknown()
         for _attempt in range(3):
             status = self._status_runtime(self.control_worktree)
             if status:
@@ -9823,7 +9823,7 @@ class ServiceEngine:
                         "control HEAD changed during lifecycle replay"
                     )
                 self._validate_control_worktree()
-                self._observe_published_workflow_facts(head)
+                self._observe_published_workflow_index(head)
                 return head
             if local_head != report.control_head:
                 try:
@@ -9906,7 +9906,7 @@ class ServiceEngine:
                     raise WorkflowBlockedError(
                         "control HEAD changed during lifecycle publication"
                     )
-                self._observe_published_workflow_facts(lifecycle_head)
+                self._observe_published_workflow_index(lifecycle_head)
                 return lifecycle_head
             _log(
                 f"lifecycle push raced with control update; retrying ({_attempt + 1}/3)"

@@ -173,7 +173,7 @@ def git_fixture(tmp_path, request, short_state_dir):
     return _make_git_fixture(tmp_path, request, short_state_dir, "empty-control")
 
 @pytest.fixture
-def cli_daemon(git_fixture, monkeypatch):
+def cli_daemon(git_fixture, monkeypatch, request):
     """IPC server only; routing and views, not owner-side mutation coverage."""
     monkeypatch.chdir(git_fixture["working"])
     config = _short_runtime_config(git_fixture)
@@ -189,8 +189,9 @@ def cli_daemon(git_fixture, monkeypatch):
     with redirect_stdout(io.StringIO()):
         assert engine.control_init() == 0
     authority = engine._lock()
+    if getattr(request, "param", True):
+        engine._sync_control()
     engine.ensure_hosted_views()
-    engine.published_status_payload = lambda: engine.status_view().as_dict()
     retry_candidates = engine.retry_candidates_view
     engine.published_retry_candidates_view = retry_candidates
     drop_candidates = engine.drop_candidates_view

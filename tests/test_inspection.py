@@ -499,7 +499,6 @@ def test_status_unpublished_diagnostics(owner, short_state_dir, monkeypatch):
     from devlegate.ipc_client import IPCClientError
     from devlegate.ipc_server import UnixIPCServer
 
-    owner._published_status_snapshot = None
     monkeypatch.setattr("subprocess.Popen", lambda *_a, **_kw: pytest.fail("Git work"))
     server = UnixIPCServer(owner, short_state_dir / "status.sock")
     server.start()
@@ -943,12 +942,12 @@ def test_real_socket_inspection_while_mutation_owner_is_held(
 
 def test_current_ticket_ipc_without_git_or_owner_refresh(owner, short_state_dir,
                                                          monkeypatch):
-    from devlegate import workflow_facts
+    from devlegate import workflow_index
     from devlegate.ipc_server import UnixIPCServer
 
     head = git(owner.control_worktree, "rev-parse", "HEAD").stdout.strip()
     connection = owner._runtime_store._connect(read_only=False)
-    workflow_facts.initialize(connection)
+    workflow_index.initialize(connection)
     connection.execute("DELETE FROM workflow_observation")
     connection.commit()
     owner.begin_hosted_owner()
@@ -966,7 +965,7 @@ def test_current_ticket_ipc_without_git_or_owner_refresh(owner, short_state_dir,
             assert initial["resolution"] == "unknown"
             assert initial["freshness"] == "initializing"
 
-        workflow_facts.observe(connection, owner.control_worktree,
+        workflow_index.observe(connection, owner.control_worktree,
                                owner._workflow_paths(), head)
         with monkeypatch.context() as patch:
             patch.setattr(subprocess, "Popen", forbidden)
@@ -978,7 +977,7 @@ def test_current_ticket_ipc_without_git_or_owner_refresh(owner, short_state_dir,
             assert observation["control_head"] == head
             assert observation["resolution"] == "resolved"
             assert observation["freshness"] == "current"
-            workflow_facts.mark_unknown(connection)
+            workflow_index.mark_unknown(connection)
             failed = request(server.path, "inspect", payload)["observation"]
             assert failed["control_head"] == head
             assert failed["resolution"] == "resolved"
@@ -1032,10 +1031,10 @@ def test_large_workflow_owner_and_bounded_ticket_ipc(
         with monkeypatch.context() as patch:
             patch.setattr(workflow_projection, "observe_git", counted)
             start = perf_counter()
-            owner._observe_workflow_facts(head)
+            owner._observe_workflow_index(head)
             elapsed = (perf_counter() - start) * 1000
             cold_calls = len(calls)
-            owner._observe_workflow_facts(head)
+            owner._observe_workflow_index(head)
             cold = owner._ticket_store(head=head, require_clean=True)
         assert len(batches) == 1 and batches[0] > 4 * 1024 * 1024
         assert len(cold.runnable) == 220
@@ -1072,7 +1071,7 @@ def test_large_workflow_owner_and_bounded_ticket_ipc(
         assert request(socket, "inspect", payload)["observation"]["control_head"] == (
             head
         )
-        owner._observe_workflow_facts(malformed_head)
+        owner._observe_workflow_index(malformed_head)
         before = durable_snapshot()
         view = request(socket, "inspect", payload)
         assert view["observation"]["state"] == "review"
