@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "669052b1214f648558aba700094e08ececeaa7a5",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "a3faaebf11d34f61a374218170683cf4",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the canonical IM1 replacement acceptance: build and document a comparable baseline-versus-replacement end-to-end cost and structural evidence set, including ordinary IPC reads, both warmed and cold paths, moves, edits and restart.",
+    "Investigate and resolve the remaining hosted CI failure inventory, particularly owner retry/read behavior and real IPC lifecycle, recovery and integration scenarios; run the whole assignment's focused tests and obtain successful exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/a3faaebf11d34f61a374218170683cf4.md",
+  "report_sha256": "446001b72c01a54a5dd2d0715b284dbb967b7c40e306c272a2a0d39e9bcfa406",
+  "resource_generation": "b2e13226c3e122c2287191c337db9fb960414e12c6fb742414b77e1f30104b4b",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the canonical IM1 replacement acceptance: build and document a comparable baseline-versus-replacement end-to-end cost and structural evidence set, including ordinary IPC reads, both warmed and cold paths, moves, edits and restart.",
+      "Investigate and resolve the remaining hosted CI failure inventory, particularly owner retry/read behavior and real IPC lifecycle, recovery and integration scenarios; run the whole assignment's focused tests and obtain successful exact-checkpoint hosted CI."
+    ],
+    "report": "Reproduced current failures with `./dev test -q tests/test_output.py::test_machine_status_round_trip_is_independent_of_table_layout tests/test_cli_ipc.py::test_status_before_diagnostics_preserves_live_identity tests/test_control_scheduler.py::test_accepted_boundary_diagnostic_is_not_reported_as_dependencies`: 6 failed, 2 passed before edits. The accepted-integration diagnostic failure remains unresolved. `./dev test -q tests/test_ipc_owner.py::test_published_reads_do_not_observe_repository_during_owner_iteration tests/test_inspection.py::test_status_unpublished_diagnostics tests/test_cli_ipc.py::test_foreground_hosts_real_ipc_status_until_stopped` produced 3 failures; only the obsolete unpublished-status assertion was updated, leaving owner retry/read and foreground lifecycle failures for investigation. Final focused command `./dev test -q tests/test_output.py::test_machine_status_round_trip_is_independent_of_table_layout tests/test_cli_ipc.py::test_status_before_diagnostics_preserves_live_identity tests/test_inspection.py::test_status_unpublished_diagnostics` passed 8 tests; `./dev lint` and `git diff --check` passed. Hosted CI run 47829544309 finished with 34 failures, 2767 passed and 5 skipped; run 47831824715 remained in progress at last observation and is not proof for these edits. Existing packed-workflow measurement in tests/test_workflow_consumers.py measures exact historical inspection, not ordinary IPC; no comparable replacement/baseline cost evidence was produced. Stopped with acceptance incomplete because the remaining failure analysis, comparable instrumentation and exact-checkpoint CI are substantial and have not been completed.",
+    "summary": "Updated initial status and machine-output regressions to assert the current owner-progress and workflow-observation schema, including unknown initializing facts."
+  },
+  "workspace_head": "b425149565570cc9a64718086771118052a1657d"
+}
