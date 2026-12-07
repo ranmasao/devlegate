@@ -1064,6 +1064,13 @@ def test_foreground_hosts_real_ipc_status_until_stopped(
         git_fixture["config"].read_text().replace("POLL_INTERVAL=0", "POLL_INTERVAL=1")
     )
     with LiveService(git_fixture["working"], git_fixture["config"]) as service:
+        # IPC readiness precedes the first scheduling observation.
+        def plan_published():
+            response = service.cli("status", "--json")
+            assert response.stdout, response.stderr
+            return json.loads(response.stdout).get("plan") is not None
+
+        service.wait_for(plan_published)
         status = service.cli("status", "--json")
         assert status.returncode == 0, status.stderr
         assert json.loads(status.stdout)["execution"]["phase"] == "idle"

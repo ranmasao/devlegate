@@ -33,7 +33,11 @@ PARSER_VERSION = 1
 
 def initialize(connection: sqlite3.Connection) -> None:
     """Create the current-facts tables in a database owned by the caller."""
-    connection.executescript("""
+    # executescript otherwise commits each DDL statement independently, letting
+    # concurrent readers see the observation table before its dependent tables.
+    with connection:
+        connection.executescript("""
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS workflow_observation (
             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
             control_head TEXT, parser_version INTEGER NOT NULL,
@@ -56,7 +60,8 @@ def initialize(connection: sqlite3.Connection) -> None:
             object_id TEXT NOT NULL, position INTEGER NOT NULL,
             dependency TEXT NOT NULL, PRIMARY KEY (object_id, position)
         );
-    """)
+        COMMIT;
+        """)
 
 
 def mark_unknown(

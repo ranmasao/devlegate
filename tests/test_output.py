@@ -836,6 +836,7 @@ def test_machine_status_round_trip_is_independent_of_table_layout(
     if not published:
         assert set(decoded) == {
             "client", "service", "diagnostics", "plan", "execution", "integration",
+            "reconciliation",
         }
         assert decoded["plan"] is None
         assert decoded["execution"] is None

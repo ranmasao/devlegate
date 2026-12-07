@@ -806,7 +806,6 @@ class ServiceEngine:
         self._published_reset: dict | None = None
         self._watchdog_view: tuple[str, WorkerActivity | None] | None = None
         self._published_retry_candidates: tuple[dict[str, str], ...] | None = None
-        self._published_drop_candidates: tuple[dict[str, str], ...] = ()
         self._automatic_drop_recovery_execution: str | None = None
         self._published_snapshot = ServiceSnapshot(
             lifecycle="initialized",
@@ -1084,22 +1083,29 @@ class ServiceEngine:
         from . import workflow_facts
 
         head, freshness, graph, integration = None, "initializing", None, None
+        reconciliation = None
         if self._runtime_store.path.exists():
             connection = self._runtime_store._connect(read_only=True)
             try:
                 connection.execute("BEGIN")
-                row = connection.execute(
+                # The database file can be visible before the owner's first
+                # schema transaction commits. That is initialization, not an
+                # empty successful workflow observation.
+                tables = {row[0] for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name IN ('runtime_state', 'workflow_observation')"
+                )}
+                row = (connection.execute(
                     "SELECT payload FROM runtime_state WHERE id = 1"
-                ).fetchone()
+                ).fetchone() if "runtime_state" in tables else None)
                 if row is not None:
                     state = json.loads(row[0])
+                    if isinstance(state.get("reconciliation"), dict):
+                        reconciliation = state["reconciliation"]
                     intent = state.get("accepted_integration")
                     if isinstance(intent, dict):
                         integration = intent.get("ticket_id")
-                if connection.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                    "AND name = 'workflow_observation'"
-                ).fetchone():
+                if "workflow_observation" in tables:
                     head, freshness, graph = workflow_facts.observed_graph(
                         connection, self.control_worktree, self._workflow_paths(),
                         include_bodies=False,
@@ -1110,6 +1116,7 @@ class ServiceEngine:
             {"ticket_id": integration, "state": "in-progress"}
             if integration is not None else None
         )
+        result["reconciliation"] = reconciliation
         store = graph.store if graph is not None else None
         result["workflow_observation"] = {
             "control_head": head, "freshness": freshness,
@@ -3676,6 +3683,13 @@ class ServiceEngine:
             self._state.get("phase") == "idle"
             and self._state.get("accepted_integration") is not None
         ):
+            # This pending operation is already durable owner progress. Reporting
+            # it needs no working-workflow reconstruction or fresh Git proof.
+            ticket_id = self._state["accepted_integration"]["ticket_id"]
+            reason = f"accepted integration recovery in progress: {ticket_id}"
+            with self._snapshot_lock:
+                self._published_plan = ExecutionPlan("none", reason)
+            _log(f"no worker scheduled: {reason}")
             return self._recover_accepted_integration()
         reconciliation = self._state.get("reconciliation") or {}
         if (
@@ -4074,7 +4088,7 @@ class ServiceEngine:
         # Retry discovery is display-only.  Reuse the scheduler's already
         # verified observations; admission still obtains its own guarded proof.
         try:
-            failures, _ = self._status_failures(
+            failures, selected_failure = self._status_failures(
                 self._state,
                 {"code": execution_plan.code, "control": execution_plan.control},
                 ticket_store,
@@ -4083,6 +4097,15 @@ class ServiceEngine:
         except (DevlegateError, OSError):
             candidates = None
         else:
+            if selected_failure is not None:
+                reason = selected_failure.nonretryable_reason
+                with self._snapshot_lock:
+                    self._published_plan = dataclasses.replace(
+                        execution_plan, action="none",
+                        reason=("failed execution requires explicit retry"
+                                if reason is None else
+                                f"failed execution blocks admission: {reason}"),
+                    )
             candidates = tuple(
                 {"id": failure.ticket_id, "title": failure.title,
                  "reason": failure.reason, "kind": "failed"}
@@ -5885,6 +5908,15 @@ class ServiceEngine:
             clear_execution=clear_execution,
             **fields,
         )
+        with self._snapshot_lock:
+            self._published_plan = (
+                ExecutionPlan("none", "failed execution requires explicit retry")
+                if apply_conclusion and report.result.conclusion == "failed"
+                else None
+            )
+            # A completed lifecycle invalidates the prior admission candidates;
+            # display discovery will follow the next guarded owner observation.
+            self._published_retry_candidates = None
         self._publish_service_snapshot(lifecycle="ready", worker_running=False)
         self._refresh_published_status()
 

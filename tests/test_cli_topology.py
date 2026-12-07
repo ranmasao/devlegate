@@ -1026,6 +1026,9 @@ def test_real_service_sigkill_restarts_without_mutation(git_fixture, monkeypatch
         before = _disk_state(config)
         service.kill()
         service.restart()
+        service.wait_for(lambda: json.loads(
+            service.cli("status", "--json").stdout
+        ).get("plan") is not None)
         status = service.cli("status", "--json")
         assert status.returncode == 0, status.stderr
         assert "action" in json.loads(status.stdout)["plan"]
@@ -1215,12 +1218,15 @@ def test_real_service_worker_launch_restart_stays_fail_closed(git_fixture, monke
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         service.restart()
         service.wait_for(
-            lambda: _disk_state(config).get("execution_stage") == "worker-launch"
+            lambda: service.cli("status", "--json").returncode == 1
         )
         status = service.cli("status", "--json")
         assert status.returncode == 1
         assert json.loads(status.stdout)["execution"]["phase"] == "agent_running"
-        assert "ambiguous outcome" in json.loads(status.stdout)["plan"]["reason"]
+        assert _disk_state(config)["execution_stage"] == "worker-launch"
+        assert json.loads(status.stdout)["plan"]["reason"] == (
+            "worker outcome is unknown: independent intent or receipt missing"
+        )
         assert not attempts.exists()
     finally:
         service.stop()
@@ -2377,9 +2383,10 @@ def test_real_service_rejects_changed_accepted_integration_descendant(
 
         def rejected():
             status = json.loads(service.cli("status", "--json").stdout)
+            plan = status.get("plan")
             return (
-                status["plan"]["action"] == "blocked"
-                and status["plan"]["reason"] == expected_reason
+                plan is not None and plan["action"] == "blocked"
+                and plan["reason"] == expected_reason
             )
 
         service.wait_for(rejected)

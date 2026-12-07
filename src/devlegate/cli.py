@@ -133,6 +133,7 @@ class ReadOnlyView:
     owner_plan: dict[str, object] | None = None
     integration: dict[str, object] | None = None
     observed_execution: dict[str, object] | None = None
+    reconciliation: dict[str, object] | None = None
 
 
 def _service_metadata(response: dict[str, object]) -> dict[str, object]:
@@ -237,6 +238,8 @@ def _read_only_view(env_file: Path) -> ReadOnlyView:
                     response.get("integration"), dict) else None),
                 observed_execution=(response.get("execution") if isinstance(
                     response.get("execution"), dict) else None),
+                reconciliation=(response.get("reconciliation") if isinstance(
+                    response.get("reconciliation"), dict) else None),
             )
         except IPCClientError as decode_error:
             raise DevlegateError(str(decode_error)) from decode_error
@@ -3665,6 +3668,7 @@ def _main() -> int:
                     payload["owner_progress"] = view.owner_progress
                 payload["plan"] = view.owner_plan
                 payload["integration"] = view.integration
+                payload["reconciliation"] = view.reconciliation
                 if view.live_execution is not None:
                     payload["live_execution"] = view.live_execution
                 if view.worker_liveness is not None:
@@ -3721,7 +3725,10 @@ def _main() -> int:
                             ],
                         )
                 emit(payload, args.output_format, text)
-                return 0
+                return 1 if (
+                    view.owner_plan is not None
+                    and view.owner_plan.get("action") == "blocked"
+                ) else 0
             assert isinstance(snapshot, StatusSnapshot)
             execution = _execution_projection(
                 snapshot, view.live_execution, view.service_state

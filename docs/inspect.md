@@ -159,12 +159,19 @@ precondition for [reset](reset.md).
 request-time service identity and lifecycle readiness to independently published
 `owner_progress` and committed workflow facts, with associated `reset` progress when
 present. Hosted `diagnostics` is unavailable because guarded working observations
-are not collected for display. A successful informational response exits zero even
-when workflow facts are initializing or their latest observation is unknown.
+are not collected for display. An owner-published blocked plan exits one; an
+otherwise successful informational response exits zero even when workflow facts
+are initializing or their latest observation is unknown. IPC readiness precedes
+the first scheduling observation, so `plan` can be null on a ready service.
 Hosted status performs no Git work or owner queue admission.
 Its `execution` identity and stage are copied from the same published
 `owner_progress` sample and carry `source: owner_progress`; they are not a
 fresh guarded observation. The separately published plan may be older.
+Completed lifecycle publication invalidates its prior admission plan and reports
+a known failed-execution retry hold when applicable. `reconciliation` carries the
+durable operation's progress, or null, from the same SQL snapshot as committed
+facts and `integration`; it is not a new working/ref proof. These operational
+fields remain separate from the owner progress sample and its observations.
 Internal lifecycle identity continues to use `ping`.
 Hosted machine status includes `workflow_observation` with `control_head`,
 `freshness` and graph `diagnostics` from one committed-facts read. Its ticket

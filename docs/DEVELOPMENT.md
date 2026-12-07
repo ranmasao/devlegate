@@ -318,6 +318,11 @@ replace operational state. Any local conversion needed for an incompatible
 installation requires separate operator disposition. After restart check the new
 ready instance and attributed workflow observation before scheduling.
 
+The [service comparison](workflow-service-comparison.md) executes the actual
+baseline and replacement runtimes through authenticated ordinary ticket IPC,
+idle/scheduling, moves, amendments and restart, with measured acquisition,
+representation and SQLite costs and their limitations.
+
 ### Historical projection-cache design
 
 #### Acquisition-only comparison
@@ -341,8 +346,8 @@ Each pair constructs equivalent graphs. One local sample:
 These are acquisition-only measurements, not end-to-end scheduler or IPC costs;
 the cache is the retained algorithm, not a separately executed baseline service.
 Timings are single samples and include local SQLite commits. They do not prove a
-general speedup. Ordinary IPC, full scheduling and structural comparison still
-need a controlled baseline/replacement measurement.
+general speedup. The service comparison linked above supplies separate
+baseline/replacement service-path measurements and structural accounting.
 
 `ServiceEngine` owns one lazy `WorkflowProjectionCache(control_repo,
 workflow_paths)` on its serialized repository path. Consumers pass the full

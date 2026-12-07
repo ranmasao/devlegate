@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 # ruff: noqa: I001
 import dataclasses
+import sqlite3
 import subprocess
 import threading
 import time
@@ -49,6 +50,55 @@ def test_published_workflow_status_is_independently_attributed(tmp_path, monkeyp
     assert failed["workflow_observation"]["freshness"] == "unknown"
     assert failed["workflow_observation"]["control_head"] == head
     assert failed["tickets"]["counts"] == known["tickets"]["counts"]
+
+
+def test_status_during_initial_database_creation_is_unknown(tmp_path, monkeypatch):
+    from devlegate import workflow_facts
+
+    engine, _ = make_engine(tmp_path, monkeypatch)
+    engine._runtime_store._path = tmp_path / "starting.sqlite3"
+    with sqlite3.connect(engine._runtime_store.path):
+        pass
+    entered, release = threading.Event(), threading.Event()
+    errors = []
+
+    def initialize():
+        connection = engine._runtime_store._connect(read_only=False)
+        try:
+            def pause(sql):
+                if "CREATE TABLE IF NOT EXISTS workflow_claim" in sql:
+                    entered.set()
+                    assert release.wait(5)
+
+            connection.set_trace_callback(pause)
+            workflow_facts.initialize(connection)
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            connection.close()
+
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *a, **k: pytest.fail("Git launched"),
+    )
+    writer = threading.Thread(target=initialize)
+    writer.start()
+    try:
+        assert entered.wait(5)
+        with sqlite3.connect(engine._runtime_store.path) as reader:
+            assert not reader.execute(
+                "SELECT name FROM sqlite_master WHERE name LIKE 'workflow_%'"
+            ).fetchall()
+        payload = engine.published_status_payload()
+        assert payload["workflow_observation"]["freshness"] == "initializing"
+        assert payload["tickets"]["counts"] is None
+        assert payload["plan"] is None
+    finally:
+        release.set()
+        writer.join(5)
+    assert not writer.is_alive() and not errors
+    assert engine.published_status_payload()["workflow_observation"]["freshness"] == (
+        "initializing"
+    )
 
 
 def test_progress_publication_real_lifecycle(tmp_path, monkeypatch):
