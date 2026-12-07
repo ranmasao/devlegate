@@ -991,7 +991,7 @@ def test_current_ticket_ipc_without_git_or_owner_refresh(owner, short_state_dir,
 def test_large_workflow_owner_and_bounded_ticket_ipc(
     owner, short_state_dir, monkeypatch,
 ):
-    from devlegate import inspection, workflow_projection
+    from devlegate import workflow_projection
     from devlegate.ipc_server import UnixIPCServer
     from devlegate.runtime import WorkflowBlockedError
 
@@ -1005,40 +1005,18 @@ def test_large_workflow_owner_and_bounded_ticket_ipc(
     git(control, "add", "--all")
     git(control, "commit", "-m", "large valid workflow")
     head = git(control, "rev-parse", "HEAD").stdout.strip()
-    cache = owner._shared_workflow_cache()
-    cache._graphs.clear()
-    cache._blobs.clear()
     runtime_before = owner._runtime_store.observe()
 
     socket = short_state_dir / "large.sock"
     server = UnixIPCServer(owner, socket)
     server.start()
     try:
-        # Both cold and warm reads touch only the requested ticket body, without
-        # populating the scheduler cache or admitting any owner work.
-        before = snapshot(owner.repo.parent)
-        exact_calls = []
-        bounded = inspection.bounded_git
-
-        def exact(repo, *args, **kwargs):
-            exact_calls.append(args)
-            return bounded(repo, *args, **kwargs)
-
-        for temperature in ("cold", "warm"):
-            exact_calls.clear()
-            with monkeypatch.context() as patch:
-                patch.setattr(inspection, "bounded_git", exact)
-                view = request(socket, "inspect", {
-                    "object_type": "ticket", "object_id": "T-1",
-                })
-            assert view["observation"]["provenance"]["control_head"] == head
-            assert sum(args[:2] == ("cat-file", "blob") for args in exact_calls) == 1
-            assert len(json.dumps(view).encode()) < 2_000
-            size = len(json.dumps(view).encode())
-            print(f"large ticket {temperature}: {size} bytes, "
-                  f"{len(exact_calls)} Git calls, owner admission=None")
-        assert not cache._graphs and not cache._blobs
-        assert snapshot(owner.repo.parent) == before
+        def durable_snapshot():
+            return {
+                k: v for k, v in snapshot(owner.repo.parent).items()
+                if not k.endswith(".sqlite3-shm")
+                and not (k.endswith(".sqlite3-wal") and not v[0])
+            }
 
         calls, batches = [], []
         runner = workflow_projection.observe_git
@@ -1053,17 +1031,30 @@ def test_large_workflow_owner_and_bounded_ticket_ipc(
         with monkeypatch.context() as patch:
             patch.setattr(workflow_projection, "observe_git", counted)
             start = perf_counter()
-            cold = owner._ticket_store(head=head, require_clean=True)
+            owner._observe_workflow_facts(head)
             elapsed = (perf_counter() - start) * 1000
             cold_calls = len(calls)
-            warm = owner._ticket_store(head=head, require_clean=True)
+            owner._observe_workflow_facts(head)
+            cold = owner._ticket_store(head=head, require_clean=True)
         assert len(batches) == 1 and batches[0] > 4 * 1024 * 1024
-        assert cold is warm
         assert len(cold.runnable) == 220
         assert cold.selected().id == "L-000"
         print(f"large workflow owner: {batches[0]} batch bytes, "
               f"{cold_calls} cold/{len(calls) - cold_calls} warm Git, "
               f"{elapsed:.2f} ms cold owner store")
+        before = durable_snapshot()
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "Popen",
+                          lambda *_a, **_k: pytest.fail("Git in ordinary read"))
+            patch.setattr(owner, "_submit_operator_command",
+                          lambda *_a, **_k: pytest.fail("owner admission"))
+            for _ in range(2):
+                view = request(socket, "inspect", {
+                    "object_type": "ticket", "object_id": "T-1",
+                })
+                assert view["observation"]["control_head"] == head
+                assert len(json.dumps(view).encode()) < 2_000
+        assert durable_snapshot() == before
         # Malformed unrelated evidence invalidates scheduling, not this object.
         (control / owner.todo_path / "BROKEN.md").write_text("not a ticket\n")
         requested = control / owner.review_path / "T-1.md"
@@ -1076,25 +1067,21 @@ def test_large_workflow_owner_and_bounded_ticket_ipc(
         git(control, "add", ".")
         git(control, "commit", "-m", "unrelated malformed ticket")
         malformed_head = git(control, "rev-parse", "HEAD").stdout.strip()
-        cache._graphs.clear()
-        cache._blobs.clear()
-        before = snapshot(owner.repo.parent)
-        exact_calls.clear()
-        with monkeypatch.context() as patch:
-            patch.setattr(inspection, "bounded_git", exact)
-            view = request(socket, "inspect", {
-                "object_type": "ticket", "object_id": "T-1",
-            })
+        payload = {"object_type": "ticket", "object_id": "T-1"}
+        assert request(socket, "inspect", payload)["observation"]["control_head"] == (
+            head
+        )
+        owner._observe_workflow_facts(malformed_head)
+        before = durable_snapshot()
+        view = request(socket, "inspect", payload)
         assert view["observation"]["state"] == "review"
-        assert view["observation"]["provenance"]["control_head"] == malformed_head
+        assert view["observation"]["control_head"] == malformed_head
         assert {item["id"]: item["resolution"]
                 for item in view["observation"]["dependencies"]} == {
             "MISSING": "missing", "DUP": "ambiguous",
         }
-        assert not cache._graphs and not cache._blobs
-        assert sum(args[:2] == ("cat-file", "blob") for args in exact_calls) == 1
         assert view["informational"] and not view["mutation_authorized"]
-        assert snapshot(owner.repo.parent) == before
+        assert durable_snapshot() == before
         assert owner._runtime_store.observe() == runtime_before
         with pytest.raises(WorkflowBlockedError):
             owner._ticket_store(head=malformed_head, require_clean=True)
@@ -1267,7 +1254,10 @@ def test_independent_ticket_admission_cancel_shutdown(
                 else "local_workspace_inventory" if kind in {"inventory", "preview"}
                 else "inspect_local_workspace" if kind == "workspace"
                 else f"inspect_committed_{kind}")
-    monkeypatch.setattr(f"devlegate.inspection.{endpoint}", held)
+    if kind == "ticket":
+        monkeypatch.setattr(type(owner), "_inspect_current_ticket", held)
+    else:
+        monkeypatch.setattr(f"devlegate.inspection.{endpoint}", held)
     identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
     method = ("workspace-ls" if kind == "inventory" else "cleanup-workspaces"
               if kind == "preview" else "inspect")
