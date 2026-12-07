@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "f4d9d1abf1a1d106fc01603858eff8dd224c2102",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "5918a39c77a64c719969f282b57866ff",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete TASK-241 replacement acceptance: investigate and resolve the remaining exact-CI failure inventory, including ordinary/exact inspection cost, admission, cancellation, lifecycle, recovery and integration regressions.",
+    "Complete controlled baseline/replacement cost measurements, structural accounting and documentation, then run all final focused assignment checks and obtain successful exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/5918a39c77a64c719969f282b57866ff.md",
+  "report_sha256": "da8ada552e808ceec9127361b5cd81f26187505f78f858525d864abee099a795",
+  "resource_generation": "733860959eaada670ef6a676f7808941f4b5307e2bfd078a386e71e74cebb98c",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete TASK-241 replacement acceptance: investigate and resolve the remaining exact-CI failure inventory, including ordinary/exact inspection cost, admission, cancellation, lifecycle, recovery and integration regressions.",
+      "Complete controlled baseline/replacement cost measurements, structural accounting and documentation, then run all final focused assignment checks and obtain successful exact-checkpoint hosted CI."
+    ],
+    "report": "The shutdown response failure was traced to ipc_server._serve_connection explicitly returning on DevlegateError/OSError when stop was set, even for an admitted request whose response stop() waits to drain; the error is now encoded and sent. Hosted status retains the execution payload with source owner_progress and nests worker liveness in execution; table output reuses lifecycle and execution rendering and labels unavailable guarded diagnostics. Real lifecycle test now checks owner-attributed active execution via CLI JSON.\nLocal results on Python 3.14.10: ./dev test 'tests/test_inspection.py::test_live_worker_inspection[retry]' passed (1); ./dev test tests/test_ipc_transport.py tests/test_service_snapshot.py passed (68); ./dev test tests/test_cli_topology.py::test_real_service_graceful_lifecycle_waits_for_active_worker passed after test update (4); ./dev test 'tests/test_cli_topology.py::test_real_service_live_watchdog_retires_before_resuming[None]' passed (1); ./dev test tests/test_workflow_projection.py tests/test_workflow_consumers.py passed (41); ./dev test tests/test_cli_cross_layer.py passed (43); ./dev test tests/test_ipc_cross_layer.py passed (12); ./dev lint and git diff --check passed. These checks do not cover the whole assignment; no new exact-checkpoint hosted CI or complete comparative measurements were obtained, and the full 46-failure hosted inventory was not individually investigated.",
+    "summary": "Preserved owner-attributed execution and worker liveness in hosted status output, and reused lifecycle rendering when guarded diagnostics are unavailable. Admitted IPC requests now receive their application error during shutdown instead of having the response discarded."
+  },
+  "workspace_head": "0db129c8e1618a4f8aa7afc44a9af7bc10de8830"
+}
