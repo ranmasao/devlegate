@@ -6,15 +6,22 @@ Measured on 2026-12-07 with Python 3.14.10, Git 2.56.1, Linux
 7.3.6-arch1-1 x86_64. Baseline: actual source at
 `af41d38018be3d2e8fe48bc3752a46f61a4aea2d`, exported without changing source
 repository refs. Replacement: retained `9a0247a85cadca7f456bc7c978deebc4ce24f336`
-implementation with this rework's status/publication corrections. Run the same
-driver in separate Python processes, importing each tree's runtime and fixtures:
+implementation with this rework's status/publication corrections. This was a
+one-off architectural investigation; its measurement driver is not a maintained
+development tool and is absent from the final tree. The immutable driver and
+measured replacement source are available in ancestor checkpoint
+`436488adc1233dbfdad4625fb8f812e53cc1522a`. To reproduce, export those sources
+and run that driver in separate Python processes, importing each tree's runtime
+and fixtures (use a development interpreter with pytest installed):
 
 ```sh
-mkdir -p build/task241-baseline
+mkdir -p build/task241-baseline build/task241-replacement
 git archive af41d38018be3d2e8fe48bc3752a46f61a4aea2d | tar -x -C build/task241-baseline
+git archive 436488adc1233dbfdad4625fb8f812e53cc1522a | tar -x -C build/task241-replacement
 git -C src/devlegate/_vendor/nanoyaml archive HEAD | tar -x -C build/task241-baseline/src/devlegate/_vendor/nanoyaml
-python3 tools/measure_workflow_service.py build/task241-baseline
-python3 tools/measure_workflow_service.py .
+git -C src/devlegate/_vendor/nanoyaml archive HEAD | tar -x -C build/task241-replacement/src/devlegate/_vendor/nanoyaml
+python3 build/task241-replacement/tools/measure_workflow_service.py build/task241-baseline
+python3 build/task241-replacement/tools/measure_workflow_service.py build/task241-replacement
 ```
 
 The vendored NanoYAML revision is unchanged between these sources. The driver
