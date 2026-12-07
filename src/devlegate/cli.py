@@ -2210,9 +2210,8 @@ def _run_attached_target(
 
 def _execution_projection(
     snapshot: StatusSnapshot,
-    live_execution: dict[str, object] | None,
-    service_state: str = "stopped",
 ) -> dict[str, object]:
+    """Describe standalone evidence without claiming live service ownership."""
     phase = snapshot.phase
     stage = snapshot.execution_stage
     has_bound_execution = (
@@ -2220,64 +2219,10 @@ def _execution_projection(
     )
     if phase == "idle":
         state = "idle"
-    elif phase == "agent_pending" and (
-        snapshot.plan.action == "run-worker"
-        or _service_owns_execution(snapshot, live_execution)
-    ):
+    elif phase == "agent_pending" and snapshot.plan.action == "run-worker":
         state = "preparing"
-    elif (
-        phase == "agent_running"
-        and stage == "worker-launch"
-        and _service_owns_execution(snapshot, live_execution)
-    ):
-        state = "starting"
-    elif (
-        phase == "agent_running"
-        and stage
-        in {
-            "post-worker",
-            "pre-checkpoint",
-            "checkpointing",
-            "post-checkpoint",
-            "publishing",
-            "post-publication",
-            "lifecycle",
-        }
-        and _service_owns_execution(snapshot, live_execution)
-    ):
-        state = "finalizing"
-    elif (
-        phase == "agent_running"
-        and stage == "worker-running"
-        and _service_owns_execution(snapshot, live_execution)
-        and live_execution.get("identity_state") == "matching-live"
-    ):
-        state = "running"
-    elif phase != "idle":
-        known_stages = {
-            "worker-launch",
-            "worker-running",
-            "post-worker",
-            "pre-checkpoint",
-            "checkpointing",
-            "post-checkpoint",
-            "publishing",
-            "post-publication",
-            "lifecycle",
-        }
-        incomplete_protocol = (
-            snapshot.execution_id is None and stage not in known_stages
-        )
-        if (
-            service_state == "running"
-            and live_execution is None
-            and incomplete_protocol
-        ):
-            state = "unverified"
-        else:
-            state = "recovery-required"
     else:
-        state = "idle"
+        state = "recovery-required"
     title = snapshot.bound_ticket_title if snapshot.bound_ticket_id else None
     return {
         "state": state,
@@ -2287,20 +2232,6 @@ def _execution_projection(
         "ticket_id": snapshot.bound_ticket_id,
         "ticket_title": title,
     }
-
-
-def _service_owns_execution(
-    snapshot: StatusSnapshot, live_execution: dict[str, object] | None
-) -> bool:
-    return (
-        isinstance(live_execution, dict)
-        and snapshot.bound_ticket_id is not None
-        and snapshot.execution_id is not None
-        and live_execution.get("ticket_id") == snapshot.bound_ticket_id
-        and live_execution.get("execution_id") == snapshot.execution_id
-        and live_execution.get("stage") == snapshot.execution_stage
-        and live_execution.get("ownership") == "current-service"
-    )
 
 
 def _short_hash(value: str | None) -> str:
@@ -2437,24 +2368,11 @@ def _render_status_text(
         suffix = f" ({age}s without output)" if isinstance(age, (int, float)) else ""
         lines.append(f"Worker output: {liveness['state']}{suffix}")
     if snapshot is None:
-        return "\n".join(lines)
+        return _display("\n".join(lines))
     code = snapshot.code
     control = snapshot.control
     plan = snapshot.plan
-    lifecycle = service_metadata.get("lifecycle") if service_metadata else None
-    intent = lifecycle.get("intent") if isinstance(lifecycle, dict) else None
-    if service_state != "running":
-        prefix = "If the service were started, the observed scheduler decision"
-    elif intent in {"stop", "restart"}:
-        prefix = (
-            f"With service {intent} taking precedence, the observed scheduler decision"
-        )
-    elif execution["state"] in {"running", "starting", "finalizing"}:
-        prefix = (
-            "While the current execution continues, the observed scheduler decision"
-        )
-    else:
-        prefix = "Observed scheduler decision"
+    prefix = "If the service were started, the observed scheduler decision"
     decision = f"{prefix}: {plan.action} — {plan.reason}"
     if plan.ticket_id is not None and (plan.action == "run-worker" or plan.bound):
         decision += f" (bound resume: {'yes' if plan.bound else 'no'})"
@@ -2944,7 +2862,7 @@ class Devlegate(ServiceEngine):
 
     def _render_status_text(self, snapshot: StatusSnapshot) -> str:
         return _render_status_text(
-            snapshot, "stopped", _execution_projection(snapshot, None)
+            snapshot, "stopped", _execution_projection(snapshot)
         )
 
     def status(self, json_output: bool = False) -> int:
@@ -2953,7 +2871,7 @@ class Devlegate(ServiceEngine):
             json.dumps(snapshot.as_dict(), indent=2, sort_keys=True)
             if json_output
             else _render_status_text(
-                snapshot, "stopped", _execution_projection(snapshot, None)
+                snapshot, "stopped", _execution_projection(snapshot)
             )
         )
         return 1 if snapshot.plan.action == "blocked" else 0
@@ -3705,9 +3623,7 @@ def _main() -> int:
                     and view.owner_plan.get("action") == "blocked"
                 ) else 0
             assert isinstance(snapshot, StatusSnapshot)
-            execution = _execution_projection(
-                snapshot, view.live_execution, view.service_state
-            )
+            execution = _execution_projection(snapshot)
             payload = {
                 "client": {"version": __version__},
                 "service": {"state": view.service_state},

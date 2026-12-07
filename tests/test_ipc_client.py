@@ -296,7 +296,7 @@ def test_standalone_status_text_renders_dependencies():
     )
 
     direct_text = _render_status_text(
-        snapshot, "stopped", _execution_projection(snapshot, None)
+        snapshot, "stopped", _execution_projection(snapshot)
     )
     assert "T-2" in direct_text
     assert "D-1" in direct_text
@@ -335,7 +335,7 @@ def test_reconciliation_text_distinguishes_actionable_history(status):
     )
 
     text = _render_status_text(
-        snapshot, "stopped", _execution_projection(snapshot, None)
+        snapshot, "stopped", _execution_projection(snapshot)
     )
     payload = snapshot.as_dict()
     assert payload["reconciliation"]["status"] == status

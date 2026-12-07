@@ -24,17 +24,27 @@ def test_status_renderer_requires_explicit_service_state():
     assert parameter.default is inspect.Parameter.empty
 
 
-def test_status_human_escapes_plan_and_service_controls():
+def test_standalone_status_human_escapes_plan_controls():
     snapshot = _execution_snapshot("idle", None)
     snapshot = dataclasses.replace(
         snapshot, plan=dataclasses.replace(snapshot.plan, reason="unsafe\x1b[2J"),
     )
     text = _render_status_text(
-        snapshot, "running", _execution_projection(snapshot, None),
+        snapshot, "stopped", _execution_projection(snapshot),
+    )
+    assert "\x1b" not in text
+    assert "unsafe\\x1b[2J" in text
+
+
+def test_hosted_status_human_escapes_service_and_execution_controls():
+    text = _render_status_text(
+        None, "running",
+        {"state": "unverified", "ticket_id": "LAB-1\x1b", "stage": "worker-running",
+         "execution_id": "exec-1"},
         service_metadata={"version": "test", "instance_id": "instance\x1b"},
     )
     assert "\x1b" not in text
-    assert "unsafe\\x1b[2J" in text and "instance\\x1b" in text
+    assert "LAB-1\\x1b" in text and "instance\\x1b" in text
 
 
 def _execution_snapshot(phase, stage, *, ticket="LAB-1", execution_id="exec-1"):
@@ -74,105 +84,33 @@ def _execution_snapshot(phase, stage, *, ticket="LAB-1", execution_id="exec-1"):
     [
         ("idle", None, "idle"),
         ("agent_pending", "lifecycle", "preparing"),
-        ("agent_running", "worker-launch", "starting"),
-        ("agent_running", "post-worker", "finalizing"),
+        ("agent_running", "worker-launch", "recovery-required"),
+        ("agent_running", "post-worker", "recovery-required"),
         ("agent_running", "worker-running", "recovery-required"),
+        ("agent_running", None, "recovery-required"),
     ],
 )
 def test_operator_execution_projection_is_conservative(phase, stage, expected):
     snapshot = _execution_snapshot(phase, stage)
-    evidence = (
-        {
-            "ticket_id": "LAB-1",
-            "execution_id": "exec-1",
-            "stage": stage,
-            "ownership": "current-service",
-            **(
-                {"identity_state": "matching-live"} if stage != "worker-running" else {}
-            ),
-        }
-        if phase != "idle"
-        else None
-    )
-
-    assert _execution_projection(snapshot, evidence)["state"] == expected
+    assert _execution_projection(snapshot)["state"] == expected
 
 
 def test_status_text_exposes_active_execution_selector():
     snapshot = _execution_snapshot("agent_running", "worker-launch")
-    execution = _execution_projection(
-        snapshot,
-        {
-            "ticket_id": "LAB-1",
-            "execution_id": "exec-1",
-            "stage": "worker-launch",
-            "ownership": "current-service",
-        },
-    )
+    execution = _execution_projection(snapshot)
 
-    text = _render_status_text(snapshot, "running", execution)
+    text = _render_status_text(snapshot, "stopped", execution)
 
     assert "Active executions" in text
     assert "Execution" in text
     assert "exec-1" in text
 
 
-def test_operator_execution_projection_requires_exact_live_evidence():
-    snapshot = _execution_snapshot("agent_running", "worker-running")
-    evidence = {
-        "ticket_id": "LAB-1",
-        "execution_id": "exec-1",
-        "stage": "worker-running",
-        "ownership": "current-service",
-        "identity_state": "matching-live",
-    }
-
-    assert _execution_projection(snapshot, evidence)["state"] == "running"
-    assert (
-        _execution_projection(snapshot, {**evidence, "execution_id": "other"})["state"]
-        == "recovery-required"
-    )
-    assert (
-        _execution_projection(snapshot, {**evidence, "ticket_id": "LAB-2"})["state"]
-        == "recovery-required"
-    )
-    assert (
-        _execution_projection(snapshot, {**evidence, "ownership": "unknown"})["state"]
-        == "recovery-required"
-    )
-
-
-def test_running_service_without_live_evidence_is_unverified():
-    snapshot = dataclasses.replace(
-        _execution_snapshot("agent_running", None), execution_id=None
-    )
-
-    assert _execution_projection(snapshot, None, "running")["state"] == "unverified"
-
-
-@pytest.mark.parametrize(
-    "stage",
-    ["worker-launch", "worker-running"],
-)
-def test_running_service_with_complete_execution_shape_requires_recovery_evidence(
-    stage,
-):
-    snapshot = _execution_snapshot("agent_running", stage)
-
-    assert _execution_projection(snapshot, None, "running")["state"] == (
-        "recovery-required"
-    )
-
-
 def test_unverified_execution_remains_diagnosable_in_active_grid():
-    snapshot = dataclasses.replace(
-        _execution_snapshot("agent_running", None), execution_id=None
-    )
-
     output = _render_status_text(
-        snapshot,
+        None,
         "running",
-        _execution_projection(snapshot, None, "running"),
+        {"state": "unverified", "phase": "agent_running", "ticket_id": "LAB-1"},
     )
 
     assert "Active executions" in output
@@ -190,14 +128,7 @@ def test_bound_title_does_not_depend_on_execution_plan():
         ),
         bound_ticket_title="canonical ticket title",
     )
-    evidence = {
-        "ticket_id": "LAB-1",
-        "execution_id": "exec-1",
-        "stage": "worker-launch",
-        "ownership": "current-service",
-    }
-
-    assert _execution_projection(snapshot, evidence)["ticket_title"] == (
+    assert _execution_projection(snapshot)["ticket_title"] == (
         "canonical ticket title"
     )
 
@@ -224,24 +155,15 @@ def test_active_execution_is_compact_and_wraps_long_title(monkeypatch):
 
     output = _render_status_text(
         snapshot,
-        "running",
-        _execution_projection(
-            snapshot,
-            {
-                "ticket_id": "LAB-1",
-                "execution_id": "exec-1",
-                "stage": "worker-launch",
-                "ownership": "current-service",
-            },
-            "running",
-        ),
+        "stopped",
+        _execution_projection(snapshot),
     )
 
     lines = output.splitlines()
     assert "Active executions" in lines
     assert "Current:" not in output
     assert "LAB-1" in output
-    assert "starting" in output
+    assert "recovery-required" in output
     assert "worker-launch" in output
     assert "exec-1" in output
     assert max(map(len, lines)) <= 88
@@ -258,7 +180,7 @@ def test_missing_title_and_recovery_coordinates_are_not_rendered_as_none():
     output = _render_status_text(
         snapshot,
         "stopped",
-        _execution_projection(snapshot, None, "stopped"),
+        _execution_projection(snapshot),
     )
 
     assert "Active executions" in output
@@ -273,7 +195,7 @@ def test_workflow_is_a_compact_summary_and_empty_eligible_is_omitted():
     snapshot = _execution_snapshot("idle", None)
 
     output = _render_status_text(
-        snapshot, "stopped", _execution_projection(snapshot, None, "stopped")
+        snapshot, "stopped", _execution_projection(snapshot)
     )
 
     assert (
@@ -290,7 +212,7 @@ def test_non_empty_eligible_remains_visible():
     )
 
     output = _render_status_text(
-        snapshot, "stopped", _execution_projection(snapshot, None, "stopped")
+        snapshot, "stopped", _execution_projection(snapshot)
     )
 
     assert "Eligible" in output
@@ -315,15 +237,7 @@ def test_non_empty_eligible_remains_visible():
             "review is required",
         ),
         ("bound", "run-worker", "resume persisted bound execution", "preparing"),
-        ("unverified", "blocked", "ownership is unknown", "unverified"),
         ("failed", "none", "no runnable tickets", "Failed executions"),
-        (
-            "active",
-            "blocked",
-            "persisted worker ownership is matching-live; "
-            "startup reconciliation is blocked",
-            "While the current execution continues",
-        ),
         (
             "recovery",
             "blocked",
@@ -338,18 +252,6 @@ def test_non_empty_eligible_remains_visible():
             "control worktree is missing",
         ),
         (
-            "stopping",
-            "run-worker",
-            "deterministic runnable ticket selection",
-            "service stop taking precedence",
-        ),
-        (
-            "restarting",
-            "run-worker",
-            "deterministic runnable ticket selection",
-            "service restart taking precedence",
-        ),
-        (
             "retained", "run-worker", "resume persisted bound execution",
             "recovery-required",
         ),
@@ -361,11 +263,11 @@ def test_status_scheduler_decision_in_context(
     monkeypatch.setattr("sys.stdout.isatty", lambda: columns is not None)
     if columns is not None:
         monkeypatch.setenv("COLUMNS", str(columns))
-    bound = case in {"bound", "active", "recovery", "unverified", "retained"}
+    bound = case in {"bound", "recovery", "retained"}
     phase = "agent_pending" if case == "bound" else "agent_running" if bound else "idle"
-    stage = "worker-running" if case in {"active", "recovery", "retained"} else None
+    stage = "worker-running" if case in {"recovery", "retained"} else None
     snapshot = _execution_snapshot(phase, stage, ticket="LAB-1" if bound else None)
-    selected = case in {"runnable", "bound", "stopping", "restarting", "retained"}
+    selected = case in {"runnable", "bound", "retained"}
     plan = ExecutionPlan(
         action,
         reason,
@@ -380,38 +282,15 @@ def test_status_scheduler_decision_in_context(
         control=None if case == "missing" else snapshot.code,
         bound_ticket_title="Implement scheduling" if bound else None,
         eligible=(("LAB-1", "Implement scheduling"),) if selected and not bound else (),
-        execution_id=None if case == "unverified" else snapshot.execution_id,
         failed_executions=(
             (FailedExecution("LAB-3", "Failed work", "worker failed", True),)
             if case == "failed" else ()
         ),
     )
-    evidence = (
-        {
-            "ticket_id": "LAB-1",
-            "execution_id": "exec-1",
-            "stage": stage,
-            "ownership": "current-service",
-            "identity_state": "matching-live",
-        }
-        if case == "active"
-        else None
-    )
-    service = (
-        "stopped"
-        if case in {"idle", "runnable", "missing", "recovery", "retained"}
-        else "running"
-    )
-    intent = {"stopping": "stop", "restarting": "restart"}.get(case)
-    metadata = {
-        "version": "unknown",
-        "lifecycle": {"intent": intent, "workers": {"active": 0}},
-    }
     output = _render_status_text(
         snapshot,
-        service,
-        _execution_projection(snapshot, evidence, service),
-        service_metadata=metadata if service == "running" else None,
+        "stopped",
+        _execution_projection(snapshot),
     )
 
     assert "Scheduler decision (observed)" not in output
@@ -428,9 +307,6 @@ def test_status_scheduler_decision_in_context(
     if case == "runnable":
         assert "If the service were started" in output
         assert "scheduler selection" in output
-    if case == "active":
-        assert "running" in output and "recovery-required" not in output
-        assert "idle" not in output
     if case == "retained":
         assert "If the service were started" in output
         assert "bound resume: yes" in normalized
@@ -448,7 +324,7 @@ def test_scheduler_ticket_reuses_blocked_workflow_entry():
         blocked=(("LAB-2", "Work", BlockedReason("review", ticket_id="LAB-2")),),
     )
     output = _render_status_text(
-        snapshot, "stopped", _execution_projection(snapshot, None)
+        snapshot, "stopped", _execution_projection(snapshot)
     )
     assert "see blocked tickets below" not in output
     assert "scheduler selection, review" in output
@@ -467,7 +343,7 @@ def test_scheduler_selection_is_identified_within_workflow_section(section):
         **{section: (("LAB-2", "Work"), ("LAB-3", "Other work"))},
     )
     output = _render_status_text(
-        snapshot, "running", _execution_projection(snapshot, None)
+        snapshot, "stopped", _execution_projection(snapshot)
     )
 
     assert output.count("LAB-2") == 1
@@ -478,13 +354,10 @@ def test_scheduler_selection_is_identified_within_workflow_section(section):
 
 @pytest.mark.parametrize("intent", ["stop", "restart"])
 def test_active_worker_lifecycle_takes_precedence_over_admission(intent):
-    snapshot = _execution_snapshot("agent_running", "worker-running")
-    evidence = {
-        "ticket_id": "LAB-1", "execution_id": "exec-1", "stage": "worker-running",
-        "ownership": "current-service", "identity_state": "matching-live",
-    }
     output = _render_status_text(
-        snapshot, "running", _execution_projection(snapshot, evidence, "running"),
+        None, "running",
+        {"state": "unverified", "ticket_id": "LAB-1", "execution_id": "exec-1",
+         "stage": "worker-running"},
         service_metadata={
             "version": "unknown",
             "lifecycle": {"intent": intent, "workers": {"active": 1}},
@@ -492,8 +365,9 @@ def test_active_worker_lifecycle_takes_precedence_over_admission(intent):
     )
 
     assert f"will {intent} at checkpoint" in output
-    assert f"service {intent} taking precedence" in output
     assert "running" in output and output.count("LAB-1") == 1
+    assert "exec-1" in output
+    assert "scheduler decision" not in output
 
 
 def test_machine_eligible_excludes_bound_ticket():
@@ -520,7 +394,7 @@ def test_global_blocking_reason_has_no_fabricated_ticket_dependency():
     payload = snapshot.as_dict()
     assert payload["tickets"]["blocked"][0]["reason"] == {"kind": "repository"}
     output = _render_status_text(
-        snapshot, "stopped", _execution_projection(snapshot, None, "stopped")
+        snapshot, "stopped", _execution_projection(snapshot)
     )
     assert "repository is not admissible" in output
 
@@ -540,7 +414,7 @@ def test_accepted_integration_is_visible_with_structured_blocking_reason():
 
     payload = snapshot.as_dict()
     output = _render_status_text(
-        snapshot, "running", _execution_projection(snapshot, None)
+        snapshot, "stopped", _execution_projection(snapshot)
     )
 
     assert payload["lifecycle"] == {
