@@ -1,0 +1,38 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "ca378af2018b6ab0b8840d43d6c621bfa651b2a2",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "f1bc54f3ad474766a8a85e22b0433635",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the ordinary/exact inspection and large-workflow owner regression group, including initial unknown, incremental acquisition and unchanged semantic-write assertions, and explicit exact observation coverage.",
+    "Inspect the exact-checkpoint CI inventory and resolve remaining IPC/CLI, lifecycle, watchdog, reconciliation and integration failures; run the affected scenarios.",
+    "Complete comparable baseline/replacement measurements and structural accounting, reconcile documentation, and obtain successful exact-checkpoint CI before claiming acceptance."
+  ],
+  "report_artifact": "executions/TASK-241/f1bc54f3ad474766a8a85e22b0433635.md",
+  "report_sha256": "a03533e44659f1c6ee9fc8998f78c723137370d495e8ab9ce0dcbe1839c26e02",
+  "resource_generation": "524ab9567d82e2957dc369c1d2e4a93f719c0ab55b08366118b62b1e8921d024",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the ordinary/exact inspection and large-workflow owner regression group, including initial unknown, incremental acquisition and unchanged semantic-write assertions, and explicit exact observation coverage.",
+      "Inspect the exact-checkpoint CI inventory and resolve remaining IPC/CLI, lifecycle, watchdog, reconciliation and integration failures; run the affected scenarios.",
+      "Complete comparable baseline/replacement measurements and structural accounting, reconcile documentation, and obtain successful exact-checkpoint CI before claiming acceptance."
+    ],
+    "report": "Focused command `./dev test -q tests/test_inspection.py::test_large_workflow_owner_and_bounded_ticket_ipc tests/test_inspection.py::test_independent_ticket_admission_cancel_shutdown` passed (7 tests). `./dev lint` and `git diff --check` passed after fixing initial lint failures. The large fixture observed a 5,157,790-byte cold blob batch, 4 cold and 2 subsequent Git calls in one run; these are replacement-only observations, not the required comparable baseline measurement. SQLite read connections may change shared-memory metadata or create an empty WAL, which the durable snapshot comparison excludes while retaining checks of other files and nonempty WAL. The broader assignment and hosted CI inventory were not completed in this execution; focused passing checks do not establish acceptance.",
+    "summary": "Updated the large-workflow inspection regression to exercise owner-published facts and adapted ticket cancellation coverage to gate the ordinary relational reader."
+  },
+  "workspace_head": "a516a776a69e3051fe49452ca25076fb430e5366"
+}
