@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "ad2ffcb908659fdafb7a02243dfe9e5fce50e651",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "afc8dc14d6b94b0592456cd2c1b9dcc4",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the canonical comparable baseline-versus-replacement measurements for idle/scheduling, moved and amended tickets, ordinary reads and restart, including Git, parsing, SQLite writes, elapsed time and structural accounting; document measured results and residual readers.",
+    "Complete remaining affected lifecycle, recovery, reset, integration and real IPC/CLI regressions, and obtain authoritative exact-checkpoint CI before claiming acceptance."
+  ],
+  "report_artifact": "executions/TASK-241/afc8dc14d6b94b0592456cd2c1b9dcc4.md",
+  "report_sha256": "a140863a75176ea2187b45de0be2abc616ec926325c0cab7cca58ce262a47f08",
+  "resource_generation": "c6a33f9d0d2d082a32c6a91809d244080b04f324dc39b5b0caf86dbd3162a07f",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the canonical comparable baseline-versus-replacement measurements for idle/scheduling, moved and amended tickets, ordinary reads and restart, including Git, parsing, SQLite writes, elapsed time and structural accounting; document measured results and residual readers.",
+      "Complete remaining affected lifecycle, recovery, reset, integration and real IPC/CLI regressions, and obtain authoritative exact-checkpoint CI before claiming acceptance."
+    ],
+    "report": "Review findings: hosted status plan is the previous scheduling decision; the active-worker regression now checks owner-progress execution stage/identity and the actual worker identity, and gates the opt-in --exact ticket history while ordinary IPC ticket/status queries proceed. The existing execution-history gate, cancellation and shutdown checks remain exercised. Cleanup regression uses real Git and checks reuse at unchanged head/layout, reacquisition after a changed blob commit and reacquisition for a changed layout at the same head; existing eligible cleanup trace retains four independent working scans and deletion proofs. Corrected stale cleanup documentation from eight to five projection Git calls.\nValidation: ./dev test tests/test_inspection.py::test_live_worker_inspection tests/test_control_workspace.py::test_cleanup_projection_reacquires_changed_commit_and_layout tests/test_control_workspace.py::test_cleanup_eligible_real_git_trace tests/test_ticket_reset.py::test_stale_started_blocker_is_read_only_history -q: 5 passed. ./dev test tests/test_daemon_recovery.py tests/test_service_snapshot.py tests/test_ipc_cross_layer.py -q: 65 passed. ./dev test tests/test_workflow_projection.py tests/test_workflow_consumers.py -q: 41 passed. ./dev test tests/test_cli_cross_layer.py tests/test_ipc_transport.py -q: 75 passed. ./dev test tests/test_daemon_cross_layer.py -x -q: 51 passed. ./dev test tests/test_ticket_reset.py -k 'stale_started_blocker or worker_retirement_refusal' -q: 4 passed. ./dev test tests/test_control_scheduler.py -k 'descendant_integration or dependency_state_change or bound_pending_generation_blocks' -q: 9 passed. ./dev lint and git diff --check passed. A combined reset/daemon run timed out at 300 seconds; a reset run stopped at 47 passes on the stale hosted-view assumption, subsequently corrected and its regression passed. The entire reset file was not rerun after that correction. Canonical full comparative measurements and exact-checkpoint hosted CI are not established by these checks.",
+    "summary": "Updated active-worker inspection regressions to exercise independent exact history and zero-Git ordinary reads for scheduled and retry workers. Added cleanup projection commit/layout identity coverage, corrected reset hosted-view initialization, and updated the cleanup measurement documentation."
+  },
+  "workspace_head": "ab123f2225387d6d8061988db400e24d843e4261"
+}
