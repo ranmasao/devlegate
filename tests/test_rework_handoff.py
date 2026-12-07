@@ -528,6 +528,58 @@ def test_waiting_rework_refuses_stale_or_unowned_handoff(
     assert ExecutionReportStore(owner.control_worktree).list("T-1") == reports
 
 
+def test_waiting_rework_refusal_survives_preliminary_plans_and_restart(
+    multi_commit_rework, monkeypatch,
+):
+    owner, config, source = multi_commit_rework
+    (owner.repo / "first.txt").write_text("canonical product\n")
+    git(owner.repo, "add", "first.txt")
+    git(owner.repo, "commit", "-m", "produce a conflict")
+    git(owner.repo, "push", "origin", "HEAD:main")
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail("launch"))
+    with pytest.raises(
+        WorkspacePreparationBlockedError, match="waiting for source",
+    ) as error:
+        run_test_iteration(owner)
+    # The polling owner records this refusal after the first failed preparation.
+    owner._publish_workflow_blocker(str(error.value))
+    conflict = owner._state["transfer_progress"]["conflict"]
+    attempt = owner._state["execution_id"]
+    candidate = conflict["path"]
+
+    for engine in (owner, Devlegate(config)):
+        refresh = engine._refresh_published_status
+        publications = []
+
+        def observe_preliminary_publication():
+            # Called inside the real iteration after planning and before the
+            # transfer guard refuses again. An end-of-pass assertion misses
+            # the transient run-worker publication that caused the CI failure.
+            plan = engine.published_status_payload()["plan"]
+            assert plan["action"] == "blocked"
+            assert candidate in plan["reason"]
+            publications.append(plan)
+            refresh()
+
+        monkeypatch.setattr(
+            engine, "_refresh_published_status", observe_preliminary_publication,
+        )
+        monkeypatch.setattr(
+            engine._workers, "run", lambda *_a, **_k: pytest.fail("launch"),
+        )
+        for _ in range(2):
+            with pytest.raises(
+                WorkspacePreparationBlockedError, match="waiting for source",
+            ):
+                run_test_iteration(engine)
+            assert engine._state["transfer_progress"]["conflict"] == conflict
+            assert engine._state["execution_id"] == attempt
+        assert len(publications) >= 2
+    assert git(source.execution_path, "rev-parse", "HEAD").stdout.strip() == (
+        source.workspace_head
+    )
+
+
 def test_waiting_rework_missing_binding_refuses_before_effects(
     multi_commit_rework, monkeypatch,
 ):

@@ -325,32 +325,15 @@ representation and SQLite costs and their limitations.
 
 ### Historical projection-cache design
 
-#### Acquisition-only comparison
+The acquisition-only experiment and its historical reproduction command are
+archived in the [service comparison](workflow-service-comparison.md#archived-acquisition-only-experiment).
+They are not maintained regression tests or current owner instructions.
 
-`./dev test -q -s tests/test_workflow_projection.py::test_comparable_projection_acquisition_cost`
-compares the retained projection-cache algorithm with current relational facts
-over the same disposable 100-ticket Git repository and successive commits. Git
-counts are calls to the Git observation runner; rows are SQLite `total_changes`
-for the facts connection, including attribution, rather than physical disk writes.
-Each pair constructs equivalent graphs. One local sample:
-
-| Scenario | Cache Git / parses / rows | Facts Git / parses / rows | Cache / facts ms |
-| --- | ---: | ---: | ---: |
-| Initial | 5 / 100 / 0 | 5 / 100 / 207 | 34.39 / 91.26 |
-| Unchanged | 2 / 0 / 0 | 2 / 0 / 0 | 5.85 / 10.27 |
-| Unrelated commit | 2 / 0 / 0 | 2 / 0 / 1 | 4.83 / 44.21 |
-| Same-blob move | 5 / 0 / 0 | 4 / 0 / 5 | 17.29 / 54.53 |
-| Amendment | 6 / 1 / 0 | 4 / 1 / 6 | 18.98 / 55.06 |
-| Restart | 6 / 100 / 0 | 2 / 0 / 0 | 26.18 / 6.44 |
-
-These are acquisition-only measurements, not end-to-end scheduler or IPC costs;
-the cache is the retained algorithm, not a separately executed baseline service.
-Timings are single samples and include local SQLite commits. They do not prove a
-general speedup. The service comparison linked above supplies separate
-baseline/replacement service-path measurements and structural accounting.
-
-`ServiceEngine` owns one lazy `WorkflowProjectionCache(control_repo,
-workflow_paths)` on its serialized repository path. Consumers pass the full
+Before relational materialization, `ServiceEngine` owned one lazy
+`WorkflowProjectionCache(control_repo, workflow_paths)` on its serialized
+repository path. The following describes that historical design, not current
+owner retention. The cache implementation remains in use for independent
+historical proofs. Its consumers pass the full
 local control commit ID already resolved by the caller. The returned
 `WorkflowProjection.control_head` always
 names that exact commit, even when `graph` is the same immutable object returned
@@ -369,7 +352,7 @@ the graph binds each entry to its current path and validates self-references
 again. Non-regular canonical ticket claims are scheduler diagnostics.
 Only direct canonical ticket
 entries are parsed. The two process-local LRU caches default to four graphs and 2,048 parsed
-blobs. A new owner or an evicted entry can reconstruct from local Git objects.
+blobs. A new cache or an evicted entry can reconstruct from local Git objects.
 
 Absent/wrong-kind state directories, malformed tickets and invalid dependencies
 or reservations are diagnostics; an invalid graph has no `TicketStore`, no
@@ -458,7 +441,7 @@ evidence still produce errors. Runtime SQLite and the local logs are read
 separately: a departure allows the reader to drain the old log without
 inventing a successful outcome or waiting on a report.
 
-### Representative owner read-path measurement
+### Historical owner read-path measurement
 
 Run `./dev test -q -s tests/test_workflow_consumers.py::test_real_size_shared_committed_read_paths`
 for the current cache/resource regression.
@@ -504,7 +487,16 @@ commit shares the graph with distinct attribution; a changed workflow tree
 binds new ticket paths and reparses only the edited blob. The test asserts
 counts and reuse, not latency thresholds.
 
-### Owner progress publication and idle discovery
+### Historical owner progress publication and idle discovery
+
+This section archives the pre-materialization status-collection design and its
+measurements. The current owner does not retain or refresh a full guarded
+`StatusSnapshot` or a ticket queue projection for hosted presentation.
+`_refresh_published_status` publishes owner progress and live execution evidence;
+ordinary readers combine that progress with attributed relational facts.
+Guarded standalone status and retry admission remain independent fresh consumers.
+The test names and full-collection counts below refer to the historical design;
+current lifecycle and idle-discovery regressions assert the replacement contract.
 
 The immutable `ServiceSnapshot` describes owner-known progress separately from
 the last coherent full `StatusSnapshot`. The latter retains its sampled phase,
@@ -624,8 +616,10 @@ The IPC response limit remains 1 MiB.
 These runner byte/time/configuration limits apply only to independent queries.
 Owner projection consumers retain `clean_preview.observe_git` and its established
 30 s ceiling, path/configuration/error policy and uncapped aggregate batch output.
-Only scheduler consumers populate that immutable graph/blob cache; there is no
-inspection graph cache or aggregate scheduling diagnostic limit.
+At that historical checkpoint scheduler consumers populated the immutable
+graph/blob cache. Current owners instead publish relational facts; the retained
+cache serves independent historical proofs. Exact inspection has no graph cache
+or aggregate scheduling diagnostic limit.
 Nonzero identity probes (including `check=False` callers) fail closed as unavailable
 in the independent runner; they cannot manufacture a successful missing identity.
 

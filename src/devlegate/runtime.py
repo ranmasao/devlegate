@@ -218,6 +218,7 @@ from devlegate.transfer_transaction import (
     ReworkTransfer,
     automatic_target,
     origin_digest,
+    waiting_message,
 )
 from devlegate.worker_activity import (
     WatchdogPolicy,
@@ -382,11 +383,11 @@ class StatusSnapshot:
     persisted_body_present: bool
     code: GitObservation
     control: GitObservation | None
-    counts: tuple[tuple[str, int], ...] | None
+    counts: tuple[tuple[str, int], ...]
     runnable: tuple[tuple[str, str], ...] = dataclasses.field(compare=False)
-    blocked: tuple[tuple[str, str, BlockedReason], ...] | None
-    review: tuple[tuple[str, str], ...] | None
-    accepted: tuple[tuple[str, str], ...] | None
+    blocked: tuple[tuple[str, str, BlockedReason], ...]
+    review: tuple[tuple[str, str], ...]
+    accepted: tuple[tuple[str, str], ...]
     next_ticket: tuple[str, str] | None
     plan: ExecutionPlan
     failed_executions: tuple["FailedExecution", ...] = ()
@@ -395,9 +396,8 @@ class StatusSnapshot:
     execution_id: str | None = None
     bound_ticket_title: str | None = None
     lifecycle_integration: tuple[str, str] | None = None
-    eligible: tuple[tuple[str, str], ...] | None = ()
+    eligible: tuple[tuple[str, str], ...] = ()
     workspace_cleanup: dict[str, object] | None = None
-    workflow_observation: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         cleanup = self.workspace_cleanup
@@ -420,12 +420,12 @@ class StatusSnapshot:
                 "control": self.control.as_dict() if self.control else None,
             },
             "tickets": {
-                "counts": dict(self.counts) if self.counts is not None else None,
-                "eligible": None if self.eligible is None else [
+                "counts": dict(self.counts),
+                "eligible": [
                     {"id": ticket_id, "title": title}
                     for ticket_id, title in self.eligible
                 ],
-                "blocked": None if self.blocked is None else [
+                "blocked": [
                     {
                         "id": ticket_id,
                         "title": title,
@@ -433,11 +433,11 @@ class StatusSnapshot:
                     }
                     for ticket_id, title, reason in self.blocked
                 ],
-                "review": None if self.review is None else [
+                "review": [
                     {"id": ticket_id, "title": title}
                     for ticket_id, title in self.review
                 ],
-                "accepted": None if self.accepted is None else [
+                "accepted": [
                     {"id": ticket_id, "title": title}
                     for ticket_id, title in self.accepted
                 ],
@@ -453,8 +453,6 @@ class StatusSnapshot:
             ],
             "reconciliation": self.reconciliation,
             "workspace_cleanup": cleanup,
-            **({"workflow_observation": self.workflow_observation}
-               if self.workflow_observation is not None else {}),
             **(
                 {
                     "lifecycle": {
@@ -4083,7 +4081,8 @@ class ServiceEngine:
             include_preparation_refusals=True,
         )
         with self._snapshot_lock:
-            self._published_plan = execution_plan
+            display_plan = self._owner_display_plan(execution_plan)
+            self._published_plan = display_plan
         # Retry discovery is display-only.  Reuse the scheduler's already
         # verified observations; admission still obtains its own guarded proof.
         try:
@@ -4099,11 +4098,13 @@ class ServiceEngine:
             if selected_failure is not None:
                 reason = selected_failure.nonretryable_reason
                 with self._snapshot_lock:
-                    self._published_plan = dataclasses.replace(
-                        execution_plan, action="none",
-                        reason=("failed execution requires explicit retry"
-                                if reason is None else
-                                f"failed execution blocks admission: {reason}"),
+                    self._published_plan = self._owner_display_plan(
+                        dataclasses.replace(
+                            execution_plan, action="none",
+                            reason=("failed execution requires explicit retry"
+                                    if reason is None else
+                                    f"failed execution blocks admission: {reason}"),
+                        )
                     )
             candidates = tuple(
                 {"id": failure.ticket_id, "title": failure.title,
@@ -4113,11 +4114,11 @@ class ServiceEngine:
         with self._snapshot_lock:
             self._published_retry_candidates = candidates
         self._publish_service_snapshot(
-            lifecycle="blocked" if execution_plan.action == "blocked" else "processing",
+            lifecycle="blocked" if display_plan.action == "blocked" else "processing",
             product=execution_plan.code,
             control=execution_plan.control,
             blocked_reason=(
-                execution_plan.reason if execution_plan.action == "blocked" else None
+                display_plan.reason if display_plan.action == "blocked" else None
             ),
         )
         # A hosted idle pass has no worker/action to present before returning.
@@ -4171,7 +4172,7 @@ class ServiceEngine:
                 execution_plan.control,
             )
             with self._snapshot_lock:
-                self._published_plan = execution_plan
+                self._published_plan = self._owner_display_plan(execution_plan)
         if execution_plan.action == "blocked":
             if pending_agent_execution and execution_plan.reason.startswith(
                 (
@@ -4801,6 +4802,11 @@ class ServiceEngine:
         except ExecutionWorkspaceError as error:
             raise WorkspacePreparationBlockedError(str(error)) from error
         self._workspace_preparation_blocker = None
+        # Successful preparation supersedes the retained refusal. Publish that
+        # owner progress here, rather than clearing it during preliminary planning.
+        with self._snapshot_lock:
+            self._published_plan = execution_plan
+        self._publish_service_snapshot(lifecycle="processing", blocked_reason=None)
         _log(
             "execution workspace "
             f"{'resumed' if workspace.head != workspace.base_head else 'prepared'}: "
@@ -10199,6 +10205,29 @@ class ServiceEngine:
                 else:
                     self._service_wake.wait(interval)
                     self._service_wake.clear()
+
+    def _owner_display_plan(self, plan: ExecutionPlan) -> ExecutionPlan:
+        """Keep a bound owner refusal visible during preliminary replanning.
+
+        This is presentation of already recorded owner progress, not a new
+        admission check. The real preparation/effect guards still run below.
+        """
+        if self._state.get("phase") != "agent_pending":
+            return plan
+        progress = self._state.get("transfer_progress") or {}
+        conflict = progress.get("conflict")
+        intent = self._state.get("execution_resource_binding") or {}
+        if conflict and conflict["identity"]["attempt"] == intent.get("generation"):
+            return dataclasses.replace(
+                plan, action="blocked",
+                reason=waiting_message(
+                    conflict, error=progress.get("resolution_error"),
+                ),
+            )
+        blocker = self._workspace_preparation_blocker
+        if blocker is not None and blocker[0] == self._state.get("execution_id"):
+            return dataclasses.replace(plan, action="blocked", reason=blocker[1])
+        return plan
 
     def _publish_workflow_blocker(self, message: str) -> None:
         if self._state.get("phase") == "agent_pending":

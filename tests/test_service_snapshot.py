@@ -12,7 +12,9 @@ import pytest
 from runtime_helpers import run_test_iteration
 from _control_support import control_fixture, control_publisher, git, invoke
 
-from devlegate.runtime import BlockedReason, DevlegateError, ServiceSnapshot
+from devlegate.runtime import (
+    BlockedReason, DevlegateError, ExecutionPlan, ServiceSnapshot,
+)
 from devlegate.runtime_store import RuntimeStoreError
 from devlegate.service import ServiceEngine
 from devlegate.worker_egress import WorkerClaim, WorkerRunResult
@@ -23,6 +25,30 @@ def make_engine(tmp_path, monkeypatch):
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     return ServiceEngine(config), state
+
+
+def test_owner_preparation_refusal_is_scoped_to_pending_execution(
+    tmp_path, monkeypatch,
+):
+    engine, _ = make_engine(tmp_path, monkeypatch)
+    monkeypatch.setattr(engine, "_state", {
+        "phase": "agent_pending", "execution_id": "refused-execution",
+    })
+    engine._workspace_preparation_blocker = ("refused-execution", "preparation refused")
+    plan = ExecutionPlan("run-worker", "resume persisted bound execution", bound=True)
+    for _ in range(2):
+        displayed = engine._owner_display_plan(plan)
+        assert displayed.action == "blocked"
+        assert displayed.reason == "preparation refused"
+        assert displayed.bound
+        assert plan.action == "run-worker"  # Display is not admission authority.
+    engine._state["execution_id"] = "superseding-execution"
+    assert engine._owner_display_plan(plan) is plan
+    engine._state.update(phase="agent_running", execution_id="refused-execution")
+    assert engine._owner_display_plan(plan) is plan
+    engine._state["phase"] = "agent_pending"
+    engine._workspace_preparation_blocker = None
+    assert engine._owner_display_plan(plan) is plan
 
 
 def test_published_workflow_status_is_independently_attributed(tmp_path, monkeypatch):

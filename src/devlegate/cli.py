@@ -2477,7 +2477,7 @@ def _render_status_text(
             ("review", snapshot.review),
             ("accepted", snapshot.accepted),
         ):
-            if any(item[0] == plan.ticket_id for item in entries or ()):
+            if any(item[0] == plan.ticket_id for item in entries):
                 workflow_section = name
                 break
         if workflow_section is None:
@@ -2558,7 +2558,7 @@ def _render_status_text(
                 "Workflow  "
                 + ("  \u00b7  ".join(
                     f"{state.title()}: {count}" for state, count in snapshot.counts
-                ) if snapshot.counts is not None else "unavailable"),
+                )),
                 width=(
                     max(20, shutil.get_terminal_size(fallback=(80, 24)).columns)
                     if sys.stdout.isatty() else 10000
@@ -2569,30 +2569,12 @@ def _render_status_text(
             ),
         ]
     )
-    if snapshot.workflow_observation is not None:
-        observation = snapshot.workflow_observation
-        lines.append(
-            f"Workflow observation: {observation.get('freshness')} "
-            f"at {observation.get('control_head') or 'unknown'}"
-        )
-        for diagnostic in observation.get("diagnostics", []):
-            lines.append(f"  {diagnostic}")
     eligible = tuple(
         (ticket, mark_selected(ticket, title))
-        for ticket, title in snapshot.eligible or ()
+        for ticket, title in snapshot.eligible
     )
-    unavailable = [name for name, value in (
-        ("eligible", snapshot.eligible), ("blocked", snapshot.blocked),
-        ("review", snapshot.review), ("accepted", snapshot.accepted),
-    ) if value is None]
-    if unavailable:
-        lines.append("Workflow lists unavailable: " + ", ".join(unavailable))
     if eligible:
-        heading = (
-            "Graph runnable (not admission)"
-            if snapshot.workflow_observation else "Eligible"
-        )
-        lines.extend(["", render_grid(heading, ("Ticket", "Title"), eligible)])
+        lines.extend(["", render_grid("Eligible", ("Ticket", "Title"), eligible)])
         if workflow_section == "eligible":
             append_decision()
     if snapshot.blocked:

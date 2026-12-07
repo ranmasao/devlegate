@@ -92,14 +92,45 @@ The driver ran alongside focused checks; elapsed differences are single local
 samples with shared machine load, not controlled throughput or tail-latency
 conclusions. Counts are directly instrumented. The small fixture does not establish
 large-graph reconstruction cost, remote network behavior, real worker latency or
-cold OS-cache performance. The separate 100-ticket acquisition comparison in
-DEVELOPMENT.md remains supplementary. Schema-creation atomicity was subsequently
+cold OS-cache performance. The archived 100-ticket acquisition comparison below
+is supplementary. Schema-creation atomicity was subsequently
 corrected; these warm samples do not measure initial schema DDL.
 Subsequent schema initialization now uses a read-only presence check, avoiding
 the schema write transaction on repeated owner publications. The affected-row
 counts above are unchanged; they did not count write-lock acquisitions. A
 regression traces the actual owner publication path to verify that an unchanged
 observation opens no write transaction and issues no semantic writes.
+
+## Archived acquisition-only experiment
+
+The removed `test_comparable_projection_acquisition_cost` compared the retained
+projection-cache algorithm with relational facts on the same disposable
+100-ticket repository and successive commits. It did not execute a baseline
+service. Its source is archived at checkpoint
+`436488adc1233dbfdad4625fb8f812e53cc1522a`; after exporting that checkpoint and
+the unchanged NanoYAML vendor as above, reproduce with:
+
+```sh
+PYTHONPATH=build/task241-replacement/src python3 -m pytest -q -s build/task241-replacement/tests/test_workflow_projection.py::test_comparable_projection_acquisition_cost
+```
+
+Git counts are calls to the Git observation runner; rows are SQLite
+`total_changes`, including attribution, not physical disk writes. Each pair
+asserted equivalent graphs. The original local sample was:
+
+| Scenario | Cache Git / parses / rows | Facts Git / parses / rows | Cache / facts ms |
+| --- | ---: | ---: | ---: |
+| Initial | 5 / 100 / 0 | 5 / 100 / 207 | 34.39 / 91.26 |
+| Unchanged | 2 / 0 / 0 | 2 / 0 / 0 | 5.85 / 10.27 |
+| Unrelated commit | 2 / 0 / 0 | 2 / 0 / 1 | 4.83 / 44.21 |
+| Same-blob move | 5 / 0 / 0 | 4 / 0 / 5 | 17.29 / 54.53 |
+| Amendment | 6 / 1 / 0 | 4 / 1 / 6 | 18.98 / 55.06 |
+| Restart | 6 / 100 / 0 | 2 / 0 / 0 | 26.18 / 6.44 |
+
+Timings are single samples including local SQLite commits, not a general speedup
+claim. This one-off measurement is archived rather than maintained as a test.
+Incremental acquisition/parse/write/retention assertions and graph equivalence
+for reservations, ordering and terminal dependencies remain regression coverage.
 
 ## Structural accounting
 
