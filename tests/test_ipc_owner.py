@@ -550,11 +550,19 @@ def test_unknown_owner_command_fails_closed(running_server):
     with pytest.raises(DevlegateError, match="unsupported operator command: unknown"):
         engine._dispatch_operator_command(command, None)
 
+@pytest.mark.parametrize("observed", [False, True])
 def test_published_reads_do_not_observe_repository_during_owner_iteration(
-    tmp_path, monkeypatch, short_state_dir
+    tmp_path, monkeypatch, short_state_dir, observed
 ):
     engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
     engine.ensure_hosted_views()
+    if observed:
+        control = engine.control_worktree
+        paths = engine._workflow_paths()
+        git(control, "mv", f"{paths['todo']}/T-1.md", f"{paths['backlog']}/T-1.md")
+        git(control, "commit", "-m", "keep scheduler idle")
+        git(control, "push", "origin", "HEAD")
+        assert run_test_iteration(engine) == 0
     started = threading.Event()
     release = threading.Event()
     stop_event = threading.Event()
@@ -585,11 +593,27 @@ def test_published_reads_do_not_observe_repository_during_owner_iteration(
     owner.start()
     try:
         assert started.wait(2)
+        original_popen = subprocess.Popen
+
+        def no_git(argv, *args, **kwargs):
+            if not isinstance(argv, str) and Path(argv[0]).name == "git":
+                raise AssertionError("published read launched Git")
+            return original_popen(argv, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "Popen", no_git)
         responses = [
             request(engine.ipc_socket_path, f"read-{method}", method)
             for method in ("status", "retry-candidates")
         ]
-        assert all(response.ok for response in responses)
+        assert responses[0].ok
+        if observed:
+            assert responses[1].ok
+            assert responses[1].result == {"candidates": []}
+        else:
+            assert not responses[1].ok
+            assert responses[1].error["message"] == (
+                "service retry candidates are not ready"
+            )
     finally:
         release.set()
         stop_event.set()

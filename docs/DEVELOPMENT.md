@@ -320,6 +320,30 @@ ready instance and attributed workflow observation before scheduling.
 
 ### Historical projection-cache design
 
+#### Acquisition-only comparison
+
+`./dev test -q -s tests/test_workflow_projection.py::test_comparable_projection_acquisition_cost`
+compares the retained projection-cache algorithm with current relational facts
+over the same disposable 100-ticket Git repository and successive commits. Git
+counts are calls to the Git observation runner; rows are SQLite `total_changes`
+for the facts connection, including attribution, rather than physical disk writes.
+Each pair constructs equivalent graphs. One local sample:
+
+| Scenario | Cache Git / parses / rows | Facts Git / parses / rows | Cache / facts ms |
+| --- | ---: | ---: | ---: |
+| Initial | 5 / 100 / 0 | 5 / 100 / 207 | 34.39 / 91.26 |
+| Unchanged | 2 / 0 / 0 | 2 / 0 / 0 | 5.85 / 10.27 |
+| Unrelated commit | 2 / 0 / 0 | 2 / 0 / 1 | 4.83 / 44.21 |
+| Same-blob move | 5 / 0 / 0 | 4 / 0 / 5 | 17.29 / 54.53 |
+| Amendment | 6 / 1 / 0 | 4 / 1 / 6 | 18.98 / 55.06 |
+| Restart | 6 / 100 / 0 | 2 / 0 / 0 | 26.18 / 6.44 |
+
+These are acquisition-only measurements, not end-to-end scheduler or IPC costs;
+the cache is the retained algorithm, not a separately executed baseline service.
+Timings are single samples and include local SQLite commits. They do not prove a
+general speedup. Ordinary IPC, full scheduling and structural comparison still
+need a controlled baseline/replacement measurement.
+
 `ServiceEngine` owns one lazy `WorkflowProjectionCache(control_repo,
 workflow_paths)` on its serialized repository path. Consumers pass the full
 local control commit ID already resolved by the caller. The returned

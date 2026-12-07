@@ -138,6 +138,52 @@ def test_current_relational_facts_incremental_and_failed_observation(
     connection.close()
 
 
+def test_comparable_projection_acquisition_cost(repo, counts, tmp_path):
+    """Measure the retained cache algorithm and current facts on the same commits."""
+    for index in range(100):
+        put(repo, "backlog", f"T-{index:03}", text(f"Ticket {index}"))
+    first = commit(repo)
+    connection = sqlite3.connect(tmp_path.parent / f"{tmp_path.name}-cost.sqlite")
+    workflow_facts.initialize(connection)
+    cache = WorkflowProjectionCache(repo, PATHS)
+    calls, parses, _ = counts
+
+    def measure(label, operation):
+        calls.clear()
+        parses.clear()
+        before = connection.total_changes
+        start = perf_counter()
+        result = operation()
+        elapsed = (perf_counter() - start) * 1000
+        print(f"{label}: {len(calls)} Git, {len(parses)} parses, "
+              f"{connection.total_changes - before} rows, {elapsed:.2f} ms")
+        return result
+
+    def compare(label, head):
+        old = measure(label + " cache", lambda: cache.observe(head).graph)
+        new = measure(label + " facts", lambda: workflow_facts.observe(
+            connection, repo, PATHS, head,
+        ))
+        assert old == new
+
+    compare("initial", first)
+    compare("unchanged", first)
+    (repo / "notes").write_text("unrelated")
+    compare("unrelated", commit(repo))
+    (repo / PATHS["backlog"] / "T-099.md").rename(
+        repo / PATHS["todo"] / "T-099.md",
+    )
+    compare("move", commit(repo))
+    put(repo, "todo", "T-099", text("Amended"))
+    last = commit(repo)
+    compare("amend", last)
+    cache = WorkflowProjectionCache(repo, PATHS)
+    connection.close()
+    connection = sqlite3.connect(tmp_path.parent / f"{tmp_path.name}-cost.sqlite")
+    compare("restart", last)
+    connection.close()
+
+
 @pytest.mark.parametrize("failure", ["timeout", "invalid-layout"])
 def test_failed_preparation_marks_previous_facts_unknown(repo, monkeypatch, failure):
     put(repo, "todo", "A", text("Previously observed"))
