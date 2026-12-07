@@ -3312,6 +3312,7 @@ class ServiceEngine:
                 )
             self._state_write_active.saving = True
             try:
+                previous_failures = self._state.get("failed_executions")
                 self._save_state_locked(
                     phase,
                     clear_execution=clear_execution,
@@ -3319,6 +3320,11 @@ class ServiceEngine:
                     clear_pre_worker_generation=clear_pre_worker_generation,
                     **fields,
                 )
+                if self._state.get("failed_executions") != previous_failures:
+                    # The prior scheduler sample predates this failure change.
+                    # Do not present its candidate list as a current discovery.
+                    with self._snapshot_lock:
+                        self._published_retry_candidates = None
                 if "workspace_cleanup" in fields:
                     cleanup = self._state.get("workspace_cleanup")
                     with self._snapshot_lock:

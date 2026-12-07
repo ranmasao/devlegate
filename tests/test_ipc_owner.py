@@ -918,8 +918,9 @@ def test_retry_request_receipt_coalesces_duplicates_and_survives_restart(
     assert not restarted._operator_command_pending()
 
 @pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("restart", [False, True])
 def test_failed_retry_candidate_is_admitted_and_recovered_end_to_end(
-    tmp_path, monkeypatch, short_state_dir, capsys, interactive
+    tmp_path, monkeypatch, short_state_dir, capsys, interactive, restart
 ):
     engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
     monkeypatch.setattr(
@@ -928,6 +929,16 @@ def test_failed_retry_candidate_is_admitted_and_recovered_end_to_end(
         lambda *_args, **_kwargs: WorkerRunResult(1, None, None, None),
     )
     assert run_test_iteration(engine) == 1
+    with pytest.raises(DevlegateError, match="retry candidates are not ready"):
+        engine.retry_candidates_view()
+    if restart:
+        engine = ServiceEngine(engine.env_file)
+        with pytest.raises(DevlegateError, match="retry candidates are not ready"):
+            engine.retry_candidates_view()
+    # Discovery is performed by the real owner on its next observation, not
+    # by the informational IPC read or a guarded status refresh.
+    assert run_test_iteration(engine) == 0
+    assert engine.retry_candidates_view()[0]["id"] == "T-1"
     candidate_response = []
     recovered = threading.Event()
     original_retry_owned = engine._retry_owned
