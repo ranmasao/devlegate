@@ -1,0 +1,34 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "blocked",
+  "control_head": "48d1e92339265702e788c1ca1afbe36eeb788f52",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "ff30c0d3974648b791fa73ac1a3e89ec",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [
+    "Devlegate must publish the cleanup checkpoint and obtain successful hosted CI at that exact checkpoint before integration; also resolve any behavioral failures reported by the still-running preceding-checkpoint CI."
+  ],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-241/ff30c0d3974648b791fa73ac1a3e89ec.md",
+  "report_sha256": "e2eb5f83a731731c07cc08f0f6fc44073c56600c5f458049b9b0026c62607d96",
+  "resource_generation": "d195672f5b1cd854f6dcfc3a74b23f6a86af976a731a11239eca94ff48b23672",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "blocked",
+    "questions": [
+      "Devlegate must publish the cleanup checkpoint and obtain successful hosted CI at that exact checkpoint before integration; also resolve any behavioral failures reported by the still-running preceding-checkpoint CI."
+    ],
+    "remaining": [],
+    "report": "Bounded review cleanup changes only docs/workflow-service-comparison.md and deletes tools/measure_workflow_service.py. Documentation now exports both compared source trees and invokes the historical driver from ancestor checkpoint 436488adc1233dbfdad4625fb8f812e53cc1522a, rather than assuming it exists in the final tree. Existing runtime implementation and functional/cost/atomicity/safety regressions are preserved. No new measurements were performed or claimed.\n\nValidation after edits:\n- ./dev lint \u2014 exit 0, All checks passed! (src, tests, tools).\n- git diff --check \u2014 exit 0, no findings.\n- ./dev test tests/test_service_snapshot.py::test_unchanged_owner_publication_does_not_acquire_write_transaction \u2014 exit 0, 1 passed in 1.52s, Python 3.14.10.\n- changes(HEAD, WORKTREE) confirmed exactly the documentation modification and research-driver deletion; documentation diff inspected.\n\nHosted CI inspected twice using gh run view 47864834980 --json status,conclusion,headSha,url,jobs. Latest observation: headSha 516863eddf8cab9f297a2241b65c200788157f0c, status in_progress, conclusion empty; setup steps succeeded, Run tests with coverage in_progress, Ruff pending. No completed behavioral failure was reported by the available job metadata, but this is not evidence that the suite passed. URL: https://github.com/ranmasao/devlegate/actions/runs/47864834980 .\n\nOnly the hosted CI boundary remains. Final exact-checkpoint CI cannot be established from these live edits: checkpoint publication and Git lifecycle belong to Devlegate. No Git lifecycle actions or private control-plane access were performed. Completion is not claimed pending that external validation.",
+    "summary": "Removed the one-off workflow service measurement driver from the product tree. Updated the comparison documentation to reproduce the investigation from immutable ancestor checkpoint 436488adc1233dbfdad4625fb8f812e53cc1522a while preserving measured results, limitations, and structural accounting."
+  },
+  "workspace_head": "e32f15e6f920d9d641438d8981d3b7ebeb6a1250"
+}
