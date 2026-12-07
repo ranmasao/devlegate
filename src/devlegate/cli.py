@@ -132,6 +132,7 @@ class ReadOnlyView:
     initial_workflow: dict[str, object] | None = None
     owner_plan: dict[str, object] | None = None
     integration: dict[str, object] | None = None
+    observed_execution: dict[str, object] | None = None
 
 
 def _service_metadata(response: dict[str, object]) -> dict[str, object]:
@@ -234,6 +235,8 @@ def _read_only_view(env_file: Path) -> ReadOnlyView:
                     response.get("plan"), dict) else None),
                 integration=(response.get("integration") if isinstance(
                     response.get("integration"), dict) else None),
+                observed_execution=(response.get("execution") if isinstance(
+                    response.get("execution"), dict) else None),
             )
         except IPCClientError as decode_error:
             raise DevlegateError(str(decode_error)) from decode_error
@@ -2353,14 +2356,12 @@ def _blocked_reason_text(
 
 
 def _render_status_text(
-    snapshot: StatusSnapshot,
+    snapshot: StatusSnapshot | None,
     service_state: str,
     execution: dict[str, object],
     service_failure: dict[str, object] | None = None,
     service_metadata: dict[str, object] | None = None,
 ) -> str:
-    code = snapshot.code
-    control = snapshot.control
     lines = [f"Devlegate {__version__}  •  service {service_state}"]
     if service_state == "running" and service_metadata is not None:
         lifecycle = service_metadata.get("lifecycle")
@@ -2439,6 +2440,10 @@ def _render_status_text(
         age = liveness.get("idle_seconds")
         suffix = f" ({age}s without output)" if isinstance(age, (int, float)) else ""
         lines.append(f"Worker output: {liveness['state']}{suffix}")
+    if snapshot is None:
+        return "\n".join(lines)
+    code = snapshot.code
+    control = snapshot.control
     plan = snapshot.plan
     lifecycle = service_metadata.get("lifecycle") if service_metadata else None
     intent = lifecycle.get("intent") if isinstance(lifecycle, dict) else None
@@ -3654,6 +3659,7 @@ def _main() -> int:
                                 **(view.service_metadata or {})},
                     "diagnostics": view.diagnostics,
                     **(view.initial_workflow or {}),
+                    "execution": view.observed_execution,
                 }
                 if view.owner_progress is not None:
                     payload["owner_progress"] = view.owner_progress
@@ -3663,17 +3669,29 @@ def _main() -> int:
                     payload["live_execution"] = view.live_execution
                 if view.worker_liveness is not None:
                     payload["worker_liveness"] = view.worker_liveness
+                    if isinstance(payload["execution"], dict):
+                        payload["execution"] = {
+                            **payload["execution"],
+                            "worker_liveness": view.worker_liveness,
+                        }
                 if view.reset is not None:
                     payload["reset"] = view.reset
                 text = ""
                 if args.output_format == "table":
-                    text = render_grid("Service (observed at request)",
-                                       ("Field", "Observation"), [
-                        (key, json.dumps(value, ensure_ascii=True))
-                        for key, value in payload["service"].items()
-                    ]) + (
-                        "\nGuarded diagnostics: unavailable"
-                    )
+                    observed = view.observed_execution or {}
+                    phase = observed.get("phase")
+                    execution = {
+                        "state": "idle" if phase == "idle" else "unverified",
+                        "phase": phase,
+                        "stage": observed.get("stage"),
+                        "execution_id": observed.get("execution_id"),
+                        "ticket_id": observed.get("bound_ticket"),
+                        "worker_liveness": view.worker_liveness,
+                    }
+                    text = _render_status_text(
+                        None, view.service_state, execution,
+                        view.service_failure, view.service_metadata,
+                    ) + "\nGuarded diagnostics: unavailable"
                     if view.owner_progress is not None:
                         text += "\n" + render_grid(
                             "Owner progress", ("Field", "Observation"), [

@@ -664,10 +664,6 @@ class UnixIPCServer:
                     )
                     fatal = error.fatal
                 except (DevlegateError, OSError) as error:
-                    if self._stop.is_set():
-                        if response_settled is not None:
-                            self._settle_response(connection, response_settled)
-                        return
                     response = encode_error_response(
                         request.request_id if request is not None else "",
                         "application_error",

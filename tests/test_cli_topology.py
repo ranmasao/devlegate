@@ -221,6 +221,16 @@ def test_real_service_graceful_lifecycle_waits_for_active_worker(
             timeout=30,
         )
         execution_id = _disk_state(config)["execution_id"]
+        def execution_published():
+            result = service.cli("status", "--json")
+            if result.returncode:
+                return False
+            execution = json.loads(result.stdout).get("execution") or {}
+            return (execution.get("execution_id") == execution_id
+                    and execution.get("stage") == "worker-running"
+                    and execution.get("source") == "owner_progress")
+
+        service.wait_for(execution_published)
         action = "stop" if command == "signal" else command
         worker_pid = int(pid_file.read_text())
         if command in {"signal", "sigint"}:
