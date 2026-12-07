@@ -1,0 +1,38 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "e5334c7d3aac2ec96c9ed23a6de29705e85c46b7",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "2f3223c9dbf24b8abfecd437cab9282d",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the baseline-versus-replacement end-to-end service comparison with repeated samples and the required Git, parsing, SQLite and reconstruction counts; document measured results and structural tradeoffs.",
+    "Fix and verify owner recovery, reconciliation, watchdog and startup publication boundaries so actionable outcomes and logs remain visible without guarded status reconstruction; review the remaining CI failure inventory and run the affected focused regressions.",
+    "Complete the assignment's focused regression coverage and obtain successful exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/2f3223c9dbf24b8abfecd437cab9282d.md",
+  "report_sha256": "ddd9ad21f4a76f531b4efdc9674d9fd126e741f4c61dbb85b16d2a6178c69ed7",
+  "resource_generation": "a5371c92d457f487344e8885859b41fc255b3cff22aa50483e95f48ddf12b18b",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the baseline-versus-replacement end-to-end service comparison with repeated samples and the required Git, parsing, SQLite and reconstruction counts; document measured results and structural tradeoffs.",
+      "Fix and verify owner recovery, reconciliation, watchdog and startup publication boundaries so actionable outcomes and logs remain visible without guarded status reconstruction; review the remaining CI failure inventory and run the affected focused regressions.",
+      "Complete the assignment's focused regression coverage and obtain successful exact-checkpoint hosted CI."
+    ],
+    "report": "Rework inspection: gh run view 47834123391 --log-failed confirmed 25 failures, 2778 passed and 5 skipped. Its snapshots show recovery/refusal cases with unavailable guarded diagnostics and stale or missing published plans; _run_iteration_body returns into accepted integration and pending reconciliation before normal scheduler plan publication, and _refresh_published_status only publishes progress. The two auto-resume cases failed on missing ordinary-ticket provenance; those tests require exact attribution, so they now explicitly use --exact. Commands: ./dev test -q 'tests/test_cli_topology.py::test_real_service_auto_resume_survives_review_barrier_and_reschedules[conflict]' passed (1, 25.77s); the corresponding [lost-confirmation] case passed (1, 25.67s); ./dev lint passed; git diff --check passed. gh run view 47835779947 --json status,conclusion reported in_progress. git cat-file -t af41d38018be3d2e8fe48bc3752a46f61a4aea2d confirmed the baseline commit exists. The requested comparable end-to-end measurement was not performed; the existing acquisition-only table does not establish a speedup. Stopping with only the isolated provenance correction; recovery publication and the primary comparison remain unimplemented and unverified.",
+    "summary": "Updated the auto-resume topology test to request exact ticket inspection when asserting committed provenance."
+  },
+  "workspace_head": "9a0247a85cadca7f456bc7c978deebc4ce24f336"
+}
