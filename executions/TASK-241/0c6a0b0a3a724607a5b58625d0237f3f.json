@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "dfb6432ff16001d275d0fefd14d6fbdca3b519e8",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "0c6a0b0a3a724607a5b58625d0237f3f",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the required end-to-end comparison against actual baseline af41d38018be3d2e8fe48bc3752a46f61a4aea2d using equivalent disposable service fixtures, including authenticated reads, idle/scheduling, moves, amendments and restart; instrument repeated elapsed samples, Git launches, parsing, semantic SQLite changes and reconstruction/body-loading costs, then complete structural accounting and address measured avoidable work.",
+    "Complete outstanding real lifecycle, recovery, integration and refusal regressions and obtain successful exact-checkpoint hosted CI before claiming completion."
+  ],
+  "report_artifact": "executions/TASK-241/0c6a0b0a3a724607a5b58625d0237f3f.md",
+  "report_sha256": "5e499f5fc39f3abe53334b7643ee766677d936f42089d04049374edeac5c809f",
+  "resource_generation": "88037880b1b9d4371da4863c0426a69993b2d274966f64bcc9d9c7551b193823",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the required end-to-end comparison against actual baseline af41d38018be3d2e8fe48bc3752a46f61a4aea2d using equivalent disposable service fixtures, including authenticated reads, idle/scheduling, moves, amendments and restart; instrument repeated elapsed samples, Git launches, parsing, semantic SQLite changes and reconstruction/body-loading costs, then complete structural accounting and address measured avoidable work.",
+      "Complete outstanding real lifecycle, recovery, integration and refusal regressions and obtain successful exact-checkpoint hosted CI before claiming completion."
+    ],
+    "report": "The required baseline-versus-replacement service comparison and full lifecycle regression inventory have not been completed; the retained acquisition-only comparison is not equivalent and cannot support an overall speedup claim. The actual baseline commit is available locally. Targeted command `./dev test -q tests/test_workflow_projection.py tests/test_daemon_cross_layer.py::test_control_sync_publishes_facts_before_product_sync tests/test_service_snapshot.py::test_hosted_idle_reuses_observations_and_discovers_control` passed (28 tests). `./dev test -q tests/test_workflow_consumers.py tests/test_daemon_cross_layer.py::test_failed_control_sync_marks_previous_facts_unknown tests/test_control_recovery.py::test_post_checkpoint_unobservable_remote_resumes_after_observation_returns tests/test_control_recovery.py::test_uncertain_control_observation_keeps_deferred_failure_visible tests/test_daemon_lifecycle.py::test_stop_during_observation_prevents_fresh_mutation` passed (22 tests). `./dev lint` and `git diff --check` passed. Hosted runs 47831824715, 47832784358 and 47834123391 were still in progress at the last inventory; latest completed run 47829544309 failed its coverage test step at commit 0db129c8e1618a4f8aa7afc44a9af7bc10de8830. No hosted CI exists for these live edits. The existing observer still loads claims and dependencies and consumers reconstruct graphs; their end-to-end frequency and costs remain unmeasured.",
+    "summary": "Reduced owner workflow publication work by skipping unused graph assembly and existing blob body loading, and by avoiding a write transaction for unchanged verified facts. Clarified historical inspection and cache documentation and added a regression for the optimized publication path."
+  },
+  "workspace_head": "0f78cf6393f8ea58f8a4220675e49f8f25d100cd"
+}
