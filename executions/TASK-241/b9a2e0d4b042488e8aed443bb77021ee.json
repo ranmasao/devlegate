@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "a48ea40761db679835dccf7cb4da8e40eb8a7ffa",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "b9a2e0d4b042488e8aed443bb77021ee",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the architecture replacement rework: adapt the remaining obsolete cache and ticket-history assertions and validate the full affected IPC/CLI, lifecycle, reconciliation, integration, reset and independent-read scenarios.",
+    "Complete comparable baseline/replacement measurements and structural accounting, then run all assignment-focused checks and obtain successful exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/b9a2e0d4b042488e8aed443bb77021ee.md",
+  "report_sha256": "066eb195ecb5fb6789b473198529a819933ad3edfbfc62e700c003c42fb3c001",
+  "resource_generation": "954acdea65e0a7a3ee48ebca702cc92cd614bd8918d11224ac6fcc47d508fffc",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the architecture replacement rework: adapt the remaining obsolete cache and ticket-history assertions and validate the full affected IPC/CLI, lifecycle, reconciliation, integration, reset and independent-read scenarios.",
+      "Complete comparable baseline/replacement measurements and structural accounting, then run all assignment-focused checks and obtain successful exact-checkpoint hosted CI."
+    ],
+    "report": "Reproduced both reported failures with ./dev test -q tests/test_ipc_owner.py::test_failed_retry_candidate_is_admitted_and_recovered_end_to_end: 2 failed because the candidate list sampled before execution remained empty after failure. The owner now marks that display unknown when failed_executions changes; the next real scheduler observation publishes the candidate. The revised focused test covers explicit and interactive admission, with and without a new ServiceEngine after failure; ./dev test -q tests/test_ipc_owner.py::test_failed_retry_candidate_is_admitted_and_recovered_end_to_end passed 4 tests. ./dev test -q tests/test_clean_preview.py::test_workspace_read_cost passed 1 test; ./dev lint passed; git diff --check passed. These checks do not establish whole-assignment completion: tests/test_inspection.py::test_large_workflow_owner_and_bounded_ticket_ipc still references the removed _shared_workflow_cache and old ordinary inspection schema; the previous CI failure inventory has not been fully resolved or rerun, required comparative measurements are incomplete, and exact-checkpoint CI has not been obtained.",
+    "summary": "Invalidated published retry candidates when recorded failures change, and exercised discovery and admission after a real owner observation, including restart. Updated the workspace cost regression to guard the current materialization boundary."
+  },
+  "workspace_head": "e4eb97de55ddfb84cc122c151bf429b25a9bf061"
+}
