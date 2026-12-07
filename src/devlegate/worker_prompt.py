@@ -26,7 +26,6 @@ class WorkerPromptInput:
     assignment: str
     directive: WorkDirective
     review_feedback: str | None = None
-    review_source: str | None = None
     historical_review: bool = False
     blackboard_available: bool = False
     resumed_after_stall: bool = False
@@ -100,7 +99,7 @@ def project_prompt_component(
 
 
 def review_prompt_component(
-    feedback: str, source: str, historical: bool,
+    feedback: str, historical: bool,
 ) -> tuple[str, str]:
     """Render feedback without decorating it with private source provenance."""
     title = "Historical Review Feedback" if historical else "Current Review Feedback"
@@ -171,9 +170,8 @@ def render_worker_prompt(prompt_input: WorkerPromptInput) -> RenderedWorkerPromp
             raise ValueError("fresh work cannot include review feedback")
         if not _content(feedback):
             raise ValueError("review feedback must not be empty")
-        source = _content(prompt_input.review_source or "verified curator review")
         title, body = review_prompt_component(
-            feedback, source, prompt_input.historical_review,
+            feedback, prompt_input.historical_review,
         )
         add(
             "review", title,

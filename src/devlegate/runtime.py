@@ -4852,7 +4852,6 @@ class ServiceEngine:
         if "execution_remote_head" not in self._state:
             execution_remote_head = self._execution_remote_head(workspace.branch)
         review_feedback = None
-        review_source = None
         rework = self._state.get("rework_provenance")
         if isinstance(rework, dict):
             previous_execution = rework.get("previous_execution_id")
@@ -4874,7 +4873,6 @@ class ServiceEngine:
             except ReviewProvenanceError as error:
                 raise DevlegateError(str(error)) from error
             review_feedback = review_binding.content
-            review_source = f"{review_binding.path} (sha256:{review_binding.sha256})"
         try:
             project_context = load_worker_project_context(
                 self.repo,
@@ -4932,7 +4930,6 @@ class ServiceEngine:
                 assignment=selected_ticket.body,
                 directive=directive,
                 review_feedback=review_feedback,
-                review_source=review_source,
                 historical_review=isinstance(rework, dict)
                 and rework.get("amended_continuation") is True,
                 blackboard_available=blackboard is not None,

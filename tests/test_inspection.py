@@ -783,7 +783,9 @@ def test_execution_prompt_cli_over_real_owner_socket(
         "ADMITTED ASSIGNMENT: café 界 🙂\r\nunsafe:\x1b[2J\x00\r\x85\u202e\n~~~\n"
     )
     if output == "oversized-response":
-        assignment += "x" * (MAX_PAYLOAD_BYTES - 8_192)
+        # Leave room for prompt and journal metadata independently of template
+        # wording; the review below makes the combined response exceed the cap.
+        assignment += "x" * (MAX_PAYLOAD_BYTES * 7 // 8)
     ticket.write_bytes(
         ticket.read_bytes().removesuffix(b"work\n") + assignment.encode(),
     )
@@ -816,7 +818,7 @@ def test_execution_prompt_cli_over_real_owner_socket(
         assert path.stat().st_size <= MAX_PAYLOAD_BYTES
         review = control / f"reviews/T-1/{identifier}.md"
         review.parent.mkdir(parents=True, exist_ok=True)
-        review.write_text("review fixture\n" + "x" * 8_192)
+        review.write_text("review fixture\n" + "x" * (MAX_PAYLOAD_BYTES // 8))
         git(control, "add", ".")
         git(control, "commit", "-m", "large committed review observation fixture")
         assert (inspect_object(owner, "execution", identifier, include_prompt=True)
@@ -1558,8 +1560,10 @@ def test_independent_execution_rework_prompt_exact_prior_review(
     if legacy_header:
         current_component = worker_prompt.review_prompt_component
 
-        def historical_component(feedback, source, historical):
-            title, body = current_component(feedback, source, historical)
+        def historical_component(feedback, historical):
+            title, body = current_component(feedback, historical)
+            digest = worker_prompt.worker_prompt_sha256(feedback)
+            source = f"reviews/T-1/{previous}.md (sha256:{digest})"
             lines = body.splitlines(keepends=True)
             return title, "".join([
                 lines[0], f"Source: {source}\n\n", *lines[1:],

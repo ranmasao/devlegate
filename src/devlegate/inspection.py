@@ -288,8 +288,7 @@ def _prompt_review(control, report, workflow, value, sections, *, runner) -> str
             continue
         if review_section is not None:
             title, body = review_prompt_component(
-                binding.content, f"{binding.path} (sha256:{binding.sha256})",
-                historical,
+                binding.content, historical,
             )
             # Existing saved prompts included a generated provenance header.
             # Prove those exact historical bytes as well as today's undecorated

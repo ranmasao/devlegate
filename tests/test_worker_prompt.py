@@ -222,6 +222,13 @@ def test_critical_path_contract_reaches_every_directive(directive):
         "Every directive retains the whole assignment as the goal",
         "starting point, not a new assignment or stopping boundary",
         "reassess the whole assignment", "practical alternative",
+        "Before investing effort in a prerequisite, operation or validation step",
+        "establish its relevance and necessity",
+        "Investigate incidental environment or tooling problems proportionally",
+        "without a concrete assignment-related need",
+        "genuinely necessary permitted operation or approach fails or times out",
+        "Avoid endless retries; never fabricate evidence",
+        "difficulty does not waive required validation",
         "not a particular provisional or inherited implementation",
         "when its entire mechanism is correctly retired",
         "Safe intermediate WIP", "must not permit unsafe effects",
@@ -252,7 +259,7 @@ def test_task_145_like_priority_feedback_is_current_verbatim_and_bound(
         " checkpoint:" + "c" * 40 + " publication:" + "e" * 40
     )
     rendered = render_worker_prompt(
-        WorkerPromptInput(assignment, directive, feedback, source),
+        WorkerPromptInput(assignment, directive, feedback),
     )
     result = rendered.text
 
@@ -314,7 +321,6 @@ def test_rework_feedback_is_fenced_verbatim_and_hashed_deterministically(tmp_pat
         assignment="Canonical ticket",
         directive=WorkDirective.REWORK,
         review_feedback=feedback,
-        review_source="reviews/T-1/abc.md (sha256:def)",
     )
     first = build_worker_prompt(prompt_input)
     second = build_worker_prompt(prompt_input)
@@ -348,7 +354,6 @@ def test_resume_feedback_preserves_the_verified_input_without_changing_directive
     result = prompt(
         WorkDirective.RESUME,
         review_feedback=feedback,
-        review_source="reviews/T-1/abc.md (sha256:def)",
     )
 
     assert section(result, "Work Directive") == section(
