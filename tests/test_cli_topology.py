@@ -1829,7 +1829,7 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
                 return plan["action"] == "blocked" and str(candidate) in plan["reason"]
 
             service.wait_for(published_wait, timeout=30)
-            inspection = service.cli("inspect", "ticket", "T-1", "--json")
+            inspection = service.cli("inspect", "ticket", "T-1", "--exact", "--json")
             assert inspection.returncode == 0, inspection.stderr
             view = json.loads(inspection.stdout)
             observation = view["observation"]
