@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "a83863336f81b0da4a73a8045f13f683bf640d16",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "8b2b96029b314044a0cb23308dfdb31f",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the information-model replacement and review rework: reconcile active-worker plan attribution and supervision, then address retry discovery, lifecycle/recovery, reset, integration diagnostics and remaining real IPC/CLI regressions.",
+    "Add explicit changed-commit/layout interleaving coverage for cleanup projection reuse and finish the required canonical baseline-versus-replacement measurements, documentation, and assignment-wide focused validation."
+  ],
+  "report_artifact": "executions/TASK-241/8b2b96029b314044a0cb23308dfdb31f.md",
+  "report_sha256": "fdb10928a9e73343f7040385144fefd8c35df4f7c4c47dafe676d660b790673c",
+  "resource_generation": "9cf2daecab8345382e83b0a90f157aabe66ee5bc8ca5376be7a0b4cf0d1149f4",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the information-model replacement and review rework: reconcile active-worker plan attribution and supervision, then address retry discovery, lifecycle/recovery, reset, integration diagnostics and remaining real IPC/CLI regressions.",
+      "Add explicit changed-commit/layout interleaving coverage for cleanup projection reuse and finish the required canonical baseline-versus-replacement measurements, documentation, and assignment-wide focused validation."
+    ],
+    "report": "The cleanup trace previously measured 20 projection Git calls and 4 parses for four apply proof passes; after the change it measures 5 projection Git calls, 1 parse and 4 working scans, with independent effect proofs retained. The projection is scoped to one cleanup invocation and replaced if its commit or workflow paths differ; it is not persisted as a historical cache. Commands: `./dev test tests/test_control_workspace.py::test_cleanup_eligible_real_git_trace tests/test_control_workspace.py::test_cleanup_ref_only_screening_real_git_trace tests/test_control_workspace.py::test_cleanup_screening_shares_ref_advance_refusal tests/test_control_workspace.py::test_workspace_cleanup_restart_rejects_changed_ref_after_interruption -q` passed (5 tests); `./dev test tests/test_workflow_consumers.py -q --maxfail=2` passed (17); `./dev test tests/test_ipc_cross_layer.py -q --maxfail=2` passed (12); `./dev lint` and `git diff --check` passed. `./dev test tests/test_inspection.py::test_live_worker_inspection -q -x` failed for the scheduled case: status reports the earlier 'deterministic runnable ticket selection' plan rather than worker supervision. The review identifies further exact-checkpoint CI failures; they have not been comprehensively resolved or revalidated. The required complete comparative measurements and exact-checkpoint CI remain unavailable.",
+    "summary": "Cleanup operations now reuse an exact-commit, layout-matched workflow projection across independent deletion proofs while retaining fresh working-tree and ref checks. The real-Git trace reflects operation-scoped acquisition rather than a retained owner cache."
+  },
+  "workspace_head": "42f6a50631066bb5438a0e05881caf7a666d0e52"
+}
