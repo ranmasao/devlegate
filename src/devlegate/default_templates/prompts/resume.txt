@@ -1,1 +1,1 @@
-RESUME: Continue the existing implementation. Inspect retained work and any current review; preserve valid progress.
+RESUME: Continue the whole assignment. Inspect retained work and any injected review, then resume necessary implementation and validation.

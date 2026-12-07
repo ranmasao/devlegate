@@ -352,7 +352,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     def worker(workspace, prompt, *, execution_id, revisions, **_kwargs):
         launches.append(execution_id)
         assert workspace.base_head == final_target
-        assert "Continue the existing implementation" in prompt
+        assert "RESUME: Continue the whole assignment" in prompt
         assert "Keep both implementation commits" not in prompt
         if boundary != "chain":
             assert revisions.namespace.resolve("HEAD").identity == head

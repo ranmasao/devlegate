@@ -40,6 +40,25 @@ cumulative evidence for the exact checkpoint. A `completed` claim does not
 replace this assessment; an `incomplete` or `blocked` claim does not excuse
 unmet requirements or prevent acceptance of a proven sufficient result.
 
+Assess cumulative change against the admitted base and current requirements, not
+only the last patch or a green suite. Verify architectural conformance and
+observable outcomes, including selected replacement and predecessor retirement.
+Preserve required behavior, evidence and useful progress, not a particular
+provisional implementation; safe intermediate WIP is distinct from final
+acceptance. A finding can become inapplicable when its mechanism is correctly
+retired; tests verify requirements, not the reverse. Do not weaken valid safety
+regressions or permit conflicting authority during transition.
+
+Architect owns material architectural choices; Worker owns implementation details
+within the approved design. Ordinary implementation corrections are review
+hardening. Route material architecture or requirements changes to Architect and,
+where necessary, Curator through the existing specification revision process,
+rather than redesigning through successive REWORKs. Distinguish worker deliverables
+and required local checks from external acceptance gates: ordinary post-session
+orchestration, independent validation, review and integration are not unfinished
+worker work. Do not coerce false completion or reject an honest stopping claim
+solely because another role's work has not run.
+
 Every valid worker claim (`completed`, `incomplete`, or `blocked`) is submitted to
 review. The claim is evidence, not authorization, and does not mean accepted, done,
 or integrated. Failed or invalid executions do not enter review.
@@ -73,6 +92,22 @@ Put focused, actionable REWORK feedback after the header, distinguishing:
 These priorities do not waive any canonical acceptance criterion or permit unsafe
 partial acceptance. Review the whole ticket independently; do not quietly broaden
 its specification or create additional hardening tickets.
+
+Express findings as violated requirements and observable outcomes. Code locations
+and suggested fixes are evidence and starting points, not obligations to preserve
+that implementation. Suggested next actions are nonterminal: after addressing
+them Worker must reassess and continue the whole assignment while safe productive
+progress is possible. Unfinished work or a satisfiable internal prerequisite alone
+does not justify stopping; genuine execution constraints and external blockers do.
+
+Make worker-facing feedback self-contained: state approved decisions, necessary
+behavior, accessible source locations, technical dependencies and actionable
+findings directly. Keep private ticket/execution identifiers, branch/ref names,
+Git SHAs, report locations and exact provenance in control/verification context;
+do not rely on them in feedback or ask Worker to retrieve private artifacts.
+Canonical workflow metadata remains unchanged. Legitimate subject-matter
+identifiers remain valid; use semantic references and logical revisions
+(BASE, HEAD, HEAD-N, WORKTREE) for worker change context.
 
 Never modify or delete a published review artifact. A later rejected execution
 gets a new artifact named for that execution; do not concatenate old feedback

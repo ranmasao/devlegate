@@ -3586,7 +3586,7 @@ def test_same_ticket_lineage_reuses_published_branch_for_later_attempt(
     assert run_test_iteration(devlegate) == 0
     execution = next((state / "worktrees").glob("*/work/T-1"))
     assert calls == 3
-    assert "Revise the existing implementation" in directives[1]
+    assert "REWORK: Assess retained work" in directives[1]
     assert review_feedback in directives[1]
     assert previous_report.execution_id in directives[1]
     assert "## Current Review Feedback" in directives[1]

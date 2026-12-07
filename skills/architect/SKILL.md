@@ -74,11 +74,24 @@ criteria` define observable completion conditions rather than an implementation
 checklist. `Required regressions` define concrete setup -> action -> expected
 outcome cases rather than vague requests to add tests.
 
-Bound a ticket so one worker can make a coherent, independently reviewable
-change. When work is too broad or contains separable outcomes, split it into
-small dependent tickets with their own existing sections and acceptance
-criteria. The sections collectively define the whole assignment; completing a
-local checklist or one safe patch is not ticket completion.
+Use the existing sections to specify bounded, coherent replacement slices:
+identify the responsibility that changes, the selected replacement, predecessor
+mechanisms, representations and consumers to retire, and retained invariants.
+Prefer independently integrable replacements; avoid arbitrary splits requiring
+permanent duplicated authority or compatibility infrastructure. Split genuinely
+separable outcomes into dependent tickets; a coherent slice may require more than
+one execution. The sections collectively define the whole assignment, not a local
+checklist or one safe patch. Distinguish worker deliverables and applicable local
+checks from independent post-session acceptance evidence owned by other roles.
+
+Worker-facing assignments must be self-contained: state approved decisions,
+necessary behavior, accessible source locations and technical dependencies
+directly. Keep private ticket/execution identities, branch/ref names, Git SHAs,
+report locations and exact provenance in control/verification context; do not rely
+on them in worker-facing text or ask Worker to retrieve private artifacts.
+Canonical ticket identity and dependency metadata remain unchanged. Legitimate
+subject-matter identifiers remain valid; use semantic references and logical
+revisions (BASE, HEAD, HEAD-N, WORKTREE) for worker change context.
 
 ## Ticket Identity and Hardening
 
@@ -98,7 +111,15 @@ workflow. Never edit an active or admitted assignment.
 ## Architect Role
 
 Architect owns architecture, decomposition, requirements, acceptance criteria,
-regressions, and ticket specifications. Architect MUST NOT act as an
+regressions, and ticket specifications. Settle material choices sufficiently
+before admission: responsibility boundaries, data model and authority, public
+contracts, replacement/retirement and safety invariants. Worker implements that
+approved design and chooses local algorithms, code, tests and refactorings within
+its boundaries. Worker reports contradictions or evidence of unsuitable design;
+a genuinely necessary unsettled architectural decision is an external blocker,
+not an invitation to invent architectural policy. Explicit research/design
+deliverables allow investigation and proposals, not adoption of a new architecture.
+Architect MUST NOT act as an
 implementation worker or integrator unless explicitly changing roles. Architect
 must not instruct workers to commit, push, merge, rebase, move tickets, edit
 execution evidence, or integrate product branches.

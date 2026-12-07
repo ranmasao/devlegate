@@ -1530,10 +1530,11 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
 @pytest.mark.parametrize("failure", [
     None, "prior-report", "prior-publication", "prior-review", "generation-admission",
 ])
+@pytest.mark.parametrize("legacy_header", [False, True])
 def test_independent_execution_rework_prompt_exact_prior_review(
-    owner, short_state_dir, monkeypatch, failure,
+    owner, short_state_dir, monkeypatch, failure, legacy_header,
 ):
-    from devlegate import inspection
+    from devlegate import inspection, worker_prompt
     from devlegate.change_explorer import ObservationError, observation_timeout
     from devlegate.ipc_server import UnixIPCServer
 
@@ -1554,6 +1555,19 @@ def test_independent_execution_rework_prompt_exact_prior_review(
     git(control, "add", ".")
     git(control, "commit", "-m", "Rework exact prior execution")
     git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
+    if legacy_header:
+        current_component = worker_prompt.review_prompt_component
+
+        def historical_component(feedback, source, historical):
+            title, body = current_component(feedback, source, historical)
+            lines = body.splitlines(keepends=True)
+            return title, "".join([
+                lines[0], f"Source: {source}\n\n", *lines[1:],
+            ])
+
+        monkeypatch.setattr(
+            worker_prompt, "review_prompt_component", historical_component,
+        )
     assert run_test_iteration(owner) == 0
     current = owner._state["execution_id"]
     assert current != previous
@@ -1604,6 +1618,8 @@ def test_independent_execution_rework_prompt_exact_prior_review(
         assert new["review"]["state"] == "proved"
         assert new["worker_prompt"]["review_binding"] == "verified"
         assert "EXACT PRIOR REVIEW" in new["worker_prompt"]["text"]
+        assert (f"Source: reviews/T-1/{previous}.md" in new["worker_prompt"]["text"]
+                ) is legacy_header
         assert (new["report"]["resource_generation"]
                 != old["report"]["resource_generation"])
         if failure is None:

@@ -1,1 +1,1 @@
-REWORK: Assess retained work against the current review and canonical assignment. Revise the existing implementation while preserving valid progress.
+REWORK: Assess retained work against the injected review and whole assignment. Address the deficiencies, then continue necessary implementation and validation toward the full assigned outcome.

@@ -102,13 +102,14 @@ def project_prompt_component(
 def review_prompt_component(
     feedback: str, source: str, historical: bool,
 ) -> tuple[str, str]:
+    """Render feedback without decorating it with private source provenance."""
     title = "Historical Review Feedback" if historical else "Current Review Feedback"
     context = (
         "This feedback reviews the prior specification and checkpoint only; "
         "it is not a review of the current assigned work.\n\n"
         if historical else ""
     )
-    return title, _fenced_content(f"Source: {source}\n\n{context}{feedback}")
+    return title, _fenced_content(f"{context}{feedback}")
 
 
 def build_worker_prompt(prompt_input: WorkerPromptInput) -> str:

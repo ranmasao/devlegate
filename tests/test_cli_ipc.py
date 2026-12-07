@@ -298,7 +298,7 @@ def test_real_service_drop_retire_old_lineage_and_runs_fresh(
         assert fresh["execution_ticket_id"] == replacement_id
         assert fresh["execution_control_head"] != old_control
         assert fresh["execution_base_head"] == fresh["local_head"]
-        assert "Continue the existing implementation" not in marker.read_text()
+        assert "RESUME: Continue the whole assignment" not in marker.read_text()
         replay = ServiceEngine(config)
         replay._drop_owned("T-1", old_execution)
         assert _disk_state(config)["execution_id"] == fresh["execution_id"]

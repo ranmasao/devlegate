@@ -83,8 +83,8 @@ boundary, including stronger tests for process, IPC, durable state, or recovery
 changes. Before a worker claims completion, its final focused tests, `./dev lint`,
 and `git diff --check` must pass. Avoid repeating an unchanged full local suite
 just to reproduce CI. Local tests are a cheap defect filter, not complete
-regression proof: hosted exact-checkpoint CI runs the complete configured suite
-with coverage and lint and is required for independent review and integration.
+regression proof. The project-owned [Reviewer guidance](../.devlegate/reviewer.md)
+defines the separate hosted acceptance gate.
 
 ### Lifecycle outcomes and quiescent upgrade
 

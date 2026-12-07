@@ -144,34 +144,56 @@ def test_rendered_role_contracts_keep_completion_and_review_authority_separate(
     architect = (tmp_path / "skills/architect/SKILL.md").read_text()
     reviewer = (tmp_path / "skills/reviewer/SKILL.md").read_text()
 
-    assert (
-        "Bound a ticket so one worker can make a coherent, independently reviewable"
-        in architect
-    )
-    assert "local checklist or one safe patch is not ticket completion" in architect
+    assert "bounded, coherent replacement slices" in architect
+    assert "not a local\nchecklist or one safe patch" in architect
+    for requirement in (
+        "responsibility that changes", "selected replacement", "to retire",
+        "retained invariants", "independently integrable replacements",
+        "a coherent slice may require more than\none execution",
+        "Settle material choices sufficiently\nbefore admission",
+        "research/design", "not adoption of a new architecture",
+    ):
+        assert requirement in architect
     assert "complete canonical assignment and the\ncumulative evidence" in reviewer
     assert "`completed` claim does not\nreplace this assessment" in reviewer
     assert "does not excuse\nunmet requirements" in reviewer
+    for requirement in (
+        "cumulative change against the admitted base and current requirements",
+        "not\nonly the last patch or a green suite", "predecessor retirement",
+        "safe intermediate WIP", "successive REWORKs", "Curator",
+        "violated requirements and observable outcomes", "nonterminal",
+        "reassess and continue the whole assignment", "honest stopping claim",
+    ):
+        assert requirement in reviewer
+    for role in (architect, reviewer):
+        assert "self-contained" in role
+        assert "accessible source locations" in role
+        assert "technical dependencies" in role
+        assert "control/verification context" in role
+        assert "BASE, HEAD, HEAD-N, WORKTREE" in role
+        assert "hosted CI" not in role
 
 
 def test_reviewer_priorities_and_repository_artifacts_agree(tmp_path):
     root = Path(__file__).resolve().parents[1]
-    relative = "skills/reviewer/SKILL.md.tmpl"
-    packaged = (packaged_template_root() / relative).read_bytes()
-    managed = root / ".devlegate/templates" / relative
-    assert managed.read_bytes() == packaged
     receipt = json.loads(
         (root / ".devlegate/templates/.devlegate-defaults.json").read_text()
     )
-    assert receipt["sources"][relative] == hashlib.sha256(packaged).hexdigest()
 
     repository_context = RenderContext(
         "devlegate/control", "kanban/backlog", "kanban/todo", "kanban/review",
         "kanban/done", "release/0.5.8",
     )
     initialize_project(tmp_path, repository_context)
+    for role in ("architect", "reviewer"):
+        relative = f"skills/{role}/SKILL.md.tmpl"
+        packaged = (packaged_template_root() / relative).read_bytes()
+        managed = root / ".devlegate/templates" / relative
+        assert managed.read_bytes() == packaged
+        assert receipt["sources"][relative] == hashlib.sha256(packaged).hexdigest()
+        target = f"skills/{role}/SKILL.md"
+        assert (root / target).read_bytes() == (tmp_path / target).read_bytes()
     generated = (tmp_path / "skills/reviewer/SKILL.md").read_bytes()
-    assert (root / "skills/reviewer/SKILL.md").read_bytes() == generated
     reviewer = generated.decode()
     for instruction in (
         "Primary acceptance-blocking outcome and next action",

@@ -291,7 +291,19 @@ def _prompt_review(control, report, workflow, value, sections, *, runner) -> str
                 binding.content, f"{binding.path} (sha256:{binding.sha256})",
                 historical,
             )
-            if review_section != f"## {title}\n{body}".encode():
+            # Existing saved prompts included a generated provenance header.
+            # Prove those exact historical bytes as well as today's undecorated
+            # feedback; source identity is independently verified above.
+            lines = body.splitlines(keepends=True)
+            legacy = "".join([
+                lines[0],
+                f"Source: {binding.path} (sha256:{binding.sha256})\n\n",
+                *lines[1:],
+            ])
+            if review_section not in (
+                f"## {title}\n{body}".encode(),
+                f"## {title}\n{legacy}".encode(),
+            ):
                 continue
         return "historical" if historical else "verified"
     raise invalid

@@ -6,8 +6,11 @@
   - "docs/ARCHITECTURE.md"
 "architect":
   - "ROADMAP.md"
+  - ".devlegate/worker.md"
+  - ".devlegate/reviewer.md"
 "reviewer":
   - "docs/DEVELOPMENT.md"
+  - ".devlegate/reviewer.md"
 "worker":
   - ".devlegate/worker.md"
 ---

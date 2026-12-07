@@ -1,13 +1,22 @@
 Use Python 3.12+ with the standard library and existing dependencies. Follow
 `docs/DEVELOPMENT.md`; do not add speculative migration or compatibility paths.
 
-Tests verify current requirements; they are not requirements themselves. When
-changing a contract or replacing an implementation, inspect affected existing
-tests: remove obsolete or redundant checks, adapt tests of still-valid invariants,
-and add only missing coverage. Use current approved requirements and architecture
-as authority; report uncertainty about whether a requirement still applies rather
-than silently dropping it. Do not retain or restore obsolete code merely to
-satisfy old tests, or remove or weaken valid regression checks to make changes pass.
+For a replacement, inspect actual production producers, consumers and reachable paths,
+not only identifier searches or test usage. A test-only consumer, including an
+obsolete contract manufactured by a fixture, does not justify obsolete production
+code. Retire superseded code, unreachable branches, adapters, fixtures, obsolete
+tests and stale current documentation together. Preserve and adapt valid
+behavioral and safety regressions to real contracts; add only missing coverage.
+Report uncertainty about whether a requirement still applies rather than silently
+dropping it or retaining obsolete code solely to satisfy tests.
+
+Use concise local TODO comments for genuinely transitional code or tests, with an
+explicit technical removal or replacement condition; remove them when it holds.
+Distinguish one-off research and measurement artifacts from maintained regression
+tests and current product documentation. Retain needed evidence and reproducibility,
+not a permanent tool or test without a continuing purpose; label historical
+descriptions so they cannot masquerade as current instructions. Apply this by
+purpose and behavior, not blanket deletion or mechanical code/test quotas.
 
 During editing, run targeted pytest node IDs or narrowly scoped test files by
 behavior and proof boundary (including real IPC, process identity, Git/SQLite
@@ -19,8 +28,3 @@ report unavailable checks honestly.
 
 Include exact focused commands and actual results, research findings and relevant
 limitations in the structured `devlegate_report` report when required for review.
-Conversational final output or a promised later report is not a substitute.
-
-Authoritative hosted CI at the exact checkpoint runs the complete configured
-suite, coverage and lint before independent review and integration. Local checks
-do not replace it; do not rerun an unchanged full suite just to reproduce CI.

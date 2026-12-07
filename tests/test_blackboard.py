@@ -389,7 +389,7 @@ const crypto = require("node:crypto")
   assert.equal(before.status, "OK")
   if (before.entries.length) {
     if (mode === "resume") {
-      assert.match(prompt, /Continue the existing implementation/)
+      assert.match(prompt, /RESUME: Continue the whole assignment/)
       assert.equal(before.entries.length, 1)
     } else {
       assert.match(prompt, /Review only the licensing inventory/)
