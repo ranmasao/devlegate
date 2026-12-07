@@ -1,0 +1,34 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "f607faf78987847137e5491720db676eccbaafdb",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "d76860451b584ce9830e4b97564e19d7",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Devlegate must create the final durable checkpoint and obtain successful exact-checkpoint hosted CI (complete configured suite, coverage and lint) before independent review/integration. Worker implementation and local required checks are finished."
+  ],
+  "report_artifact": "executions/TASK-241/d76860451b584ce9830e4b97564e19d7.md",
+  "report_sha256": "5ab68b830bf522cb7d70e573620679ceeddcdaf132a36d1a4614fc9110ebe11c",
+  "resource_generation": "be85924d243344dd3e7a6c35e571702832800475fbe75b4d3cd1139f76620755",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Devlegate must create the final durable checkpoint and obtain successful exact-checkpoint hosted CI (complete configured suite, coverage and lint) before independent review/integration. Worker implementation and local required checks are finished."
+    ],
+    "report": "Review cleanup findings and deliverables:\n- Repository-wide reference inspection confirmed production status dispatch uses published_status_payload(); the sole apparent guarded IPC producer was tests/_cli_support.py substituting status_view().as_dict(). Removed that substitution. Fixture now performs real owner _sync_control observation by default, with an explicit unobserved startup variant; it continues using the real Unix IPC server.\n- Removed decode_status, decode_plan, all 15 exclusively used shape/observation decoding helpers and their runtime imports. Removed the unreachable guarded-hosted CLI formatting/lifecycle branches. Hosted reads always carry informational committed_workflow and owner progress; standalone status still calls status_view under the existing absence guard and retains its renderer, failure diagnostics and blocked exit behavior.\n- Adapted routing/no-fallback and authoritative-error tests to actual hosted producer; plan test runs a real owner iteration. Dependency status test publishes/synchronizes real Git evidence and checks attributed known counts and eligibility rather than retired guarded IPC diagnostics. Removed obsolete decoder-shape and legacy payload tests; preserved useful standalone serialization, dependency rendering and machine-output assertions. Cross-layer JSON/YAML/table assertions now use the actual hosted producer.\n- Renamed workflow_facts.py to workflow_index.py, including production imports, related private observation methods and all test references. Added current module/producer documentation. No alias, schema/table rename, migration or persisted operational-state alteration.\n- Retained authenticated bounded transport, real mutable acknowledgement/candidate validation, retry/drop authority tests, lifecycle and safety tests. Historical WorkflowProjectionCache and working/guarded evidence readers remain for their independent historical and mutation/standalone proofs. Conflict/preparation refusal publication and safety regressions were preserved.\n- Final repository reference command: rg -n 'decode_status|decode_plan|workflow_facts|_published_status_snapshot|initial_workflow' . returned only the historical retired-mechanisms row in docs/workflow-service-comparison.md. No genuine residual decoder or old-module consumer remains.\n\nFinal successful local validation commands and actual results:\n1. ./dev test -v tests/test_cli_topology.py -o faulthandler_timeout=90 -> 118 passed, 2 skipped in 1055.65s. Covers real lifecycle, retries, worker observation, crash/restart and publication/ref safety.\n2. ./dev test -q tests/test_cli_broken_pipe.py tests/test_cli_common.py tests/test_cli_parser.py tests/test_cli_ipc.py tests/test_cli_cross_layer.py -> 177 passed in 291.11s.\n3. ./dev test -q -n 4 tests/test_ipc_*.py tests/test_status_projection.py tests/test_service_snapshot.py tests/test_output.py tests/test_workflow_*.py tests/test_inspection.py tests/test_clean_preview.py tests/test_control_recovery.py tests/test_daemon_cross_layer.py -> 719 passed, 1 warning in 761.17s. Warning: existing fork() call in multi-threaded test_drop_process_loss_after_effect_before_receipt is deprecated on Python 3.14.\n4. ./dev lint && git diff --check -> exit 0; Ruff reported All checks passed and whitespace check emitted no findings.\nTotal final focused results: 1014 passed, 2 skipped; no claim of full-suite or coverage validation.\n\nIteration limitations: initial combined commands hit 120s, 600s and 1200s tool limits before completing; they are not counted as passes. Intermediate fixture adaptation failures and trailing blank-line findings were fixed before the final successful commands above. Python used by ./dev was 3.14.10 (satisfies Python 3.12+).\n\nStop reason / external boundary: successful hosted CI cited by the injected review predates these edits. This worker cannot create/check out/push the final checkpoint or manage hosted workflow state under the Core Worker Contract, and has not claimed final exact-checkpoint CI. Devlegate must perform that lifecycle and CI step; it is the only remaining assignment requirement.",
+    "summary": "Removed the obsolete guarded-status IPC decoder path and synthetic fixture producer, with hosted CLI tests using actual informational publications and explicit owner observations. Renamed the derived current workflow module to workflow_index.py throughout production, tests and current development documentation, preserving persisted schema and operational authority."
+  },
+  "workspace_head": "713f19c12fc13288955a62e35a11fdd9350e0952"
+}
