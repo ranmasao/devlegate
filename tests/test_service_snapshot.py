@@ -52,6 +52,33 @@ def test_published_workflow_status_is_independently_attributed(tmp_path, monkeyp
     assert failed["tickets"]["counts"] == known["tickets"]["counts"]
 
 
+def test_unchanged_owner_publication_does_not_acquire_write_transaction(
+    tmp_path, monkeypatch,
+):
+    engine, _ = make_engine(tmp_path, monkeypatch)
+    head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    statements = []
+    connect = engine._runtime_store._connect
+
+    def traced_connect(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(engine._runtime_store, "_connect", traced_connect)
+    engine._observe_workflow_facts(head)
+    assert any("BEGIN IMMEDIATE" in sql for sql in statements)
+    statements.clear()
+    # Each publication opens a fresh connection, as does a restarted owner.
+    engine._observe_workflow_facts(head)
+    assert not any("BEGIN IMMEDIATE" in sql for sql in statements)
+    assert not any(sql.lstrip().startswith(("CREATE", "INSERT", "UPDATE", "DELETE"))
+                   for sql in statements)
+    payload = engine.published_status_payload()
+    assert payload["workflow_observation"]["control_head"] == head
+    assert payload["workflow_observation"]["freshness"] == "current"
+
+
 def test_status_during_initial_database_creation_is_unknown(tmp_path, monkeypatch):
     from devlegate import workflow_facts
 

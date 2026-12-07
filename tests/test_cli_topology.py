@@ -1736,17 +1736,23 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
         assert service.process is not None and service.process.poll() is None
         assert attempts.read_text().splitlines() == ["attempt", "attempt"]
 
+        plan = None
+
         def review_barrier_plan_is_stable():
+            nonlocal plan
             response = service.cli("status", "--json")
             if response.returncode:
                 return False
             try:
-                return json.loads(response.stdout)["plan"].get("action") == "none"
+                plan = json.loads(response.stdout)["plan"]
+                return (
+                    plan is not None and plan.get("action") == "none"
+                    and "waiting for review" in plan["reason"]
+                )
             except json.JSONDecodeError:
                 return False
 
         service.wait_for(review_barrier_plan_is_stable, timeout=30)
-        plan = json.loads(service.cli("status", "--json").stdout)["plan"]
         assert plan["action"] == "none"
         assert "waiting for review" in plan["reason"]
 
@@ -1832,7 +1838,10 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
                 if not result.stdout:
                     return False
                 plan = json.loads(result.stdout)["plan"]
-                return plan["action"] == "blocked" and str(candidate) in plan["reason"]
+                return (
+                    plan is not None and plan["action"] == "blocked"
+                    and str(candidate) in plan["reason"]
+                )
 
             service.wait_for(published_wait, timeout=30)
             inspection = service.cli("inspect", "ticket", "T-1", "--exact", "--json")

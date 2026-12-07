@@ -88,6 +88,11 @@ large-graph reconstruction cost, remote network behavior, real worker latency or
 cold OS-cache performance. The separate 100-ticket acquisition comparison in
 DEVELOPMENT.md remains supplementary. Schema-creation atomicity was subsequently
 corrected; these warm samples do not measure initial schema DDL.
+Subsequent schema initialization now uses a read-only presence check, avoiding
+the schema write transaction on repeated owner publications. The affected-row
+counts above are unchanged; they did not count write-lock acquisitions. A
+regression traces the actual owner publication path to verify that an unchanged
+observation opens no write transaction and issues no semantic writes.
 
 ## Structural accounting
 

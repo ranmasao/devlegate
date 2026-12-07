@@ -33,6 +33,13 @@ PARSER_VERSION = 1
 
 def initialize(connection: sqlite3.Connection) -> None:
     """Create the current-facts tables in a database owned by the caller."""
+    # Atomic creation makes this table a witness for the complete schema. An
+    # existing schema needs no write lock, including after an owner restart.
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master "
+        "WHERE type = 'table' AND name = 'workflow_observation'"
+    ).fetchone():
+        return
     # executescript otherwise commits each DDL statement independently, letting
     # concurrent readers see the observation table before its dependent tables.
     with connection:

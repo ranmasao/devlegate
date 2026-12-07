@@ -3552,7 +3552,6 @@ class ServiceEngine:
         self._assert_repository_owner()
         connection = self._runtime_store._connect(read_only=False)
         try:
-            # TODO: initialize once when opening the owner store.
             workflow_facts.initialize(connection)
             workflow_facts.observe(
                 connection, self.control_worktree, self._workflow_paths(), head,
