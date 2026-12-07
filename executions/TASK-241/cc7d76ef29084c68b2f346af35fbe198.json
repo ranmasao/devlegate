@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "e5842b42319c9e36c883ed9a6e6b66605e5d4753",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "cc7d76ef29084c68b2f346af35fbe198",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete controlled baseline/replacement end-to-end measurements for ordinary authenticated IPC reads, idle scheduling, moved/amended tickets, restart, semantic SQLite writes, and structural accounting; acquisition-only results are insufficient.",
+    "Resolve the remaining CI failure inventory, including recovery/refusal diagnostics and startup readiness versus scheduler-decision publication, and run all affected scenarios before obtaining successful exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/cc7d76ef29084c68b2f346af35fbe198.md",
+  "report_sha256": "2e7bbfc51671dfd0482b1bed52cc5496ec3dbd36cd757864689e7866529e0376",
+  "resource_generation": "4393acb05524ed07ce1bba67393683fd6fdd049b3d4b1fe722f71fb224329b27",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete controlled baseline/replacement end-to-end measurements for ordinary authenticated IPC reads, idle scheduling, moved/amended tickets, restart, semantic SQLite writes, and structural accounting; acquisition-only results are insufficient.",
+      "Resolve the remaining CI failure inventory, including recovery/refusal diagnostics and startup readiness versus scheduler-decision publication, and run all affected scenarios before obtaining successful exact-checkpoint hosted CI."
+    ],
+    "report": "The required end-to-end comparison and regression rework remain incomplete; the retained cache algorithm is measurable in the current tree, but it does not by itself reproduce a baseline service/IPC execution. `./dev test -q -s tests/test_workflow_projection.py::test_comparable_projection_acquisition_cost` passed: on the same 100-ticket repository, cache versus facts Git/parses/SQLite changed rows were initial 5/100/0 vs 5/100/207; unchanged 2/0/0 vs 2/0/0; unrelated commit 2/0/0 vs 2/0/1; same-blob move 5/0/0 vs 4/0/5; amendment 6/1/0 vs 4/1/6; restart 6/100/0 vs 2/0/0. Rows count connection.total_changes, not physical writes. Local timings and limits are documented in docs/DEVELOPMENT.md. The existing larger fixture `./dev test -q -s tests/test_workflow_consumers.py::test_real_size_shared_committed_read_paths tests/test_ipc_owner.py::test_published_reads_do_not_observe_repository_during_owner_iteration` initially produced 1 pass and 1 failure: its inspection is explicit Git-backed rather than ordinary IPC, and its retry test assumed an uninitialized view was published. After the test correction, `./dev test -q tests/test_ipc_owner.py::test_published_reads_do_not_observe_repository_during_owner_iteration tests/test_workflow_projection.py::test_comparable_projection_acquisition_cost` passed (3 tests); `./dev lint` and `git diff --check` passed. Hosted run 47829544309 reports 34 failures, including changed-descendant integration and watchdog/reconciliation topology cases; no exact-checkpoint CI success is claimed.",
+    "summary": "Added a same-repository acquisition comparison for the retained projection algorithm and relational facts, with documented measurements. Updated the owner-iteration IPC regression to distinguish uninitialized retry candidates from a genuinely observed empty list and prohibit Git during reads."
+  },
+  "workspace_head": "4519d53214045a511f6becee218ee73d6fcfb882"
+}
