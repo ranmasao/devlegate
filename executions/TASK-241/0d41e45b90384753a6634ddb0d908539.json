@@ -1,0 +1,30 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "completed",
+  "control_head": "4ce1f5d5d79617986321017999adee0ed50f3b78",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "0d41e45b90384753a6634ddb0d908539",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-241/0d41e45b90384753a6634ddb0d908539.md",
+  "report_sha256": "fcd8263f157c57b1149d9540fa5fd32304d9428c0e8b0e554e9f96a295bc5a7c",
+  "resource_generation": "a48bfb8f539ad4854974684dfe916592ae739289c7e6431e9507a752c320fd67",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Focused review rework changes only src/devlegate/cli.py, tests/test_output.py and tests/test_ipc_client.py; retained prior architecture/decoder/fixture/index cleanup. Caller inspection: _read_only_view returns a StatusSnapshot only under the absence guard, with stopped service state and no live evidence; its authenticated hosted branch returns value=None with owner-attributed observations. Actual _execution_projection consumers are Devlegate._render_status_text, Devlegate.status and the standalone status CLI branch. They now pass only the snapshot. Standalone idle/preparing/recovery-required behavior and bound identity/title diagnostics remain. Removed _service_owns_execution and unreachable starting/running/finalizing/unverified projection branches and hosted scheduler prefixes after the snapshot=None return. Removed exclusively synthetic live-evidence correlation tests; retained/adapted identity, recovery coordinates, wrapping, bound-title, scheduler selection and escaping assertions. Hosted status still uses the independent attributed execution, lifecycle, owner plan and worker-liveness representation; operational ownership and effect checks elsewhere were not edited. Hosted rendering tests now use snapshot=None and assert execution identity and pending stop/restart checkpoint presentation. Added direct coverage that hosted service/execution control characters are escaped; the early return previously bypassed _display.\n\nFinal focused command: ./dev test tests/test_output.py tests/test_ipc_client.py tests/test_cli_ipc.py tests/test_service_snapshot.py tests/test_cli_topology.py::test_real_service_graceful_lifecycle_waits_for_active_worker tests/test_cli_topology.py::test_real_service_many_observers_succeed_while_worker_runs tests/test_cli_topology.py::test_real_service_live_watchdog_retires_before_resuming tests/test_control_recovery.py::test_stale_failed_execution_remains_visible_but_not_retryable tests/test_control_recovery.py::test_published_ticket_transition_supersedes_only_current_failure\nResult: 208 passed in 332.49 seconds on Python 3.14.10. This includes real IPC/process lifecycle, active-worker observer independence, watchdog liveness, matching live identity and restarted ownership evidence, failed status publication, and truthful nonretryable/superseded failure rendering. ./dev lint: All checks passed across src/tests/tools. git diff --check: exit 0, no output.\n\nEarlier attempts: the initial four-file command hit the 120-second harness timeout; the expanded command initially had a nonexistent recovery node ID and collected no executed tests, then the corrected command hit a 300-second timeout. The final corrected run with a 600-second limit completed successfully as above. No failing assertion was suppressed. No complete local suite was run. Exact-checkpoint hosted CI is external to this worker and has not been verified here; successful complete configured suite/coverage/lint at the newly created checkpoint remains required before independent review/integration. No Git lifecycle or control-plane actions performed.",
+    "summary": "Removed unreachable guarded-hosted execution ownership correlation and scheduler presentation branches, including their obsolete test cases. Adapted useful status rendering assertions to standalone and hosted representations and applied terminal escaping to the hosted renderer\u2019s early return."
+  },
+  "workspace_head": "c09baf1bec4b39c0dd84c4026127c37e8f51655c"
+}
