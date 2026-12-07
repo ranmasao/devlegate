@@ -220,7 +220,9 @@ def test_cleanup_eligible_real_git_trace(tmp_path, monkeypatch, cleanup_workflow
     assert len(trace[:boundary]) == 30 and dry_counts["fetch"] == 1
     assert dry_counts["ls-remote"] == 3
     assert len(applied) == 110
-    assert cleanup_workflow_trace == {"projection Git": 8, "working scan": 4}
+    assert cleanup_workflow_trace == {
+        "projection Git": 5, "projection parse": 1, "working scan": 4,
+    }
     assert (
         apply_counts["fetch"], apply_counts["ls-remote"],
         apply_counts["update-ref"], apply_counts["push"],

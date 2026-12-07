@@ -2981,6 +2981,9 @@ class ServiceEngine:
     def _ticket_store(
         self, *, head: str | None = None, require_clean: bool = False,
         working_fingerprint: str | None = None, current_facts: bool = False,
+        operation_projection: (
+            list[tuple[dict[str, str], WorkflowProjection]] | None
+        ) = None,
     ) -> TicketStore:
         """Reuse the committed graph only when fresh working evidence agrees."""
         self._assert_repository_owner()
@@ -3016,7 +3019,16 @@ class ServiceEngine:
                 try:
                     graph = self._committed_workflow(head).graph
                 except WorkflowBlockedError:
-                    graph = WorkflowProjectionCache(control, paths).observe(head).graph
+                    if (operation_projection and operation_projection[0][0] == paths
+                            and operation_projection[0][1].control_head == head):
+                        graph = operation_projection[0][1].graph
+                    else:
+                        projection = WorkflowProjectionCache(control, paths).observe(
+                            head
+                        )
+                        if operation_projection is not None:
+                            operation_projection[:] = [(dict(paths), projection)]
+                        graph = projection.graph
             fingerprint = working_fingerprint
             if require_clean or fingerprint is None:
                 fingerprint = working_workflow_fingerprint(control, paths)
@@ -7081,6 +7093,7 @@ class ServiceEngine:
         abandonment=None,
         completed_only: bool = False,
         reopening: Reopening | None = None,
+        cleanup_workflow: Callable[[], TicketStore] | None = None,
     ) -> None:
         """Release only exact, already-published disposable execution refs."""
         self._assert_repository_owner()
@@ -7158,6 +7171,7 @@ class ServiceEngine:
                 # product ancestry immediately before deleting its local ref.
                 self._observe_cleanup_candidate(
                     candidate, manager._registrations(), completed_only=completed_only,
+                    screen_workflow=cleanup_workflow,
                 )
             elif abandonment is not None:
                 abandonment()
@@ -7241,6 +7255,7 @@ class ServiceEngine:
             # the upstream lease alone cannot establish lifecycle safety.
             self._observe_cleanup_candidate(
                 candidate, manager._registrations(), completed_only=completed_only,
+                screen_workflow=cleanup_workflow,
             )
             remote_head = remote_ref(
                 self.repo,
@@ -7744,12 +7759,19 @@ class ServiceEngine:
                     "reason": self._workspace_cleanup_observation_error,
                 }
             )
+        operation_projection: list[tuple[dict[str, str], WorkflowProjection]] = []
+
+        def proof_workflow() -> TicketStore:
+            return self._ticket_store(
+                require_clean=True, operation_projection=operation_projection,
+            )
+
         @cache
         def sample_workflow() -> TicketStore | Exception:
             # This sample is only for screening this cohort. Share failures as
             # well as successes so an invalid checkout cannot trigger N scans.
             try:
-                return self._ticket_store(require_clean=True)
+                return proof_workflow()
             except (
                 DevlegateError, GitObservationError, OSError,
                 subprocess.SubprocessError, ValueError,
@@ -7863,6 +7885,7 @@ class ServiceEngine:
                     # The cohort sample is not authority to remove a checkout.
                     manager, current, _binding = self._observe_cleanup_candidate(
                         target, manager._registrations(), completed_only=completed_only,
+                        screen_workflow=proof_workflow,
                     )
                     if current is not None:
                         manager.retire(current, target["head"])
@@ -7871,6 +7894,7 @@ class ServiceEngine:
                     self._retire_execution_refs(
                         manager.branch, target["head"], candidate=target,
                         completed_only=completed_only,
+                        cleanup_workflow=proof_workflow,
                     )
                     decision["resources"] = {
                         "worktree": "absent",
