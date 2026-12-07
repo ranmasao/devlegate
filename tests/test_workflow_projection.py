@@ -138,6 +138,37 @@ def test_current_relational_facts_incremental_and_failed_observation(
     connection.close()
 
 
+def test_owner_observation_avoids_unused_graph_and_unchanged_write(repo, monkeypatch):
+    put(repo, "todo", "A", text("First"))
+    first = commit(repo)
+    connection = sqlite3.connect(":memory:")
+    workflow_facts.initialize(connection)
+    statements = []
+    connection.set_trace_callback(statements.append)
+
+    def no_assembly(*args, **kwargs):
+        raise AssertionError("owner publication must not assemble a graph")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkflowProjectionCache, "_assemble", no_assembly)
+        workflow_facts.observe(connection, repo, PATHS, first, assemble_graph=False)
+        statements.clear()
+        workflow_facts.observe(connection, repo, PATHS, first, assemble_graph=False)
+        assert not any(sql == "BEGIN IMMEDIATE" for sql in statements)
+        assert any("SELECT object_id, digest, error, title, ''" in sql
+                   for sql in statements)
+        put(repo, "todo", "B", text("Second"))
+        second = commit(repo)
+        workflow_facts.observe(connection, repo, PATHS, second, assemble_graph=False)
+
+    result = workflow_facts.current_ticket(connection, repo, "A", paths=PATHS)
+    assert result["body"] == "Work.\n"
+    assert result["control_head"] == second
+    graph = workflow_facts.current_graph(connection, repo, PATHS, second)
+    assert graph.store is not None
+    connection.close()
+
+
 def test_comparable_projection_acquisition_cost(repo, counts, tmp_path):
     """Measure the retained cache algorithm and current facts on the same commits."""
     for index in range(100):

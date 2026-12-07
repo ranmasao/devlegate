@@ -3549,6 +3549,7 @@ class ServiceEngine:
             workflow_facts.initialize(connection)
             workflow_facts.observe(
                 connection, self.control_worktree, self._workflow_paths(), head,
+                assemble_graph=False,
             )
         finally:
             connection.close()

@@ -376,7 +376,7 @@ without rechecking their availability; the result records committed facts, not
 object retention, local or remote ref continuity, workspace or runtime identity,
 review provenance, or permission to mutate anything.
 
-### Consumer map and observation boundaries
+### Historical cache-era consumer map and observation boundaries
 
 | Consumer | Observation and source |
 | --- | --- |
@@ -550,7 +550,12 @@ Use the existing quiescent upgrade boundary above, with matching CLI/service
 artifacts, preserved SQLite/WAL and generation evidence, and a new ready ping plus
 published status after restart. No schema migration or permission change is needed.
 
-### Inspection during worker supervision
+### Historical independent inspection during worker supervision
+
+This section describes the earlier independent Git ticket route and its
+measurements. The current ordinary ticket route instead reads attributed SQLite
+facts as described in [inspection](inspect.md); the execution and workspace
+routes retain their independent evidence boundaries.
 
 Workspace inspection now uses the independent bounded route and the compact
 `devlegate.inspect-workspace.v3` local contract in [workspace observation](clean-preview.md).

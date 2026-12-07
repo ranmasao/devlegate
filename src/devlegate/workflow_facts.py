@@ -263,7 +263,7 @@ def current_ticket(connection: sqlite3.Connection, repo: Path, name: str, *,
 
 def observe(
     connection: sqlite3.Connection, repo: Path, paths: Mapping[str, str], head: str,
-    *, parser_version: int = PARSER_VERSION,
+    *, parser_version: int = PARSER_VERSION, assemble_graph: bool = True,
 ):
     """Acquire an exact commit and atomically replace only changed current facts.
 
@@ -271,7 +271,9 @@ def observe(
     control observation. Acquisition errors mark latest status unknown without
     replacing the last successful observation.
     """
-    previous, old_directories, old_claims, old_blobs = _read(connection)
+    previous, old_directories, old_claims, old_blobs = _read(
+        connection, include_bodies=assemble_graph,
+    )
     # This temporary helper supplies the existing verified Git decoders and graph
     # assembly only; its process-local caches are neither populated nor retained.
     try:
@@ -306,15 +308,23 @@ def observe(
         reusable = old_blobs if previous and previous[1] == parser_version else {}
         blobs = {oid: reusable[oid] for oid in required if oid in reusable}
         blobs.update(reader._read_blobs(sorted(required - blobs.keys())))
-        by_state = {directory.state: directory for directory in directories}
-        graph = reader._assemble(
-            directories,
-            [(by_state[state], name, mode, oid) for state, name, mode, oid in claims],
-            blobs,
-        )
+        graph = None
+        if assemble_graph:
+            by_state = {directory.state: directory for directory in directories}
+            graph = reader._assemble(
+                directories,
+                [(by_state[state], name, mode, oid)
+                 for state, name, mode, oid in claims],
+                blobs,
+            )
     except (GitObservationError, ObservationExpired, OSError, TicketError):
         mark_unknown(connection, parser_version=parser_version)
         raise
+
+    if (previous == (head, parser_version, "current")
+            and old_directories == directories and set(old_claims) == set(claims)
+            and required == old_blobs.keys()):
+        return graph
 
     connection.execute("BEGIN IMMEDIATE")
     try:
