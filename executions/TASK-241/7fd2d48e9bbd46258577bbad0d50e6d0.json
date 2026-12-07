@@ -1,0 +1,36 @@
+{
+  "code_base_head": "af41d38018be3d2e8fe48bc3752a46f61a4aea2d",
+  "conclusion": "incomplete",
+  "control_head": "f133a1baf90922a0441c39ca00a0ddd13e19905e",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-241",
+  "execution_id": "7fd2d48e9bbd46258577bbad0d50e6d0",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-241",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Complete the required comparable baseline/replacement authenticated service benchmark for ordinary ticket IPC, idle/scheduling, placement-only move, amendment, and restart, including Git launches, parsing, semantic SQLite writes, reconstruction/body loading and elapsed samples.",
+    "Resolve the remaining owner recovery, refusal, log publication, reconciliation, watchdog and startup regressions using real outcomes, then run all final focused checks and obtain successful exact-checkpoint hosted CI."
+  ],
+  "report_artifact": "executions/TASK-241/7fd2d48e9bbd46258577bbad0d50e6d0.md",
+  "report_sha256": "a5db0658fa1e6ba7200c5391cce8b7eb0acdf14db0277cb50685faadd9737c90",
+  "resource_generation": "26acfdc9ec24ae56da6f45208ecbd6e63a5c5642b6aaf059c01ea8e815299297",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-241",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "incomplete",
+    "questions": [],
+    "remaining": [
+      "Complete the required comparable baseline/replacement authenticated service benchmark for ordinary ticket IPC, idle/scheduling, placement-only move, amendment, and restart, including Git launches, parsing, semantic SQLite writes, reconstruction/body loading and elapsed samples.",
+      "Resolve the remaining owner recovery, refusal, log publication, reconciliation, watchdog and startup regressions using real outcomes, then run all final focused checks and obtain successful exact-checkpoint hosted CI."
+    ],
+    "report": "No implementation edits were made in this execution. `gh run view 47835779947 --log-failed` confirmed the reported hosted result: 25 failures, 2779 passes, 5 skips. `./dev test -q tests/test_control_scheduler.py::test_accepted_boundary_diagnostic_is_not_reported_as_dependencies tests/test_cli_ipc.py::test_foreground_hosts_real_ipc_status_until_stopped` reproduced both failures: the expected accepted-integration scheduling log was absent and startup status returned a null plan. `./dev test -q 'tests/test_cli_topology.py::test_real_service_auto_resume_survives_review_barrier_and_reschedules[conflict]' 'tests/test_cli_topology.py::test_real_service_auto_resume_survives_review_barrier_and_reschedules[lost-confirmation]'` passed both in 51.84s, confirming the retained exact-inspection correction locally. `./dev test -q -s tests/test_workflow_projection.py::test_comparable_projection_acquisition_cost` passed: cache versus facts Git/parses/SQLite changed rows were initial 5/100/0 vs 5/100/207, unchanged 2/0/0 vs 2/0/0, unrelated 2/0/0 vs 2/0/1, move 5/0/0 vs 4/0/5, amendment 6/1/0 vs 4/1/6, restart 6/100/0 vs 2/0/0. This is acquisition-only and is not the requested baseline service comparison; no end-to-end comparison was executed. `./dev lint` passed and `git diff --check` passed for the live worktree, but the final focused suite and exact-checkpoint CI have not passed. The primary comparison and broad regression remediation remain substantial uncompleted work; no environment blocker was established.",
+    "summary": "Retained the current shared committed-workflow materialization and its explicit exact-inspection path."
+  },
+  "workspace_head": "9a0247a85cadca7f456bc7c978deebc4ce24f336"
+}
