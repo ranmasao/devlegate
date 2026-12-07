@@ -750,6 +750,7 @@ def test_stale_started_blocker_is_read_only_history(owner):
         ticket = inspect_object(restored, "ticket", "T-1")
         assert "reset" not in ticket["observation"]
         assert ticket["informational"] and not ticket["mutation_authorized"]
+        restored.ensure_hosted_views()
         service = restored.published_status_payload()
         view = service["reset"]
         assert view["status"] == "started" and view["reason"] is None

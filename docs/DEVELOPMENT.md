@@ -803,7 +803,8 @@ one blob batch. No rejected candidate adds a Git call or workflow scan.
 The eligible trace screens one done and 32 ref-only candidates with the same
 one workflow sample: 30 runtime calls (the old single-candidate trace used 26)
 and five cold projection calls. Applying to the done candidate uses 110 runtime
-and eight warm projection calls with four working scans. Relative to the
+and five projection calls with four working scans; the operation-scoped projection
+is reused only while its commit and layout match. Relative to the
 original 104 runtime calls, four workflow observations add four live calls
 each (initial HEAD, cleanliness, branch and ref verification); removing the
 duplicate candidate proof between checkout removal and ref retirement saves

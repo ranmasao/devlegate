@@ -1736,7 +1736,6 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             )
         git(control, "add", ".")
         git(control, "commit", "-m", f"Populate workflow batch {batch}")
-    scale_publication = git(control, "rev-parse", "HEAD").stdout.strip()
     git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
     git(control, "gc", "--prune=now")
     if retry:
@@ -1842,27 +1841,29 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             assert response.returncode == 0, response.stderr
             view = json.loads(response.stdout)
             assert view["informational"] and not view["mutation_authorized"]
-            version = 3 if kind == "workspace" else 2
+            version = 3 if (
+                kind == "workspace" or (kind == "ticket" and "--exact" not in flags)
+            ) else 2
             assert view["schema"] == f"devlegate.inspect-{kind}.v{version}"
             return view
 
         diagnostics = request(service.locator.socket_path, "status")
         assert diagnostics["execution"]["execution_id"] == active
-        assert "current worker remains under service supervision" in diagnostics[
-            "plan"
-        ]["reason"]
+        assert diagnostics["execution"]["stage"] == "worker-running"
+        assert diagnostics["execution"]["source"] == "owner_progress"
+        assert worker_running()
         refused = service.cli("inspect", "service", "--json")
         assert refused.returncode != 0 and "unknown command 'service'" in refused.stderr
         current = inspect("ticket", "T-2")["observation"]
         assert (current["id"], current["state"]) == ("T-2", "todo")
         other = inspect("ticket", "T-1")["observation"]
         assert (other["id"], other["state"]) == ("T-1", "backlog")
-        assert current["provenance"]["control_head"] == control_head
-        assert other["provenance"]["control_head"] == control_head
+        assert current["control_head"] == control_head
+        assert other["control_head"] == control_head
         # Causal gate is in the actual ticket history subprocess. Hold it beyond
         # the former worker-owner budget while another ticket and service finish.
         ticket_gate.touch()
-        slow = service.start_cli("inspect", "ticket", "T-1", "--json")
+        slow = service.start_cli("inspect", "ticket", "T-1", "--exact", "--json")
         try:
             service.wait_for(ticket_observed.exists)
             start = perf_counter()
@@ -1885,7 +1886,9 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             ticket_gate.unlink()
             output, stderr = slow.communicate(timeout=5)
             assert slow.returncode == 0, stderr
-            assert json.loads(output)["observation"] == other
+            exact = json.loads(output)["observation"]
+            assert exact["id"] == other["id"]
+            assert exact["provenance"]["control_head"] == control_head
         finally:
             ticket_gate.unlink(missing_ok=True)
             if slow.poll() is None:
@@ -1963,13 +1966,12 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             else:
                 assert view["informational"] and not view["mutation_authorized"]
             if kind == "ticket":
-                assert blobs == 2 and logs == 1  # requested and direct dependency only
+                assert not commands
             return view
 
         assert measured("status")["execution"]["execution_id"] == active
         ticket = measured("ticket", "S-209")["observation"]
-        assert ticket["provenance"]["control_head"] == control_head
-        assert ticket["provenance"]["history"] == [scale_publication]
+        assert ticket["control_head"] == control_head
         assert ticket["depends_on"] == ["S-208"]
         assert len(ticket["dependencies"]) == 1
         assert ticket["dependencies"][0]["resolution"] == "resolved"

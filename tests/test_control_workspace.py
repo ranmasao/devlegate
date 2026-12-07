@@ -242,6 +242,45 @@ def test_cleanup_eligible_real_git_trace(tmp_path, monkeypatch, cleanup_workflow
     assert result["decisions"][0]["status"] == "retired"
 
 
+def test_cleanup_projection_reacquires_changed_commit_and_layout(
+    tmp_path, monkeypatch, cleanup_workflow_trace,
+):
+    working, config, _ = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    engine = Devlegate(config)
+    control = engine.control_worktree
+    projection = []
+
+    def observe():
+        return engine._ticket_store(require_clean=True, operation_projection=projection)
+
+    first = observe()
+    initial = cleanup_workflow_trace.copy()
+    assert initial["projection Git"] > 0
+    assert observe() == first
+    assert cleanup_workflow_trace["projection Git"] == initial["projection Git"]
+    assert cleanup_workflow_trace["working scan"] == 2
+
+    ticket = control / engine.todo_path / "T-1.md"
+    ticket.write_text(ticket.read_text().replace("Control ticket", "Changed ticket"))
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "Change cleanup ticket")
+    changed = observe()
+    assert changed != first
+    after_commit = cleanup_workflow_trace.copy()
+    assert after_commit["projection Git"] > initial["projection Git"]
+    assert after_commit["projection parse"] > initial["projection parse"]
+
+    paths = engine._workflow_paths()
+    # Keep HEAD fixed while changing a configured coordinate to prove layout is
+    # independently part of the operation-scoped projection identity.
+    paths["todo"], paths["backlog"] = paths["backlog"], paths["todo"]
+    monkeypatch.setattr(engine, "_workflow_paths", lambda: paths)
+    assert observe() != changed
+    assert cleanup_workflow_trace["projection Git"] > after_commit["projection Git"]
+    assert cleanup_workflow_trace["working scan"] == 4
+
+
 @pytest.mark.parametrize("candidates", [0, 32])
 def test_cleanup_ref_only_screening_real_git_trace(
     tmp_path, monkeypatch, candidates, cleanup_workflow_trace,
