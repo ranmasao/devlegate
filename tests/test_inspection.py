@@ -513,7 +513,8 @@ def test_status_unpublished_diagnostics(owner, short_state_dir, monkeypatch):
         server.stop()
     assert view["diagnostics"]["state"] == "unavailable"
     assert view["service"]["instance_id"]
-    assert "execution" not in view
+    assert view["execution"]["source"] == "owner_progress"
+    assert view["workflow_observation"]["control_head"]
 
 
 def test_status_does_not_enter_owner_queue(owner, monkeypatch):

@@ -383,17 +383,21 @@ def test_status_before_diagnostics_preserves_live_identity(
         "devlegate", "--env", str(config), "status",
         *([] if output == "table" else [f"--{output}"]),
     ])
-    assert main() == 1
+    assert main() == 0
     text = capsys.readouterr().out
     if output == "table":
-        assert "Published diagnostics: unavailable" in text
-        assert "instance_id" in text and "lifecycle" in text
+        assert "Guarded diagnostics: unavailable" in text
+        assert "Service instance:" in text and "Lifecycle" in text
+        assert "initializing" in text
     else:
         payload = json.loads(text) if output == "json" else nanoyaml.loads(text)
         assert payload["diagnostics"]["state"] == "unavailable"
         assert payload["service"]["instance_id"]
         assert payload["service"]["lifecycle"]
-        assert "plan" not in payload and "execution" not in payload
+        assert payload["plan"] is None
+        assert payload["execution"]["source"] == "owner_progress"
+        assert payload["workflow_observation"]["freshness"] == "initializing"
+        assert payload["tickets"]["counts"] is None
 
 
 def test_status_plan_uses_daemon_ipc_without_fallback(

@@ -834,7 +834,12 @@ def test_machine_status_round_trip_is_independent_of_table_layout(
     }
     assert decoded["diagnostics"] == diagnostics
     if not published:
-        assert set(decoded) == {"client", "service", "diagnostics"}
+        assert set(decoded) == {
+            "client", "service", "diagnostics", "plan", "execution", "integration",
+        }
+        assert decoded["plan"] is None
+        assert decoded["execution"] is None
+        assert decoded["integration"] is None
         return
     assert decoded["reset"] == reset
     assert decoded["tickets"]["eligible"] == [{"id": "LAB-2", "title": title}]
