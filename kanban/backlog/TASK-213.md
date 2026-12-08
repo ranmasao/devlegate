@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235", "TASK-238", "TASK-239", "TASK-240", "TASK-241"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235", "TASK-238", "TASK-239", "TASK-240", "TASK-241", "TASK-243"]
 ---
 
 ## Milestone
@@ -257,3 +257,8 @@ TASK-241 BACKLOG is the proposed first shared committed workflow replacement, ba
 ## IM1 authorization — 2026-12-04
 
 Curator accepted the architect's proposals for ordinary last-observed inspection/status with explicit attribution and opt-in external observation, exact text and history; prompt materialization at successful control sync/verified own publication; and independent execution context. Promote TASK-241 to todo as first complete information-model replacement. Nonblocking coordinator is the selected future direction after appropriate operational authority replacement, initially one worker, not part of IM1. Preserve single mutation owner, no production migration, no separate database versioning, no changed multitasking policy. F1 remains within G5. No release freeze or additional ticket promotion.
+
+
+## IM2a admission replacement — 2026-12-08
+
+TASK-243 is the next mandatory implementation child, promoted to TODO after the curator agreed to replace monolithic admission state before adding report/review relations. TASK-241/242 DONE, runtime/artifacts updated according to curator. See docs/architecture/im2a-admission-cycle-2026-12-08.md for the selected boundary and TASK-243 for the self-contained specification. IM2b publication/review relations and G2–G5 resource/effect replacements remain later scopes. No production migration or broader parallelism. Local legacy obligations must be checked before deployment; no claim of quiescence based only on empty queues.
