@@ -1,0 +1,30 @@
+{
+  "code_base_head": "c09baf1bec4b39c0dd84c4026127c37e8f51655c",
+  "conclusion": "completed",
+  "control_head": "566e4d66c2b9f249c112c768b3450fdd3fcc104b",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-242",
+  "execution_id": "4673abb5868447378ede4cdb76f39861",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-242",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-242/4673abb5868447378ede4cdb76f39861.md",
+  "report_sha256": "2b4f8b999f7310f661f77197c0c493ca5762f98ebabf19d106436a864d1a2772",
+  "resource_generation": "2371c0585a594cafd04081b17973bcb085ce483f7307d0c51df0280d5083988d",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-242",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "The stale gates tuple in tests/test_prompt_journal.py::test_admitted_project_and_prepared_tools_match_adapter_stdin coupled delivery verification to incidental editorial vocabulary, including the literal 'coverage'. Removed only that tuple and its assertion loop (three lines); no production or wording changes. Existing assertions continue to verify full admitted guidance delivery, exclusion of other-role/project guidance, exact prepared tools, stdin/artifact equality, prompt digest and admitted project-document source binding. Existing composition/role tests retain semantic local-validation and reviewer-owned hosted-gate coverage.\n\nActual validation:\n- ./dev test tests/test_prompt_journal.py::test_admitted_project_and_prepared_tools_match_adapter_stdin tests/test_worker_prompt.py tests/test_agent_protocol.py \u2014 96 passed in 18.89s, including all four affected integration-test parameterizations (Python 3.14.10).\n- ./dev lint \u2014 All checks passed! (src, tests, tools).\n- git diff --check \u2014 passed, exit 0 with no output.\n\nReviewed HEAD-to-WORKTREE diff: only the three-line redundant assertion removal in tests/test_prompt_journal.py. Hosted acceptance remains independent post-session validation; no hosted outcome is claimed.",
+    "summary": "Removed redundant literal gate assertions from the admitted-project delivery integration test, retaining its complete-guidance, routing, isolation, prepared-tool, delivery and provenance checks. Preserved the approved editorial text and existing semantic prompt/role checks."
+  },
+  "workspace_head": "c54771dea5f74be3eb6eeabb9d31203c6bc90e46"
+}
