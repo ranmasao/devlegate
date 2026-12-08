@@ -275,9 +275,10 @@ def test_hosted_safe_control_descendant_adoption_survives_status_refresh(
         key: engine._state[key]
         for key in binding_before
     } == binding_before
-    assert engine._state["execution_validated_control_head"] == git(
+    assert engine._state["control_head"] == git(
         control, "rev-parse", "HEAD"
     ).stdout.strip()
+    assert "execution_validated_control_head" not in engine._runtime_store.load()
     assert (
         git(engine.repo, "rev-parse", workspace.branch).stdout.strip()
         == branch_before

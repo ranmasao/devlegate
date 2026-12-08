@@ -180,6 +180,46 @@ def test_admission_crash_before_independent_intent_replays_only_absent_resources
     assert restarted.execution_resource_proof().local_state == "proved"
 
 
+@pytest.mark.parametrize("identity", [None, "different-execution"])
+def test_worker_preparation_refuses_lost_or_changed_bound_identity(
+    engine, monkeypatch, identity,
+):
+    owner, config = engine
+    original = ResourceBinding.record_intent
+    intents = []
+
+    def lose_binding(binding):
+        original(binding)
+        intents.append(dict(binding.intent))
+        # Lose the local coordinator binding after its durable save. It must
+        # refuse before preparing resources, rather than invent a worker ID.
+        owner._state["execution_id"] = identity
+
+    launches = []
+    monkeypatch.setattr(ResourceBinding, "record_intent", lose_binding)
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: launches.append(1))
+    with pytest.raises(DevlegateError, match="durable execution identity"):
+        run_test_iteration(owner)
+    assert not launches
+    intent, = intents
+    assert owner._runtime_store.load()["execution_id"] == intent["execution_id"]
+    assert not owner.execution_worktree_root.joinpath("work", "T-1").exists()
+    assert not git(owner.repo, "for-each-ref", intent["ref"]).stdout
+    monkeypatch.setattr(ResourceBinding, "record_intent", original)
+    restarted = Devlegate(config)
+
+    def worker(_workspace, _prompt, **_kwargs):
+        launches.append(restarted._state["execution_id"])
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "implemented", (), ()), None,
+        )
+
+    monkeypatch.setattr(restarted._workers, "run", worker)
+    assert run_test_iteration(restarted) == 0
+    assert launches == [intent["execution_id"]]
+    assert restarted._state["execution_resource_binding"] == intent
+
+
 def test_second_owner_cannot_create_generation_evidence(engine):
     owner, config = engine
     other = Devlegate(config)

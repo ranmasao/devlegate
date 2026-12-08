@@ -213,6 +213,8 @@ def test_admission_replay_and_chronological_successors(tmp_path):
     assert (old.admitted_control, old.admitted_spec_blob, old.admitted_base) == (
         first.admitted_control, first.admitted_spec_blob, first.admitted_base,
     )
+    admit(store, first)
+    assert store.observe_operation().admission == old
 
     second = admission("opaque-a", cycle=old.cycle_id)
     admit(store, second)
@@ -220,9 +222,15 @@ def test_admission_replay_and_chronological_successors(tmp_path):
     admit(store, third)
     assert store.execution(second.execution_id).predecessor_id == old.execution_id
     assert store.execution(third.execution_id).predecessor_id == second.execution_id
-    admit(store, second)
-    # Older replay does not guess chronology from the bound execution or ID order.
-    admit(store, first)
+    before = store.observe_operation()
+    for stale in (second, first):
+        with pytest.raises(RuntimeStoreError, match="stale execution admission replay"):
+            admit(store, stale)
+        assert store.observe_operation() == before
+    assert before.state == {
+        "phase": "agent_pending", "execution_id": third.execution_id,
+    }
+    admit(store, third)
     assert store.execution(first.execution_id) == old
     assert cycle(store, old.cycle_id) == ("TASK-1", third.execution_id, 0)
     connection = store._connect(read_only=True)
@@ -230,6 +238,27 @@ def test_admission_replay_and_chronological_successors(tmp_path):
         assert connection.execute("SELECT count(*) FROM execution").fetchone() == (3,)
     finally:
         connection.close()
+
+
+@pytest.mark.parametrize("state", [
+    {"phase": "idle"},
+    {"phase": "idle", "execution_id": "first"},
+    {"phase": "agent_running", "execution_id": "first"},
+])
+def test_latest_historical_admission_cannot_rebind_outside_pending(tmp_path, state):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    request = admission()
+    admit(store, request)
+    store.replace(state)
+    before = store.observe_operation()
+    with pytest.raises(RuntimeStoreError, match="stale execution admission replay"):
+        admit(store, request)
+    assert store.observe_operation() == before
+    assert store.execution(request.execution_id).execution_id == request.execution_id
+    store.settle(
+        before.state, (request.execution_id,), expected_revision=before.revision,
+    )
+    assert cycle(store, request.execution_id) == ("TASK-1", request.execution_id, 1)
 
 
 @pytest.mark.parametrize("field,value", [

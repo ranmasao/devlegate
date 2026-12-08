@@ -3369,7 +3369,6 @@ class ServiceEngine:
                 "execution_admitted_base_head",
                 "execution_resource_binding",
                 "execution_control_head",
-                "execution_validated_control_head",
                 "execution_branch",
                 "execution_path",
                 "execution_id",
@@ -4749,9 +4748,6 @@ class ServiceEngine:
                 # retain the original admission for audit and replay proof.
                 execution_admitted_base_head=execution_base_head,
                 execution_control_head=bound_execution_control,
-                # This is a mutable observation.  The execution_control_head
-                # remains the immutable admission provenance for this attempt.
-                execution_validated_control_head=control_head,
                 execution_branch=f"devlegate/work/{selected_ticket.id}",
                 execution_path=str(
                     self.execution_worktree_root / "work" / selected_ticket.id
@@ -4797,6 +4793,15 @@ class ServiceEngine:
                 setattr(self, attribute, value)
                 setattr(self._workers, attribute, value)
 
+        if execution_id is None:
+            execution_id = self._state.get("execution_id")
+        if (
+            not isinstance(execution_id, str) or not execution_id
+            or execution_id != self._state.get("execution_id")
+        ):
+            raise WorkspacePreparationBlockedError(
+                "worker preparation requires the durable execution identity"
+            )
         try:
             workspace = self._prepare_execution_workspace(execution_plan)
         except ExecutionWorkspaceError as error:
@@ -4844,10 +4849,6 @@ class ServiceEngine:
             or (authorization is not None and authorization.is_forced_retry)
         ):
             directive = WorkDirective.RESUME
-        if execution_id is None:
-            execution_id = self._state.get("execution_id")
-        if not isinstance(execution_id, str) or not execution_id:
-            execution_id = new_execution_id()
         execution_remote_head = self._state.get("execution_remote_head")
         if "execution_remote_head" not in self._state:
             execution_remote_head = self._execution_remote_head(workspace.branch)
@@ -6207,7 +6208,6 @@ class ServiceEngine:
         self._save_state(
             "agent_pending",
             control_head=candidate,
-            execution_validated_control_head=candidate,
         )
 
     def _control_descendant_adoption_error(

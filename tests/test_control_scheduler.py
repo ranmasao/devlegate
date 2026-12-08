@@ -787,7 +787,8 @@ def test_bound_pending_generation_adopts_safe_control_descendant(
     payload = state_payload(state)
     assert payload["execution_control_head"] == original["handled_control_head"]
     assert payload["execution_control_head"] != current_control
-    assert payload["execution_validated_control_head"] == current_control
+    assert payload["control_head"] == current_control
+    assert "execution_validated_control_head" not in payload
     assert "stale execution" not in result.stderr
 
 

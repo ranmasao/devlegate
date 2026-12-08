@@ -392,11 +392,26 @@ class SQLiteRuntimeStore:
                 existing.admitted_spec_blob, existing.admitted_base) != (
                     cycle_id, *values[1:]):
                 raise RuntimeStoreError("conflicting execution admission replay")
-            if connection.execute(
-                "SELECT closed FROM cycle WHERE cycle_id = ?", (cycle_id,),
-            ).fetchone()[0]:
+            latest, closed = connection.execute(
+                "SELECT latest_execution_id, closed FROM cycle WHERE cycle_id = ?",
+                (cycle_id,),
+            ).fetchone()
+            if closed:
                 raise RuntimeStoreError("cannot admit into a closed cycle")
-            # An old identity's replay must never roll latest backwards.
+            row = connection.execute(
+                "SELECT payload FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            state = {} if row is None else json.loads(row[0])
+            if (
+                latest != request.execution_id
+                or state.get("execution_id") != request.execution_id
+                or state.get("phase") != "agent_pending"
+            ):
+                raise RuntimeStoreError(
+                    "stale execution admission replay cannot rebind"
+                )
+            # Only the still-bound latest admission is a pending replay. Exact
+            # historical reads and settlement do not pass through this grant.
             return
         predecessor = None
         if request.cycle_id is None:

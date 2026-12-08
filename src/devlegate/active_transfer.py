@@ -185,7 +185,6 @@ class ActiveTransfer(TransferTransaction):
             execution_ticket_id=ticket.id, execution_base_head=target,
             execution_admitted_base_head=target,
             execution_control_head=binding.intent["control"],
-            execution_validated_control_head=binding.intent["control"],
             execution_branch=workspace.branch, execution_path=str(workspace.path),
             execution_id=binding.intent["execution_id"], execution_remote_head=remote,
             execution_resource_binding=binding.intent, worker_identity=None,
