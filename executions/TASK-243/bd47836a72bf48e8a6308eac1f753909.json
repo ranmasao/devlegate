@@ -1,0 +1,30 @@
+{
+  "code_base_head": "c54771dea5f74be3eb6eeabb9d31203c6bc90e46",
+  "conclusion": "completed",
+  "control_head": "d2100df655673d74e4a28c87ad4dec7b3d145f64",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-243",
+  "execution_id": "bd47836a72bf48e8a6308eac1f753909",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-243",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-243/bd47836a72bf48e8a6308eac1f753909.md",
+  "report_sha256": "96a84e5c78091b5f75b0af3961a527a7f7f9121239de9e6d11e3070b20ef539a",
+  "resource_generation": "9c2a4ab6f0597d1cf0bd5c3132e43bd3dfa1777f46b8dddabba01aa3f1a3135b",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-243",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Retained implementation (HEAD): ticket_reset.admit builds live_reports by excluding reports covered by reset_boundaries or the current reset intent's prior_reports, validates admission only for live reports, and uses live_reports for the already-fresh check and resource-candidate discovery. Reset admission records cycle_execution_id from the open cycle, validates any binding against that cycle's immutable admission, and requeue activation closes exactly that cycle. No history importer, fallback admission authority, or migration was added; historical report files and discard boundaries are untouched.\n\nThis attempt corrected the regression test tests/test_ticket_reset.py::test_reset_ignores_discarded_historical_report_without_admission_row: it now asserts the actual refusal message for a live report without a row (\"missing execution admission\") and that the second reset pins the newly admitted cycle (cycle_execution_id == fresh.execution_id) before closing it. The fixture keeps a pre-relational discarded report in committed history with its established reset boundary and no SQL row, then exercises real owner admission/reset and verifies the historical evidence remains intact.\n\nChecks (exact commands and results):\n- python -m pytest tests/test_ticket_reset.py::test_reset_ignores_discarded_historical_report_without_admission_row -x -q -> 1 passed in 14.32s\n- python -m pytest tests/test_ticket_reset.py -q -> 65 passed in 369.44s\n- ./dev lint -> All checks passed!\n- git diff --check -> clean (no output)",
+    "summary": "ticket_reset.admit now separates settled discarded reports (identified by the existing reset/discard boundaries) from live admission obligations, so historical reports without execution rows are not re-admitted while live reports must still match their immutable admission. The reset intent pins and closes its exact cycle, and the owner regression was corrected and strengthened to cover pre-relational discard evidence, new-cycle closure, fresh re-admission and live missing/conflicting-admission refusal."
+  },
+  "workspace_head": "5ce95f401d573a8ebccfbda149544a1dde86fc27"
+}
