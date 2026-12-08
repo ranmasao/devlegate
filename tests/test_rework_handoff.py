@@ -352,7 +352,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     def worker(workspace, prompt, *, execution_id, revisions, **_kwargs):
         launches.append(execution_id)
         assert workspace.base_head == final_target
-        assert "RESUME: Continue the whole assignment" in prompt
+        assert "## Work Directive\nRESUME:" in prompt
         assert "Keep both implementation commits" not in prompt
         if boundary != "chain":
             assert revisions.namespace.resolve("HEAD").identity == head
@@ -438,7 +438,8 @@ def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind):
     def second(workspace, prompt, **_kwargs):
         launches.append(workspace.head)
         assert workspace.base_head == workspace.head == target
-        assert "REWORK" in prompt and "Keep both implementation commits" in prompt
+        assert "## Work Directive\nREWORK:" in prompt
+        assert "Keep both implementation commits" in prompt
         return completed()
 
     monkeypatch.setattr(owner._workers, "run", second)
@@ -673,7 +674,8 @@ def test_reset_discards_waiting_rework_without_using_candidate(
 
     def fresh(workspace, prompt, **_kwargs):
         launches.append(restarted._state["execution_id"])
-        assert "FRESH" in prompt and "Keep both implementation commits" not in prompt
+        assert "## Work Directive\nFRESH:" in prompt
+        assert "Keep both implementation commits" not in prompt
         assert not (workspace.path / "second.txt").exists()
         assert (workspace.path / "first.txt").read_text() == "canonical product\n"
         return completed()
@@ -762,7 +764,8 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
 
     def worker(workspace, prompt, *, execution_id, **_kwargs):
         launches.append(execution_id)
-        assert "Keep both implementation commits" in prompt and "REWORK" in prompt
+        assert "Keep both implementation commits" in prompt
+        assert "## Work Directive\nREWORK:" in prompt
         assert workspace.base_head == target
         assert git(workspace.path, "rev-list", "--count", f"{target}..HEAD").stdout == (
             "2\n"

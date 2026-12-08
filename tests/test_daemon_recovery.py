@@ -722,5 +722,5 @@ def test_natural_leader_exit_with_live_descendant_blocks_post_worker(
     )
     assert run_test_iteration(restarted) == 1
     assert len(launches) == 1
-    assert "RESUME: Continue the whole assignment" in launches[0][1]
+    assert "## Work Directive\nRESUME:" in launches[0][1]
     assert restarted._state["phase"] == "idle"

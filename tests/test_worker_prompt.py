@@ -79,7 +79,7 @@ def test_fresh_prompt_is_narrow_and_deterministic():
         "rebases",
         "checkout",
         "branch changes",
-        "ticket/workflow state",
+        "workflow state",
         "ExecutionReport",
         "product integration",
     ):
@@ -106,14 +106,13 @@ def test_fresh_prompt_is_narrow_and_deterministic():
         (WorkDirective.FRESH, "FRESH: Start the assigned implementation."),
         (
             WorkDirective.RESUME,
-            "RESUME: Continue the whole assignment. Inspect retained work and any "
-            "injected review, then resume necessary implementation and validation.",
+            "RESUME: Inspect retained work and injected feedback, if present, "
+            "then continue the assignment.",
         ),
         (
             WorkDirective.REWORK,
-            "REWORK: Assess retained work against the injected review and whole "
-            "assignment. Address the deficiencies, then continue necessary "
-            "implementation and validation toward the full assigned outcome.",
+            "REWORK: Inspect retained work against the assignment and current "
+            "review, then correct the deficiencies and continue.",
         ),
     ],
 )
@@ -125,13 +124,13 @@ def test_worker_termination_policy_distinguishes_pending_work_and_blockers():
     contract = section(prompt(WorkDirective.FRESH), "Core Worker Contract")
 
     for requirement in (
-        "exactly once", "whole assigned worker work is complete",
-        "required worker checks have passed", "genuine current-execution constraint",
-        "next action in `remaining`", "truthful stop reason in `report`",
-        "external decision or action; put it in `questions`", "`summary` describes",
-        "not remaining worker work or blockers", "Do not invent a constraint",
-        "honest incomplete and blocked claims remain valid",
-        "leave either empty when it does not apply", "may omit it",
+        "exactly once", "all assigned worker work is complete",
+        "required worker checks passed", "genuine current-execution constraint",
+        "next action in `remaining`", "actual stop reason in `report`",
+        "external decision or action; specify it in `questions`",
+        "one to three short sentences describing implemented changes only",
+        "not worker work or blockers", "never invent evidence, results or constraints",
+        "empty when not applicable", "May be omitted",
     ):
         assert requirement in contract
 
@@ -144,10 +143,10 @@ def test_core_contract_is_shared_by_every_directive(directive):
         "default_templates/prompts/core_contract.txt"
     ).read_text().strip()
     for requirement in (
-        "substantive durable deliverable", "research findings",
-        "actual validation results", "limitations and unknowns", "independent review",
-        "conversational final response",
-        "unpublished transcript", "promised later report", "may omit it",
+        "substantive required deliverables", "relevant research",
+        "validation commands/results", "limitations and unknowns", "independent review",
+        "Conversational output", "unpublished transcripts",
+        "promises of a later report", "May be omitted",
     ):
         assert requirement in contract
     for local_rule in ("pytest", "Python", "./dev lint", "git diff --check"):
@@ -161,9 +160,13 @@ def test_project_instructions_compose_with_common_report_contract():
         (WorkerContextDocument(".devlegate/worker.md", "c" * 40, worker),),
     )
     result = prompt(WorkDirective.FRESH, project=project)
-    assert "substantive durable deliverable" in section(result, "Core Worker Contract")
+    assert "substantive required deliverables" in section(
+        result, "Core Worker Contract",
+    )
     assert "actual results" in untrusted_section(result, "Project Worker Instructions")
-    assert "structured `devlegate_report` report" in result
+    assert "structured\nreport" in untrusted_section(
+        result, "Project Worker Instructions",
+    )
 
 
 @pytest.mark.parametrize("directive", list(WorkDirective))
@@ -186,9 +189,9 @@ def test_project_practices_and_acceptance_gate_are_routed_only_to_their_roles(
     devlegate = prompt(directive, project=project(worker))
     unrelated = prompt(directive, project=project(instructions))
     for practice in (
-        "actual production producers, consumers and reachable paths",
-        "obsolete contract manufactured by a fixture", "technical removal",
-        "one-off research and measurement artifacts", "./dev lint",
+        "actual production producers, consumers and\nreachable paths",
+        "fixtures manufacturing obsolete contracts", "removal or replacement condition",
+        "one-off tools or tests without an\nongoing purpose", "./dev lint",
         "git diff --check", "Python 3.12+",
     ):
         assert practice in devlegate
@@ -211,28 +214,28 @@ def test_critical_path_contract_reaches_every_directive(directive):
     engineering = section(prompt(directive), "Engineering Principles")
 
     for instruction in (
-        "Inspect code and evidence before editing",
-        "primary unresolved acceptance blocker",
-        "smallest complete safe solution", "preserve unrelated behavior",
-        "boundary where correctness matters",
-        "while safe productive progress is possible within approved scope",
-        "satisfiable internal prerequisite", "not a reason to stop",
-        "Architect owns material architectural decisions",
-        "necessary unsettled architectural decision is an external blocker",
-        "Every directive retains the whole assignment as the goal",
+        "Inspect the assignment, code and evidence",
+        "unresolved worker requirements and necessary checks",
+        "smallest complete safe implementation within the approved design",
+        "reuse compatible mechanisms", "actual proof boundary",
+        "while safe, productive work remains within scope",
+        "satisfiable internal prerequisites are not stopping reasons",
+        "Architect determines material architecture",
+        "request any necessary missing architectural decision",
+        "do not authorize adopting a new architecture",
         "starting point, not a new assignment or stopping boundary",
-        "reassess the whole assignment", "practical alternative",
-        "Before investing effort in a prerequisite, operation or validation step",
-        "establish its relevance and necessity",
-        "Investigate incidental environment or tooling problems proportionally",
-        "without a concrete assignment-related need",
-        "genuinely necessary permitted operation or approach fails or times out",
-        "Avoid endless retries; never fabricate evidence",
-        "difficulty does not waive required validation",
-        "not a particular provisional or inherited implementation",
-        "when its entire mechanism is correctly retired",
-        "Safe intermediate WIP", "must not permit unsafe effects",
-        "Do not discard useful WIP", "Legitimate subject-matter identifiers",
+        "Reassess the whole assignment after corrections",
+        "Historical feedback is context, not a source of additional current "
+        "requirements",
+        "Establish the need for prerequisites, environment changes and validation "
+        "before pursuing them",
+        "proportionate permitted alternatives for necessary failed operations",
+        "avoid endless retries", "difficulty does not waive required checks",
+        "useful WIP and unrelated work, not implementation structure",
+        "retain valid regressions", "when their mechanisms are correctly retired",
+        "Transitional WIP need not meet final acceptance",
+        "must not allow unsafe effects or conflicting authority",
+        "legitimate subject-matter identifiers",
     ):
         assert instruction in engineering
 
@@ -301,7 +304,7 @@ def test_task_145_like_priority_feedback_is_current_verbatim_and_bound(
 def test_resume_prompt_stays_without_topology():
     result = prompt(WorkDirective.RESUME)
 
-    assert "Continue the whole assignment" in result
+    assert "then continue the assignment" in section(result, "Work Directive")
     assert "devlegate/work/" not in result
     assert "execution_base_head" not in result
 
@@ -311,7 +314,7 @@ def test_rework_includes_feedback_and_shares_core_contract():
     result = prompt(WorkDirective.REWORK)
 
     assert section(result, "Core Worker Contract") == fresh_core
-    assert "Address the deficiencies" in result
+    assert "correct the deficiencies and continue" in section(result, "Work Directive")
     assert "review -> todo" not in result
 
 

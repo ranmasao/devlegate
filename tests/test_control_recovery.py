@@ -1529,7 +1529,7 @@ def test_checkpoint_recovery_preserves_source_before_reconciliation(
         launches.append(restarted._state["execution_id"])
         assert workspace.base_head == target
         assert revisions.namespace.resolve("HEAD").identity == checkpoint
-        assert "RESUME: Continue the whole assignment" in prompt
+        assert "## Work Directive\nRESUME:" in prompt
         assert (workspace.path / "partial.txt").read_text() == "preserve\n"
         return WorkerRunResult(
             0, None, WorkerClaim("completed", "validated", (), ()), None,
@@ -1923,7 +1923,7 @@ def test_engine_reconciliation_and_update_base_resumes(tmp_path, monkeypatch):
     monkeypatch.setattr(resumed._workers, "run", resumed_worker)
     assert run_test_iteration(resumed) == 0
     assert resumed_ids[0] != old_id
-    assert "RESUME: Continue the whole assignment" in prompts[0]
+    assert "## Work Directive\nRESUME:" in prompts[0]
     observation = inspect_object(
         resumed, "execution", resumed_ids[0], include_prompt=True,
     )["observation"]
@@ -2489,8 +2489,8 @@ def test_engine_reconcile_update_base_conflict_preserves_original_checkpoint(
         assert ExecutionReportStore(restarted.control_worktree).list("T-1") == reports
 
         def fresh(workspace, prompt, **_kwargs):
-            assert "FRESH" in prompt
-            assert "RESUME: Continue the whole assignment" not in prompt
+            assert "## Work Directive\nFRESH:" in prompt
+            assert "## Work Directive\nRESUME:" not in prompt
             assert (workspace.path / "shared.txt").read_text() == "product\n"
             return WorkerRunResult(
                 0, None, WorkerClaim("completed", "done", (), ()), None,
@@ -2509,7 +2509,7 @@ def test_engine_reconcile_update_base_conflict_preserves_original_checkpoint(
 
     def revalidate(workspace, prompt, **_kwargs):
         assert workspace.base_head == reconciliation["observed_product"]
-        assert "RESUME: Continue the whole assignment" in prompt
+        assert "## Work Directive\nRESUME:" in prompt
         return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
 
     monkeypatch.setattr(restarted._workers, "run", revalidate)
@@ -2729,7 +2729,7 @@ def test_startup_reconciles_absent_worker_as_process_loss(tmp_path, monkeypatch)
     assert metadata["execution_id"] != old_execution_id
     assert metadata["interrupted_execution_id"] == old_execution_id
     assert len(prompts) == 1
-    assert "RESUME: Continue the whole assignment" in prompts[0][1]
+    assert "## Work Directive\nRESUME:" in prompts[0][1]
     assert (workspace.path / "partial.txt").read_text() == "preserve\n"
 
 def test_startup_launch_window_remains_blocked_without_identity(tmp_path, monkeypatch):
@@ -2778,7 +2778,7 @@ def test_startup_post_worker_normalizes_without_worker_launch(tmp_path, monkeypa
     assert run_test_iteration(recovered) == 1
     assert recovered._state["phase"] == "idle"
     assert len(prompts) == 1
-    assert "RESUME: Continue the whole assignment" in prompts[0][1]
+    assert "## Work Directive\nRESUME:" in prompts[0][1]
     assert (workspace.path / "partial.txt").read_text() == "preserve\n"
 
 def test_matching_live_worker_identity_refuses_retry_without_signaling(

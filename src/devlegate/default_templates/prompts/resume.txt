@@ -1,1 +1,1 @@
-RESUME: Continue the whole assignment. Inspect retained work and any injected review, then resume necessary implementation and validation.
+RESUME: Inspect retained work and injected feedback, if present, then continue the assignment.

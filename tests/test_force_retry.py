@@ -166,7 +166,7 @@ def test_force_retry_dogfood_preserves_progress_and_uses_current_ticket(
     assert run_test_iteration(engine) == 1
     assert len(prompts) == 1
     assert prompts[0][0].path == workspace.path
-    assert "RESUME: Continue the whole assignment" in prompts[0][1]
+    assert "## Work Directive\nRESUME:" in prompts[0][1]
     assert "changed current work" in prompts[0][1]
     assert execution_ids and execution_ids[0] != "E1"
     assert engine._state["failed_executions"]["T-1"]["execution_id"] != "E1"
@@ -453,7 +453,7 @@ def test_force_retry_replays_after_restart_and_creates_one_fresh_execution(
     monkeypatch.setattr(restarted._workers, "run", worker)
     assert run_test_iteration(restarted) == 1
     assert prompts[0][0].path == workspace.path
-    assert "RESUME: Continue the whole assignment" in prompts[0][1]
+    assert "## Work Directive\nRESUME:" in prompts[0][1]
     assert restarted._state["execution_id"] != "E1"
     assert restarted._state["execution_id"]
     assert restarted._state["force_retry_authorization"] is None

@@ -1990,7 +1990,7 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
         assert git(product, "ls-remote", "origin", pin).stdout.split()[0] == (
             report.workspace_head
         )
-        assert "REWORK" in prompts.read_text()
+        assert "## Work Directive\nREWORK:" in prompts.read_text()
         if conflicting:
             assert reworked.execution_id == attempt
             added = Path(reworked.execution_path) / "resolution.txt"
