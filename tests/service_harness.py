@@ -215,15 +215,16 @@ class LiveService:
         try:
             state = SQLiteRuntimeStore(
                 self.locator.state_dir, self.locator.state_key
-            ).load()
+            ).observe_operation()
         except (OSError, ValueError, RuntimeStoreError) as error:
             return f"\nruntime state unavailable: {error}"
 
+        admission = state.admission
+        state = state.state
         fields = (
             "phase",
             "execution_stage",
             "execution_id",
-            "execution_ticket_id",
             "execution_interruption_kind",
             "worker_identity",
         )
@@ -232,6 +233,7 @@ class LiveService:
             for field in fields
             if field in state
         ]
+        records.append(f"admission={admission!r}")
         identity = state.get("worker_identity")
         containment_id = (
             identity.get("containment_id")

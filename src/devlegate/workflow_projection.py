@@ -151,6 +151,18 @@ class WorkflowProjectionCache:
             _remember(self._graphs, directories, graph, self._graph_capacity)
         return WorkflowProjection(control_head, graph)
 
+    def ticket_from_blob(self, object_id: str, path: Path, state: str) -> Ticket:
+        """Bind one exact immutable specification, independent of placement."""
+        if not _OID.fullmatch(object_id):
+            raise GitObservationError("ticket requires an exact blob identity")
+        blob = self._blobs.get(object_id)
+        if blob is None:
+            blob = self._read_blobs([object_id])[object_id]
+            _remember(self._blobs, object_id, blob, self._blob_capacity)
+        if blob.error is not None:
+            raise TicketError(f"invalid admitted ticket {path}: {blob.error}")
+        return bind_ticket_content(path, state, blob.content)
+
     def _git(
         self, *args: str, input_text: str | None = None,
     ) -> bytes:

@@ -202,7 +202,12 @@ from devlegate.runtime_state_validation import (
     _worker_identity_from_value,
     validate_state_invariant,
 )
-from devlegate.runtime_store import RuntimeStoreError, SQLiteRuntimeStore
+from devlegate.runtime_store import (
+    AdmissionRequest,
+    ExecutionAdmission,
+    RuntimeStoreError,
+    SQLiteRuntimeStore,
+)
 from devlegate.status_projection import blocked_tickets
 from devlegate.ticket_cycle import Reopening, latest_reopening
 from devlegate.tickets import (
@@ -814,12 +819,7 @@ class ServiceEngine:
                 else None
             ),
             worker_running=False,
-            selected_ticket_id=(
-                self._state.get("selected_ticket_id")
-                if str(self._state["phase"]) in {"agent_pending", "agent_running"}
-                and isinstance(self._state.get("selected_ticket_id"), str)
-                else None
-            ),
+            selected_ticket_id=self._active_ticket_id(),
             execution_id=(
                 self._state.get("execution_id")
                 if str(self._state["phase"]) in {"agent_pending", "agent_running"}
@@ -917,7 +917,6 @@ class ServiceEngine:
         if not all(
             isinstance(self._state.get(field), str) and self._state[field]
             for field in (
-                "execution_ticket_id",
                 "execution_id",
                 "execution_base_head",
             )
@@ -931,7 +930,7 @@ class ServiceEngine:
             # The low-level abort alone is not sufficient to infer operator
             # retry authority.
             fields["manual_retry_required"] = {
-                "ticket_id": self._state.get("execution_ticket_id"),
+                "ticket_id": self._bound_ticket_id(),
                 "execution_id": self._state.get("execution_id"),
                 "generation": self._state.get("execution_base_head"),
                 "request_id": request_id,
@@ -1554,7 +1553,7 @@ class ServiceEngine:
         if self.service_snapshot().worker_running:
             raise DevlegateError("service worker is already running")
         if self._state.get("phase") == "agent_running":
-            execution_ticket = self._state.get("execution_ticket_id")
+            execution_ticket = self._bound_ticket_id()
             if execution_ticket != ticket_id:
                 raise DevlegateError(
                     f"ticket {ticket_id} does not match the persisted interrupted "
@@ -1596,7 +1595,7 @@ class ServiceEngine:
             raise DevlegateError(
                 "forced retry requires a stranded worker-running execution"
             )
-        if state.get("execution_ticket_id") != ticket_id:
+        if self._bound_ticket_id(state) != ticket_id:
             raise DevlegateError("requested ticket does not match the active execution")
         execution_id = state.get("execution_id")
         if not isinstance(execution_id, str) or not execution_id:
@@ -1637,7 +1636,7 @@ class ServiceEngine:
             raise DevlegateError(
                 "product generation changed; use normal product reconciliation"
             )
-        admitted_control = state.get("execution_control_head")
+        admitted_control = self._execution_admission().admitted_control
         if not isinstance(admitted_control, str) or not admitted_control:
             raise DevlegateError(
                 "forced retry control admission identity is incomplete"
@@ -1671,8 +1670,8 @@ class ServiceEngine:
             or ticket not in ticket_store.runnable
         ):
             raise DevlegateError(f"ticket {ticket_id} is not currently runnable")
-        old_body = state.get("selected_ticket_body")
-        if not isinstance(old_body, str) or ticket.body == old_body:
+        old_body = self._admitted_ticket().body
+        if ticket.body == old_body:
             raise DevlegateError(
                 "current ticket body is unchanged; use ordinary retry/recovery"
             )
@@ -1720,7 +1719,7 @@ class ServiceEngine:
         binding = self._execution_generation_binding()
         state = self._state
         execution_id = str(state["execution_id"])
-        old_control = str(state["execution_control_head"])
+        old_control = self._execution_admission().admitted_control
         current_control, _remote_head = self._sync_control()
         manager = ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
@@ -1842,7 +1841,7 @@ class ServiceEngine:
         state = self._state
         if state.get("phase") != "agent_running":
             raise DevlegateError("execution is not currently droppable")
-        if state.get("execution_ticket_id") != ticket_id:
+        if self._bound_ticket_id(state) != ticket_id:
             raise DevlegateError("requested ticket does not match the active execution")
         if state.get("execution_id") != execution_id:
             raise DevlegateError("requested execution is no longer active")
@@ -1866,7 +1865,7 @@ class ServiceEngine:
 
     def _drop_candidate_from_state(self) -> tuple[dict[str, str], ...]:
         state = self._state
-        ticket_id = state.get("execution_ticket_id")
+        ticket_id = self._bound_ticket_id(state)
         execution_id = state.get("execution_id")
         if (
             state.get("phase") != "agent_running"
@@ -1884,7 +1883,7 @@ class ServiceEngine:
             return ()
         if report.workspace_head is None:
             return ()
-        title = state.get("selected_ticket_title")
+        title = self._admitted_ticket().title
         return (
             {
                 "id": ticket_id,
@@ -2148,7 +2147,7 @@ class ServiceEngine:
                 self._state.get("phase") != (
                     "idle" if progress.get("active_binding") else "agent_pending"
                 )
-                or self._state.get("execution_ticket_id") != command.ticket_id
+                or self._bound_ticket_id() != command.ticket_id
                 or self._state.get("worker_identity") is not None
                 or not isinstance(conflict, dict)
             ):
@@ -2673,12 +2672,10 @@ class ServiceEngine:
         if state.get("phase") not in {"agent_pending", "agent_running"}:
             return None
         execution_id = state.get("execution_id")
-        ticket_id = state.get("execution_ticket_id")
-        selected_ticket_id = state.get("selected_ticket_id")
+        ticket_id = self._active_ticket_id(state)
         if (
             not isinstance(execution_id, str)
             or not isinstance(ticket_id, str)
-            or ticket_id != selected_ticket_id
             or self._owned_execution_id != execution_id
         ):
             return None
@@ -2712,7 +2709,7 @@ class ServiceEngine:
             current = self._published_snapshot
             phase = str(self._state.get("phase", "idle"))
             active = phase in {"agent_pending", "agent_running"}
-            selected_ticket_id = self._state.get("selected_ticket_id")
+            selected_ticket_id = self._active_ticket_id()
             execution_id = self._state.get("execution_id")
             replacement = ServiceSnapshot(
                 lifecycle=current.lifecycle if lifecycle is None else lifecycle,
@@ -2766,7 +2763,7 @@ class ServiceEngine:
             binding = self._execution_generation_binding()
             binding.finish_operation("worker", {"identity": identity.as_dict()})
         reset = queued_for_worker(
-            self._state, reset_admission, self._state.get("execution_ticket_id"),
+            self._state, reset_admission, self._bound_ticket_id(),
             identity.execution_id,
         )
         reset_fields = {}
@@ -3289,15 +3286,109 @@ class ServiceEngine:
 
     def _load_state(self) -> dict[str, object]:
         try:
-            state = self._runtime_store.load()
+            observation = self._runtime_store.observe_operation()
+            state = observation.state
         except RuntimeStoreError as error:
             raise DevlegateError(str(error)) from error
         if not isinstance(state, dict) or not isinstance(state.get("phase"), str):
             raise DevlegateError(f"invalid state file: {self._state_file}")
         self._validate_state_invariant(state)
+        if state.get("execution_id") is not None and observation.admission is None:
+            raise DevlegateError("bound execution has no durable admission")
+        if (state.get("phase") in {"agent_pending", "agent_running"}
+                and observation.cycle_closed):
+            raise DevlegateError(
+                "active execution belongs to a closed implementation cycle"
+            )
+        self._validate_admission_binding(state, observation.admission)
         return state
 
     _validate_state_invariant = staticmethod(validate_state_invariant)
+
+    @staticmethod
+    def _validate_admission_binding(
+        state: dict[str, object],
+        admission: ExecutionAdmission | AdmissionRequest | None,
+    ) -> None:
+        if state.get("execution_id") is None:
+            return
+        if admission is None or state["execution_id"] != admission.execution_id:
+            raise DevlegateError("bound execution has no matching durable admission")
+        resource = state.get("execution_resource_binding")
+        if isinstance(resource, dict) and any(
+            resource.get(field) != expected for field, expected in (
+                ("ticket_id", admission.ticket_id),
+                ("execution_id", admission.execution_id),
+                ("control", admission.admitted_control),
+                ("ticket_blob", admission.admitted_spec_blob),
+                ("base", admission.admitted_base),
+            )
+        ):
+            raise DevlegateError("resource generation differs from immutable admission")
+
+    def _bound_ticket_id(self, state: dict[str, object] | None = None) -> str | None:
+        state = self._state if state is None else state
+        execution_id = state.get("execution_id")
+        if execution_id is None:
+            return None
+        return self._execution_admission(execution_id).ticket_id
+
+    def _active_ticket_id(self, state: dict[str, object] | None = None) -> str | None:
+        state = self._state if state is None else state
+        return (self._bound_ticket_id(state)
+                if state.get("phase") in {"agent_pending", "agent_running"} else None)
+
+    def _execution_admission(
+        self, execution_id: str | None = None,
+    ) -> ExecutionAdmission:
+        identity = (execution_id if execution_id is not None
+                    else self._state.get("execution_id"))
+        if not isinstance(identity, str) or not identity:
+            raise DevlegateError("execution has no durable admission identity")
+        try:
+            return self._runtime_store.execution(identity)
+        except RuntimeStoreError as error:
+            raise DevlegateError(str(error)) from error
+
+    def _admission_request(
+        self, binding: ResourceBinding, *, preceding_execution: str | None = None,
+    ) -> AdmissionRequest:
+        """Use a proved continuation source for membership, never for chronology.
+
+        The store links the previous latest row. Resource transfer and review
+        sources retain their independent, potentially different identities.
+        """
+        intent = binding.intent
+        cycle = (
+            self._execution_admission(preceding_execution).cycle_id
+            if preceding_execution is not None else None
+        )
+        return AdmissionRequest(
+            execution_id=intent["execution_id"], ticket_id=binding.manager.ticket_id,
+            admitted_control=intent["control"],
+            admitted_spec_blob=intent["ticket_blob"],
+            admitted_base=intent["base"], cycle_id=cycle,
+        )
+
+    def _admitted_ticket(self, execution_id: str | None = None) -> Ticket:
+        """Read the original assignment, never its mutable workflow placement."""
+        from . import workflow_index
+        from .tickets import bind_ticket_content
+
+        admission = self._execution_admission(execution_id)
+        path = self.control_worktree / self.todo_path / f"{admission.ticket_id}.md"
+        connection = self._runtime_store._connect(read_only=True)
+        try:
+            content = workflow_index.specification(
+                connection, admission.admitted_spec_blob,
+            )
+        finally:
+            connection.close()
+        if content is not None:
+            return bind_ticket_content(path, "todo", content)
+        return WorkflowProjectionCache(
+            self.control_worktree, self._workflow_paths(),
+        ).ticket_from_blob(admission.admitted_spec_blob, path, "todo")
 
     def _save_state(
         self,
@@ -3306,6 +3397,8 @@ class ServiceEngine:
         clear_execution: bool = False,
         preserve_resume_required: bool = False,
         clear_pre_worker_generation: bool = False,
+        admission: AdmissionRequest | None = None,
+        close_cycles: tuple[str, ...] = (),
         **fields: object,
     ) -> None:
         if getattr(self._state_write_active, "saving", False):
@@ -3323,6 +3416,8 @@ class ServiceEngine:
                     clear_execution=clear_execution,
                     preserve_resume_required=preserve_resume_required,
                     clear_pre_worker_generation=clear_pre_worker_generation,
+                    admission=admission,
+                    close_cycles=close_cycles,
                     **fields,
                 )
                 if self._state.get("failed_executions") != previous_failures:
@@ -3348,15 +3443,13 @@ class ServiceEngine:
         preserve_resume_required: bool,
         clear_pre_worker_generation: bool,
         expected_store_revision: str | None = None,
+        admission: AdmissionRequest | None = None,
+        close_cycles: tuple[str, ...] = (),
         **fields: object,
     ) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         state: dict[str, object] = {**self._state, "phase": phase, **fields}
         if phase == "idle":
-            state.pop("selected_ticket_id", None)
-            state.pop("selected_ticket_body", None)
-            state.pop("selected_ticket_title", None)
-            state.pop("selected_ticket_dependencies", None)
             state.pop("worker_prompt_sha256", None)
             state.pop("worker_prompt_directive", None)
             state.pop("pending_execution_report", None)
@@ -3364,11 +3457,8 @@ class ServiceEngine:
             state["worker_identity"] = None
         if clear_execution:
             fields_to_clear = (
-                "execution_ticket_id",
                 "execution_base_head",
-                "execution_admitted_base_head",
                 "execution_resource_binding",
-                "execution_control_head",
                 "execution_branch",
                 "execution_path",
                 "execution_id",
@@ -3400,7 +3490,7 @@ class ServiceEngine:
         ) == "operator_abort":
             failures = state.get("failed_executions")
             failure = (
-                failures.get(self._state.get("execution_ticket_id"))
+                failures.get(self._bound_ticket_id())
                 if isinstance(failures, dict)
                 else None
             )
@@ -3424,8 +3514,38 @@ class ServiceEngine:
             ):
                 raise DevlegateError("forced lifecycle interruption requires recovery")
         self._validate_state_invariant(state)
+        admitted = admission
+        if admitted is None and state.get("execution_id") is not None:
+            admitted = self._execution_admission(str(state["execution_id"]))
+        self._validate_admission_binding(state, admitted)
+        if (phase in {"agent_pending", "agent_running"}
+                and admission is None and admitted is not None):
+            cycle = self._runtime_store.open_cycle(admitted.ticket_id)
+            if cycle is None or cycle.cycle_id != admitted.cycle_id:
+                raise DevlegateError("cannot reactivate a closed implementation cycle")
         try:
-            if expected_store_revision is None:
+            if admission is not None or close_cycles:
+                persisted, revision = self._runtime_store.observe()
+                if persisted != self._state:
+                    raise RuntimeStoreError(
+                        "runtime state changed before operational transaction"
+                    )
+                if (expected_store_revision is not None
+                        and revision != expected_store_revision):
+                    raise RuntimeStoreError(
+                        "runtime state generation changed before operational commit"
+                    )
+                if admission is not None:
+                    if close_cycles:
+                        raise RuntimeStoreError("admission cannot also settle a cycle")
+                    self._runtime_store.admit(
+                        state, admission, expected_revision=revision,
+                    )
+                else:
+                    self._runtime_store.settle(
+                        state, close_cycles, expected_revision=revision,
+                    )
+            elif expected_store_revision is None:
                 self._runtime_store.replace(state)
             else:
                 self._runtime_store.replace(
@@ -3633,7 +3753,7 @@ class ServiceEngine:
         ) else None
         if queued_reset is not None and queued_reset["fresh_execution_id"] is not None:
             if not owns_fresh(
-                self._state, queued_reset, self._state.get("execution_ticket_id"),
+                self._state, queued_reset, self._bound_ticket_id(),
                 self._state.get("execution_id"),
             ) or self._state["phase"] not in {"agent_pending", "agent_running"}:
                 raise WorkflowBlockedError(
@@ -3756,7 +3876,7 @@ class ServiceEngine:
                 self._state.get("execution_stage") == "lifecycle"
                 and self._state.get("worker_identity") is None
             ):
-                dropped_ticket = self._state.get("execution_ticket_id")
+                dropped_ticket = self._bound_ticket_id()
                 dropped_execution = self._state.get("execution_id")
                 if (
                     isinstance(dropped_ticket, str)
@@ -4271,12 +4391,7 @@ class ServiceEngine:
             assert execution_plan.ticket_id is not None
             selected_ticket = ticket_store.by_id[execution_plan.ticket_id]
             if bound_execution:
-                body = self._state.get("selected_ticket_body")
-                if not isinstance(body, str):
-                    raise DevlegateError(
-                        "invalid execution state: selected ticket binding is incomplete"
-                    )
-                selected_ticket = dataclasses.replace(selected_ticket, body=body)
+                selected_ticket = self._admitted_ticket()
         execution_id: str | None = None
         resume_required = False
         if state_phase in {"idle", "agent_pending", "merge_pending"}:
@@ -4469,18 +4584,17 @@ class ServiceEngine:
                 and not pending_agent_execution
                 and authorization is None
                 and not resume_required
-                and self._state.get("execution_ticket_id") == selected_ticket.id
+                and self._bound_ticket_id() == selected_ticket.id
             ):
                 _log("no new work generation; unchanged todo is already handled")
                 return 0
             existing_lineage = (
                 pending_agent_execution
-                and self._state.get("execution_ticket_id") == selected_ticket.id
+                and self._bound_ticket_id() == selected_ticket.id
                 and isinstance(self._state.get("execution_base_head"), str)
-                and isinstance(self._state.get("execution_control_head"), str)
             )
             bound_execution_control = (
-                self._state.get("execution_control_head")
+                self._execution_admission().admitted_control
                 if pending_agent_execution and existing_lineage
                 else control_head
             )
@@ -4660,6 +4774,7 @@ class ServiceEngine:
                         "amended_continuation": amended,
                     }
             resource_binding = None
+            resource_predecessor = None
             if not pending_agent_execution:
                 resource_manager = ExecutionWorkspaceManager(
                     self.repo, self.execution_worktree_root, selected_ticket.id,
@@ -4676,7 +4791,6 @@ class ServiceEngine:
                     ticket_blob=ticket_blob, remote=self.remote_name,
                     remote_head=execution_remote_head,
                 )
-                resource_predecessor = None
                 if (
                     authorization is not None
                     and not authorization.is_zero_delta_retry
@@ -4685,7 +4799,7 @@ class ServiceEngine:
                 ):
                     resource_predecessor = failed_for_ticket["execution_id"]
                 elif resume_required and (
-                    self._state.get("execution_ticket_id") == selected_ticket.id
+                    self._bound_ticket_id() == selected_ticket.id
                     and isinstance(self._state.get("execution_id"), str)
                 ):
                     resource_predecessor = self._state["execution_id"]
@@ -4727,8 +4841,26 @@ class ServiceEngine:
                     raise WorkflowBlockedError(
                         "queued reset cannot admit a new execution"
                     )
+            if pending_agent_execution:
+                admitted = self._execution_admission(execution_id)
+                admission = AdmissionRequest(
+                    execution_id=admitted.execution_id, ticket_id=admitted.ticket_id,
+                    admitted_control=admitted.admitted_control,
+                    admitted_spec_blob=admitted.admitted_spec_blob,
+                    admitted_base=admitted.admitted_base, cycle_id=admitted.cycle_id,
+                )
+            else:
+                preceding_execution = resource_predecessor
+                if authorization is not None and authorization.is_zero_delta_retry:
+                    preceding_execution = automatic_retry["stale_execution_id"]
+                elif rework_provenance is not None:
+                    preceding_execution = rework_provenance["previous_execution_id"]
+                admission = self._admission_request(
+                    resource_binding, preceding_execution=preceding_execution,
+                )
             self._save_state(
                 "agent_pending",
+                admission=admission,
                 clear_execution=not pending_agent_execution,
                 clear_pre_worker_generation=not pending_agent_execution,
                 local_head=local_head,
@@ -4738,16 +4870,7 @@ class ServiceEngine:
                 handled_control_head=control_head,
                 control_head=control_head,
                 handled_todo_fingerprint=todo_fingerprint,
-                selected_ticket_id=selected_ticket.id,
-                selected_ticket_body=selected_ticket.body,
-                selected_ticket_title=selected_ticket.title,
-                selected_ticket_dependencies=list(selected_ticket.depends_on),
-                execution_ticket_id=selected_ticket.id,
                 execution_base_head=execution_base_head,
-                # The effective base may advance before a worker starts, but
-                # retain the original admission for audit and replay proof.
-                execution_admitted_base_head=execution_base_head,
-                execution_control_head=bound_execution_control,
                 execution_branch=f"devlegate/work/{selected_ticket.id}",
                 execution_path=str(
                     self.execution_worktree_root / "work" / selected_ticket.id
@@ -4877,7 +5000,7 @@ class ServiceEngine:
         try:
             project_context = load_worker_project_context(
                 self.repo,
-                self._state.get("execution_admitted_base_head", workspace.base_head),
+                self._execution_admission().admitted_base,
             )
         except ProjectContextError as error:
             raise WorkspacePreparationBlockedError(str(error)) from error
@@ -4899,7 +5022,7 @@ class ServiceEngine:
                 and self._owned_execution_id == execution_id
                 and self._state.get("phase") == "agent_running"
                 and self._state.get("execution_id") == execution_id
-                and self._state.get("execution_ticket_id") == workspace.ticket_id
+                and self._bound_ticket_id() == workspace.ticket_id
                 and self._state.get("execution_path") == str(workspace.path)
             )
 
@@ -4992,7 +5115,7 @@ class ServiceEngine:
             reviewed_checkpoint=(
                 reviewed_checkpoint if isinstance(reviewed_checkpoint, str) else None
             ),
-            admitted_control_head=str(self._state["execution_control_head"]),
+            admitted_control_head=self._execution_admission().admitted_control,
             project_key=self._state_key,
         )
         _log(
@@ -5003,7 +5126,6 @@ class ServiceEngine:
             execution_stage="worker-launch",
             transfer_progress=None,
             execution_start_head=workspace.head,
-            execution_ticket_id=selected_ticket.id,
             execution_base_head=workspace.base_head,
             execution_branch=workspace.branch,
             execution_path=str(workspace.path),
@@ -5242,7 +5364,7 @@ class ServiceEngine:
             execution_id=execution_id,
             ticket_id=selected_ticket.id,
             code_base_head=workspace.base_head,
-            control_head=str(self._state["execution_control_head"]),
+            control_head=self._execution_admission().admitted_control,
             execution_branch=workspace.branch,
             execution_path=str(workspace.path),
             workspace_head=None,
@@ -5873,7 +5995,6 @@ class ServiceEngine:
             "handled_remote_head": product_remote_head,
             "handled_control_head": control_head,
             "handled_todo_fingerprint": todo_fingerprint,
-            "execution_control_head": control_head,
             "failed_executions": failed_executions,
         }
         reconciliation = self._state.get("reconciliation") or {}
@@ -5931,9 +6052,7 @@ class ServiceEngine:
         remote_head: str,
         reason: str,
     ) -> None:
-        control_head = self._state.get("execution_control_head")
-        if not isinstance(control_head, str) or not control_head:
-            control_head = str(self._state.get("control_head", ""))
+        control_head = self._execution_admission(execution_id).admitted_control
         todo_fingerprint, _todo_count = _todo_fingerprint(
             self.control_worktree, self.todo_path
         )
@@ -5957,7 +6076,6 @@ class ServiceEngine:
             handled_remote_head=remote_head,
             handled_control_head=control_head,
             handled_todo_fingerprint=todo_fingerprint,
-            execution_control_head=control_head,
             failed_executions=failed_executions,
         )
         self._publish_service_snapshot(lifecycle="ready", worker_running=False)
@@ -5969,7 +6087,7 @@ class ServiceEngine:
         intent = state.get("execution_resource_binding")
         if not isinstance(intent, dict):
             return ResourceProof(
-                str(state.get("execution_ticket_id", "")),
+                str(self._bound_ticket_id(state) or ""),
                 str(state.get("execution_id", "")), "", "unproven",
                 "execution has no independent resource generation binding",
             )
@@ -5981,7 +6099,7 @@ class ServiceEngine:
         try:
             manager = ExecutionWorkspaceManager(
                 self.repo, self.execution_worktree_root,
-                str(state.get("execution_ticket_id", "")), runner=observe,
+                str(self._bound_ticket_id(state) or ""), runner=observe,
             )
             binding = ResourceBinding(manager, intent)
             if intent.get("execution_id") != state.get("execution_id"):
@@ -5998,20 +6116,20 @@ class ServiceEngine:
             )
         except UnprovenResource as error:
             return ResourceProof(
-                str(state.get("execution_ticket_id", "")),
+                str(self._bound_ticket_id(state) or ""),
                 str(state.get("execution_id", "")),
                 str(intent.get("generation", "")), "unproven", str(error),
             )
         except (OSError, subprocess.SubprocessError) as error:
             return ResourceProof(
-                str(state.get("execution_ticket_id", "")),
+                str(self._bound_ticket_id(state) or ""),
                 str(state.get("execution_id", "")),
                 str(intent.get("generation", "")), "unproven",
                 f"resource observation unavailable: {error}",
             )
         except (ExecutionWorkspaceError, ValueError) as error:
             return ResourceProof(
-                str(state.get("execution_ticket_id", "")),
+                str(self._bound_ticket_id(state) or ""),
                 str(state.get("execution_id", "")),
                 str(intent.get("generation", "")), "conflict", str(error),
             )
@@ -6040,18 +6158,33 @@ class ServiceEngine:
             )
         if intent.get("execution_id") != self._state.get("execution_id"):
             raise ExecutionWorkspaceError("execution generation does not match runtime")
+        admission = self._execution_admission()
+        if self._state.get("phase") in {"agent_pending", "agent_running"}:
+            cycle = self._runtime_store.open_cycle(admission.ticket_id)
+            if cycle is None or cycle.cycle_id != admission.cycle_id:
+                raise ExecutionWorkspaceError(
+                    "execution implementation cycle is closed"
+                )
+        if (
+            intent.get("ticket_id") != admission.ticket_id
+            or intent.get("control") != admission.admitted_control
+            or intent.get("ticket_blob") != admission.admitted_spec_blob
+            or intent.get("base") != admission.admitted_base
+        ):
+            raise ExecutionWorkspaceError("resource generation differs from admission")
         manager = ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root,
-            str(self._state["execution_ticket_id"]), runner=self._git_runtime,
+            admission.ticket_id, runner=self._git_runtime,
         )
         return ResourceBinding(manager, intent)
 
     def _prepare_execution_workspace(self, plan: ExecutionPlan) -> ExecutionWorkspace:
+        admitted_binding = self._execution_generation_binding()
         if plan.ticket_id is None or plan.code is None or plan.control is None:
             raise ExecutionWorkspaceError(
                 "execution plan has no complete revision binding"
             )
-        same_ticket = self._state.get("execution_ticket_id") == plan.ticket_id
+        same_ticket = self._bound_ticket_id() == plan.ticket_id
         bound_base = (
             self._state.get("execution_base_head")
             if same_ticket
@@ -6059,7 +6192,7 @@ class ServiceEngine:
             else None
         )
         bound_control = (
-            self._state.get("execution_control_head")
+            self._execution_admission().admitted_control
             if same_ticket
             and str(self._state.get("phase"))
             in {
@@ -6108,13 +6241,13 @@ class ServiceEngine:
                 "binding cannot be fabricated from matching Git state"
             )
         elif isinstance(intent, dict):
-            binding = ResourceBinding(manager, intent)
+            binding = admitted_binding
         else:
             raise ExecutionWorkspaceError("invalid resource admission intent")
         if (
             intent["execution_id"] != self._state.get("execution_id")
             or intent["base"] != base_head
-            or intent["control"] != self._state.get("execution_control_head")
+            or intent["control"] != self._execution_admission().admitted_control
         ):
             raise ExecutionWorkspaceError(
                 "resource intent differs from execution lineage"
@@ -6220,23 +6353,14 @@ class ServiceEngine:
             except WorkflowBlockedError:
                 return "updated control revision cannot be validated for this execution"
         ticket = ticket_store.by_id.get(ticket_id)
-        selected_body = self._state.get("selected_ticket_body")
-        selected_title = self._state.get("selected_ticket_title")
-        selected_dependencies = self._state.get("selected_ticket_dependencies")
-        if not isinstance(selected_dependencies, list) or not all(
-            isinstance(dependency, str) for dependency in selected_dependencies
-        ):
-            return (
-                "control descendant cannot prove the admitted ticket dependencies; "
-                "per-execution reconciliation is required"
-            )
+        admitted = self._admitted_ticket()
         if (
             ticket is None
             or ticket.state != "todo"
             or ticket not in ticket_store.runnable
-            or ticket.body != selected_body
-            or (isinstance(selected_title, str) and ticket.title != selected_title)
-            or ticket.depends_on != tuple(selected_dependencies)
+            or ticket.body != admitted.body
+            or ticket.title != admitted.title
+            or ticket.depends_on != admitted.depends_on
         ):
             return (
                 "control descendant changed execution ticket eligibility; "
@@ -6371,12 +6495,12 @@ class ServiceEngine:
             )
 
         old_execution = (
-            state.get("execution_ticket_id") == ticket_id
-            and historical(state.get("execution_control_head"))
+            self._bound_ticket_id(state) == ticket_id
+            and historical(self._execution_admission().admitted_control)
         )
         failed = state.get("failed_executions", {})
         failure = failed.get(ticket_id)
-        if not old_execution and state.get("execution_ticket_id") == ticket_id:
+        if not old_execution and self._bound_ticket_id(state) == ticket_id:
             return  # Current-cycle continuation owns the namespace.
         # Runtime can describe a different ticket after a restart or other work.
         # A current-cycle report is also sufficient to leave its resources alone.
@@ -6405,7 +6529,9 @@ class ServiceEngine:
             or (isinstance(retirement, dict)
                 and retirement.get("branch") == manager.branch)
         )
-        if retained or resolved:
+        cycle = self._runtime_store.open_cycle(ticket_id)
+        prior_cycle = cycle is not None and historical(cycle.admitted_control)
+        if retained or resolved or prior_cycle:
             integration = self._find_accepted_integration_commit(
                 ticket_id, historical_head=reopening.previous,
             )
@@ -6415,6 +6541,17 @@ class ServiceEngine:
                 self.control_worktree, reconciliation["control_head"], integration,
             ):
                 raise WorkflowBlockedError("resolved prior integration is not proven")
+        if prior_cycle:
+            settled_report = self._accepted_execution_report(
+                ticket_id, evidence_head=integration,
+            )
+            if self._execution_admission(settled_report.execution_id).cycle_id != (
+                cycle.cycle_id
+            ):
+                raise WorkflowBlockedError("previous integration cycle differs")
+            self._save_state(
+                "idle", close_cycles=(settled_report.execution_id,),
+            )
         if retained:
             report = self._accepted_execution_report(
                 ticket_id, evidence_head=integration,
@@ -6780,9 +6917,10 @@ class ServiceEngine:
             # The curator may have observed the published done commit before
             # the owner's SQLite acknowledgement. Prove that exact historical
             # publication, then acknowledge it without replaying either effect.
-            self._published_accepted_execution_report(
+            report = self._published_accepted_execution_report(
                 ticket_id, pending, historical_head=reopening.previous,
             )
+            self._acknowledge_done(report, control.local_head)
             return control.local_head
         if isinstance(pending, dict) and ticket is not None and ticket.state == "done":
             report = self._published_accepted_execution_report(ticket_id, pending)
@@ -6790,6 +6928,12 @@ class ServiceEngine:
             if ticket is None or ticket.state != "accepted":
                 raise WorkflowBlockedError("ticket is not durably accepted")
             report = self._accepted_execution_report(ticket_id)
+        admission = self._execution_admission(report.execution_id)
+        if (admission.ticket_id != report.ticket_id
+                or admission.admitted_control != report.control_head):
+            raise WorkflowBlockedError(
+                "accepted report differs from execution admission"
+            )
         if report.resource_generation is not None and (
             ticket is None or ticket.state != "done"
         ):
@@ -6822,6 +6966,7 @@ class ServiceEngine:
                     "accepted integration control identity is invalid"
                 )
             control_head = self._complete_accepted(ticket_id, expected_head)
+            self._acknowledge_done(report, control_head)
             self._pending_integrated_cleanup = (report, control_head)
             return control_head
 
@@ -6922,8 +7067,17 @@ class ServiceEngine:
                 "accepted integration control identity is invalid"
             )
         control_head = self._complete_accepted(ticket_id, expected_head)
+        self._acknowledge_done(report, control_head)
         self._pending_integrated_cleanup = (report, control_head)
         return control_head
+
+    def _acknowledge_done(self, report: ExecutionReport, control_head: str) -> None:
+        """Settle only the independently proved integration's implementation cycle."""
+        self._save_state(
+            "idle", accepted_integration=None,
+            handled_control_head=control_head,
+            close_cycles=(report.execution_id,),
+        )
 
     def _finish_integrated_workspace_cleanup(self) -> None:
         """Retire integration resources only after its durable dependency clears."""
@@ -7406,7 +7560,7 @@ class ServiceEngine:
 
         phase = state.get("phase")
         if phase in {"agent_pending", "agent_running"}:
-            active_ticket = state.get("execution_ticket_id")
+            active_ticket = self._bound_ticket_id(state)
             active_execution = state.get("execution_id")
             active_branch = state.get("execution_branch")
             active_path = state.get("execution_path")
@@ -8802,7 +8956,7 @@ class ServiceEngine:
         return report, workspace
 
     def _drop_workspace_from_state(self, report: ExecutionReport) -> ExecutionWorkspace:
-        ticket_id = self._state.get("execution_ticket_id")
+        ticket_id = self._bound_ticket_id()
         base_head = self._state.get("execution_base_head")
         branch = self._state.get("execution_branch")
         path = self._state.get("execution_path")
@@ -8906,7 +9060,9 @@ class ServiceEngine:
         self._pin_drop_evidence(report)
         self._retire_drop_workspace(report, workspace)
         self._owned_execution_id = None
-        self._save_state("idle", clear_execution=True)
+        self._save_state(
+            "idle", clear_execution=True, close_cycles=(report.execution_id,),
+        )
 
     def _observe_product_generation(
         self, admitted_head: str, *, runner: GitRunner | None = None
@@ -9124,7 +9280,7 @@ class ServiceEngine:
             if (
                 state.get("phase") != "agent_running"
                 or state.get("execution_id") != report.execution_id
-                or state.get("execution_ticket_id") != report.ticket_id
+                or self._bound_ticket_id(state) != report.ticket_id
             ):
                 raise ShutdownInterrupted
         product_remote_head = product["remote_head"]
@@ -9191,7 +9347,7 @@ class ServiceEngine:
             "worker_checkpoint": report.workspace_head,
             "execution_remote_head": execution_remote_head,
             "product_remote_head": product_remote_head,
-            "control_head": str(self._state["execution_control_head"]),
+            "control_head": self._execution_admission().admitted_control,
             "execution_branch": report.execution_branch,
             "execution_path": report.execution_path,
             "evidence_ref": evidence_ref,
@@ -9240,8 +9396,8 @@ class ServiceEngine:
         state = self._state
         expected = {
             "execution_id": state.get("execution_id"),
-            "ticket_id": state.get("execution_ticket_id"),
-            "control_head": state.get("execution_control_head"),
+            "ticket_id": self._bound_ticket_id(state),
+            "control_head": self._execution_admission().admitted_control,
             "execution_branch": state.get("execution_branch"),
             "execution_path": state.get("execution_path"),
             "code_base_head": state.get("execution_base_head"),
@@ -9289,7 +9445,7 @@ class ServiceEngine:
         self, *, base_head: str | None = None
     ) -> ExecutionWorkspace:
         state = self._state
-        ticket_id = state.get("execution_ticket_id")
+        ticket_id = self._bound_ticket_id(state)
         if base_head is None:
             base_head = state.get("execution_base_head")
         branch = state.get("execution_branch")
@@ -9400,10 +9556,10 @@ class ServiceEngine:
             "execution_branch": report.execution_branch,
         }
         durable_binding = {
-            "ticket_id": self._state.get("execution_ticket_id"),
+            "ticket_id": self._bound_ticket_id(),
             "execution_id": self._state.get("execution_id"),
             "code_base_head": self._state.get("execution_base_head"),
-            "control_head": self._state.get("execution_control_head"),
+            "control_head": self._execution_admission().admitted_control,
             "execution_path": self._state.get("execution_path"),
             "execution_branch": self._state.get("execution_branch"),
         }
@@ -9670,7 +9826,7 @@ class ServiceEngine:
             candidate,
             report.control_head,
             report.ticket_id,
-            str(self._state.get("selected_ticket_body", "")),
+            self._admitted_ticket(report.execution_id).body,
             allow_amendment=True,
         )
 
@@ -10444,7 +10600,7 @@ class ServiceEngine:
             return False
         if (
             state.get("phase") != "idle"
-            and state.get("selected_ticket_id") == ticket_id
+            and self._active_ticket_id(state) == ticket_id
         ):
             return False
         if history is None:
@@ -10546,7 +10702,7 @@ class ServiceEngine:
                 ):
                     return False
         if state.get("worker_identity") is not None or state.get("phase") != "idle":
-            owners = (state.get("selected_ticket_id"), state.get("execution_ticket_id"))
+            owners = (self._bound_ticket_id(state),)
             if not any(owners) or ticket_id in owners:
                 return False
         live = self.live_execution_evidence()
@@ -10673,6 +10829,11 @@ class ServiceEngine:
                 control=self.control_worktree, control_head=control_head,
                 source=source, runner=self._git_runtime, reopening=reopening,
             )
+            if resources["execution_id"] is not None and (
+                self._execution_admission(resources["execution_id"]).ticket_id
+                != target.id
+            ):
+                raise WorkflowBlockedError("abandonment target admission differs")
             admission = AbandonmentAdmission.create(
                 state=self._state, active_count=self._workers.active_count,
                 store=store, request=request, control=source,
@@ -10680,7 +10841,13 @@ class ServiceEngine:
                 execution_id=new_execution_id(), resources=resources,
                 control_root=self.control_worktree,
             )
-            self._save_state("idle", abandonment_admission=admission.as_dict())
+            cycle = self._runtime_store.open_cycle(target.id)
+            self._save_state(
+                "idle", abandonment_admission=admission.as_dict(),
+                abandonment_target_execution_id=(
+                    cycle.execution_id if cycle is not None else None
+                ),
+            )
         except (EvidenceError, GitObservationError, ExecutionWorkspaceError) as error:
             raise WorkflowBlockedError(
                 f"abandonment admission refused: {error}"
@@ -11122,7 +11289,33 @@ class ServiceEngine:
                 self._state.get("abandonment_admission")
             ).as_dict()
             target_id = admission["target_id"]
+            execution = self._state["abandonment_target_execution_id"]
+            if execution is not None and (
+                self._execution_admission(execution).ticket_id != target_id
+            ):
+                raise WorkflowBlockedError("abandonment implementation cycle differs")
+            analysis = self._state["abandonment_analysis"]
+            report = ExecutionReport.from_dict(analysis["report"])
+            workspace = analysis["workspace"]
+            current, _ = self._sync_control()
+            files = proposal_files(
+                admission, report,
+                read_path(
+                    self.control_worktree, current,
+                    f"abandonment-proposals/{report.ticket_id}/"
+                    f"{report.execution_id}.manifest.json",
+                    runner=self._git_runtime,
+                ), workspace["manifest_sha256"], workspace["manifest_id"],
+            )
+            verify_terminal(
+                self.control_worktree, current, admission, report,
+                self._state["abandonment_publication"], files, workspace["manifest_id"],
+                review_path=self.review_path, todo_path=self.todo_path,
+                accepted_path=self.accepted_path, done_path=self.done_path,
+                abandoned_path=self.abandoned_path, runner=self._git_runtime,
+            )
             record = {
+                "cycle_execution_id": execution,
                 "admission": admission, "analysis": self._state["abandonment_analysis"],
                 "publication": self._state["abandonment_publication"],
                 "cleanup": {"status": "pending", "worktree": "pending",
@@ -11136,6 +11329,8 @@ class ServiceEngine:
             # a separate durable journal and cannot reserve unrelated tickets.
             self._save_state(
                 "idle", abandonment_retirements=retirements,
+                close_cycles=(execution,) if execution is not None else (),
+                abandonment_target_execution_id=None,
                 abandonment_admission=None, abandonment_analysis=None,
                 abandonment_publication=None, abandonment_feedback=None,
             )
@@ -11655,7 +11850,7 @@ class ServiceEngine:
         accepted = tuple(
             (t.id, t.title) for t in ticket_store.tickets if t.state == "accepted"
         )
-        selected_id = state.get("selected_ticket_id")
+        selected_id = self._active_ticket_id(state)
         bound_phase = str(state["phase"]) in {
             "agent_pending",
             "agent_running",
@@ -11742,7 +11937,7 @@ class ServiceEngine:
             phase=str(state["phase"]),
             bound_ticket_id=bound_ticket_id,
             persisted_body_present=bound_phase
-            and isinstance(state.get("selected_ticket_body"), str),
+            and self._bound_ticket_id(state) is not None,
             code=code,
             control=control,
             counts=counts,
@@ -11908,7 +12103,7 @@ class ServiceEngine:
                     "operator handling is required",
                     **identity,
                 )
-            ticket_id = state.get("selected_ticket_id")
+            ticket_id = self._active_ticket_id(state)
             ticket = (
                 ticket_store.by_id.get(ticket_id)
                 if isinstance(ticket_id, str)
@@ -11928,7 +12123,9 @@ class ServiceEngine:
                     **identity,
                 )
             if state["phase"] == "agent_pending":
-                bound_control = state.get("execution_control_head")
+                bound_control = self._execution_admission(
+                    str(state["execution_id"]),
+                ).admitted_control
                 if (
                     include_preparation_refusals
                     and isinstance(bound_control, str)
@@ -12034,7 +12231,7 @@ class ServiceEngine:
             previous_execution = rework.get("previous_execution_id")
             previous_checkpoint = rework.get("previous_report_checkpoint")
             previous_control = rework.get("previous_control_head")
-            ticket_id = state.get("execution_ticket_id")
+            ticket_id = self._bound_ticket_id(state)
             if not all(
                 isinstance(value, str) and value
                 for value in (
@@ -12179,7 +12376,7 @@ class ServiceEngine:
         if stop_event is not None and stop_event.is_set():
             return 0
         if self._state.get("phase") == "agent_running" and not force:
-            execution_ticket = self._state.get("execution_ticket_id")
+            execution_ticket = self._bound_ticket_id()
             if execution_ticket != ticket_id:
                 raise DevlegateError(
                     f"ticket {ticket_id} does not match the persisted interrupted "
@@ -12265,6 +12462,9 @@ class ServiceEngine:
 
     # Recovery workflow capabilities.  These are intentionally small seams:
     # the coordinator remains the only owner of state, locks, Git, and WAL.
+    def recovery_bound_ticket_id(self, state: dict[str, object]) -> str | None:
+        return self._bound_ticket_id(state)
+
     def recovery_state(self) -> dict[str, object]:
         return self._state
 
@@ -12517,8 +12717,6 @@ class ServiceEngine:
             remote_head=original_base,
             changed_paths="",
             control_head=recorded_control,
-            selected_ticket_id=ticket_id,
-            selected_ticket_body=ticket.body,
             execution_remote_head=predecessor,
             execution_start_head=start_head,
             execution_stage="post-publication" if published else "post-checkpoint",
@@ -12616,10 +12814,7 @@ class ServiceEngine:
         required = (
             "local_head",
             "remote_head",
-            "selected_ticket_id",
-            "selected_ticket_body",
             "execution_base_head",
-            "execution_control_head",
             "execution_branch",
             "execution_path",
             "execution_id",
@@ -12710,9 +12905,9 @@ class ServiceEngine:
             raise DevlegateError("local control history diverged during recovery")
         self._prove_bound_ticket_descendant(
             control_head,
-            str(state["execution_control_head"]),
-            str(state["execution_ticket_id"]),
-            str(state["selected_ticket_body"]),
+            self._execution_admission().admitted_control,
+            str(self._bound_ticket_id(state)),
+            self._admitted_ticket().body,
         )
         if local_control != control_head:
             merged = merge_fast_forward(
@@ -12723,19 +12918,19 @@ class ServiceEngine:
                     "cannot fast-forward compatible control descendant"
                 )
         ticket_store = self._ticket_store(head=control_head, require_clean=True)
-        ticket = ticket_store.by_id.get(str(state["execution_ticket_id"]))
+        ticket = ticket_store.by_id.get(str(self._bound_ticket_id(state)))
         if (
             ticket is None
             or ticket.state != "todo"
             or ticket not in ticket_store.runnable
-            or ticket.body != state["selected_ticket_body"]
+            or ticket.body != self._admitted_ticket().body
         ):
             raise DevlegateError("persisted execution ticket is not safely recoverable")
         base_head = str(state["execution_base_head"])
         manager = ExecutionWorkspaceManager(
             self.repo,
             self.execution_worktree_root,
-            str(state["execution_ticket_id"]),
+            str(self._bound_ticket_id(state)),
             runner=self._git_runtime,
         )
         if (
@@ -12767,7 +12962,7 @@ class ServiceEngine:
             failures = {}
         failures = {
             **failures,
-            str(state["execution_ticket_id"]): {
+            str(self._bound_ticket_id(state)): {
                 "execution_id": state["execution_id"],
                 "generation": state["execution_base_head"],
                 "product_head": state["local_head"],
@@ -12793,7 +12988,6 @@ class ServiceEngine:
             handled_todo_fingerprint=_todo_fingerprint(
                 self.control_worktree, self.todo_path
             )[0],
-            execution_control_head=state["execution_control_head"],
             interrupted_execution_id=state["execution_id"],
             failed_executions=failures,
         )

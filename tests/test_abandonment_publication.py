@@ -41,7 +41,7 @@ def setup_analysis(tmp_path, monkeypatch, *, owned=False):
     binding = None
     if owned:
         case = [engine.repo, control, base, head, engine.execution_worktree_root]
-        binding = bound_resources(case)
+        binding = bound_resources(case, owner=engine)
         (binding.manager.path / "unfinished.txt").write_text(
             "discard this dirty work\n"
         )
@@ -91,7 +91,7 @@ def review(engine, disposition="accept", *, tamper=None):
 
 
 @pytest.mark.parametrize("resource", [
-    "absent", "dirty-owned", "foreign", "remote", "pin",
+    "absent", "dirty-owned", "unbound", "foreign", "remote", "pin",
 ])
 def test_reviewed_terminal_transition_and_guarded_retirement(
     tmp_path, monkeypatch, resource,
@@ -99,12 +99,17 @@ def test_reviewed_terminal_transition_and_guarded_retirement(
     engine, config, calls, binding, _ = setup_analysis(
         tmp_path, monkeypatch, owned=resource != "absent",
     )
+    if resource == "unbound":
+        engine._save_state("idle", clear_execution=True)
+        assert engine._runtime_store.open_cycle("A-TARGET") is not None
     control = engine.control_worktree
     target_blob = git(control, "rev-parse", "HEAD:kanban/todo/A-TARGET.md")
     request_blob = git(control, "rev-parse", "HEAD:kanban/todo/Z-REQUEST.md")
     product_head = git(engine.repo, "rev-parse", "HEAD")
     run_test_iteration(engine)
     assert len(calls) == 1
+    target_cycle = engine._runtime_store.open_cycle("A-TARGET")
+    assert (target_cycle is not None) == (binding is not None)
     admission = engine._state["abandonment_admission"]
     execution = admission["execution_id"]
     proposal = control / f"executions/Z-REQUEST/{execution}.json"
@@ -141,6 +146,11 @@ def test_reviewed_terminal_transition_and_guarded_retirement(
     store = load_ticket_store(control, PATHS)
     assert store.by_id["A-TARGET"].state == "abandoned"
     assert store.by_id["Z-REQUEST"].state == "done"
+    assert engine._runtime_store.open_cycle("A-TARGET") is None
+    if target_cycle is not None:
+        assert engine._runtime_store.execution(target_cycle.execution_id) == (
+            target_cycle
+        )
     assert git(control, "rev-parse", "HEAD:kanban/abandoned/A-TARGET.md") == target_blob
     assert git(control, "rev-parse", "HEAD:kanban/done/Z-REQUEST.md") == request_blob
     published = control / f"abandonments/A-TARGET/{execution}.md"
@@ -152,7 +162,7 @@ def test_reviewed_terminal_transition_and_guarded_retirement(
     assert review_path.is_file() and proposal.is_file()
     assert git(engine.repo, "rev-parse", "HEAD") == product_head
     cleanup = engine._state["abandonment_cleanup"]
-    if resource in {"absent", "dirty-owned"}:
+    if resource in {"absent", "dirty-owned", "unbound"}:
         assert cleanup["status"] == "retired", cleanup
         if binding:
             assert not binding.manager.path.exists()

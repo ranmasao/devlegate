@@ -89,7 +89,6 @@ def test_force_retry_evidence_observation_requires_owner(tmp_path, monkeypatch):
     engine._stop_event = None
     engine._state = {
         "execution_id": "exec",
-        "execution_control_head": "control",
         "execution_base_head": "base",
     }
     monkeypatch.setattr(engine, "_sync_control", lambda: ("control", "remote"))
@@ -161,7 +160,19 @@ def product_evidence(tmp_path):
     engine.repo = tmp_path
     engine._host_owner_thread_id = None
     engine._stop_event = None
-    engine._state = {"execution_control_head": "control", "control_head": "control"}
+    from devlegate.runtime_store import AdmissionRequest, SQLiteRuntimeStore
+
+    spec = tmp_path / "T-1.md"
+    spec.write_text(
+        '---\n"type": "devlegate.ticket"\n"title": "Evidence"\n---\nwork\n',
+    )
+    blob = git("hash-object", "-w", str(spec))
+    engine._state = {"phase": "idle", "execution_id": "exec", "control_head": base}
+    engine._runtime_store = SQLiteRuntimeStore(tmp_path / "state", "key")
+    engine._runtime_store.admit(
+        engine._state, AdmissionRequest("exec", "T-1", base, blob, base),
+        expected_revision="missing",
+    )
     report = SimpleNamespace(
         ticket_id="T-1", execution_id="exec", code_base_head=base,
         workspace_head=checkpoint, execution_branch="work", execution_path="work",

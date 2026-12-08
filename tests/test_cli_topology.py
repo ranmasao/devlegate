@@ -402,7 +402,7 @@ def test_real_cli_force_stop_preserves_interrupted_execution(
 
         restarted = ServiceEngine(config)
         assert restarted._state["execution_id"] == execution_id
-        assert restarted._state["execution_ticket_id"] == "T-1"
+        assert restarted._execution_admission().ticket_id == "T-1"
         assert restarted._has_recoverable_execution_stage()
     finally:
         if service.process is not None and service.process.poll() is None:

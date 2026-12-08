@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-"""Baseline observations for the runtime state validation boundary."""
+"""Structural runtime validation stays pure; admission is proved by the owner."""
 
 import builtins
 import copy
@@ -12,7 +12,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from state_validation_baseline import baseline_validate_state_invariant
 
 from devlegate.runtime import DevlegateError, ServiceEngine
 from devlegate.runtime_state_validation import validate_state_invariant
@@ -58,12 +57,8 @@ from devlegate.runtime_state_validation import validate_state_invariant
                 "local_head": "a",
                 "remote_head": "b",
                 "changed_paths": "",
-                "selected_ticket_id": "T",
-                "selected_ticket_body": "",
                 "control_head": "c",
-                "execution_ticket_id": "T",
                 "execution_base_head": "a",
-                "execution_control_head": "c",
                 "execution_branch": "b",
                 "execution_path": "p",
                 "execution_id": "E",
@@ -78,12 +73,8 @@ from devlegate.runtime_state_validation import validate_state_invariant
                 "local_head": "a",
                 "remote_head": "b",
                 "changed_paths": "",
-                "selected_ticket_id": "T",
-                "selected_ticket_body": "",
                 "control_head": "c",
-                "execution_ticket_id": "T",
                 "execution_base_head": "a",
-                "execution_control_head": "c",
                 "execution_branch": "b",
                 "execution_path": "p",
                 "execution_id": "E",
@@ -139,12 +130,8 @@ from devlegate.runtime_state_validation import validate_state_invariant
                 "local_head": "a",
                 "remote_head": "b",
                 "changed_paths": "",
-                "selected_ticket_id": "T",
-                "selected_ticket_body": "",
                 "control_head": "c",
-                "execution_ticket_id": "T",
                 "execution_base_head": "a",
-                "execution_control_head": "c",
                 "execution_branch": "b",
                 "execution_path": "p",
                 "execution_id": "E",
@@ -157,11 +144,11 @@ from devlegate.runtime_state_validation import validate_state_invariant
                     "review": None,
                 },
             },
-            "invalid state: persisted curator review binding is malformed",
+            "invalid state: rework execution binding is incomplete",
         ),
     ],
 )
-def test_validation_baseline_no_mutation_or_common_io(state, message, monkeypatch):
+def test_structural_validation_no_mutation_or_common_io(state, message, monkeypatch):
     before = copy.deepcopy(state)
 
     def forbidden(*args, **kwargs):
@@ -172,7 +159,6 @@ def test_validation_baseline_no_mutation_or_common_io(state, message, monkeypatc
     monkeypatch.setattr(sqlite3, "connect", forbidden)
     results = []
     for validator in (
-        baseline_validate_state_invariant,
         validate_state_invariant,
         ServiceEngine._validate_state_invariant,
     ):
@@ -183,7 +169,7 @@ def test_validation_baseline_no_mutation_or_common_io(state, message, monkeypatc
         else:
             results.append((None, result))
         assert state == before
-    assert results == [results[0]] * 3
+    assert results == [results[0]] * 2
     assert results[0] == ((DevlegateError, message) if message else (None, None))
 
 
@@ -201,14 +187,6 @@ def test_import_orders(first):
         "assert r.ServiceEngine._validate_state_invariant is v.validate_state_invariant"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
-
-
-def test_differential_builtin_error():
-    state = {"phase": []}
-    for validator in (baseline_validate_state_invariant, validate_state_invariant):
-        with pytest.raises(TypeError, match="unhashable type: 'list'"):
-            validator(state)
-    assert state == {"phase": []}
 
 
 def test_save_load_restart(git_fixture, monkeypatch):

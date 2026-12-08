@@ -255,6 +255,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     monkeypatch.setattr(owner._workers, "run", drift)
     assert run_test_iteration(owner) == 1
     source = owner._state["reconciliation"]
+    source_admission = owner._execution_admission(source["execution_id"])
     target, head = source["observed_product"], source["worker_checkpoint"]
     ref = f"refs/heads/{source['execution_branch']}"
     path = Path(source["execution_path"])
@@ -320,6 +321,10 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     assert owner._state["reconciliation"] == source
     assert ExecutionReportStore(owner.control_worktree).list("T-1") == reports
     intent = owner._state["transfer_progress"]["active_binding"]
+    from devlegate.runtime_store import RuntimeStoreError
+
+    with pytest.raises(RuntimeStoreError, match="missing execution admission"):
+        owner._runtime_store.execution(intent["execution_id"])
     assert git(repo, "rev-parse", source["evidence_ref"]).stdout.strip() == head
     if boundary not in {"candidate", "supersede"}:
         pinned = git(repo, "ls-remote", "origin", source["evidence_ref"]).stdout
@@ -375,11 +380,23 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     assert not launches
     if boundary == "chain":
         first_install = restarted._state["reconciliation"]
+        installed_admission = restarted._execution_admission()
+        assert installed_admission.cycle_id == source_admission.cycle_id
+        assert installed_admission.predecessor_id == source_admission.execution_id
         assert first_install["effective_base"] == target
         assert run_test_iteration(restarted) == 0
         assert restarted._state["reconciliation"]["installed_source"] == first_install
         assert run_test_iteration(restarted) == 0
     final_execution = restarted._state["execution_id"]
+    final_admission = restarted._execution_admission()
+    assert final_admission.cycle_id == source_admission.cycle_id
+    assert final_admission.predecessor_id == (
+        installed_admission.execution_id if boundary == "chain"
+        else source_admission.execution_id
+    )
+    assert restarted._runtime_store.execution(source_admission.execution_id) == (
+        source_admission
+    )
     if boundary in {"chain", "supersede"}:
         assert final_execution != intent["execution_id"]
     assert run_test_iteration(restarted) == 0
@@ -945,7 +962,7 @@ def test_unbound_amendment_rechecks_dependencies_before_fresh_admission(
     def worker(_workspace, prompt, **_kwargs):
         assert "Current requirements." in prompt
         assert "## Historical Review Feedback" not in prompt
-        assert owner._state["execution_control_head"] == admitted_head
+        assert owner._execution_admission().admitted_control == admitted_head
         return completed()
 
     monkeypatch.setattr(owner._workers, "run", worker)
@@ -968,7 +985,7 @@ def test_running_amendment_publishes_and_reviews_current_spec(
     admitted = {}
 
     def first(workspace, prompt, **_kwargs):
-        admitted["control"] = owner._state["execution_control_head"]
+        admitted["control"] = owner._execution_admission().admitted_control
         admitted["execution"] = owner._state["execution_id"]
         assert "Amended requirements" not in prompt
         ticket = architect / "kanban/todo/T-1.md"
@@ -1052,6 +1069,7 @@ def test_owner_admits_amended_continuation_with_historical_review(
     assert run_test_iteration(owner) == 0
     control = next((state / "worktrees").glob("*/control"))
     report = ExecutionReportStore(control).list("T-1")[0]
+    original_admission = owner._execution_admission()
     artifact = control / "reviews" / "T-1" / f"{report.execution_id}.md"
     artifact.parent.mkdir(parents=True)
     artifact.write_text(
@@ -1136,6 +1154,10 @@ def test_owner_admits_amended_continuation_with_historical_review(
         return
 
     def amended_worker(workspace, prompt, **_kwargs):
+        successor = owner._execution_admission()
+        assert successor.cycle_id == original_admission.cycle_id
+        assert successor.predecessor_id == original_admission.execution_id
+        assert successor.admitted_spec_blob != original_admission.admitted_spec_blob
         assert owner._state["execution_id"] != report.execution_id
         assert owner._state["rework_provenance"]["amended_continuation"] is True
         assert "Amended requirements." in prompt
@@ -1156,6 +1178,7 @@ def test_owner_admits_amended_continuation_with_historical_review(
         item for item in reports if item.execution_id != report.execution_id
     )
     assert new_report.control_head != report.control_head
+    assert owner._runtime_store.execution(report.execution_id) == original_admission
     assert (control / "kanban/review/T-1.md").read_text().endswith(
         "Amended requirements.\n"
     )

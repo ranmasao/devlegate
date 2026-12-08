@@ -476,37 +476,15 @@ def test_run_once_persists_idle_and_control_head(git_fixture):
 def test_persisted_execution_requires_control_revision_identity(
     git_fixture, monkeypatch
 ):
+    from _control_support import persist_pending_admission
+
+    publish_control(git_fixture, "ticket", {"kanban/todo/T-1.md": ticket()})
     monkeypatch.chdir(git_fixture["working"])
     devlegate = Devlegate(git_fixture["config"])
-    code_head = git(git_fixture["working"], "rev-parse", "HEAD").stdout.strip()
-    control_head = git(git_fixture["control"], "rev-parse", "HEAD").stdout.strip()
+    admitted = persist_pending_admission(devlegate)
     with pytest.raises(DevlegateError, match="control revision identity"):
-        devlegate._save_state(
-            "agent_pending",
-            local_head=code_head,
-            remote_head=code_head,
-            changed_paths="",
-            selected_ticket_id="T-1",
-            selected_ticket_body="work",
-        )
-    devlegate._save_state(
-        "agent_pending",
-        local_head=code_head,
-        remote_head=code_head,
-        changed_paths="",
-        control_head=control_head,
-        selected_ticket_id="T-1",
-        selected_ticket_body="work",
-        execution_ticket_id="T-1",
-        execution_base_head=code_head,
-        execution_control_head=control_head,
-        execution_branch="devlegate/work/T-1",
-        execution_path=str(devlegate.execution_worktree_root / "work" / "T-1"),
-        execution_id="attempt-1",
-        execution_remote_head=None,
-        worker_identity=None,
-    )
-    assert devlegate._state["control_head"] == control_head
+        devlegate._save_state("agent_pending", control_head=None)
+    assert devlegate._state["control_head"] == admitted.admitted_control
 
 def test_status_retries_when_control_workflow_changes_during_snapshot(
     git_fixture, monkeypatch, capsys
@@ -645,25 +623,22 @@ def test_modern_bound_execution_requires_every_identity_field(phase):
         "remote_head": "remote",
         "changed_paths": "",
         "control_head": "control",
-        "selected_ticket_id": "T-1",
-        "selected_ticket_body": "work",
-        "execution_ticket_id": "T-1",
         "execution_base_head": "base",
-        "execution_control_head": "control",
         "execution_branch": "devlegate/work/T-1",
         "execution_path": "/state/work/T-1",
         "execution_id": "attempt-1",
         "execution_remote_head": None,
+        "worker_identity": None,
     }
     for field in (
-        "execution_ticket_id",
         "execution_base_head",
-        "execution_control_head",
         "execution_branch",
         "execution_path",
         "execution_id",
         "execution_remote_head",
     ):
         incomplete = {key: value for key, value in state.items() if key != field}
-        with pytest.raises(DevlegateError, match="execution workspace binding"):
+        with pytest.raises(
+            DevlegateError, match="execution workspace binding|selected ticket binding",
+        ):
             Devlegate._validate_state_invariant(incomplete)

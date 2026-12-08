@@ -41,13 +41,14 @@ def interruption_kind(state: Mapping[str, object]) -> str:
     return str(value)
 
 
-def classify_stranded_execution(state: Mapping[str, object]) -> RecoveryDecision:
+def classify_stranded_execution(
+    state: Mapping[str, object], ticket_id: str | None,
+) -> RecoveryDecision:
     """Classify a lost owner without inspecting or changing external state."""
     phase = state.get("phase")
     stage = state.get("execution_stage")
     if phase != "agent_running":
         return RecoveryDecision("not-stranded", "execution is not running")
-    ticket_id = state.get("execution_ticket_id")
     ticket = ticket_id if isinstance(ticket_id, str) and ticket_id else None
     if stage == "worker-running":
         return RecoveryDecision(
@@ -78,17 +79,17 @@ def classify_stage(stage: object) -> str:
 
 
 def validate_execution_binding(
-    state: Mapping[str, object], *, require_pre_worker: bool = False
+    state: Mapping[str, object], *, ticket_id: str | None,
+    require_pre_worker: bool = False
 ) -> tuple[str, str, str, str, str]:
     """Validate the immutable identity fields before a recovery operation."""
     fields = (
-        "execution_ticket_id",
         "execution_id",
         "execution_base_head",
         "execution_branch",
         "execution_path",
     )
-    values = tuple(state.get(field) for field in fields)
+    values = (ticket_id, *(state.get(field) for field in fields))
     if not all(isinstance(value, str) and value for value in values):
         raise ValueError("persisted execution workspace binding is incomplete")
     if require_pre_worker and state.get("phase") != "agent_pending":

@@ -183,21 +183,26 @@ def test_stale_control_binding_is_a_workspace_preparation_refusal(
 
     workspace = fixture_workspace(engine, base, "stale-control")
     _persist_pending_execution(engine, state, workspace, base, "stale-control")
-    engine._save_state("agent_pending", execution_control_head="stale-control-revision")
+    control = engine.control_worktree
+    tree = git(control, "rev-parse", "HEAD^{tree}").stdout.strip()
+    unrelated = git(
+        control, "commit-tree", tree, "-m", "divergent authority",
+    ).stdout.strip()
+    git(control, "reset", "--hard", unrelated)
+    git(control, "push", "--force", "origin", engine.control_branch)
     branch_before = git(engine.repo, "rev-parse", workspace.branch).stdout.strip()
     binding_before = {
         key: engine._state[key]
         for key in (
             "execution_id",
             "execution_base_head",
-            "execution_control_head",
             "execution_branch",
             "execution_path",
         )
     }
 
     with pytest.raises(
-        WorkspacePreparationBlockedError, match="control revision changed"
+        WorkspacePreparationBlockedError, match="control history diverged"
     ):
         engine.run_iteration()
 
@@ -225,7 +230,6 @@ def test_hosted_safe_control_descendant_adoption_survives_status_refresh(
         for key in (
             "execution_id",
             "execution_base_head",
-            "execution_control_head",
             "execution_branch",
             "execution_path",
         )
@@ -310,7 +314,6 @@ def test_hosted_preparation_refusal_recovers_same_execution_without_restart(
         for key in (
             "execution_id",
             "execution_base_head",
-            "execution_control_head",
             "execution_branch",
             "execution_path",
         )

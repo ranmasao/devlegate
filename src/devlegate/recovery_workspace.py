@@ -29,28 +29,29 @@ class WorkspaceRecoveryCapabilities(Protocol):
         self, ticket_id: str
     ) -> ExecutionWorkspaceManager: ...
 
+    def recovery_bound_ticket_id(self, state: dict[str, object]) -> str | None: ...
+
 
 def inspect_bound_workspace(
     owner: WorkspaceRecoveryCapabilities, state: dict[str, object]
 ) -> WorkspaceInspection:
     """Classify a persisted pre-worker binding without changing the repository."""
-    values = tuple(
+    values = (owner.recovery_bound_ticket_id(state), *(
         state.get(field)
         for field in (
-            "execution_ticket_id",
             "execution_id",
             "execution_base_head",
             "execution_branch",
             "execution_path",
         )
-    )
+    ))
     if not all(isinstance(value, str) and value for value in values):
         return WorkspaceInspection(
             "UNSAFE", "persisted execution workspace binding is incomplete"
         )
     ticket_id, execution_id, base_head, branch, path = values
     try:
-        validate_execution_binding(state, require_pre_worker=True)
+        validate_execution_binding(state, ticket_id=ticket_id, require_pre_worker=True)
         manager = owner.recovery_workspace_manager(ticket_id)
     except (ValueError, ExecutionWorkspaceError, OSError) as error:
         return WorkspaceInspection("UNSAFE", str(error))

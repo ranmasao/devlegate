@@ -26,18 +26,16 @@ def test_recovery_classification_does_not_authorize_operator_stop():
         "phase": "agent_running",
         "execution_stage": "worker-running",
         "execution_interruption_kind": "operator_abort",
-        "execution_ticket_id": "TASK-1",
     }
 
     assert interruption_kind(state) == "operator_abort"
-    assert classify_stranded_execution(state).action == "prove-worker-absent"
+    assert classify_stranded_execution(state, "TASK-1").action == "prove-worker-absent"
     assert classify_stage("post-worker") == "worker"
 
 
 def test_recovery_binding_fails_closed_for_worker_or_result_ownership():
     state = {
         "phase": "agent_pending",
-        "execution_ticket_id": "TASK-1",
         "execution_id": "exec-1",
         "execution_base_head": "base",
         "execution_branch": "devlegate/TASK-1",
@@ -46,10 +44,12 @@ def test_recovery_binding_fails_closed_for_worker_or_result_ownership():
         "pending_execution_report": None,
     }
 
-    assert validate_execution_binding(state, require_pre_worker=True)[0] == "TASK-1"
+    assert validate_execution_binding(
+        state, ticket_id="TASK-1", require_pre_worker=True,
+    )[0] == "TASK-1"
     state["worker_identity"] = {"pid": 1}
     try:
-        validate_execution_binding(state, require_pre_worker=True)
+        validate_execution_binding(state, ticket_id="TASK-1", require_pre_worker=True)
     except ValueError as error:
         assert "worker ownership" in str(error)
     else:
@@ -58,7 +58,7 @@ def test_recovery_binding_fails_closed_for_worker_or_result_ownership():
     state["worker_identity"] = None
     del state["worker_identity"]
     with pytest.raises(ValueError, match="persisted worker ownership"):
-        validate_execution_binding(state, require_pre_worker=True)
+        validate_execution_binding(state, ticket_id="TASK-1", require_pre_worker=True)
 
 
 def test_lineage_proofs_reject_merges():
@@ -70,6 +70,10 @@ def test_lineage_proofs_reject_merges():
 
 
 class _WorkerRecoveryOwner:
+    def recovery_bound_ticket_id(self, state):
+        assert state["execution_id"] == "exec-1"
+        return "TASK-1"
+
     def __init__(self, observation):
         self.observation = observation
         self.normalized = []
@@ -93,7 +97,6 @@ def test_stranded_transaction_normalizes_only_after_absence_proof():
     state = {
         "phase": "agent_running",
         "execution_stage": "worker-running",
-        "execution_ticket_id": "TASK-1",
         "execution_id": "exec-1",
         "worker_identity": {"pid": 1},
     }
@@ -108,7 +111,6 @@ def test_stranded_transaction_blocks_live_worker_without_normalization():
     state = {
         "phase": "agent_running",
         "execution_stage": "worker-running",
-        "execution_ticket_id": "TASK-1",
         "execution_id": "exec-1",
         "worker_identity": {"pid": 1},
     }
@@ -129,7 +131,6 @@ def test_stranded_transaction_refuses_legacy_stage_without_mutation(stage):
     state = {
         "phase": "agent_running",
         "execution_stage": stage,
-        "execution_ticket_id": "TASK-1",
         "execution_id": "exec-1",
         "worker_identity": None,
     }
@@ -144,7 +145,6 @@ def test_stalled_interruption_requires_absence_and_preserves_reason():
     state = {
         "phase": "agent_running",
         "execution_stage": "worker-running",
-        "execution_ticket_id": "TASK-1",
         "execution_id": "exec-1",
         "worker_identity": {"pid": 1},
         "execution_interruption_kind": "worker_stalled",
@@ -175,6 +175,10 @@ class _WorkspaceManager:
 
 
 class _WorkspaceOwner:
+    def recovery_bound_ticket_id(self, state):
+        assert state["execution_id"] == "exec-1"
+        return "TASK-1"
+
     def recovery_workspace_manager(self, _ticket_id):
         return _WorkspaceManager()
 
@@ -182,7 +186,6 @@ class _WorkspaceOwner:
 def test_workspace_inspection_refuses_historical_rebuild():
     state = {
         "phase": "agent_pending",
-        "execution_ticket_id": "TASK-1",
         "execution_id": "exec-1",
         "execution_base_head": "base",
         "execution_branch": "devlegate/TASK-1",

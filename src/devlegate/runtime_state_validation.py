@@ -90,6 +90,12 @@ def _worker_identity_from_value(
 
 
 def validate_state_invariant(state: dict[str, object]) -> None:
+    if {"selected_ticket_body", "selected_ticket_title", "selected_ticket_dependencies",
+        "execution_control_head", "execution_admitted_base_head", "selected_ticket_id",
+        "execution_ticket_id"} & state.keys():
+        raise DevlegateError(
+            "retired runtime assignment fields require quiescent disposition"
+        )
     transition = state.get("execution_product_transition")
     if transition is not None and (
         not isinstance(transition, dict) or transition.get("status") != "adopted"
@@ -121,6 +127,13 @@ def validate_state_invariant(state: dict[str, object]) -> None:
     phase = state["phase"]
     admission = state.get("abandonment_admission")
     if admission is not None:
+        if "abandonment_target_execution_id" not in state or (
+            state["abandonment_target_execution_id"] is not None and (
+                not isinstance(state["abandonment_target_execution_id"], str)
+                or not state["abandonment_target_execution_id"]
+            )
+        ):
+            raise DevlegateError("abandonment implementation cycle identity is missing")
         try:
             binding = AbandonmentAdmission.restore(admission).as_dict()
         except EvidenceError as error:
@@ -220,7 +233,7 @@ def validate_state_invariant(state: dict[str, object]) -> None:
             raise DevlegateError("invalid abandonment retirement journal")
         for target, record in retirements.items():
             if not isinstance(record, dict) or set(record) != {
-                "admission", "analysis", "publication", "cleanup",
+                "admission", "analysis", "publication", "cleanup", "cycle_execution_id",
             }:
                 raise DevlegateError("invalid abandonment retirement record")
             if not isinstance(record["publication"], dict) or (
@@ -231,6 +244,7 @@ def validate_state_invariant(state: dict[str, object]) -> None:
                 "phase": "idle", "abandonment_admission": record["admission"],
                 "abandonment_analysis": record["analysis"],
                 "abandonment_publication": record["publication"],
+                "abandonment_target_execution_id": record["cycle_execution_id"],
             })
             if record["admission"]["target_id"] != target or (
                 record["publication"]["terminal"] is None
@@ -272,7 +286,6 @@ def validate_state_invariant(state: dict[str, object]) -> None:
             or any(
                 resource.get(field) != state.get(state_field)
                 for field, state_field in (
-                    ("ticket_id", "execution_ticket_id"),
                     ("execution_id", "execution_id"),
                     ("path", "execution_path"),
                 )
@@ -649,11 +662,8 @@ def validate_state_invariant(state: dict[str, object]) -> None:
         raise DevlegateError(
             f"invalid {phase} state: synchronization coordinates are incomplete"
         )
-    has_id = isinstance(state.get("selected_ticket_id"), str) and bool(
-        state["selected_ticket_id"]
-    )
-    has_body = isinstance(state.get("selected_ticket_body"), str)
-    if not has_id or not has_body:
+    has_id = isinstance(state.get("execution_id"), str) and bool(state["execution_id"])
+    if not has_id:
         raise DevlegateError(
             f"invalid {phase} state: selected ticket binding is incomplete"
         )
@@ -719,9 +729,7 @@ def validate_state_invariant(state: dict[str, object]) -> None:
                 f"invalid {stage} state: execution start HEAD is missing or invalid"
             )
     execution_fields = (
-        "execution_ticket_id",
         "execution_base_head",
-        "execution_control_head",
         "execution_branch",
         "execution_path",
         "execution_id",
@@ -763,7 +771,7 @@ def validate_state_invariant(state: dict[str, object]) -> None:
     if rework is not None:
         if not isinstance(rework, dict):
             raise DevlegateError("invalid state: rework provenance is malformed")
-        ticket_id = state.get("execution_ticket_id")
+        ticket_id = resource.get("ticket_id") if isinstance(resource, dict) else None
         previous_execution = rework.get("previous_execution_id")
         previous_checkpoint = rework.get("previous_report_checkpoint")
         previous_control = rework.get("previous_control_head")

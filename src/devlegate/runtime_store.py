@@ -121,8 +121,24 @@ class RuntimeStore(Protocol):
 
     def observe(self) -> tuple[object, str]: ...
 
+    def observe_operation(self) -> OperationalObservation: ...
+
+    def execution(self, execution_id: str) -> ExecutionAdmission: ...
+
+    def open_cycle(self, ticket_id: str) -> ExecutionAdmission | None: ...
+
     def replace(
         self, state: dict[str, object], *, expected_revision: str | None = None,
+    ) -> None: ...
+
+    def admit(
+        self, state: dict[str, object], admission: AdmissionRequest, *,
+        expected_revision: str,
+    ) -> None: ...
+
+    def settle(
+        self, state: dict[str, object], execution_ids: tuple[str, ...], *,
+        expected_revision: str,
     ) -> None: ...
 
 
@@ -135,9 +151,6 @@ class SQLiteRuntimeStore:
     """
 
     schema_version = 3
-
-    # TODO: Replace the owner's JSON admission/settlement call sites and their
-    # consumers with admit/settle before treating these rows as live authority.
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -375,6 +388,27 @@ class SQLiteRuntimeStore:
             if connection is not None:
                 connection.close()
 
+    def open_cycle(self, ticket_id: str) -> ExecutionAdmission | None:
+        """Pin a target's current cycle for an independently authorized disposition.
+
+        This observation does not authorize implementation continuation or effects.
+        """
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT latest_execution_id FROM cycle WHERE ticket_id = ? "
+                "AND closed = 0", (ticket_id,),
+            ).fetchone()
+            return self._admission(connection, row[0]) if row else None
+        except sqlite3.Error as error:
+            raise RuntimeStoreError(
+                f"cannot read implementation cycle: {error}"
+            ) from error
+        finally:
+            connection.close()
+
     @staticmethod
     def _admit(connection: sqlite3.Connection, request: AdmissionRequest) -> None:
         values = (request.execution_id, request.ticket_id, request.admitted_control,
@@ -469,6 +503,13 @@ class SQLiteRuntimeStore:
                     "UPDATE cycle SET closed = 1 WHERE cycle_id = ?",
                     (admitted.cycle_id,),
                 )
+            if state.get("phase") in {"agent_pending", "agent_running"} and (
+                connection.execute(
+                    "SELECT c.closed FROM cycle c JOIN execution e USING (cycle_id) "
+                    "WHERE e.execution_id = ?", (state.get("execution_id"),),
+                ).fetchone() == (1,)
+            ):
+                raise RuntimeStoreError("active execution cannot use a closed cycle")
             if row is None:
                 connection.execute(
                     "INSERT INTO runtime_state (id, payload, revision) "

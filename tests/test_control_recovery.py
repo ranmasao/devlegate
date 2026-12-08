@@ -344,38 +344,10 @@ def test_worker_gate_clears_bound_state_and_bound_state_requires_control_head(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    head = git(working, "rev-parse", "HEAD").stdout.strip()
-    control_head = git(
-        next((state / "worktrees").glob("*/control")), "rev-parse", "HEAD"
-    ).stdout.strip()
-
+    admitted = persist_pending_admission(devlegate)
     with pytest.raises(DevlegateError, match="control revision identity"):
-        devlegate._save_state(
-            "agent_pending",
-            local_head=head,
-            remote_head=head,
-            changed_paths="",
-            selected_ticket_id="T-1",
-            selected_ticket_body="work",
-        )
-    devlegate._save_state(
-        "agent_pending",
-        local_head=head,
-        remote_head=head,
-        changed_paths="",
-        control_head=control_head,
-        selected_ticket_id="T-1",
-        selected_ticket_body="work",
-        execution_ticket_id="T-1",
-        execution_base_head=head,
-        execution_control_head=control_head,
-        execution_branch="devlegate/work/T-1",
-        execution_path=str(devlegate.execution_worktree_root / "work" / "T-1"),
-        execution_id="attempt-1",
-        execution_remote_head=None,
-        worker_identity=None,
-    )
-    assert devlegate._state["control_head"] == control_head
+        devlegate._save_state("agent_pending", control_head=None)
+    assert devlegate._state["control_head"] == admitted.admitted_control
 
 def test_restarted_owner_refuses_pending_state_without_ownership_marker(
     tmp_path, monkeypatch
@@ -502,8 +474,7 @@ def test_lifecycle_reconciles_compatible_control_descendant_without_worker(
     )
     with pytest.raises(DevlegateError, match="simulated lifecycle interruption"):
         run_test_iteration(devlegate)
-    payload = state_payload(state)
-    original_control = payload["execution_control_head"]
+    original_control = state_admission(state).admitted_control
 
     architect = tmp_path / "architect"
     git(tmp_path, "clone", tmp_path / "remote.git", architect)
@@ -569,7 +540,7 @@ def test_lifecycle_recovery_replays_after_fast_forwarded_validation_failure(
     )
     with pytest.raises(DevlegateError, match="simulated lifecycle interruption"):
         run_test_iteration(devlegate)
-    original_control = devlegate._state["execution_control_head"]
+    original_control = devlegate._execution_admission().admitted_control
 
     architect = tmp_path / "architect"
     git(tmp_path, "clone", tmp_path / "remote.git", architect)
@@ -1633,10 +1604,17 @@ def test_failed_execution_is_suppressed_until_explicit_retry(tmp_path, monkeypat
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
     assert run_test_iteration(devlegate) == 1
+    original_admission = devlegate._execution_admission()
     assert run_test_iteration(devlegate) == 0
     assert calls == 1
     assert devlegate.retry("T-1") == 0
     assert calls == 2
+    successor = devlegate._execution_admission()
+    assert successor.cycle_id == original_admission.cycle_id
+    assert successor.predecessor_id == original_admission.execution_id
+    assert devlegate._runtime_store.execution(original_admission.execution_id) == (
+        original_admission
+    )
 
     control = next((state / "worktrees").glob("*/control"))
     reports = list((control / "executions/T-1").glob("*.json"))
@@ -1772,7 +1750,7 @@ def _capture_reconciliation_save(engine, monkeypatch):
                 "worker_checkpoint": report["workspace_head"],
                 "execution_remote_head": engine._state["execution_remote_head"],
                 "product_remote_head": reconciliation["product_remote_head"],
-                "control_head": engine._state["execution_control_head"],
+                "control_head": engine._execution_admission().admitted_control,
                 "execution_branch": report["execution_branch"],
                 "execution_path": report["execution_path"],
                 "evidence_ref": engine._reconciliation_evidence_ref(
@@ -2258,12 +2236,15 @@ def test_engine_reconciliation_resume_reuses_retained_report_without_worker(
     assert run_test_iteration(devlegate) == 1
     reconciliation = devlegate._state["reconciliation"]
     checkpoint = reconciliation["worker_checkpoint"]
+    original_admission = devlegate._execution_admission()
     assert reconciliation["execution_report"]["workspace_head"] == checkpoint
     (working / "dirty-product.txt").unlink()
     assert run_test_iteration(devlegate) == 0
     assert calls == [True]
     assert devlegate._state["reconciliation"]["status"] == "resolved"
     assert devlegate._state["reconciliation"]["resolution"] == "resume"
+    assert devlegate._execution_admission() == original_admission
+    assert devlegate._runtime_store.open_cycle("T-1") == original_admission
 
 @pytest.mark.parametrize(
     "mutation",
@@ -3774,11 +3755,7 @@ def test_retry_cannot_replace_persisted_bound_execution(tmp_path, monkeypatch):
         remote_head=persisted["remote_head"],
         changed_paths=persisted["changed_paths"],
         control_head=persisted["control_head"],
-        selected_ticket_id="T-1",
-        selected_ticket_body="work\n",
-        execution_ticket_id="T-1",
         execution_base_head=persisted["execution_base_head"],
-        execution_control_head=persisted["execution_control_head"],
         execution_branch=persisted["execution_branch"],
         execution_path=persisted["execution_path"],
         execution_id=persisted["execution_id"],

@@ -194,8 +194,9 @@ runtime. An `admitted` or otherwise unsettled transition blocks startup before
 effects; an `adopted` record is settled historical evidence and the old
 `execution_product_predecessor` and `execution_validated_product_head` fields
 are inert. Preserve them and all resources rather than clearing uncertain state.
-`execution_admitted_base_head` remains worker-context provenance, distinct from
-the resource-bound execution base. Apply the quiescent upgrade boundary below;
+The immutable execution admission's `admitted_base` remains worker-context
+provenance, distinct from the effective resource-bound execution base. Apply the
+quiescent upgrade boundary below;
 any repair requires separate authorization, established settlement, backup,
 dry run and validation. Require a fresh ready ping and status before scheduling.
 
@@ -398,7 +399,50 @@ authorize use of a committed one. No graph is saved to runtime storage.
 history. A single commit must have a unique ordinary `done` claim in its parent
 and a unique ordinary `todo` claim in its result, both in valid graphs. The move
 commit bounds subsequent admissions; the blob alone cannot distinguish cycles.
-The owner does not persist a separate cycle registry.
+This historical proof remains independent of the operational cycle relations
+described below. It does not create implementation continuation authority.
+
+### Operational implementation admission
+
+Fresh project databases retain immutable `execution` rows and small `cycle` rows
+alongside the coordinator JSON. A cycle starts only at actual implementation
+admission; its identity is that first execution ID. Successor admissions link the
+previous latest execution in the same open cycle. Resource transfer and reviewed
+origin retain their independently proved source identities, which need not be
+the chronological predecessor. ID reservation alone writes no execution row.
+
+| Former coordinator JSON | Current source |
+| --- | --- |
+| `selected_ticket_id`, `execution_ticket_id` | Bound `execution_id` → execution → cycle ticket identity; phase determines active selection |
+| `selected_ticket_body`, `selected_ticket_title`, `selected_ticket_dependencies` | Exact admitted specification blob, using the existing immutable parser and identity binding |
+| Overloaded `execution_control_head` | Immutable `execution.admitted_control`; lifecycle/failure observations keep their existing explicit control coordinates |
+| `execution_admitted_base_head` | Immutable `execution.admitted_base`; effective workspace base stays in coordinator/resource state |
+
+Normal admission (including queued reset, retry and REWORK), installed active
+transfer completion and stale REWORK successor admission use the same owner
+state-write lock, revision check and SQLite admission transaction. Row insertion,
+cycle latest and coordinator binding commit together. Pending replay retains its
+original admission. Exact immutable documents remain readable after current
+workflow placement changes; current eligibility, lineage and amendment policies
+still obtain their independent proofs before launch or publication.
+
+DONE acknowledgement, reset requeue activation after generation disposition,
+completed exact DROP and verified target abandonment close the operation's exact
+cycle with its local settlement. Reset and abandonment pin the target execution
+when their own operation is admitted, including a target other than the bound
+execution. Closure does not authorize resource deletion. Cleanup, generation
+intents, transfer intents, effect receipts and report/review/prompt artifacts keep
+their existing independent ownership and proof requirements. Closed admission
+rows are retained; reopening admits a different cycle.
+
+There is no production migration or history importer. Older schema versions,
+retired admission JSON and missing bound admission rows refuse startup/use.
+Deployment over an existing self-hosted database requires a separate quiescent
+operator disposition: prove all legacy obligations and owner retirement, preserve
+SQLite/WAL, backups, Git history, WIP and independent evidence, and establish the
+exact operational state before any separately authorized one-shot conversion.
+Workers neither access nor convert the installed instance. Settled historical
+report/review queries retain their explicit historical paths.
 
 - `runtime.py` bounds REWORK, acceptance and Change Explorer report selection by
   the control admission. Existing descendant validation still protects admitted

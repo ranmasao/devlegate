@@ -88,6 +88,43 @@ def mark_unknown(
         raise
 
 
+def specification(
+    connection: sqlite3.Connection, object_id: str,
+) -> TicketContent | None:
+    """Reuse a verified immutable blob, without consulting current placement.
+
+    A cache miss is not evidence that an admitted document has disappeared;
+    callers acquire that exact Git object instead.
+    """
+    connection.execute("BEGIN")
+    try:
+        present = connection.execute(
+            "SELECT name FROM sqlite_master WHERE name = 'workflow_observation'"
+        ).fetchone()
+        if not present:
+            return None
+        version = connection.execute(
+            "SELECT parser_version FROM workflow_observation WHERE singleton = 1"
+        ).fetchone()
+        if version != (PARSER_VERSION,):
+            return None
+        row = connection.execute(
+            "SELECT error, title, body, type, target, start_head, abandonment_reason "
+            "FROM workflow_blob WHERE object_id = ?", (object_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if row[0] is not None:
+            raise TicketError(f"invalid admitted specification: {row[0]}")
+        dependencies = tuple(value for (value,) in connection.execute(
+            "SELECT dependency FROM workflow_dependency WHERE object_id = ? "
+            "ORDER BY position", (object_id,),
+        ))
+        return TicketContent(row[1], dependencies, *row[2:])
+    finally:
+        connection.rollback()
+
+
 def _read(connection: sqlite3.Connection, *, required_head: str | None = None,
           include_bodies: bool = True):
     """Copy one coherent observation; no read transaction survives Git work."""

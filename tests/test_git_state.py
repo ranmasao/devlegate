@@ -242,24 +242,10 @@ def test_agent_running_fails_closed_without_dispatch(
     )
     monkeypatch.chdir(git_fixture["working"])
     devlegate = Devlegate(git_fixture["config"])
-    code_head = git(git_fixture["working"], "rev-parse", "HEAD").stdout.strip()
-    control_head = git(git_fixture["control"], "rev-parse", "HEAD").stdout.strip()
-    devlegate._save_state(
-        "agent_running",
-        local_head=code_head,
-        remote_head=code_head,
-        changed_paths="",
-        control_head=control_head,
-        selected_ticket_id="T-1",
-        selected_ticket_body="work",
-        execution_ticket_id="T-1",
-        execution_base_head=code_head,
-        execution_control_head=control_head,
-        execution_branch="devlegate/work/T-1",
-        execution_path=str(devlegate.execution_worktree_root / "work" / "T-1"),
-        execution_id="attempt-1",
-        execution_remote_head=None,
-    )
+    from _control_support import persist_pending_admission
+
+    persist_pending_admission(devlegate)
+    devlegate._save_state("agent_running")
 
     restarted = Devlegate(git_fixture["config"])
     calls = []
@@ -283,24 +269,10 @@ def test_unresolved_agent_phase_survives_repeated_runs(
     )
     monkeypatch.chdir(git_fixture["working"])
     devlegate = Devlegate(git_fixture["config"])
-    code_head = git(git_fixture["working"], "rev-parse", "HEAD").stdout.strip()
-    control_head = git(git_fixture["control"], "rev-parse", "HEAD").stdout.strip()
-    devlegate._save_state(
-        "agent_running",
-        local_head=code_head,
-        remote_head=code_head,
-        changed_paths="",
-        control_head=control_head,
-        selected_ticket_id="T-1",
-        selected_ticket_body="work",
-        execution_ticket_id="T-1",
-        execution_base_head=code_head,
-        execution_control_head=control_head,
-        execution_branch="devlegate/work/T-1",
-        execution_path=str(devlegate.execution_worktree_root / "work" / "T-1"),
-        execution_id="attempt-1",
-        execution_remote_head=None,
-    )
+    from _control_support import persist_pending_admission
+
+    persist_pending_admission(devlegate)
+    devlegate._save_state("agent_running")
     for _ in range(2):
         with pytest.raises(DevlegateError, match="unsafe execution stage"):
             run_test_iteration(devlegate)

@@ -721,7 +721,7 @@ def test_completed_generation_retains_attempt_authority_when_control_advances(tm
     execution = next((state / "worktrees").glob("*/work/T-1"))
     previous = state_payload(state)
     original_base = previous["execution_base_head"]
-    previous_control_head = previous["execution_control_head"]
+    previous_control_head = state_admission(state).admitted_control
     control = next((state / "worktrees").glob("*/control"))
     (control / "unrelated.md").write_text("architect note\n")
     git(control, "add", "unrelated.md")
@@ -737,8 +737,8 @@ def test_completed_generation_retains_attempt_authority_when_control_advances(tm
     final_control_head = git(control, "rev-parse", "HEAD").stdout.strip()
     # The first execution completed and retained its immutable lifecycle
     # binding. An unrelated control update is not a new admission.
-    assert payload["execution_control_head"] == previous_control_head
-    assert payload["execution_control_head"] != final_control_head
+    assert state_admission(state).admitted_control == previous_control_head
+    assert state_admission(state).admitted_control != final_control_head
     assert final_control_head == control_head
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == original_base
 
@@ -747,8 +747,7 @@ def test_bound_pending_generation_adopts_safe_control_descendant(
 ):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
-    assert invoke(working, "--once", config=config).returncode == 1
-    original = state_payload(state)
+    admitted = persist_pending_admission(Devlegate(config))
     control = next((state / "worktrees").glob("*/control"))
     (control / "authority-race.md").write_text("changed\n")
     git(control, "add", ".")
@@ -758,25 +757,6 @@ def test_bound_pending_generation_adopts_safe_control_descendant(
 
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    execution_path = (
-        state / "worktrees" / next(state.glob("worktrees/*")).name / "work" / "T-1"
-    )
-    devlegate._save_state(
-        "agent_pending",
-        local_head=original["local_head"],
-        remote_head=original["remote_head"],
-        changed_paths=original["changed_paths"],
-        control_head=original["handled_control_head"],
-        selected_ticket_id="T-1",
-        selected_ticket_body="work\n",
-        selected_ticket_title="Control ticket",
-        selected_ticket_dependencies=[],
-        execution_ticket_id="T-1",
-        execution_base_head=original["execution_base_head"],
-        execution_control_head=original["handled_control_head"],
-        execution_branch="devlegate/work/T-1",
-        execution_path=str(execution_path),
-    )
 
     plan = devlegate.status_view().plan
     assert plan.action == "run-worker", plan.reason
@@ -785,8 +765,8 @@ def test_bound_pending_generation_adopts_safe_control_descendant(
 
     assert result.returncode == 1
     payload = state_payload(state)
-    assert payload["execution_control_head"] == original["handled_control_head"]
-    assert payload["execution_control_head"] != current_control
+    assert state_admission(state) == admitted
+    assert admitted.admitted_control != current_control
     assert payload["control_head"] == current_control
     assert "execution_validated_control_head" not in payload
     assert "stale execution" not in result.stderr
@@ -795,30 +775,8 @@ def test_bound_pending_generation_adopts_safe_control_descendant(
 def test_bound_pending_generation_blocks_changed_dependency_eligibility(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
-    assert invoke(working, "--once", config=config).returncode == 1
+    admitted = persist_pending_admission(Devlegate(config))
     original = state_payload(state)
-    devlegate = Devlegate(config)
-    execution_path = (
-        state / "worktrees" / next(state.glob("worktrees/*")).name / "work" / "T-1"
-    )
-    devlegate._save_state(
-        "agent_pending",
-        local_head=original["local_head"],
-        remote_head=original["remote_head"],
-        changed_paths=original["changed_paths"],
-        control_head=original["handled_control_head"],
-        selected_ticket_id="T-1",
-        selected_ticket_body="work\n",
-        selected_ticket_title="First",
-        selected_ticket_dependencies=[],
-        execution_ticket_id="T-1",
-        execution_base_head=original["execution_base_head"],
-        execution_control_head=original["handled_control_head"],
-        execution_branch="devlegate/work/T-1",
-        execution_path=str(execution_path),
-        execution_id=original["execution_id"],
-        execution_remote_head=original.get("execution_remote_head"),
-    )
     control = next((state / "worktrees").glob("*/control"))
     (control / "kanban/todo/D-1.md").write_text(
         '---\n"type": "devlegate.ticket"\n"title": "Dependency"\n---\nwait\n'
@@ -836,37 +794,15 @@ def test_bound_pending_generation_blocks_changed_dependency_eligibility(tmp_path
     payload = state_payload(state)
     assert result.returncode == 1
     assert payload["execution_id"] == original["execution_id"]
-    assert payload["execution_control_head"] == original["execution_control_head"]
+    assert state_admission(state) == admitted
     assert "eligibility" in result.stderr
 
 
 def test_bound_pending_generation_blocks_changed_runnable_dependencies(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
-    assert invoke(working, "--once", config=config).returncode == 1
+    admitted = persist_pending_admission(Devlegate(config))
     original = state_payload(state)
-    devlegate = Devlegate(config)
-    execution_path = (
-        state / "worktrees" / next(state.glob("worktrees/*")).name / "work" / "T-1"
-    )
-    devlegate._save_state(
-        "agent_pending",
-        local_head=original["local_head"],
-        remote_head=original["remote_head"],
-        changed_paths=original["changed_paths"],
-        control_head=original["handled_control_head"],
-        selected_ticket_id="T-1",
-        selected_ticket_body="work\n",
-        selected_ticket_title="First",
-        selected_ticket_dependencies=[],
-        execution_ticket_id="T-1",
-        execution_base_head=original["execution_base_head"],
-        execution_control_head=original["handled_control_head"],
-        execution_branch="devlegate/work/T-1",
-        execution_path=str(execution_path),
-        execution_id=original["execution_id"],
-        execution_remote_head=original.get("execution_remote_head"),
-    )
     control = next((state / "worktrees").glob("*/control"))
     (control / "kanban/done/D-1.md").write_text(
         '---\n"type": "devlegate.ticket"\n"title": "Dependency"\n---\ndone\n'
@@ -884,37 +820,15 @@ def test_bound_pending_generation_blocks_changed_runnable_dependencies(tmp_path)
     payload = state_payload(state)
     assert result.returncode == 1
     assert payload["execution_id"] == original["execution_id"]
-    assert payload["execution_control_head"] == original["execution_control_head"]
+    assert state_admission(state) == admitted
     assert "eligibility" in result.stderr
 
 
 def test_bound_pending_generation_blocks_changed_ticket_content(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
-    assert invoke(working, "--once", config=config).returncode == 1
+    admitted = persist_pending_admission(Devlegate(config))
     original = state_payload(state)
-    devlegate = Devlegate(config)
-    execution_path = (
-        state / "worktrees" / next(state.glob("worktrees/*")).name / "work" / "T-1"
-    )
-    devlegate._save_state(
-        "agent_pending",
-        local_head=original["local_head"],
-        remote_head=original["remote_head"],
-        changed_paths=original["changed_paths"],
-        control_head=original["handled_control_head"],
-        selected_ticket_id="T-1",
-        selected_ticket_body="work\n",
-        selected_ticket_title="First",
-        selected_ticket_dependencies=[],
-        execution_ticket_id="T-1",
-        execution_base_head=original["execution_base_head"],
-        execution_control_head=original["handled_control_head"],
-        execution_branch="devlegate/work/T-1",
-        execution_path=str(execution_path),
-        execution_id=original["execution_id"],
-        execution_remote_head=original.get("execution_remote_head"),
-    )
     control = next((state / "worktrees").glob("*/control"))
     (control / "kanban/todo/T-1.md").write_text(
         '---\n"type": "devlegate.ticket"\n"title": "First"\n---\nchanged work\n'
@@ -928,7 +842,7 @@ def test_bound_pending_generation_blocks_changed_ticket_content(tmp_path):
     payload = state_payload(state)
     assert result.returncode == 1
     assert payload["execution_id"] == original["execution_id"]
-    assert payload["execution_control_head"] == original["execution_control_head"]
+    assert state_admission(state) == admitted
     assert "changed execution ticket eligibility" in result.stderr
 
 
@@ -948,26 +862,22 @@ def test_unbound_preworker_state_cannot_adopt_product_descendant(
     manager = ExecutionWorkspaceManager(
         working, devlegate.execution_worktree_root, "T-1"
     )
-    legacy_state = {
+    unadmitted_state = {
         **devlegate._state,
         "phase": "agent_pending",
         "local_head": base,
         "remote_head": base,
         "changed_paths": "",
         "control_head": control_head,
-        "selected_ticket_id": "T-1",
-        "selected_ticket_body": "work\n",
-        "execution_ticket_id": "T-1",
         "execution_base_head": base,
-        "execution_admitted_base_head": base,
-        "execution_control_head": control_head,
         "execution_branch": manager.branch,
         "execution_path": str(manager.path),
         "execution_id": "pending-transition",
         "execution_remote_head": None,
+        "worker_identity": None,
     }
-    devlegate._runtime_store.replace(legacy_state)
-    devlegate._state = legacy_state
+    devlegate._runtime_store.replace(unadmitted_state)
+    devlegate._state = unadmitted_state
     publisher = tmp_path / "product-publisher"
     origin = git(working, "remote", "get-url", "origin").stdout.strip()
     git(working, "clone", origin, publisher)
@@ -991,20 +901,21 @@ def test_unbound_preworker_state_cannot_adopt_product_descendant(
         devlegate, "_merge_fast_forward_runtime",
         lambda *_args, **_kwargs: pytest.fail("unbound execution mutated product"),
     )
-    with pytest.raises(ExecutionWorkspaceError, match="no resource generation intent"):
+    with pytest.raises(
+        ExecutionWorkspaceError, match="no independent generation intent",
+    ):
         devlegate._prepare_execution_workspace(advanced)
     assert git(working, "rev-parse", "HEAD").stdout.strip() == base
     assert not manager.path.exists()
 
     with pytest.raises(
         DevlegateError,
-        match="agent_pending state requires persisted worker ownership marker",
+        match="bound execution has no durable admission",
     ):
         Devlegate(config)
 
     payload = state_payload(state)
     assert payload["execution_id"] == "pending-transition"
-    assert payload["execution_admitted_base_head"] == base
     assert payload["execution_base_head"] == base
     assert "execution_product_transition" not in payload
 
@@ -1034,7 +945,7 @@ def test_bound_pending_product_advance_keeps_admitted_base(tmp_path, monkeypatch
         workspace = prepare(plan)
         assert workspace.base_head == base
         assert devlegate._state["execution_base_head"] == base
-        assert devlegate._state["execution_admitted_base_head"] == base
+        assert devlegate._execution_admission().admitted_base == base
         assert git(working, "rev-parse", "HEAD").stdout.strip() == base
         return workspace
 
@@ -1049,7 +960,7 @@ def test_bound_pending_product_advance_keeps_admitted_base(tmp_path, monkeypatch
     assert run_test_iteration(devlegate) == 1
     payload = state_payload(state)
     assert payload["execution_base_head"] == base
-    assert payload["execution_admitted_base_head"] == base
+    assert state_admission(state).admitted_base == base
     assert payload["reconciliation"]
 
 
@@ -1156,7 +1067,7 @@ def test_interleaved_generations_keep_distinct_admission_provenance(
     git(publisher, "add", "parallel.txt")
     git(publisher, "commit", "-m", "advance between generations")
     git(publisher, "push", "origin", "main")
-    first_control = first_state["execution_control_head"]
+    first_control = state_admission(state).admitted_control
     advanced_product = git(publisher, "rev-parse", "HEAD").stdout.strip()
     assert first_base != advanced_product
     (control / "kanban/review/T-1.md").rename(control / "kanban/done/T-1.md")
@@ -1175,7 +1086,7 @@ def test_interleaved_generations_keep_distinct_admission_provenance(
     second_payload = state_payload(second_state)
     assert second_payload["execution_id"] != first_execution
     assert second_payload["execution_base_head"] == advanced_product
-    assert second_payload["execution_control_head"] != first_control
+    assert state_admission(second_state).admitted_control != first_control
     first_report = next((state / "worktrees").glob("*/control/executions/T-1/*.json"))
     second_report = next(
         (second_state / "worktrees").glob("*/control/executions/T-2/*.json")

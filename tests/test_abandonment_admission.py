@@ -175,7 +175,7 @@ def test_same_sha_foreign_worktree_is_not_adopted(admission_case):
         resources(admission_case)
 
 
-def bound_resources(case):
+def bound_resources(case, *, owner=None):
     product, control, base, head, root = case
     manager = ExecutionWorkspaceManager(product, root, "A-TARGET")
     binding = ResourceBinding.plan(
@@ -183,6 +183,10 @@ def bound_resources(case):
         ticket_blob=git(control, "rev-parse", "HEAD:kanban/todo/A-TARGET.md"),
         remote="origin", remote_head=None,
     )
+    if owner is not None:
+        from _control_support import admit_binding
+
+        admit_binding(owner, binding)
     binding.record_intent()
     workspace = binding.prepare(remote_head=None)
     binding.begin_operation("worker", {"start": base})
@@ -199,6 +203,8 @@ def bound_resources(case):
         report, resource_generation=binding.intent["generation"],
     ))
     case[3] = commit(control, "immutable execution report")
+    if owner is not None:
+        owner._save_state("idle")
     return binding
 
 
@@ -243,13 +249,14 @@ def test_remote_outage_and_upstream_only_resource_refused(admission_case):
 
 def test_admission_state_validation_rejects_execution_overlap(admission_case):
     value = admission(admission_case).as_dict()
-    validate_state_invariant({"phase": "idle", "abandonment_admission": value})
+    state = {"phase": "idle", "abandonment_admission": value,
+             "abandonment_target_execution_id": None}
+    validate_state_invariant(state)
     with pytest.raises(DevlegateError, match="conflicts with execution"):
-        validate_state_invariant({"phase": "agent_running",
-                                  "abandonment_admission": value})
+        validate_state_invariant({**state, "phase": "agent_running"})
     value["resources"]["upstream_continuity"] = "proved by matching SHA"
     with pytest.raises(DevlegateError, match="cannot assert"):
-        validate_state_invariant({"phase": "idle", "abandonment_admission": value})
+        validate_state_invariant(state)
 
 
 @pytest.mark.parametrize("mode", [
@@ -356,6 +363,7 @@ def test_reported_analysis_binding_cannot_be_replaced(admission_case):
                       "directory_identity": [1, 2]},
     }
     state = {"phase": "idle", "abandonment_admission": value,
+             "abandonment_target_execution_id": None,
              "abandonment_analysis": analysis}
     validate_state_invariant(state)
     analysis["report"]["execution_id"] = "9" * 32

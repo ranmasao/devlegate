@@ -409,7 +409,7 @@ def test_workspace_cli_human_and_machine(owner, monkeypatch, capsys):
 
 
 def test_active_worker_owner_snapshot_does_not_grant_authority(owner):
-    owner._state.update(phase="agent_running", selected_ticket_id="T-1")
+    owner._state.update(phase="agent_running")
     owner._publish_service_snapshot(worker_running=True)
     before = snapshot(owner.repo.parent)
     result = inspect_object(owner, "workspace", "T-1")

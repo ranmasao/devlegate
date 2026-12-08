@@ -255,8 +255,16 @@ def test_latest_historical_admission_cannot_rebind_outside_pending(tmp_path, sta
         admit(store, request)
     assert store.observe_operation() == before
     assert store.execution(request.execution_id).execution_id == request.execution_id
+    if state["phase"] == "agent_running":
+        with pytest.raises(RuntimeStoreError, match="active execution cannot use"):
+            store.settle(
+                before.state, (request.execution_id,),
+                expected_revision=before.revision,
+            )
+        assert store.observe_operation() == before
     store.settle(
-        before.state, (request.execution_id,), expected_revision=before.revision,
+        {**before.state, "phase": "idle"}, (request.execution_id,),
+        expected_revision=before.revision,
     )
     assert cycle(store, request.execution_id) == ("TASK-1", request.execution_id, 1)
 

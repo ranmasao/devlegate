@@ -23,7 +23,11 @@ from devlegate.execution_result import (
 )
 from devlegate.git import GitObservationError, file_history_commit, history_changes
 from devlegate.operational_log import OperationalLogError, execution_log_path
-from devlegate.runtime_store import RuntimeStoreError, SQLiteRuntimeStore
+from devlegate.runtime_store import (
+    ExecutionAdmission,
+    RuntimeStoreError,
+    SQLiteRuntimeStore,
+)
 
 
 class LogReaderError(RuntimeError):
@@ -55,9 +59,10 @@ def service_unit(state_dir: Path, state_key: str) -> str:
     return unit
 
 
-def _active_state(state_dir: Path, state_key: str) -> dict | None:
+def _active_state(state_dir: Path, state_key: str) -> ExecutionAdmission | None:
     try:
-        state = SQLiteRuntimeStore(state_dir, state_key).load()
+        observation = SQLiteRuntimeStore(state_dir, state_key).observe_operation()
+        state = observation.state
     except RuntimeStoreError as error:
         raise LogReaderError(str(error)) from error
     if not isinstance(state, dict) or state.get("phase") not in {
@@ -70,7 +75,9 @@ def _active_state(state_dir: Path, state_key: str) -> dict | None:
         character not in "0123456789abcdef" for character in current
     ):
         raise LogReaderError("invalid current execution identity")
-    return state
+    if observation.admission is None:
+        raise LogReaderError("active execution has no durable admission")
+    return observation.admission
 
 
 def execution_id(
@@ -93,9 +100,9 @@ def resolve_execution(control_worktree, selector, state_dir, state_key):
     state = None
     if state_dir is not None and state_key is not None:
         state = _active_state(state_dir, state_key)
-    current = state["execution_id"] if state is not None else None
+    current = state.execution_id if state is not None else None
     if len(selector) == 32 and current == selector:
-        owner = state.get("execution_ticket_id")
+        owner = state.ticket_id
         if not isinstance(owner, str) or not _TICKET_ID.fullmatch(owner):
             owner = None
         report = _execution_report(control_worktree, selector, owner)
@@ -124,7 +131,7 @@ def resolve_execution(control_worktree, selector, state_dir, state_key):
         raise LogReaderError(f"execution identity is ambiguous: {selected}")
     owner = owners[0] if owners else None
     if selected == current and state is not None:
-        active_owner = state.get("execution_ticket_id")
+        active_owner = state.ticket_id
         if isinstance(active_owner, str) and _TICKET_ID.fullmatch(active_owner):
             owner = active_owner
     report = _execution_report(control_worktree, selected, owner) if owner else None
@@ -471,9 +478,9 @@ def _active_ticket_execution(
     state_dir: Path, state_key: str, ticket_id: str
 ) -> str | None:
     state = _active_state(state_dir, state_key)
-    if state is None or state.get("execution_ticket_id") != ticket_id:
+    if state is None or state.ticket_id != ticket_id:
         return None
-    return state["execution_id"]
+    return state.execution_id
 
 
 def _execution_header(execution: str, conclusion: str | None) -> str:
@@ -730,7 +737,7 @@ def stream_journal(
 
 def _execution_active(state_dir: Path, state_key: str, execution: str) -> bool:
     state = _active_state(state_dir, state_key)
-    return state is not None and state["execution_id"] == execution
+    return state is not None and state.execution_id == execution
 
 
 def _execution_report(
@@ -806,8 +813,8 @@ def follow_execution(
     try:
         if ticket_id is None:
             state = _active_state(state_dir, state_key)
-            if state is not None and state["execution_id"] == execution:
-                owner = state.get("execution_ticket_id")
+            if state is not None and state.execution_id == execution:
+                owner = state.ticket_id
                 if isinstance(owner, str) and _TICKET_ID.fullmatch(owner):
                     ticket_id = owner
             if ticket_id is None:

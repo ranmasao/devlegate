@@ -85,10 +85,16 @@ def _validate(state):
         "retirement", "transaction", "blocker", "admission_revision",
         "admission_sha256",
         "fresh_execution_id", "fresh_generation", "fresh_configuration",
+        "cycle_execution_id",
     } == set(intent):
         raise ValueError("invalid durable ticket reset fields")
     if intent["schema"] != SCHEMA or intent["status"] not in STAGES:
         raise ValueError("invalid durable ticket reset stage")
+    if intent["cycle_execution_id"] is not None and (
+        not isinstance(intent["cycle_execution_id"], str)
+        or not intent["cycle_execution_id"]
+    ):
+        raise ValueError("invalid reset implementation cycle identity")
     token = intent["operation_id"]
     if not isinstance(token, str) or len(token) != 32 or any(
         c not in "0123456789abcdef" for c in token
@@ -138,7 +144,7 @@ def _immutable(intent):
     return {key: intent[key] for key in (
         "schema", "operation_id", "ticket_id", "control", "blob", "source",
         "source_state", "prior_execution", "prior_reports", "binding",
-        "admission_revision",
+        "admission_revision", "cycle_execution_id",
     )}
 
 
@@ -173,7 +179,6 @@ def _owns_execution(state, ticket_id, execution_id, generation):
     return (
         isinstance(execution_id, str)
         and state.get("execution_id") == execution_id
-        and state.get("execution_ticket_id") == ticket_id
         and (binding is None and generation is None or (
             isinstance(binding, dict) and isinstance(generation, str)
             and binding.get("generation") == generation
@@ -217,9 +222,9 @@ def cancelling(owner, ticket_id, execution_id):
 def _owns_prior(owner, intent):
     prior = intent["prior_execution"]
     if prior is None:
-        return owner._state.get("execution_ticket_id") != intent["ticket_id"]
+        return owner._bound_ticket_id() != intent["ticket_id"]
     binding = prior.get("execution_resource_binding")
-    return _owns_execution(
+    return owner._bound_ticket_id() == intent["ticket_id"] and _owns_execution(
         owner._state, intent["ticket_id"], prior.get("execution_id"),
         binding["generation"] if binding is not None else None,
     )
@@ -244,10 +249,12 @@ def bind_fresh(owner, intent, binding, *, pending):
     if pending:
         from devlegate.recovery import validate_execution_binding
 
-        validate_execution_binding(owner._state, require_pre_worker=True)
+        validate_execution_binding(
+            owner._state, ticket_id=owner._bound_ticket_id(), require_pre_worker=True,
+        )
         if (
             owner._state.get("execution_stage") is not None
-            or resource["control"] != owner._state.get("execution_control_head")
+            or resource["control"] != owner._execution_admission().admitted_control
             or not binding.intent_pending()
             or not _namespace_absent(owner, binding.manager)
         ):
@@ -309,7 +316,7 @@ def admit(owner, ticket_id):
     )
     requeue_transition(ticket)
     if owner.service_snapshot().worker_running and (
-        owner._state.get("execution_ticket_id") != ticket_id
+        owner._bound_ticket_id() != ticket_id
     ):
         raise ValueError("reset blocked: another ticket's worker owns the service")
     for key in ("accepted_integration", "abandonment_admission",
@@ -344,7 +351,7 @@ def admit(owner, ticket_id):
         if not (
             reconciliation.get("status") == "pending"
             and reconciliation["ticket_id"] == ticket_id
-            and owner._state.get("execution_ticket_id") == ticket_id
+            and owner._bound_ticket_id() == ticket_id
             and isinstance(active_binding, dict)
             and isinstance(transfer.get("conflict"), dict)
         ):
@@ -367,7 +374,7 @@ def admit(owner, ticket_id):
         }:
             raise ValueError("reset remote ref does not match the exact generation")
     reports = ExecutionReportStore(owner.control_worktree).list(ticket_id)
-    current = owner._state.get("execution_ticket_id") == ticket_id
+    current = owner._bound_ticket_id() == ticket_id
     reopening = owner._ticket_reopening(head, ticket_id)
     if reopening:
         reports = [report for report in reports if reopening.includes(
@@ -375,12 +382,24 @@ def admit(owner, ticket_id):
         )]
         if current and owner._state.get("phase") == "idle":
             current = reopening.includes(
-                owner.control_worktree, owner._state["execution_control_head"],
+                owner.control_worktree, owner._execution_admission().admitted_control,
                 runner=owner._git_runtime,
             )
     if reconciliation is not None and not current:
         raise ValueError("reset cannot discard a reconciliation from a prior opening")
-    if ticket.state == "todo" and not reports and not current:
+    cycle = owner._runtime_store.open_cycle(ticket_id)
+    if cycle is not None and reopening and not reopening.includes(
+        owner.control_worktree, cycle.admitted_control, runner=owner._git_runtime,
+    ):
+        owner._prepare_reopened_ticket(ticket_id, head, reopening)
+        cycle = owner._runtime_store.open_cycle(ticket_id)
+        current = owner._bound_ticket_id() == ticket_id
+    for report in reports:
+        admitted = owner._execution_admission(report.execution_id)
+        if (admitted.ticket_id != ticket_id
+                or admitted.admitted_control != report.control_head):
+            raise ValueError("reset report differs from immutable admission")
+    if ticket.state == "todo" and not reports and not current and cycle is None:
         manager = _manager(owner, ticket_id)
         if _namespace_absent(owner, manager):
             owner.wake()
@@ -419,6 +438,16 @@ def admit(owner, ticket_id):
         if len(candidates) == 1:
             binding = copy.deepcopy(candidates[0])
     if binding is not None:
+        admitted = owner._execution_admission(binding["execution_id"])
+        if cycle is None or cycle.cycle_id != admitted.cycle_id or any(
+            binding.get(field) != expected for field, expected in (
+                ("ticket_id", admitted.ticket_id),
+                ("control", admitted.admitted_control),
+                ("ticket_blob", admitted.admitted_spec_blob),
+                ("base", admitted.admitted_base),
+            )
+        ):
+            raise ValueError("reset resource differs from the target cycle admission")
         _prove_lineage(owner, binding, head, ticket_id)
     if current and owner._state["phase"] not in {
         "idle", "agent_pending", "agent_running",
@@ -441,10 +470,11 @@ def admit(owner, ticket_id):
         "prior_execution": copy.deepcopy({
             key: value for key, value in owner._state.items()
             if key.startswith("execution_") or key in {
-                "worker_identity", "phase", "selected_ticket_body",
+                "worker_identity", "phase",
             }
         }) if current else None,
         "prior_reports": [r.execution_id for r in reports], "binding": binding,
+        "cycle_execution_id": cycle.execution_id if cycle is not None else None,
         "retirement": {}, "transaction": None, "blocker": None,
         "admission_revision": revision,
         "fresh_execution_id": None, "fresh_generation": None,
@@ -729,6 +759,10 @@ def advance(owner):
             owner._save_state(
                 "idle" if current else str(owner._state["phase"]),
                 clear_execution=current, clear_pre_worker_generation=current,
+                close_cycles=(
+                    (intent["cycle_execution_id"],)
+                    if intent["cycle_execution_id"] is not None else ()
+                ),
                 expected_store_revision=revision,
                 **fields,
                 reset_boundaries={

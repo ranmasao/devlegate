@@ -508,22 +508,23 @@ def test_control_init_detects_remote_replacement_during_refresh(
 
 
 def test_drop_rejects_live_or_ambiguous_execution_state(tmp_path, monkeypatch):
+    from _control_support import persist_pending_admission
+
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
+    admission = persist_pending_admission(engine)
     engine._state.update(
         {
             "phase": "agent_running",
-            "execution_ticket_id": "T-1",
-            "execution_id": "execution-1",
             "execution_stage": "lifecycle",
-            "worker_identity": {"execution_id": "execution-1"},
+            "worker_identity": {"execution_id": admission.execution_id},
         }
     )
     with pytest.raises(DevlegateError, match="worker ownership"):
-        engine._validate_drop_admission("T-1", "execution-1")
+        engine._validate_drop_admission("T-1", admission.execution_id)
     engine._state["worker_identity"] = None
     engine._state["execution_stage"] = "post-checkpoint"
     with pytest.raises(DevlegateError, match="limited to blocked lifecycle"):
-        engine._validate_drop_admission("T-1", "execution-1")
+        engine._validate_drop_admission("T-1", admission.execution_id)
 
 
 @pytest.mark.parametrize("missing", ["remote", "workspace", "pin", "foreign-pin"])

@@ -110,6 +110,8 @@ class StrandedRecoveryCapabilities(Protocol):
 
     def recovery_publish_blocked(self, reason: str) -> None: ...
 
+    def recovery_bound_ticket_id(self, state: dict[str, object]) -> str | None: ...
+
 
 def recover_stranded_execution(
     owner: StrandedRecoveryCapabilities, state: dict[str, object]
@@ -123,7 +125,8 @@ def recover_stranded_execution(
         kind = interruption_kind(state)
     except ValueError as error:
         raise ValueError(str(error)) from error
-    decision = classify_stranded_execution(state)
+    ticket_id = owner.recovery_bound_ticket_id(state)
+    decision = classify_stranded_execution(state, ticket_id)
     stage = state.get("execution_stage")
     identity = owner.recovery_worker_identity(
         state.get("worker_identity"), state.get("execution_id")
@@ -134,7 +137,7 @@ def recover_stranded_execution(
         observation = owner.recovery_worker_observation(identity)
         if observation == "absent":
             owner.normalize_stranded_execution(kind)
-            return str(state["execution_ticket_id"])
+            return ticket_id
         if observation == "matching-live":
             reason = (
                 "previous Devlegate owner was lost; execution worker is still alive; "
@@ -149,7 +152,7 @@ def recover_stranded_execution(
         raise ValueError(reason)
     if decision.action == "normalize":
         owner.normalize_stranded_execution(kind)
-        return str(state["execution_ticket_id"])
+        return ticket_id
     reason = (
         "previous Devlegate owner was lost during unsafe execution stage "
         f"{stage or 'unknown'}; reconciliation is blocked"

@@ -23,7 +23,21 @@ from devlegate.log_reader import (
     ticket_log,
 )
 from devlegate.operational_log import execution_log_path
-from devlegate.runtime_store import SQLiteRuntimeStore
+from devlegate.runtime_store import AdmissionRequest, SQLiteRuntimeStore
+
+
+def _admit_execution(state, execution, ticket="ticket"):
+    store = SQLiteRuntimeStore(state, "key")
+    store.probe()
+    cycle = store.open_cycle(ticket)
+    _, revision = store.observe()
+    store.admit(
+        {"phase": "agent_running", "execution_id": execution},
+        AdmissionRequest(
+            execution, ticket, "a" * 40, "b" * 40, "c" * 40,
+            cycle_id=cycle.cycle_id if cycle is not None else None,
+        ), expected_revision=revision,
+    )
 
 
 def _report(control: Path, execution: str, ticket: str = "ticket") -> None:
@@ -129,9 +143,7 @@ def test_active_execution_resolves_before_report(tmp_path):
     state = tmp_path / "state"
     control = tmp_path / "control"
     identifier = "a" * 32
-    SQLiteRuntimeStore(state, "key").replace(
-        {"phase": "agent_running", "execution_id": identifier}
-    )
+    _admit_execution(state, identifier)
     path = execution_log_path(state, "key", identifier)
     path.parent.mkdir(parents=True)
     path.write_text("active\n")
@@ -153,9 +165,7 @@ def test_active_and_historical_prefixes_are_ambiguous(tmp_path):
     control = tmp_path / "control"
     current = "a" * 31 + "1"
     historical = "a" * 31 + "2"
-    SQLiteRuntimeStore(state, "key").replace(
-        {"phase": "agent_running", "execution_id": current}
-    )
+    _admit_execution(state, current)
     _report(control, historical, ticket="historical")
 
     with pytest.raises(LogReaderError, match="ambiguous"):
@@ -388,9 +398,7 @@ def test_execution_follow_drains_after_terminal_report(tmp_path, monkeypatch, ca
     identifier = "a" * 32
     state = tmp_path / "state"
     control = tmp_path / "control"
-    SQLiteRuntimeStore(state, "key").replace(
-        {"phase": "agent_running", "execution_id": identifier}
-    )
+    _admit_execution(state, identifier)
     path = execution_log_path(state, "key", identifier)
     path.parent.mkdir(parents=True)
     path.write_text("before\n")
@@ -416,13 +424,7 @@ def test_execution_follow_ignores_unrelated_invalid_report(
     identifier = "a" * 32
     state = tmp_path / "state"
     control = tmp_path / "control"
-    SQLiteRuntimeStore(state, "key").replace(
-        {
-            "phase": "agent_running",
-            "execution_id": identifier,
-            "execution_ticket_id": "ticket",
-        }
-    )
+    _admit_execution(state, identifier)
     path = execution_log_path(state, "key", identifier)
     path.parent.mkdir(parents=True)
     path.write_text("live\n")
@@ -490,13 +492,7 @@ def test_ticket_follow_ignores_unrelated_invalid_report(tmp_path, monkeypatch, c
     state = tmp_path / "state"
     control = tmp_path / "control"
     _ticket(control, "T-1", "todo")
-    SQLiteRuntimeStore(state, "key").replace(
-        {
-            "phase": "agent_running",
-            "execution_id": identifier,
-            "execution_ticket_id": "T-1",
-        }
-    )
+    _admit_execution(state, identifier, "T-1")
     log = execution_log_path(state, "key", identifier)
     log.parent.mkdir(parents=True)
     log.write_text("ticket\n")
@@ -539,13 +535,7 @@ def test_ticket_follow_does_not_replay_report_before_state_transition(
     state = tmp_path / "state"
     control = tmp_path / "control"
     _ticket(control, "T-1", "todo")
-    SQLiteRuntimeStore(state, "key").replace(
-        {
-            "phase": "agent_running",
-            "execution_id": first,
-            "execution_ticket_id": "T-1",
-        }
-    )
+    _admit_execution(state, first, "T-1")
     first_path = execution_log_path(state, "key", first)
     first_path.parent.mkdir(parents=True)
     first_path.write_text("first\n")
@@ -561,13 +551,7 @@ def test_ticket_follow_does_not_replay_report_before_state_transition(
             _commit_reports(control)
         elif calls == 2:
             second_path.write_text("second\n")
-            SQLiteRuntimeStore(state, "key").replace(
-                {
-                    "phase": "agent_running",
-                    "execution_id": second,
-                    "execution_ticket_id": "T-1",
-                }
-            )
+            _admit_execution(state, second, "T-1")
         elif calls == 3:
             _report(control, second, ticket="T-1")
             _commit_reports(control)
@@ -614,9 +598,7 @@ def test_execution_follow_ignores_leader_exit_before_terminal_report(
     identifier = "e" * 32
     state = tmp_path / "state"
     control = tmp_path / "control"
-    SQLiteRuntimeStore(state, "key").replace(
-        {"phase": "agent_running", "execution_id": identifier}
-    )
+    _admit_execution(state, identifier)
     path = execution_log_path(state, "key", identifier)
     path.parent.mkdir(parents=True)
     path.write_text("leader\n")
@@ -660,9 +642,7 @@ def test_execution_follow_waits_for_delayed_log_creation(tmp_path, monkeypatch, 
     identifier = "b" * 32
     state = tmp_path / "state"
     control = tmp_path / "control"
-    SQLiteRuntimeStore(state, "key").replace(
-        {"phase": "agent_running", "execution_id": identifier}
-    )
+    _admit_execution(state, identifier)
     path = execution_log_path(state, "key", identifier)
     calls = 0
 
@@ -684,10 +664,7 @@ def test_execution_follow_waits_for_delayed_log_creation(tmp_path, monkeypatch, 
 def test_execution_follow_zero_tail_includes_delayed_log(tmp_path, monkeypatch, capsys):
     identifier = "b" * 32
     state, control = tmp_path / "state", tmp_path / "control"
-    SQLiteRuntimeStore(state, "key").replace(
-        {"phase": "agent_running", "execution_id": identifier,
-         "execution_ticket_id": "ticket"}
-    )
+    _admit_execution(state, identifier)
     path = execution_log_path(state, "key", identifier)
     calls = 0
 
@@ -896,9 +873,7 @@ def test_ticket_snapshot_follow_share_global_tail(
     _commit_reports(control)
     _report(control, old, ticket="T-1")
     _commit_reports(control)
-    SQLiteRuntimeStore(state, "key").replace(
-        {"phase": "agent_running", "execution_id": active, "execution_ticket_id": "T-1"}
-    )
+    _admit_execution(state, active, "T-1")
     old_path = execution_log_path(state, "key", old)
     old_path.parent.mkdir(parents=True)
     first_path = execution_log_path(state, "key", first)
@@ -974,13 +949,7 @@ def test_bound_execution_follow_does_not_enumerate_other_tickets(
 ):
     state, control = tmp_path / "state", tmp_path / "control"
     execution = "c" * 32
-    SQLiteRuntimeStore(state, "key").replace(
-        {
-            "phase": "agent_running",
-            "execution_id": execution,
-            "execution_ticket_id": "T-1",
-        }
-    )
+    _admit_execution(state, execution, "T-1")
     path = execution_log_path(state, "key", execution)
     path.parent.mkdir(parents=True)
     path.write_text("start\n")
@@ -1006,15 +975,12 @@ def test_resolved_follow_observation_is_bounded(tmp_path, monkeypatch, capsys):
 
     state, control = tmp_path / "state", tmp_path / "control"
     execution = "c" * 32
-    SQLiteRuntimeStore(state, "key").replace(
-        {"phase": "agent_running", "execution_id": execution,
-         "execution_ticket_id": "T-1"}
-    )
+    _admit_execution(state, execution, "T-1")
     path = execution_log_path(state, "key", execution)
     path.parent.mkdir(parents=True)
     path.write_text("start\n")
     counts = {"loads": 0, "reports": 0, "scans": 0, "opens": 0}
-    load, report = SQLiteRuntimeStore.load, log_reader._execution_report
+    load, report = SQLiteRuntimeStore.observe_operation, log_reader._execution_report
     candidates, open_path = log_reader._report_candidates, Path.open
 
     def counted_load(store):
@@ -1042,7 +1008,7 @@ def test_resolved_follow_observation_is_bounded(tmp_path, monkeypatch, capsys):
         if sleeps == 3:
             _report(control, execution, ticket="T-1")
 
-    monkeypatch.setattr(SQLiteRuntimeStore, "load", counted_load)
+    monkeypatch.setattr(SQLiteRuntimeStore, "observe_operation", counted_load)
     monkeypatch.setattr(log_reader, "_execution_report", counted_report)
     monkeypatch.setattr(log_reader, "_report_candidates", counted_candidates)
     monkeypatch.setattr(Path, "open", counted_open)
@@ -1086,10 +1052,7 @@ def test_ticket_snapshot_marker_reports_workflow_state(tmp_path, state, detail):
 def test_follow_interrupt_does_not_print_terminal_marker(tmp_path, monkeypatch, capsys):
     state, control = tmp_path / "state", tmp_path / "control"
     execution = "a" * 32
-    SQLiteRuntimeStore(state, "key").replace(
-        {"phase": "agent_running", "execution_id": execution,
-         "execution_ticket_id": "T-1"}
-    )
+    _admit_execution(state, execution, "T-1")
     path = execution_log_path(state, "key", execution)
     path.parent.mkdir(parents=True)
     path.write_text("unfinished")
@@ -1116,10 +1079,7 @@ def _move(control, before, after):
 
 
 def _admit_log(state, execution):
-    SQLiteRuntimeStore(state, "key").replace(
-        {"phase": "agent_running", "execution_id": execution,
-         "execution_ticket_id": "T-1"}
-    )
+    _admit_execution(state, execution, "T-1")
     path = execution_log_path(state, "key", execution)
     path.parent.mkdir(parents=True, exist_ok=True)
     return path

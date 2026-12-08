@@ -435,7 +435,7 @@ class ReworkTransfer(TransferTransaction):
             if not self.installed:
                 raise ExecutionWorkspaceError("stale REWORK admission; candidate kept")
             owner._prove_bound_ticket_descendant(
-                current, control, identity.ticket, owner._state["selected_ticket_body"],
+                current, control, identity.ticket, owner._admitted_ticket().body,
             )
         store = owner._ticket_store(head=current, require_clean=True)
         reason = owner._control_descendant_adoption_error(
@@ -515,18 +515,22 @@ class ReworkTransfer(TransferTransaction):
         provenance = {**provenance, "admitted_base_head": target}
         if installed:
             provenance["installed_source"] = installed
-        intent = ResourceBinding.plan(
+        successor = ResourceBinding.plan(
             self.manager, execution_id=new_execution_id(), base=target,
             control=binding.intent["control"],
             ticket_blob=binding.intent["ticket_blob"],
             remote=owner.remote_name, remote_head=remote,
-        ).intent
+        )
+        intent = successor.intent
         intent["transfer_origin"] = origin_digest(provenance)
         owner._save_state(
             "agent_pending", clear_pre_worker_generation=True, transfer_progress=None,
+            admission=owner._admission_request(
+                successor, preceding_execution=binding.intent["execution_id"],
+            ),
             local_head=target, remote_head=target,
             rework_provenance=provenance, execution_id=intent["execution_id"],
-            execution_base_head=target, execution_admitted_base_head=target,
+            execution_base_head=target,
             execution_resource_binding=intent, execution_remote_head=remote,
             worker_identity=None,
         )

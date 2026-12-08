@@ -15,7 +15,7 @@ from _control_support import control_fixture, control_publisher, git, invoke
 from devlegate.runtime import (
     BlockedReason, DevlegateError, ExecutionPlan, ServiceSnapshot,
 )
-from devlegate.runtime_store import RuntimeStoreError
+from devlegate.runtime_store import AdmissionRequest, RuntimeStoreError
 from devlegate.service import ServiceEngine
 from devlegate.worker_egress import WorkerClaim, WorkerRunResult
 
@@ -345,17 +345,19 @@ def test_progress_remains_detached_during_lifecycle_git_read(tmp_path, monkeypat
 def _persist_active_execution(
     engine, phase, stage, execution_id="execution-1", worker_identity=None
 ):
+    base = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
+    control = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    blob = git(
+        engine.control_worktree, "rev-parse", "HEAD:kanban/todo/T-1.md",
+    ).stdout.strip()
     engine._save_state(
         phase,
-        local_head=engine._state.get("local_head", "unknown"),
-        remote_head=engine._state.get("remote_head", "unknown"),
+        admission=AdmissionRequest(execution_id, "T-1", control, blob, base),
+        local_head=base,
+        remote_head=base,
         changed_paths="",
-        control_head=engine._state.get("control_head", "unknown"),
-        selected_ticket_id="T-1",
-        selected_ticket_body="work\n",
-        execution_ticket_id="T-1",
-        execution_base_head=engine._state.get("local_head", "unknown"),
-        execution_control_head=engine._state.get("control_head", "unknown"),
+        control_head=control,
+        execution_base_head=base,
         execution_branch="devlegate/work/T-1",
         execution_path=str(engine.execution_worktree_root / "work" / "T-1"),
         execution_id=execution_id,
@@ -706,22 +708,7 @@ def test_worker_running_clears_when_worker_raises(tmp_path, monkeypatch):
 
 def test_stranded_agent_running_is_not_reported_as_live(tmp_path, monkeypatch):
     engine, _state = make_engine(tmp_path, monkeypatch)
-    engine._save_state(
-        "agent_running",
-        local_head=engine._state.get("local_head", "unknown"),
-        remote_head=engine._state.get("remote_head", "unknown"),
-        changed_paths="",
-        control_head=engine._state.get("control_head", "unknown"),
-        selected_ticket_id="T-1",
-        selected_ticket_body="work\n",
-        execution_ticket_id="T-1",
-        execution_base_head=engine._state.get("local_head", "unknown"),
-        execution_control_head=engine._state.get("control_head", "unknown"),
-        execution_branch="devlegate/work/T-1",
-        execution_path=str(engine.execution_worktree_root / "work" / "T-1"),
-        execution_id="stranded-execution",
-        execution_remote_head=None,
-    )
+    _persist_active_execution(engine, "agent_running", None, "stranded-execution")
     restarted = ServiceEngine(engine.env_file)
 
     snapshot = restarted.service_snapshot()

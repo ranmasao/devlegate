@@ -14,7 +14,7 @@ from time import perf_counter
 from types import SimpleNamespace
 
 from _control_support import *  # noqa: F403,F405
-from devlegate import recovery_workspace
+from devlegate.runtime_store import RuntimeStoreError
 import devlegate.execution_workspace as execution_workspace_module
 import devlegate.runtime as runtime_module
 from devlegate import tickets, workflow_projection
@@ -44,7 +44,7 @@ def cleanup_workflow_trace(monkeypatch):
     return counts
 
 
-def _bound_cleanup_workspace(manager, control, base, execution_id):
+def _bound_cleanup_workspace(manager, control, base, execution_id, *, owner=None):
     binding = ResourceBinding.plan(
         manager, execution_id=execution_id, base=base,
         control=git(control, "rev-parse", "HEAD").stdout.strip(),
@@ -52,8 +52,13 @@ def _bound_cleanup_workspace(manager, control, base, execution_id):
             control, "rev-parse", f"HEAD:kanban/todo/{manager.ticket_id}.md",
         ).stdout.strip(), remote="origin", remote_head=None,
     )
+    if owner is not None:
+        admit_binding(owner, binding)
     binding.record_intent()
-    return binding.prepare(remote_head=None), binding.intent["generation"]
+    workspace = binding.prepare(remote_head=None)
+    if owner is not None:
+        owner._save_state("idle", clear_execution=True)
+    return workspace, binding.intent["generation"]
 
 
 def _publish_done_execution(
@@ -1165,6 +1170,7 @@ def test_retirement_restart_restores_occupied_ref_after_delete_crash(
 ):
     """The durable intent repairs a ref lost before post-delete observation."""
     working, config, _state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
     branch = "devlegate/work/T-1"
     head = git(working, "rev-parse", "HEAD").stdout.strip()
@@ -1175,19 +1181,15 @@ def test_retirement_restart_restores_occupied_ref_after_delete_crash(
     )
     # Accepted cleanup can retire an older workspace while a different execution
     # owns agent_running. That state must still durably carry this delete intent.
+    admit_unprepared_execution(engine, "T-2", "live-execution", head)
     engine._state.update(
         {
             "phase": "agent_running",
             "local_head": head,
             "remote_head": head,
             "changed_paths": "",
-            "selected_ticket_id": "T-2",
-            "selected_ticket_body": "live execution",
-            "control_head": head,
-            "execution_ticket_id": "T-2",
             "execution_id": "live-execution",
             "execution_base_head": head,
-            "execution_control_head": head,
             "execution_remote_head": None,
             "execution_branch": "devlegate/work/T-2",
             "execution_path": str(engine.execution_worktree_root / "work/T-2"),
@@ -2177,19 +2179,15 @@ def test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution(tmp_p
 
     # T-2 is live and T-3's resolved reconciliation remains durable history.
     # Neither record names T-1's checkout, branch, execution, or checkpoint.
+    admit_unprepared_execution(engine, "T-2", "live-execution", checkpoint)
     engine._state.update(
         {
             "phase": "agent_running",
             "local_head": checkpoint,
             "remote_head": checkpoint,
             "changed_paths": "",
-            "selected_ticket_id": "T-2",
-            "selected_ticket_body": "live execution",
-            "control_head": checkpoint,
-            "execution_ticket_id": "T-2",
             "execution_id": "live-execution",
             "execution_base_head": checkpoint,
-            "execution_control_head": checkpoint,
             "execution_remote_head": None,
             "execution_branch": "devlegate/work/T-2",
             "execution_path": str(engine.execution_worktree_root / "work/T-2"),
@@ -2265,19 +2263,15 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
     )
     report = engine._accepted_execution_report("T-1")
     historical_checkpoint = git(control, "rev-parse", "HEAD").stdout.strip()
+    admit_unprepared_execution(engine, "T-2", "live-execution", checkpoint)
     engine._state.update(
         {
             "phase": "agent_running",
             "local_head": checkpoint,
             "remote_head": checkpoint,
             "changed_paths": "",
-            "selected_ticket_id": "T-2",
-            "selected_ticket_body": "live execution",
-            "control_head": checkpoint,
-            "execution_ticket_id": "T-2",
             "execution_id": "live-execution",
             "execution_base_head": checkpoint,
-            "execution_control_head": checkpoint,
             "execution_remote_head": None,
             "execution_branch": "devlegate/work/T-2",
             "execution_path": str(engine.execution_worktree_root / "work/T-2"),
@@ -2308,7 +2302,7 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
     )
 
     engine._retire_integrated_workspace(
-        "T-1", report, git(control, "rev-parse", "HEAD").stdout.strip()
+        "T-1", report, historical_checkpoint,
     )
 
     assert not workspace.path.exists()
@@ -2482,9 +2476,12 @@ def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
     engine = Devlegate(config)
     control = next((state / "worktrees").glob("*/control"))
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
-    workspace = ExecutionWorkspaceManager(
+    manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
-    ).prepare(checkpoint)
+    )
+    workspace, generation = _bound_cleanup_workspace(
+        manager, control, checkpoint, "done-execution", owner=engine,
+    )
     assert (
         git(
             working,
@@ -2494,7 +2491,9 @@ def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
         ).returncode
         == 0
     )
-    _publish_done_execution(control, workspace, "T-1", checkpoint, "done-execution")
+    _publish_done_execution(
+        control, workspace, "T-1", checkpoint, "done-execution", generation=generation,
+    )
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
@@ -2517,7 +2516,6 @@ def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
                 engine._state.update(
                     {
                         "phase": "agent_running",
-                        "execution_ticket_id": report.ticket_id,
                         "execution_id": report.execution_id,
                         "execution_branch": report.execution_branch,
                         "execution_path": report.execution_path,
@@ -3260,6 +3258,9 @@ def test_zero_delta_product_drift_preserves_old_report_and_admits_fresh_executio
     assert pending["status"] == "pending_admission"
     assert pending["original_base"] == base
     assert pending["worker_checkpoint"] == base
+    stale_admission = engine._runtime_store.execution(pending["stale_execution_id"])
+    with pytest.raises(RuntimeStoreError, match="missing execution admission"):
+        engine._runtime_store.execution(pending["fresh_execution_id"])
     assert engine._state.get("reconciliation") is None
 
     control = next((state / "worktrees").glob("*/control"))
@@ -3282,6 +3283,10 @@ def test_zero_delta_product_drift_preserves_old_report_and_admits_fresh_executio
     assert run_test_iteration(restarted) == 0
     assert fresh_ids == [pending["fresh_execution_id"]]
     assert fresh_ids[0] != old_id
+    fresh_admission = restarted._execution_admission()
+    assert fresh_admission.cycle_id == stale_admission.cycle_id
+    assert fresh_admission.predecessor_id == stale_admission.execution_id
+    assert restarted._runtime_store.execution(old_id) == stale_admission
     fresh_report = ExecutionReportStore(control).read("T-1", fresh_ids[0])
     product_b = git(working, "rev-parse", "HEAD").stdout.strip()
     assert product_b != base
@@ -3380,6 +3385,8 @@ def test_zero_delta_ticket_state_change_skips_fresh_execution(tmp_path, monkeypa
     assert run_test_iteration(restarted) == 0
     assert restarted._state.get("automatic_retry") is None
     assert restarted._state["last_automatic_retry"]["status"] == "not_admitted"
+    with pytest.raises(RuntimeStoreError, match="missing execution admission"):
+        restarted._runtime_store.execution(pending["fresh_execution_id"])
     assert (
         restarted._state["last_automatic_retry"]["stale_execution_id"]
         == (pending["stale_execution_id"])
@@ -4208,39 +4215,6 @@ def test_dirty_execution_worktree_is_preserved(tmp_path):
     assert marker.read_text() == "unique worker work\n"
 
 
-def test_dirty_published_rework_workspace_is_reusable_before_worker_launch(
-    tmp_path, monkeypatch
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    devlegate = Devlegate(config)
-    base = git(working, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(
-        working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
-    )
-    workspace = manager.prepare(base)
-    marker = workspace.path / "interrupted-worker-edit.txt"
-    marker.write_text("preserve\n")
-    bound = {
-        "phase": "agent_pending",
-        "execution_ticket_id": "T-1",
-        "execution_id": "a" * 32,
-        "execution_base_head": base,
-        "execution_branch": workspace.branch,
-        "execution_path": str(workspace.path),
-        "execution_remote_head": workspace.head,
-        "worker_identity": None,
-        "rework_provenance": {},
-        "transfer_progress": {"candidate": {"head": workspace.head}},
-    }
-
-    inspection = recovery_workspace.inspect_bound_workspace(devlegate, bound)
-
-    assert inspection.classification == "REUSABLE"
-    assert marker.read_text() == "preserve\n"
-
-
 def test_execution_path_conflict_fails_closed(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
@@ -4357,11 +4331,7 @@ def test_lost_generation_after_product_advance_is_not_recreated(tmp_path, monkey
         remote_head=persisted_state["remote_head"],
         changed_paths="",
         control_head=persisted_state["control_head"],
-        selected_ticket_id="T-1",
-        selected_ticket_body="work\n",
-        execution_ticket_id="T-1",
         execution_base_head=persisted_state["execution_base_head"],
-        execution_control_head=persisted_state["execution_control_head"],
         execution_branch="devlegate/work/T-1",
         execution_path=str(execution),
     )

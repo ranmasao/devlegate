@@ -152,7 +152,7 @@ class ActiveTransfer(TransferTransaction):
         if workspace.dirty:
             raise ExecutionWorkspaceError("installed update-base checkout is dirty")
         owner, binding, identity = self.owner, self.binding, self.identity
-        ticket = self.require_authority()
+        self.require_authority()
         checkpoint, target = workspace.head, identity.target
         remote = binding.latest_remote(binding.intent["prior_remote"])
         source = self.reconciliation
@@ -166,6 +166,9 @@ class ActiveTransfer(TransferTransaction):
             ), checkpoint, replay=True)
         owner._save_state(
             "agent_pending", clear_execution=True, clear_pre_worker_generation=True,
+            admission=owner._admission_request(
+                binding, preceding_execution=source["execution_id"],
+            ),
             transfer_progress=None, rework_provenance=None,
             reconciliation={
                 **source, "status": "resolved", "resolution": "update-base",
@@ -179,12 +182,7 @@ class ActiveTransfer(TransferTransaction):
             },
             local_head=target, remote_head=target, changed_paths="",
             control_head=binding.intent["control"],
-            selected_ticket_id=ticket.id, selected_ticket_body=ticket.body,
-            selected_ticket_title=ticket.title,
-            selected_ticket_dependencies=list(ticket.depends_on),
-            execution_ticket_id=ticket.id, execution_base_head=target,
-            execution_admitted_base_head=target,
-            execution_control_head=binding.intent["control"],
+            execution_base_head=target,
             execution_branch=workspace.branch, execution_path=str(workspace.path),
             execution_id=binding.intent["execution_id"], execution_remote_head=remote,
             execution_resource_binding=binding.intent, worker_identity=None,

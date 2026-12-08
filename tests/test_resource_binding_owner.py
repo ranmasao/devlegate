@@ -4,6 +4,7 @@
 """Admission and effect receipts under the real serialized service owner."""
 
 import json
+import sqlite3
 
 import pytest
 from _control_support import (
@@ -17,6 +18,7 @@ from runtime_helpers import run_test_iteration
 from devlegate.execution_workspace import ExecutionWorkspaceError
 from devlegate.resource_binding import ResourceBinding
 from devlegate.runtime import DevlegateError
+from devlegate.runtime_store import RuntimeStoreError
 from devlegate.worker_egress import WorkerClaim, WorkerRunResult
 from devlegate.worker_supervisor import WorkerProcessIdentity
 
@@ -43,6 +45,19 @@ def engine(tmp_path, monkeypatch):
     return owner, config
 
 
+def test_retired_admission_payload_is_refused_without_conversion(engine):
+    owner, config = engine
+    before = owner._runtime_store.observe()
+    with pytest.raises(DevlegateError, match="retired runtime assignment fields"):
+        owner._save_state("idle", selected_ticket_body="legacy assignment")
+    assert owner._runtime_store.observe() == before
+    incompatible = {**before[0], "execution_control_head": "legacy admission"}
+    owner._runtime_store.replace(incompatible)
+    with pytest.raises(DevlegateError, match="retired runtime assignment fields"):
+        Devlegate(config)
+    assert owner._runtime_store.load() == incompatible
+
+
 def test_owner_admission_proof_and_restart_are_read_only(engine, monkeypatch):
     owner, config = engine
     observed = []
@@ -50,6 +65,21 @@ def test_owner_admission_proof_and_restart_are_read_only(engine, monkeypatch):
 
     def record(binding):
         assert owner._state["execution_resource_binding"] == binding.intent
+        observation = owner._runtime_store.observe_operation()
+        admission = observation.admission
+        assert admission.execution_id == binding.intent["execution_id"]
+        assert admission.cycle_id == admission.execution_id
+        assert admission.predecessor_id is None
+        assert admission.ticket_id == binding.manager.ticket_id
+        assert admission.admitted_control == binding.intent["control"]
+        assert admission.admitted_spec_blob == binding.intent["ticket_blob"]
+        assert admission.admitted_base == binding.intent["base"]
+        assert observation.cycle_closed is False
+        assert not {
+            "selected_ticket_id", "selected_ticket_body", "selected_ticket_title",
+            "selected_ticket_dependencies", "execution_ticket_id",
+            "execution_control_head", "execution_admitted_base_head",
+        } & observation.state.keys()
         assert not binding.manager.path.exists()
         assert not binding.manager._branch_exists()
         observed.append(binding.intent["generation"])
@@ -66,6 +96,162 @@ def test_owner_admission_proof_and_restart_are_read_only(engine, monkeypatch):
     restarted = Devlegate(config)
     assert restarted.execution_resource_proof() == proof
     assert owner._runtime_store.observe() == before
+
+
+def test_original_assignment_survives_placement_loss_and_amendment(engine, monkeypatch):
+    owner, config = engine
+    original = ResourceBinding.record_intent
+    monkeypatch.setattr(
+        ResourceBinding, "record_intent",
+        lambda _binding: (_ for _ in ()).throw(InjectedCrash()),
+    )
+    with pytest.raises(InjectedCrash):
+        run_test_iteration(owner)
+    admission = owner._execution_admission()
+    assignment = owner._admitted_ticket()
+    control = owner.control_worktree
+    git(control, "mv", "kanban/todo/T-1.md", "kanban/backlog/T-1.md")
+    git(control, "commit", "-m", "defer pending assignment")
+    git(control, "push", "origin", owner.control_branch)
+    restarted = Devlegate(config)
+    with restarted._lock():
+        restarted._sync_control()
+    assert restarted._admitted_ticket() == assignment
+    assert restarted.status_view().plan.action == "blocked"
+    git(control, "mv", "kanban/backlog/T-1.md", "kanban/todo/T-1.md")
+    path = control / "kanban/todo/T-1.md"
+    path.write_text(path.read_text().replace("work\n", "amended assignment\n"))
+    git(control, "commit", "-am", "amend pending assignment")
+    git(control, "push", "origin", owner.control_branch)
+    with restarted._lock():
+        restarted._sync_control()
+    assert restarted._admitted_ticket() == assignment
+    plan = restarted.status_view().plan
+    assert plan.action == "blocked" and "eligibility" in plan.reason
+    assert restarted._execution_admission() == admission
+    monkeypatch.setattr(ResourceBinding, "record_intent", original)
+    monkeypatch.setattr(
+        restarted._workers, "run", lambda *_a, **_k: pytest.fail("amended launch"),
+    )
+    with pytest.raises(DevlegateError, match="changed execution ticket eligibility"):
+        run_test_iteration(restarted)
+    assert not restarted.execution_worktree_root.joinpath("work", "T-1").exists()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_owner_admission_commit_failure_never_launches_or_splits(
+    engine, monkeypatch, committed,
+):
+    owner, config = engine
+    commit = owner._runtime_store._commit
+    attempts = []
+
+    def fail(connection):
+        rows = connection.execute("SELECT execution_id FROM execution").fetchall()
+        if rows:
+            attempts.extend(row[0] for row in rows)
+            if committed:
+                commit(connection)
+            raise sqlite3.OperationalError("injected admission commit failure")
+        commit(connection)
+
+    monkeypatch.setattr(owner._runtime_store, "_commit", fail)
+    monkeypatch.setattr(
+        owner._workers, "run", lambda *_a, **_k: pytest.fail("failed admission launch"),
+    )
+    with pytest.raises(DevlegateError, match="injected admission commit failure"):
+        run_test_iteration(owner)
+    identity, = attempts
+    assert owner._state_write_uncertain
+    if committed:
+        assert owner._runtime_store.execution(identity).cycle_id == identity
+        assert owner._runtime_store.load()["execution_id"] == identity
+    else:
+        with pytest.raises(RuntimeStoreError, match="missing execution admission"):
+            owner._runtime_store.execution(identity)
+        assert owner._runtime_store.open_cycle("T-1") is None
+        assert owner._runtime_store.load().get("execution_id") is None
+    assert not owner.execution_worktree_root.joinpath("work", "T-1").exists()
+    assert not (owner.execution_worktree_root / "bindings").exists()
+    restarted = Devlegate(config)
+    assert restarted._state.get("execution_id") == (identity if committed else None)
+    if committed:
+        launched = []
+
+        def worker(_workspace, _prompt, *, execution_id, **_kwargs):
+            launched.append(execution_id)
+            return WorkerRunResult(
+                0, None, WorkerClaim("completed", "resumed", (), ()), None,
+            )
+
+        monkeypatch.setattr(restarted._workers, "run", worker)
+        assert run_test_iteration(restarted) == 0
+        assert launched == [identity]
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_done_ack_failure_recovers_exact_cycle_and_reopen_is_fresh(
+    engine, monkeypatch, committed,
+):
+    owner, config = engine
+    assert run_test_iteration(owner) == 0
+    admitted = owner._execution_admission()
+    control = owner.control_worktree
+    report = json.loads((control / "executions/T-1" / (
+        admitted.execution_id + ".json"
+    )).read_text())
+    review = control / "reviews/T-1" / (admitted.execution_id + ".md")
+    review.parent.mkdir(parents=True, exist_ok=True)
+    review.write_text(
+        "<!-- devlegate-review-v1\nticket: T-1\n"
+        f"execution: {admitted.execution_id}\n"
+        f"checkpoint: {report['workspace_head']}\n"
+        f"control: {admitted.admitted_control}\n"
+        "disposition: accept\n-->\nVerified the implementation.\n"
+    )
+    git(control, "mv", "kanban/review/T-1.md", "kanban/accepted/T-1.md")
+    git(control, "add", "reviews")
+    git(control, "commit", "-m", "accept implementation")
+    git(control, "push", "origin", owner.control_branch)
+    commit = owner._runtime_store._commit
+
+    def fail(connection):
+        if connection.execute("SELECT 1 FROM cycle WHERE closed = 1").fetchone():
+            if committed:
+                commit(connection)
+            raise sqlite3.OperationalError("injected closure commit failure")
+        commit(connection)
+
+    monkeypatch.setattr(owner._runtime_store, "_commit", fail)
+    with pytest.raises(DevlegateError, match="injected closure commit failure"):
+        run_test_iteration(owner)
+    assert (control / "kanban/done/T-1.md").is_file()
+    observation = owner._runtime_store.observe_operation()
+    assert observation.cycle_closed is committed
+    assert (observation.state["accepted_integration"] is None) is committed
+    assert observation.admission == admitted
+    restarted = Devlegate(config)
+    monkeypatch.setattr(
+        restarted._workers, "run", lambda *_a, **_k: pytest.fail("DONE launch"),
+    )
+    assert run_test_iteration(restarted) == 0
+    observation = restarted._runtime_store.observe_operation()
+    assert observation.cycle_closed is True
+    assert observation.state["accepted_integration"] is None
+    assert observation.admission == admitted
+    before = restarted._runtime_store.observe()
+    with pytest.raises(DevlegateError, match="closed implementation cycle"):
+        restarted._save_state("agent_pending")
+    assert restarted._runtime_store.observe() == before
+    git(control, "mv", "kanban/done/T-1.md", "kanban/todo/T-1.md")
+    git(control, "commit", "-m", "reopen implementation")
+    git(control, "push", "origin", owner.control_branch)
+    monkeypatch.setattr(restarted._workers, "run", owner._workers.run)
+    assert run_test_iteration(restarted) == 0
+    fresh = restarted._execution_admission()
+    assert fresh.cycle_id == fresh.execution_id != admitted.cycle_id
+    assert fresh.predecessor_id is None
+    assert restarted._runtime_store.execution(admitted.execution_id) == admitted
 
 
 @pytest.mark.parametrize("operation", ["worker", "checkpoint", "publication"])
@@ -163,6 +349,7 @@ def test_admission_crash_before_independent_intent_replays_only_absent_resources
     with pytest.raises(InjectedCrash):
         run_test_iteration(owner)
     intent = owner._state["execution_resource_binding"]
+    admitted = owner._execution_admission()
     assert not owner.execution_worktree_root.joinpath("work", "T-1").exists()
     assert not git(owner.repo, "for-each-ref", intent["ref"]).stdout
     monkeypatch.setattr(ResourceBinding, "record_intent", original)
@@ -177,6 +364,8 @@ def test_admission_crash_before_independent_intent_replays_only_absent_resources
     monkeypatch.setattr(restarted._workers, "run", worker)
     assert run_test_iteration(restarted) == 0
     assert restarted._state["execution_resource_binding"] == intent
+    assert restarted._execution_admission() == admitted
+    assert restarted._runtime_store.open_cycle("T-1") == admitted
     assert restarted.execution_resource_proof().local_state == "proved"
 
 
@@ -198,7 +387,9 @@ def test_worker_preparation_refuses_lost_or_changed_bound_identity(
     launches = []
     monkeypatch.setattr(ResourceBinding, "record_intent", lose_binding)
     monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: launches.append(1))
-    with pytest.raises(DevlegateError, match="durable execution identity"):
+    with pytest.raises(
+        DevlegateError, match="durable execution identity|missing execution admission",
+    ):
         run_test_iteration(owner)
     assert not launches
     intent, = intents

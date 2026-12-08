@@ -146,11 +146,14 @@ def test_reset_requeues_exact_blob_and_discards_rework(owner, state, monkeypatch
     reports_before = git(owner.control_worktree, "ls-tree", "-r", "HEAD",
                          "executions", "reviews").stdout
     old_execution = owner._state["execution_id"]
+    old_admission = owner._execution_admission()
     with owner._lock():
         ack = admit(owner, "T-1")
         assert admit(owner, "T-1") == ack
         advance(owner)
     assert owner._state["ticket_reset"]["status"] == "queued"
+    assert owner._runtime_store.open_cycle("T-1") is None
+    assert owner._state["ticket_reset"]["cycle_execution_id"] == old_execution
     assert git(owner.control_worktree, "rev-parse",
                f"HEAD:{owner.todo_path}/T-1.md").stdout.strip() == blob
     assert git(owner.control_worktree, "ls-tree", "-r", "HEAD",
@@ -177,6 +180,8 @@ def test_reset_requeues_exact_blob_and_discards_rework(owner, state, monkeypatch
     assert run_test_iteration(owner) == 0
     assert len(captured) == 1
     assert captured[0][2] != old_execution
+    assert owner._execution_admission().cycle_id != old_admission.cycle_id
+    assert owner._runtime_store.execution(old_execution) == old_admission
     assert "PAST_FEEDBACK_MUST_NOT_CONTINUE" not in captured[0][1]
     assert captured[0][0].head == current_product
     assert owner._workers.opencode_model == "fresh-model"
@@ -196,6 +201,32 @@ def test_reset_forbidden_workflow_does_not_admit(owner, state):
     with pytest.raises(TicketError, match="workflow prohibits"):
         admit(owner, "T-1")
     assert "ticket_reset" not in owner._state
+
+
+def test_reset_deferred_cycle_does_not_close_or_retire_bound_other_work(owner):
+    target = owner._execution_admission()
+    control = owner.control_worktree
+    git(control, "mv", "kanban/review/T-1.md", "kanban/backlog/T-1.md")
+    (control / "kanban/todo/T-2.md").write_text(
+        '---\n"type": "devlegate.ticket"\n"title": "Independent work"\n---\nwork\n',
+    )
+    git(control, "add", "kanban")
+    git(control, "commit", "-m", "defer first cycle and admit independent work")
+    git(control, "push", "origin", owner.control_branch)
+    assert run_test_iteration(owner) == 0
+    other = owner._execution_admission()
+    assert other.ticket_id == "T-2" and other.cycle_id != target.cycle_id
+    binding = owner._execution_generation_binding()
+    before = binding.require_local(clean=True).head
+    with owner._lock():
+        admit(owner, "T-1")
+        assert owner._state["ticket_reset"]["cycle_execution_id"] == target.execution_id
+        advance(owner)
+    assert owner._runtime_store.open_cycle("T-1") is None
+    assert owner._runtime_store.open_cycle("T-2") == other
+    assert owner._execution_admission() == other
+    assert binding.require_local(clean=True).head == before
+    assert owner._execution_remote_head(binding.manager.branch) == before
 
 
 def test_reset_stopped_dirty_generation_restarts_without_old_content(
@@ -436,6 +467,8 @@ def test_reset_effect_ack_loss_replays_exact_namespace(
     (path / "implementation.txt").write_text("discard tracked changes on replay\n")
     (path / "new-source").write_text("discard untracked changes on replay\n")
     ack = admit(owner, "T-1")
+    cycle = owner._runtime_store.open_cycle("T-1")
+    assert cycle is not None
     original = retirement.observe_git
     interrupted = []
 
@@ -458,11 +491,14 @@ def test_reset_effect_ack_loss_replays_exact_namespace(
     with pytest.raises(OSError, match="lost Git acknowledgement"):
         advance(owner)
     assert interrupted
+    assert owner._runtime_store.open_cycle("T-1") == cycle
     assert admit(owner, "T-1")["status"] == "blocked"
     restored = Devlegate(owner.env_file)
     assert admit(restored, "T-1")["operation_id"] == ack["operation_id"]
     assert run_test_iteration(restored) == 0
     assert restored._state["ticket_reset"]["status"] == "queued"
+    assert restored._runtime_store.open_cycle("T-1") is None
+    assert restored._runtime_store.execution(cycle.execution_id) == cycle
 
 
 @pytest.mark.parametrize(
@@ -824,7 +860,7 @@ def test_worker_retirement_refusal_is_independent_of_reset_history(
         with pytest.raises(DevlegateError, match="worker retirement is unproven"):
             run_test_iteration(owner)
         state = owner._runtime_store.observe()[0]
-        assert state["execution_ticket_id"] == ticket_id
+        assert owner._execution_admission(state["execution_id"]).ticket_id == ticket_id
         assert state["execution_id"] == runs[-1]
         assert state["execution_stage"] == "worker-running"
         identity = state["worker_identity"]

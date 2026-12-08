@@ -97,6 +97,71 @@ def state_payload(state_dir):
     connection.close()
     return json.loads(payload)
 
+def state_admission(state_dir, execution_id=None):
+    from devlegate.runtime_store import SQLiteRuntimeStore
+
+    database = next(state_dir.glob("*.sqlite3"))
+    store = SQLiteRuntimeStore(state_dir, database.stem)
+    return (store.execution(execution_id) if execution_id is not None
+            else store.observe_operation().admission)
+
+def admit_binding(engine, binding, *, preceding_execution=None):
+    """Fixture admission uses the same owner transaction as ordinary work."""
+    intent, manager = binding.intent, binding.manager
+    engine._save_state(
+        "agent_pending", clear_execution=True, clear_pre_worker_generation=True,
+        admission=engine._admission_request(
+            binding, preceding_execution=preceding_execution,
+        ),
+        execution_id=intent["execution_id"], execution_base_head=intent["base"],
+        execution_branch=manager.branch, execution_path=str(manager.path),
+        execution_resource_binding=intent, execution_remote_head=intent["prior_remote"],
+        local_head=intent["base"], remote_head=intent["base"], changed_paths="",
+        control_head=intent["control"], worker_identity=None,
+    )
+
+def persist_pending_admission(engine):
+    """Stop the real ordinary owner after SQL admission and before preparation."""
+    from unittest.mock import patch
+    from devlegate.resource_binding import ResourceBinding
+
+    class AdmissionPause(BaseException):
+        pass
+
+    with patch.object(ResourceBinding, "record_intent", side_effect=AdmissionPause):
+        with pytest.raises(AdmissionPause):
+            run_test_iteration(engine)
+    return engine._execution_admission()
+
+def admit_unprepared_execution(engine, ticket_id, execution_id, base):
+    """Set up an exact admitted context for lower-boundary ownership tests.
+
+    No independent resource intent is fabricated; this context cannot launch.
+    """
+    from devlegate.runtime_store import AdmissionRequest
+
+    control = engine.control_worktree
+    path = control / engine.todo_path / f"{ticket_id}.md"
+    if not path.exists():
+        path.write_text(
+            '---\n"type": "devlegate.ticket"\n"title": "Other work"\n---\nwork\n',
+        )
+        git(control, "add", str(path))
+        git(control, "commit", "-m", "admitted unrelated execution fixture")
+    head = git(control, "rev-parse", "HEAD").stdout.strip()
+    blob = git(
+        control, "rev-parse", f"{head}:{engine.todo_path}/{ticket_id}.md",
+    ).stdout.strip()
+    engine._save_state(
+        "agent_pending", clear_execution=True, clear_pre_worker_generation=True,
+        admission=AdmissionRequest(execution_id, ticket_id, head, blob, base),
+        execution_id=execution_id, execution_base_head=base,
+        execution_branch=f"devlegate/work/{ticket_id}",
+        execution_path=str(engine.execution_worktree_root / "work" / ticket_id),
+        execution_remote_head=None, worker_identity=None,
+        local_head=base, remote_head=base, changed_paths="", control_head=head,
+    )
+
 def persist_agent_running(
     devlegate,
     state,
@@ -124,6 +189,7 @@ def persist_agent_running(
         ).stdout.strip(),
         remote="origin", remote_head=None,
     )
+    admit_binding(devlegate, binding)
     binding.record_intent()
     workspace = binding.prepare(remote_head=None)
     if checkpointed:
@@ -153,13 +219,7 @@ def persist_agent_running(
         handled_control_head=control_head,
         handled_todo_fingerprint=todo_fingerprint,
         control_head=control_head,
-        selected_ticket_id=ticket_id,
-        selected_ticket_body="work\n",
-        selected_ticket_title="Control ticket",
-        selected_ticket_dependencies=[],
-        execution_ticket_id=ticket_id,
         execution_base_head=code_head,
-        execution_control_head=control_head,
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
         execution_id=execution_id,
@@ -212,6 +272,7 @@ def prepare_bound_publication(
         manager, execution_id=execution_id, base=base, control=control_head,
         ticket_blob=ticket_blob, remote="origin", remote_head=remote_head,
     )
+    admit_binding(engine, binding)
     binding.record_intent()
     workspace = binding.prepare(remote_head=remote_head)
     binding.begin_operation("worker", {"start": workspace.head})
@@ -234,10 +295,8 @@ def prepare_bound_publication(
     )
     engine._save_state(
         "agent_running",
-        execution_ticket_id="T-1",
         execution_id=execution_id,
         execution_base_head=base,
-        execution_control_head=control_head,
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
         execution_resource_binding=binding.intent,
@@ -246,8 +305,6 @@ def prepare_bound_publication(
         local_head=workspace.head,
         remote_head=base,
         changed_paths="implementation.txt",
-        selected_ticket_id="T-1",
-        selected_ticket_body="Bound publication proof",
         control_head=control_head,
         execution_stage="post-worker",
         pending_execution_report=report.as_dict(),
@@ -282,6 +339,7 @@ def prepare_bound_publication_with_predecessor(engine):
         "predecessor_execution": prior.intent["execution_id"],
         "predecessor_generation": prior.intent["generation"],
     })
+    admit_binding(engine, binding, preceding_execution=prior.intent["execution_id"])
     binding.record_intent()
     workspace = binding.prepare_handoff(prior, remote_head=predecessor)
     binding.begin_operation("worker", {"start": workspace.head})
@@ -305,10 +363,8 @@ def prepare_bound_publication_with_predecessor(engine):
     )
     engine._save_state(
         "agent_running",
-        execution_ticket_id="T-1",
         execution_id=binding.intent["execution_id"],
         execution_base_head=base,
-        execution_control_head=control_head,
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
         execution_resource_binding=binding.intent,
@@ -317,8 +373,6 @@ def prepare_bound_publication_with_predecessor(engine):
         local_head=workspace.head,
         remote_head=base,
         changed_paths="implementation.txt",
-        selected_ticket_id="T-1",
-        selected_ticket_body="Bound publication proof",
         control_head=control_head,
         execution_stage="post-worker",
         pending_execution_report=report.as_dict(),
@@ -518,6 +572,7 @@ def fixture_workspace(engine, base, execution_id):
         ticket_blob=git(control, "rev-parse", "HEAD:kanban/todo/T-1.md").stdout.strip(),
         remote="origin", remote_head=None,
     )
+    admit_binding(engine, binding)
     binding.record_intent()
     return binding.prepare(remote_head=None)
 
@@ -542,13 +597,7 @@ def _persist_pending_execution(
         remote_head=base_head,
         changed_paths="",
         control_head=control_head,
-        selected_ticket_id="T-1",
-        selected_ticket_body="work\n",
-        selected_ticket_title="Control ticket",
-        selected_ticket_dependencies=[],
-        execution_ticket_id="T-1",
         execution_base_head=base_head,
-        execution_control_head=control_head,
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
         execution_id=execution_id,

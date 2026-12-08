@@ -23,6 +23,8 @@ class WorkflowRecoveryError(Exception):
 
 class WorkflowRecoveryCapabilities(Protocol):
     def recovery_state(self) -> dict[str, object]: ...
+
+    def recovery_bound_ticket_id(self, state: dict[str, object]) -> str | None: ...
     def recovery_require_checkpoint_authority(
         self, report: ExecutionReport
     ) -> None: ...
@@ -224,7 +226,7 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
 def recover_lifecycle_report(owner: WorkflowRecoveryCapabilities) -> ExecutionReport:
     """Load and prove the report at the lifecycle WAL boundary."""
     state = owner.recovery_state()
-    ticket_id = state.get("execution_ticket_id")
+    ticket_id = owner.recovery_bound_ticket_id(state)
     execution_id = state.get("execution_id")
     if not isinstance(ticket_id, str) or not isinstance(execution_id, str):
         raise WorkflowRecoveryError("lifecycle recovery identity is incomplete")

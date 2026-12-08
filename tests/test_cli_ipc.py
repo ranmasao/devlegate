@@ -6,6 +6,7 @@
 
 from _cli_support import *  # noqa: F403,F405
 from _cli_support import __version__
+from _control_support import state_admission
 
 def test_version_does_not_contact_daemon(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["devlegate", "version"])
@@ -174,7 +175,8 @@ def test_real_service_drop_retire_old_lineage_and_runs_fresh(
         )
         old_state = _disk_state(config)
         old_execution = old_state["execution_id"]
-        old_control = old_state["execution_control_head"]
+        old_admission = state_admission(service.locator.state_dir, old_execution)
+        old_control = old_admission.admitted_control
         publisher_control = _ensure_publisher_control(git_fixture)
         git(publisher_control, "fetch", "origin", "devlegate/control")
         git(publisher_control, "reset", "--hard", "origin/devlegate/control")
@@ -204,7 +206,9 @@ def test_real_service_drop_retire_old_lineage_and_runs_fresh(
         blocked_state = _disk_state(config)
         assert blocked_state["phase"] == "agent_running"
         assert blocked_state["execution_id"] == old_execution
-        assert blocked_state["execution_control_head"] == old_control
+        assert state_admission(service.locator.state_dir, old_execution) == (
+            old_admission
+        )
         assert blocked_state["pending_execution_report"]["conclusion"] == "completed"
         old_checkpoint = blocked_state["pending_execution_report"]["workspace_head"]
         old_workspace = Path(blocked_state["execution_path"])
@@ -241,7 +245,9 @@ def test_real_service_drop_retire_old_lineage_and_runs_fresh(
             == later_control
         )
         assert recovered["execution_id"] == old_execution
-        assert recovered["execution_control_head"] == old_control
+        assert state_admission(service.locator.state_dir, old_execution) == (
+            old_admission
+        )
         assert recovered["pending_execution_report"]["workspace_head"] == old_checkpoint
         assert recovered["execution_stage"] == "lifecycle"
         assert recovered["worker_identity"] is None
@@ -295,8 +301,12 @@ def test_real_service_drop_retire_old_lineage_and_runs_fresh(
         )
         fresh = _disk_state(config)
         assert fresh["execution_id"] != old_execution
-        assert fresh["execution_ticket_id"] == replacement_id
-        assert fresh["execution_control_head"] != old_control
+        fresh_admission = state_admission(
+            service.locator.state_dir, fresh["execution_id"],
+        )
+        assert fresh_admission.ticket_id == replacement_id
+        assert fresh_admission.admitted_control != old_control
+        assert fresh_admission.cycle_id != old_admission.cycle_id
         assert fresh["execution_base_head"] == fresh["local_head"]
         assert "## Work Directive\nRESUME:" not in marker.read_text()
         replay = ServiceEngine(config)
