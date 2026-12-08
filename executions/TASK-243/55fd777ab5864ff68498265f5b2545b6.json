@@ -1,0 +1,30 @@
+{
+  "code_base_head": "c54771dea5f74be3eb6eeabb9d31203c6bc90e46",
+  "conclusion": "completed",
+  "control_head": "3783b86c8899585ffafed08be8466e876c5edd76",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-243",
+  "execution_id": "55fd777ab5864ff68498265f5b2545b6",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-243",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-243/55fd777ab5864ff68498265f5b2545b6.md",
+  "report_sha256": "13d73ac2409c117f24fca7e514cb33d4cd3ee8883ee1b633186c4e8570766c0e",
+  "resource_generation": "61f0a47cd0afc6ee71942a11aa5477bd5091bac55da7406ec3ed3a76d2312b16",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-243",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "## Implemented\n\n- SQLite `execution` and `cycle` relations are the admission authority. Admission, cycle creation, predecessor linking and coordinator binding commit in one transaction; first execution ID identifies the cycle; closed cycles are retained and never reopened; later admissions start a new cycle.\n- Ordinary admission, pending replay, active-transfer completion, stale REWORK continuation, reset admission and abandonment admission use the owner state-write/revision boundary and exact immutable admitted spec/control rows.\n- DONE acknowledgement, reset requeue activation after generation disposition, completed exact DROP and verified target abandonment close the operation's exact cycle using pinned execution IDs, including reset/abandonment targets that are not the currently bound execution.\n- Retired coordinator JSON fields (`selected_ticket_*`, `execution_ticket_id`, overloaded `execution_control_head`, `execution_admitted_base_head`) are refused if present and removed from production consumers. `selected_ticket_id` remains only in presentation snapshots/inspection; `execution_base_head` remains the effective resource base.\n- Recovery, log-reader, inspection, reset, transfer, rework and report consumers now read ticket identity from the bound admission/execution relations. Pending replay and historical exact-execution reads use original admission coordinates.\n- Added a rework validation fallback: when a waiting rework has lost its execution resource binding, the reviewed ticket is derived from the immutable `reviews/<ticket>/<execution>.md` artifact before binding validation.\n- Test fixtures now create real admission rows instead of synthetic execution IDs, and the abandonment publication fixture admits its successor through the normal binding path.\n\nNo migration, legacy importer, dual write or compatibility alias was added. Older schema versions, retired JSON and missing bound admission rows refuse use as specified.\n\n## Validation\n\n- `./dev lint` \u2014 All checks passed.\n- `git diff --check` \u2014 clean.\n- `./dev test tests/test_runtime_store.py tests/test_resource_binding_owner.py -q` \u2014 64 passed.\n- `./dev test tests/test_rework_handoff.py -q` \u2014 70 passed; targeted lost-binding validation test re-run after final edit \u2014 1 passed.\n- `./dev test tests/test_control_scheduler.py -q` \u2014 41 passed.\n- `./dev test tests/test_state_validation_purity.py tests/test_service_snapshot.py tests/test_workflow_consumers.py -q` \u2014 74 passed.\n- `./dev test tests/test_abandonment_admission.py -q` \u2014 31 passed.\n- `./dev test tests/test_abandonment_publication.py -q` \u2014 29 passed.\n- `./dev test tests/test_ticket_reset.py -q` \u2014 64 passed.\n- `./dev test tests/test_recovery_boundaries.py -q` \u2014 9 passed.\n- `./dev test tests/test_control_recovery.py -q` \u2014 140 passed.\n- `./dev test tests/test_control_workspace.py -q` \u2014 134 passed.\n- `./dev test tests/test_daemon_recovery.py tests/test_git_state.py tests/test_reconciliation.py -q` \u2014 58 passed.\n- `./dev test tests/test_daemon_cross_layer.py tests/test_daemon_host.py tests/test_daemon_lifecycle.py -q` \u2014 112 passed.\n- `./dev test tests/test_abandonment.py tests/test_clean_reset.py tests/test_obsolete_clean_reset.py -q` \u2014 50 passed.\n- `./dev test tests/test_cli_cross_layer.py tests/test_log_reader.py -q` \u2014 127 passed.\n- `./dev test tests/test_cli_ipc.py -q` \u2014 57 passed.\n- `./dev test tests/test_cli_topology.py -q` \u2014 118 passed, 2 skipped.\n- `./dev test tests/test_inspection.py -q` \u2014 131 passed.\n- `./dev test tests/test_force_retry.py tests/test_worker_prompt.py tests/test_workflow_recovery_contract.py tests/test_resource_binding.py -q` \u2014 134 passed.\n- `./dev test tests/test_control_git_workflow.py -q` \u2014 9 passed.\n\nLimitation/unknowns: none identified within the assignment. Deployment over an existing database remains intentionally out of scope and requires the documented separate operator disposition.",
+    "summary": "Durable SQLite execution admission and cycle tracking now backs ordinary, transfer, rework, reset, DROP and abandonment flows, with retired coordinator admission JSON removed and rework validation resolving a lost resource binding through the immutable review artifact."
+  },
+  "workspace_head": "4d0cee181a2b926c9dd1d39dfb2d0336d003b744"
+}
