@@ -70,7 +70,7 @@ def test_recovery_blocker_logs_changes_and_resets_after_validation(
             engine._publish_service_snapshot(lifecycle="ready")
             return 0
         engine._state.update(
-            phase="agent_running", execution_stage="publishing", execution_id="replay",
+            phase="agent_running", execution_stage="publishing",
         )
         raise DevlegateError(message)
 

@@ -772,6 +772,12 @@ def validate_state_invariant(state: dict[str, object]) -> None:
         if not isinstance(rework, dict):
             raise DevlegateError("invalid state: rework provenance is malformed")
         ticket_id = resource.get("ticket_id") if isinstance(resource, dict) else None
+        review = rework.get("review")
+        if not isinstance(ticket_id, str) and isinstance(review, dict):
+            artifact = review.get("path")
+            parts = artifact.split("/") if isinstance(artifact, str) else []
+            if len(parts) == 3 and parts[0] == "reviews" and parts[2].endswith(".md"):
+                ticket_id = parts[1]
         previous_execution = rework.get("previous_execution_id")
         previous_checkpoint = rework.get("previous_report_checkpoint")
         previous_control = rework.get("previous_control_head")

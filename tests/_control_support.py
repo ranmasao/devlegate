@@ -583,6 +583,7 @@ def _persist_pending_execution(
     control = next((state / "worktrees").glob("*/control"))
     control_head = git(control, "rev-parse", "HEAD").stdout.strip()
     from devlegate.resource_binding import ResourceBinding
+    from devlegate.runtime_store import AdmissionRequest, RuntimeStoreError
 
     manager = ExecutionWorkspaceManager(
         devlegate.repo, devlegate.execution_worktree_root, "T-1"
@@ -591,8 +592,22 @@ def _persist_pending_execution(
         binding = ResourceBinding.for_execution(manager, execution_id).intent
     except ExecutionWorkspaceError:
         binding = None
+    try:
+        devlegate._runtime_store.execution(execution_id)
+    except RuntimeStoreError:
+        open_cycle = devlegate._runtime_store.open_cycle("T-1")
+        blob = git(
+            control, "rev-parse", f"{control_head}:kanban/todo/T-1.md",
+        ).stdout.strip()
+        admission = AdmissionRequest(
+            execution_id, "T-1", control_head, blob, base_head,
+            cycle_id=open_cycle.cycle_id if open_cycle is not None else None,
+        )
+    else:
+        admission = None
     devlegate._save_state(
         "agent_pending",
+        **({"admission": admission} if admission is not None else {}),
         local_head=base_head,
         remote_head=base_head,
         changed_paths="",

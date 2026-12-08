@@ -375,6 +375,11 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
             ticket_blob=git(control, "rev-parse", "HEAD:kanban/todo/A-TARGET.md"),
             remote="origin", remote_head=head,
         )
+        from _control_support import admit_binding
+
+        admit_binding(
+            engine, successor, preceding_execution=binding.intent["execution_id"],
+        )
         successor.record_intent()
         workspace = successor.install_transfer(
             binding, head, head, advanced, require_current=lambda: None,
@@ -400,6 +405,7 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
         ))
         commit(control, "publish successor generation report")
         git(control, "push", "origin", "HEAD:devlegate/control")
+        engine._save_state("idle")
     run_test_iteration(engine)
     admission = engine._state["abandonment_admission"]
     assert len(admission["resources"]["code_pins"]) == 2
