@@ -102,3 +102,15 @@ Define how `check` reports bootstrap readiness separately from worker readiness;
 ## Scope boundary
 
 **Backlog only; not eligible in the current iteration.** Do not implement this wizard, add commands, rework packaging, introduce persistent migration support, alter live runtime/project artifacts or modify control/review/execution history under this planning task. Continue current Arch dogfooding and existing release tasks first.
+
+
+## Deferred idea — agent-assisted project adaptation (2026-12-08)
+
+Consider an optional semantic setup assistant as part of the future state-aware onboarding design. This revives the pre-self-hosting idea of using an agent to prepare project-dependent artifacts, but should be evaluated against the current prompt composer and role/context contracts rather than recreating the earlier prompt architecture.
+
+- The assistant could inspect an existing or new project's source, documentation and available development/validation environments, ask the curator for missing decisions, and propose a concise project context manifest (`.devlegate/project.md`), worker instructions, reviewer acceptance instructions and any necessary project-owned documentation.
+- Preserve the distinction between universal Devlegate worker contracts/engineering guidance, managed Architect/Reviewer role templates, and project-owned context. Reuse the existing explicit role routing and artifact rendering; avoid duplicating universal protocol or customizing managed templates without demonstrated need. Explicitly separate available worker checks from independent post-session acceptance evidence.
+- Keep semantic discovery and proposals separate from deterministic observation, planning, validation and application of bootstrap effects. An agent proposal is not mutation authority. Require appropriate operator approval; do not assume access to the private control plane, secrets, remote services or unavailable build/test environments. Do not overwrite existing project-owned files or alter Git/runtime ownership as an incidental effect.
+- A portable pre-lifecycle setup instruction/skill usable by an external interactive agent might be sufficient initially; integration with the future optional init frontend is another possibility. Neither a fourth managed execution role, a new command, an agent backend, nor a particular artifact layout is selected or authorized by this note.
+
+Idea only: retain for later curator consideration during this planning task. Rebaseline against the then-current integrated runtime, including any project identity changes and the prompt/context consolidation already completed, before choosing a design. No additional implementation deliverable, dependency, release commitment or scheduling priority is introduced.
