@@ -3,10 +3,15 @@
 # SPDX-License-Identifier: EUPL-1.2
 import sqlite3
 import threading
+from dataclasses import replace
 
 import pytest
 
-from devlegate.runtime_store import RuntimeStoreError, SQLiteRuntimeStore
+from devlegate.runtime_store import (
+    AdmissionRequest,
+    RuntimeStoreError,
+    SQLiteRuntimeStore,
+)
 
 
 def test_sqlite_store_missing_state_is_idle_without_creating_database(tmp_path):
@@ -35,7 +40,7 @@ def test_sqlite_store_configures_schema_and_pragmas(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = store._connect(read_only=False)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
     assert connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_state'"
     ).fetchone() == ("runtime_state",)
@@ -147,7 +152,7 @@ def test_sqlite_store_rejects_unsupported_schema_version(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = sqlite3.connect(store.path)
-    connection.execute("PRAGMA user_version = 3")
+    connection.execute("PRAGMA user_version = 4")
     connection.commit()
     connection.close()
 
@@ -173,3 +178,337 @@ def test_sqlite_store_persists_only_systemd_authority(tmp_path):
     }
     store.clear_systemd_authority()
     assert store.supervision_authority() is None
+
+
+def admission(execution="first", *, cycle=None, ticket="TASK-1"):
+    return AdmissionRequest(execution, ticket, "a" * 40, "b" * 40, "c" * 40, cycle)
+
+
+def admit(store, request, *, revision=None):
+    store.admit(
+        {"phase": "agent_pending", "execution_id": request.execution_id}, request,
+        expected_revision=revision or store.observe()[1],
+    )
+
+
+def cycle(store, cycle_id):
+    connection = store._connect(read_only=True)
+    try:
+        return connection.execute(
+            "SELECT ticket_id, latest_execution_id, closed FROM cycle "
+            "WHERE cycle_id = ?",
+            (cycle_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+
+def test_admission_replay_and_chronological_successors(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    first = admission("opaque-z")
+    admit(store, first)
+    old = store.execution(first.execution_id)
+    assert old.cycle_id == first.execution_id
+    assert old.predecessor_id is None
+    assert (old.admitted_control, old.admitted_spec_blob, old.admitted_base) == (
+        first.admitted_control, first.admitted_spec_blob, first.admitted_base,
+    )
+
+    second = admission("opaque-a", cycle=old.cycle_id)
+    admit(store, second)
+    third = admission("opaque-m", cycle=old.cycle_id)
+    admit(store, third)
+    assert store.execution(second.execution_id).predecessor_id == old.execution_id
+    assert store.execution(third.execution_id).predecessor_id == second.execution_id
+    admit(store, second)
+    # Older replay does not guess chronology from the bound execution or ID order.
+    admit(store, first)
+    assert store.execution(first.execution_id) == old
+    assert cycle(store, old.cycle_id) == ("TASK-1", third.execution_id, 0)
+    connection = store._connect(read_only=True)
+    try:
+        assert connection.execute("SELECT count(*) FROM execution").fetchone() == (3,)
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("field,value", [
+    ("ticket_id", "TASK-2"), ("admitted_control", "d" * 40),
+    ("admitted_spec_blob", "e" * 40), ("admitted_base", "f" * 40),
+    ("cycle_id", "other-cycle"),
+])
+def test_conflicting_admission_replay_is_atomic(tmp_path, field, value):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    request = admission()
+    admit(store, request)
+    before = store.observe_operation()
+    with pytest.raises(RuntimeStoreError, match="conflicting"):
+        admit(store, replace(request, **{field: value}))
+    assert store.observe_operation() == before
+    assert cycle(store, "first") == ("TASK-1", "first", 0)
+
+
+@pytest.mark.parametrize("candidate", [
+    admission("fresh-without-continuation"),
+    admission("cross-ticket", cycle="first", ticket="TASK-2"),
+    admission("unknown-cycle", cycle="missing"),
+])
+def test_admission_refuses_open_cycle_conflict_and_unproved_continuation(
+    tmp_path, candidate,
+):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    admit(store, admission())
+    before = store.observe_operation()
+    with pytest.raises(RuntimeStoreError):
+        admit(store, candidate)
+    assert store.observe_operation() == before
+    with pytest.raises(RuntimeStoreError, match="missing execution"):
+        store.execution(candidate.execution_id)
+
+
+def test_closure_is_exact_idempotent_and_does_not_reopen(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    admit(store, admission())
+    old = store.execution("first")
+    admit(store, admission("unrelated", ticket="TASK-2"))
+    bound = store.load()
+    for _ in range(2):
+        store.settle(bound, ("first",), expected_revision=store.observe()[1])
+        assert store.load() == bound
+        assert cycle(store, "first") == ("TASK-1", "first", 1)
+        assert cycle(store, "unrelated") == ("TASK-2", "unrelated", 0)
+        assert store.execution("first") == old
+    with pytest.raises(RuntimeStoreError, match="closed cycle"):
+        admit(store, admission())
+    with pytest.raises(RuntimeStoreError, match="exact open cycle"):
+        admit(store, admission("closed-successor", cycle="first"))
+    admit(store, admission("reopened"))
+    assert store.execution("reopened").cycle_id == "reopened"
+    assert store.execution("reopened").predecessor_id is None
+    assert cycle(store, "first")[2] == 1
+
+
+@pytest.mark.parametrize("operation", ["first", "successor", "closure"])
+def test_failed_local_commit_does_not_split_admission_pointer_or_state(
+    tmp_path, monkeypatch, operation,
+):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    store.replace({"phase": "idle"})
+    if operation != "first":
+        admit(store, admission())
+    before = store.observe_operation()
+
+    def fail(_connection):
+        raise OSError("injected local commit failure")
+
+    monkeypatch.setattr(store, "_commit", fail)
+    with pytest.raises(RuntimeStoreError, match="injected local commit failure"):
+        if operation == "closure":
+            store.settle(
+                {"phase": "idle"}, ("first",), expected_revision=before.revision,
+            )
+        else:
+            admit(store, admission(
+                "new", cycle="first" if operation == "successor" else None,
+            ))
+    restarted = SQLiteRuntimeStore(tmp_path, "checkout")
+    assert restarted.observe_operation() == before
+    assert cycle(restarted, "first") == (
+        None if operation == "first" else ("TASK-1", "first", 0)
+    )
+    assert cycle(restarted, "new") is None
+    with pytest.raises(RuntimeStoreError, match="missing execution"):
+        restarted.execution("new")
+
+
+@pytest.mark.parametrize("operation", ["admission", "closure"])
+def test_uncertain_commit_is_exactly_observable_after_restart(
+    tmp_path, monkeypatch, operation,
+):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    if operation == "closure":
+        admit(store, admission())
+
+    def committed_but_reply_lost(connection):
+        connection.commit()
+        raise OSError("commit reply lost")
+
+    monkeypatch.setattr(store, "_commit", committed_but_reply_lost)
+    with pytest.raises(RuntimeStoreError, match="reply lost"):
+        if operation == "closure":
+            store.settle(
+                {"phase": "idle"}, ("first",), expected_revision=store.observe()[1],
+            )
+        else:
+            admit(store, admission())
+    restarted = SQLiteRuntimeStore(tmp_path, "checkout")
+    observed = restarted.observe_operation()
+    if operation == "closure":
+        assert observed.state == {"phase": "idle"}
+        assert observed.admission is observed.cycle_closed is None
+        assert cycle(restarted, "first") == ("TASK-1", "first", 1)
+        restarted.settle(
+            observed.state, ("first",), expected_revision=observed.revision,
+        )
+    else:
+        assert observed.state == {"phase": "agent_pending", "execution_id": "first"}
+        assert observed.admission == restarted.execution("first")
+        assert observed.cycle_closed is False
+        admit(restarted, admission())
+        assert cycle(restarted, "first") == ("TASK-1", "first", 0)
+
+
+def test_stale_revision_and_missing_settlement_cannot_change_relations(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    admit(store, admission())
+    old_revision = store.observe()[1]
+    store.replace(store.load())
+    before = store.observe_operation()
+    with pytest.raises(RuntimeStoreError, match="generation changed"):
+        admit(store, admission("new", cycle="first"), revision=old_revision)
+    with pytest.raises(RuntimeStoreError, match="generation changed"):
+        store.settle({"phase": "idle"}, ("first",), expected_revision=old_revision)
+    with pytest.raises(RuntimeStoreError, match="missing settlement"):
+        store.settle(
+            {"phase": "idle"}, ("first", "missing"), expected_revision=before.revision,
+        )
+    assert store.observe_operation() == before
+    assert cycle(store, "first")[2] == 0
+
+
+def test_relational_same_cycle_and_immutability_constraints(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    admit(store, admission())
+    admit(store, admission("other", ticket="TASK-2"))
+    connection = store._connect(read_only=False)
+    try:
+        for statement, values in (
+            ("UPDATE execution SET admitted_control = ? WHERE execution_id = 'first'",
+             ("d",)),
+            ("DELETE FROM execution WHERE execution_id = 'first'", ()),
+            ("UPDATE cycle SET ticket_id = 'TASK-3' WHERE cycle_id = 'first'", ()),
+            ("DELETE FROM cycle WHERE cycle_id = 'first'", ()),
+            ("INSERT INTO execution VALUES ('bad', 'first', 'a', 'b', 'c', 'other')",
+             ()),
+            ("INSERT INTO execution VALUES ('bad', 'first', 'a', 'b', 'c', NULL)", ()),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(statement, values)
+            connection.rollback()
+        connection.execute(
+            "UPDATE cycle SET latest_execution_id = 'other' WHERE cycle_id = 'first'"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.commit()
+        connection.rollback()
+        connection.execute("UPDATE cycle SET closed = 1 WHERE cycle_id = 'first'")
+        connection.commit()
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute("UPDATE cycle SET closed = 0 WHERE cycle_id = 'first'")
+        connection.rollback()
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO execution VALUES ('late', 'first', 'a', 'b', 'c', 'first')"
+            )
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("kind,name", [
+    ("INDEX", "one_open_cycle_per_ticket"),
+    ("TRIGGER", "execution_no_update"),
+    ("TABLE", "execution"),
+])
+def test_current_version_with_missing_admission_schema_is_not_repaired(
+    tmp_path, kind, name,
+):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    store.probe()
+    connection = sqlite3.connect(store.path)
+    connection.execute(f"DROP {kind} {name}")
+    connection.commit()
+    connection.close()
+    with pytest.raises(RuntimeStoreError, match="admission schema is incomplete"):
+        store.load()
+    with pytest.raises(RuntimeStoreError, match="admission schema is incomplete"):
+        store.probe()
+    connection = sqlite3.connect(store.path)
+    try:
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE name = ?", (name,),
+        ).fetchone() is None
+    finally:
+        connection.close()
+
+
+def test_observation_keeps_state_admission_and_closure_in_one_snapshot(
+    tmp_path, monkeypatch,
+):
+    reader = SQLiteRuntimeStore(tmp_path, "checkout")
+    writer = SQLiteRuntimeStore(tmp_path, "checkout")
+    admit(writer, admission())
+    entered, release = threading.Event(), threading.Event()
+    original = reader._admission
+    observations, errors = [], []
+
+    def held_admission(connection, execution_id):
+        entered.set()
+        assert release.wait(5)
+        return original(connection, execution_id)
+
+    def observe():
+        try:
+            observations.append(reader.observe_operation())
+        except Exception as error:
+            errors.append(error)
+
+    monkeypatch.setattr(reader, "_admission", held_admission)
+    thread = threading.Thread(target=observe)
+    thread.start()
+    try:
+        assert entered.wait(5)
+        writer.settle(
+            {"phase": "idle"}, ("first",), expected_revision=writer.observe()[1],
+        )
+    finally:
+        release.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert not errors
+    observed, = observations
+    assert observed.state == {"phase": "agent_pending", "execution_id": "first"}
+    assert observed.revision == "sqlite:1"
+    assert observed.admission.execution_id == "first"
+    assert observed.cycle_closed is False
+    assert writer.observe_operation().state == {"phase": "idle"}
+    assert cycle(writer, "first")[2] == 1
+
+
+@pytest.mark.parametrize("version", [0, 1, 2])
+def test_legacy_or_partial_database_is_refused_without_conversion(tmp_path, version):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    connection = sqlite3.connect(store.path)
+    connection.execute(
+        "CREATE TABLE runtime_state "
+        "(id INTEGER PRIMARY KEY, payload TEXT, revision INTEGER)"
+    )
+    payload = '{"phase":"agent_pending","execution_id":"legacy"}'
+    connection.execute("INSERT INTO runtime_state VALUES (1, ?, 1)", (payload,))
+    connection.execute(f"PRAGMA user_version = {version}")
+    connection.commit()
+    connection.close()
+    with pytest.raises(RuntimeStoreError):
+        store.probe()
+    with pytest.raises(RuntimeStoreError):
+        store.load()
+    connection = sqlite3.connect(store.path)
+    try:
+        assert connection.execute("PRAGMA user_version").fetchone() == (version,)
+        assert connection.execute(
+            "SELECT payload FROM runtime_state"
+        ).fetchone() == (payload,)
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE name = 'execution'"
+        ).fetchone() is None
+    finally:
+        connection.close()
