@@ -1150,6 +1150,7 @@ def test_reset_ignores_discarded_historical_report_without_admission_row(owner):
     # Reset again closes the new cycle and re-admits freshly; history stays intact.
     ack2 = admit(owner, "T-1")
     assert ack2["ticket_id"] == "T-1"
+    assert owner._state["ticket_reset"]["cycle_execution_id"] == fresh.execution_id
     advance(owner)
     assert owner._state["ticket_reset"]["status"] == "queued"
     assert owner._runtime_store.open_cycle("T-1") is None
@@ -1193,5 +1194,5 @@ def test_reset_ignores_discarded_historical_report_without_admission_row(owner):
     git(owner.control_worktree, "add", "executions")
     git(owner.control_worktree, "commit", "-m", "live report without admission")
     git(owner.control_worktree, "push", "origin", owner.control_branch)
-    with pytest.raises(DevlegateError, match="no durable admission"):
+    with pytest.raises(DevlegateError, match="missing execution admission"):
         admit(owner, "T-1")
