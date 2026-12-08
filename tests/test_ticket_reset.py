@@ -21,7 +21,7 @@ from test_clean_preview import owner as owner  # noqa: F401
 
 from devlegate.blackboard_store import BlackboardStore
 from devlegate.execution_containment import DurableDeterministicContainmentProvider
-from devlegate.execution_result import ExecutionReportStore
+from devlegate.execution_result import ExecutionReportStore, build_execution_report
 from devlegate.execution_workspace import ExecutionWorkspaceError
 from devlegate.inspection import inspect_object
 from devlegate.ipc_server import UnixIPCServer
@@ -1101,3 +1101,97 @@ def test_restart_during_cancellation_retires_live_managed_group(tmp_path, monkey
         for boundary, process in running:
             boundary.force_terminate()
             process.wait(timeout=5)
+
+def test_reset_ignores_discarded_historical_report_without_admission_row(owner):
+    # Historical settled/discarded report retained in committed control history.
+    # No imported SQL admission row (simulates pre-relational settled evidence).
+    old_id = "0" * 32
+    old_admission = owner._execution_admission()
+    report = build_execution_report(
+        execution_id=old_id,
+        ticket_id="T-1",
+        code_base_head=old_admission.admitted_base,
+        control_head=old_admission.admitted_control,
+        execution_branch="execution/T-1",
+        execution_path=str(owner.execution_worktree_root / "work" / "T-1"),
+        workspace_head=None,
+        run=WorkerRunResult(1, "worker exited", None, "worker exited"),
+    )
+    root = owner.control_worktree / "executions" / "T-1"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / f"{old_id}.json").write_text(report.to_json())
+    git(owner.control_worktree, "add", "executions")
+    git(owner.control_worktree, "commit", "-m", "historical discarded report")
+    git(owner.control_worktree, "push", "origin", owner.control_branch)
+    # Established reset boundary from prior settled reset; no SQL row for old_id.
+    state, rev = owner._runtime_store.observe()
+    owner._save_state(
+        str(state["phase"]),
+        reset_boundaries={"T-1": [old_id]},
+        expected_store_revision=rev,
+    )
+    assert owner._runtime_store.open_cycle("T-1") is not None
+
+    # Real admission/reset of current cycle must succeed despite historical row absence.
+    admit(owner, "T-1")
+    advance(owner)
+    assert owner._state["ticket_reset"]["status"] == "queued"
+    assert old_id in owner._state["reset_boundaries"]["T-1"]
+    # Historical report evidence remains intact.
+    assert (root / f"{old_id}.json").exists()
+
+    # Fresh re-admission creates a new real cycle.
+    assert run_test_iteration(owner) == 0
+    fresh = owner._execution_admission()
+    assert fresh.ticket_id == "T-1"
+    assert fresh.execution_id != old_id
+    assert owner._runtime_store.open_cycle("T-1").execution_id == fresh.execution_id
+
+    # Reset again closes the new cycle and re-admits freshly; history stays intact.
+    ack2 = admit(owner, "T-1")
+    assert ack2["ticket_id"] == "T-1"
+    advance(owner)
+    assert owner._state["ticket_reset"]["status"] == "queued"
+    assert owner._runtime_store.open_cycle("T-1") is None
+    assert (root / f"{old_id}.json").exists()
+    assert run_test_iteration(owner) == 0
+    newer = owner._execution_admission()
+    assert newer.cycle_id != fresh.cycle_id
+    assert (root / f"{old_id}.json").exists()
+
+    # A live (non-discarded) report with conflicting admission still refuses.
+    conflicting = build_execution_report(
+        execution_id=newer.execution_id,
+        ticket_id="T-1",
+        code_base_head=newer.admitted_base,
+        control_head="f" * 40,
+        execution_branch="execution/T-1",
+        execution_path=str(owner.execution_worktree_root / "work" / "T-1"),
+        workspace_head=None,
+        run=WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None),
+    )
+    (root / f"{newer.execution_id}.json").write_text(conflicting.to_json())
+    git(owner.control_worktree, "add", "executions")
+    git(owner.control_worktree, "commit", "-m", "conflicting live report")
+    git(owner.control_worktree, "push", "origin", owner.control_branch)
+    with pytest.raises(ValueError, match="differs from immutable admission"):
+        admit(owner, "T-1")
+
+    # A live report with missing admission still refuses before effects.
+    live_id = "1" * 32
+    live = build_execution_report(
+        execution_id=live_id,
+        ticket_id="T-1",
+        code_base_head=fresh.admitted_base,
+        control_head=fresh.admitted_control,
+        execution_branch="execution/T-1",
+        execution_path=str(owner.execution_worktree_root / "work" / "T-1"),
+        workspace_head=None,
+        run=WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None),
+    )
+    (root / f"{live_id}.json").write_text(live.to_json())
+    git(owner.control_worktree, "add", "executions")
+    git(owner.control_worktree, "commit", "-m", "live report without admission")
+    git(owner.control_worktree, "push", "origin", owner.control_branch)
+    with pytest.raises(DevlegateError, match="no durable admission"):
+        admit(owner, "T-1")

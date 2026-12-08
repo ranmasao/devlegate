@@ -394,12 +394,15 @@ def admit(owner, ticket_id):
         owner._prepare_reopened_ticket(ticket_id, head, reopening)
         cycle = owner._runtime_store.open_cycle(ticket_id)
         current = owner._bound_ticket_id() == ticket_id
-    for report in reports:
+    live_reports = [
+        report for report in reports if not report_is_discarded(owner, report)
+    ]
+    for report in live_reports:
         admitted = owner._execution_admission(report.execution_id)
         if (admitted.ticket_id != ticket_id
                 or admitted.admitted_control != report.control_head):
             raise ValueError("reset report differs from immutable admission")
-    if ticket.state == "todo" and not reports and not current and cycle is None:
+    if ticket.state == "todo" and not live_reports and not current and cycle is None:
         manager = _manager(owner, ticket_id)
         if _namespace_absent(owner, manager):
             owner.wake()
@@ -428,7 +431,7 @@ def admit(owner, ticket_id):
     if binding is None and not current:
         candidates = []
         manager = _manager(owner, ticket_id)
-        for report in reports:
+        for report in live_reports:
             try:
                 candidate = ResourceBinding.for_execution(manager, report.execution_id)
                 candidate.require_local(clean=False, read_only=True)
