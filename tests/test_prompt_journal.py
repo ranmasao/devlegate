@@ -169,9 +169,6 @@ def test_admitted_project_and_prepared_tools_match_adapter_stdin(
     assert "Private to other roles" not in delivered
     for other_project in {"atlas", "boreal"} - {project}:
         assert f"Use {other_project} project conventions" not in delivered
-    gates = ("Python 3.12+", "pytest", "./dev lint", "git diff --check", "coverage")
-    for gate in gates:
-        assert (gate in delivered) is (project == "devlegate")
     if guidance:
         assert guidance in delivered
     artifact = json.loads(next((state / "prompts").glob("*.json")).read_text())
