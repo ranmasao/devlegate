@@ -221,11 +221,8 @@ class _PublicationStore:
     def __init__(self, pairs):
         self._pairs = pairs
 
-    def publications(self, ticket_id):
-        return tuple(publication for publication, _ in self._pairs)
-
     def live_publications(self, ticket_id):
-        return self.publications(ticket_id)
+        return tuple(publication for publication, _ in self._pairs)
 
 
 def _publication_engine(pairs):

@@ -113,6 +113,13 @@ _ADMISSION_SCHEMA = {
         "verified_through TEXT NOT NULL CHECK (length(verified_through) = 40), "
         "CHECK ((artifact_publication IS NULL) = (artifact_blob IS NULL)))"
     ),
+    "review_observation": (
+        "CREATE TABLE review_observation ("
+        "execution_id TEXT PRIMARY KEY NOT NULL "
+        "REFERENCES report_publication(execution_id), "
+        "verified_through TEXT NOT NULL CHECK (length(verified_through) = 40), "
+        "review_spec_blob TEXT NOT NULL CHECK (length(review_spec_blob) = 40))"
+    ),
     "review_disposition_identity_immutable": (
         "CREATE TRIGGER review_disposition_identity_immutable BEFORE UPDATE ON "
         "review_disposition WHEN NEW.execution_id != OLD.execution_id "
@@ -253,24 +260,17 @@ class RuntimeStore(Protocol):
 
     def execution(self, execution_id: str) -> ExecutionAdmission: ...
 
+    def find_execution(self, execution_id: str) -> ExecutionAdmission | None: ...
+
     def open_cycle(self, ticket_id: str) -> ExecutionAdmission | None: ...
 
     def publication(self, execution_id: str) -> ReportPublication | None: ...
-
-    def latest_publication(self, ticket_id: str) -> ReportPublication | None: ...
-
-    def publications(self, ticket_id: str) -> tuple[ReportPublication, ...]: ...
 
     def live_publications(self, ticket_id: str) -> tuple[ReportPublication, ...]: ...
 
     def disposition(self, execution_id: str) -> ReviewDisposition | None: ...
 
-    def latest_disposition(
-        self, ticket_id: str, disposition: str | None = None, *,
-        cycle_id: str | None = None,
-    ) -> ReviewDisposition | None: ...
-
-    def record_disposition(self, disposition: ReviewDisposition) -> None: ...
+    def review_observation(self, execution_id: str) -> tuple[str, str] | None: ...
 
     def live_review_subjects(
         self,
@@ -280,6 +280,7 @@ class RuntimeStore(Protocol):
         self, state: dict[str, object], *, expected_revision: str | None = None,
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
+        review_observation: tuple[str, str, str] | None = None,
     ) -> None: ...
 
     def admit(
@@ -490,10 +491,12 @@ class SQLiteRuntimeStore:
         self, state: dict[str, object], *, expected_revision: str | None = None,
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
+        review_observation: tuple[str, str, str] | None = None,
     ) -> None:
         self._replace(
             state, expected_revision=expected_revision,
             publications=publications, dispositions=dispositions,
+            review_observation=review_observation,
         )
 
     def admit(
@@ -540,14 +543,20 @@ class SQLiteRuntimeStore:
         return None if row is None else ExecutionAdmission(*row)
 
     def execution(self, execution_id: str) -> ExecutionAdmission:
+        admission = self.find_execution(execution_id)
+        if admission is None:
+            raise RuntimeStoreError(f"missing execution admission: {execution_id}")
+        return admission
+
+    def find_execution(self, execution_id: str) -> ExecutionAdmission | None:
+        """Exact optional lookup for distinguishing pre-relation settled history."""
+        if not self._path.exists():
+            return None
         connection = None
         try:
             connection = self._connect(read_only=True)
             self._validate_schema(connection)
-            admission = self._admission(connection, execution_id)
-            if admission is None:
-                raise RuntimeStoreError(f"missing execution admission: {execution_id}")
-            return admission
+            return self._admission(connection, execution_id)
         except sqlite3.Error as error:
             raise RuntimeStoreError(
                 f"cannot read execution admission: {error}"
@@ -722,10 +731,13 @@ class SQLiteRuntimeStore:
             raise RuntimeStoreError("conflicting review disposition replay")
         if stored.applicability != disposition.applicability:
             allowed = {
-                "applicable": {"deferred", "amended"},
+                # One acquisition can include several legal transitions.
+                # The runtime proves each intervening commit, not just these
+                # endpoints; retained transition identities must extend below.
+                "applicable": {"deferred", "amended", "promoted"},
                 "deferred": {"promoted", "amended"},
                 "promoted": {"deferred", "amended"},
-                "amended": {"promoted"},
+                "amended": {"promoted", "deferred"},
             }
             if disposition.applicability not in allowed[stored.applicability]:
                 raise RuntimeStoreError("review disposition applicability regressed")
@@ -734,6 +746,7 @@ class SQLiteRuntimeStore:
             # An amended specification may be amended again while the
             # original decision remains the same reviewed input.
             and stored.applicability != "amended"
+            and disposition.transitions == stored.transitions
         ):
             raise RuntimeStoreError("review disposition replay changed its spec")
         if (
@@ -801,27 +814,6 @@ class SQLiteRuntimeStore:
 
     def publication(self, execution_id: str) -> ReportPublication | None:
         return self._read_publication(execution_id)
-
-    def latest_publication(self, ticket_id: str) -> ReportPublication | None:
-        """Select by chronological admission, never by ID, time or checkpoint."""
-        rows = self.publications(ticket_id)
-        return rows[0] if rows else None
-
-    def publications(self, ticket_id: str) -> tuple[ReportPublication, ...]:
-        if not self._path.exists():
-            return ()
-        connection = self._connect(read_only=True)
-        try:
-            self._validate_schema(connection)
-            rows = connection.execute(
-                f"SELECT {self._PUBLICATION_COLUMNS} FROM report_publication p "
-                "JOIN execution e USING (execution_id) "
-                "JOIN cycle c ON c.cycle_id = e.cycle_id "
-                "WHERE c.ticket_id = ? ORDER BY e.rowid DESC", (ticket_id,),
-            ).fetchall()
-            return tuple(ReportPublication(*row) for row in rows)
-        finally:
-            connection.close()
 
     @staticmethod
     def _cycle_executions(
@@ -895,47 +887,21 @@ class SQLiteRuntimeStore:
         finally:
             connection.close()
 
-    def latest_disposition(
-        self, ticket_id: str, disposition: str | None = None, *,
-        cycle_id: str | None = None,
-    ) -> ReviewDisposition | None:
-        """Historical inspection: newest admission, then its actual decision.
-
-        A disposition filter is applied after selecting the newest execution,
-        so an older successful decision can never answer for a newer one.
-        Live authority uses :meth:`live_review_subjects` instead.
-        """
+    def review_observation(self, execution_id: str) -> tuple[str, str] | None:
+        """The last proved pre-decision boundary, not a reviewer disposition."""
         if not self._path.exists():
             return None
-        clauses = ["c.ticket_id = ?"]
-        values: list[object] = [ticket_id]
-        if cycle_id is not None:
-            clauses.append("e.cycle_id = ?")
-            values.append(cycle_id)
         connection = self._connect(read_only=True)
         try:
             self._validate_schema(connection)
-            selected = ", ".join(
-                "d." + name.strip()
-                for name in self._DISPOSITION_COLUMNS.split(",")
-            )
-            row = connection.execute(
-                f"SELECT {selected} "
-                "FROM review_disposition d "
-                "JOIN report_publication p USING (execution_id) "
-                "JOIN execution e USING (execution_id) "
-                "JOIN cycle c ON c.cycle_id = e.cycle_id "
-                f"WHERE {' AND '.join(clauses)} ORDER BY e.rowid DESC LIMIT 1",
-                values,
+            return connection.execute(
+                "SELECT verified_through, review_spec_blob FROM review_observation "
+                "WHERE execution_id = ?", (execution_id,),
             ).fetchone()
-            if row is None:
-                return None
-            stored = self._decode_disposition(row)
-            return (
-                stored
-                if disposition is None or stored.disposition == disposition
-                else None
-            )
+        except sqlite3.Error as error:
+            raise RuntimeStoreError(
+                f"cannot read review observation: {error}"
+            ) from error
         finally:
             connection.close()
 
@@ -955,7 +921,7 @@ class SQLiteRuntimeStore:
             connection.execute("BEGIN")
             cycles = connection.execute(
                 "SELECT ticket_id, latest_execution_id FROM cycle "
-                "WHERE closed = 0 ORDER BY rowid"
+                "WHERE closed = 0 ORDER BY ticket_id"
             ).fetchall()
             subjects = []
             for ticket_id, latest in cycles:
@@ -987,31 +953,12 @@ class SQLiteRuntimeStore:
         finally:
             connection.close()
 
-    def record_disposition(self, disposition: ReviewDisposition) -> None:
-        connection = None
-        try:
-            connection = self._connect(read_only=False)
-            self._initialize_schema(connection)
-            connection.execute("BEGIN IMMEDIATE")
-            self._record_disposition(connection, disposition)
-            connection.commit()
-        except Exception as error:
-            if connection is not None:
-                connection.rollback()
-            if isinstance(error, RuntimeStoreError):
-                raise
-            raise RuntimeStoreError(
-                f"cannot record review disposition in {self._path}: {error}"
-            ) from error
-        finally:
-            if connection is not None:
-                connection.close()
-
     def _replace(
         self, state: dict[str, object], *, expected_revision: str | None = None,
         admission: AdmissionRequest | None = None, close: tuple[str, ...] = (),
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
+        review_observation: tuple[str, str, str] | None = None,
     ) -> None:
         payload = json.dumps(state, sort_keys=True)
         connection = None
@@ -1028,6 +975,23 @@ class SQLiteRuntimeStore:
                     "runtime state generation changed before intent commit"
                 )
             revision = 1 if row is None else row[0] + 1
+            if review_observation is not None:
+                execution_id = review_observation[0]
+                publication = connection.execute(
+                    "SELECT publication_kind FROM report_publication "
+                    "WHERE execution_id = ?", (execution_id,),
+                ).fetchone()
+                if publication != ("review",):
+                    raise RuntimeStoreError(
+                        "review observation requires an exact review publication"
+                    )
+                connection.execute(
+                    "INSERT INTO review_observation VALUES (?, ?, ?) "
+                    "ON CONFLICT(execution_id) DO UPDATE SET "
+                    "verified_through = excluded.verified_through, "
+                    "review_spec_blob = excluded.review_spec_blob",
+                    review_observation,
+                )
             if admission is not None:
                 self._admit(connection, admission)
             for execution_id in close:

@@ -66,7 +66,10 @@ def multi_commit_rework(tmp_path, monkeypatch):
     for name in ("first.txt", "second.txt"):
         def work(workspace, _prompt, *, filename=name, **_kwargs):
             (workspace.path / filename).write_text(filename + "\n")
-            return completed()
+            return WorkerRunResult(
+                0, None, WorkerClaim("completed", "done", (), (), "Worker detail.\n"),
+                None,
+            )
 
         monkeypatch.setattr(owner._workers, "run", work)
         assert run_test_iteration(owner) == 0
@@ -89,7 +92,7 @@ def test_settled_task_199_rework_keeps_predecessor_authority(multi_commit_rework
     owner, config, report = multi_commit_rework
     retained = [
         owner._runtime_store.disposition(publication.execution_id)
-        for publication in owner._runtime_store.publications("T-1")
+        for publication in owner._runtime_store.live_publications("T-1")
     ]
     assert any(
         item is not None and item.disposition == "rework" for item in retained
@@ -976,7 +979,9 @@ def test_unbound_amendment_rechecks_dependencies_before_fresh_admission(
     assert run_test_iteration(owner) == 0
 
 
-@pytest.mark.parametrize("decision", ["accept", "rework", "stale", "stale-rework"])
+@pytest.mark.parametrize("decision", [
+    "accept", "rework", "stale", "stale-rework", "bad-accept", "changed-accept",
+])
 def test_running_amendment_publishes_and_reviews_current_spec(
     tmp_path, monkeypatch, decision,
 ):
@@ -1017,6 +1022,8 @@ def test_running_amendment_publishes_and_reviews_current_spec(
         f"# {'REWORK' if decision in {'rework', 'stale-rework'} else 'ACCEPT'}\n"
         "Address amended requirements.\n"
     )
+    if decision == "bad-accept":
+        artifact.write_text("# REWORK\nThis does not accept the current spec.\n")
     if decision in {"stale", "stale-rework"}:
         ticket = control / "kanban/review/T-1.md"
         ticket.write_text(ticket.read_text() + "\nUnreviewed B2.\n")
@@ -1024,15 +1031,19 @@ def test_running_amendment_publishes_and_reviews_current_spec(
         git(control, "commit", "-m", "change review specification")
     destination = "todo" if decision in {"rework", "stale-rework"} else "accepted"
     git(control, "mv", "kanban/review/T-1.md", f"kanban/{destination}/T-1.md")
+    if decision == "changed-accept":
+        accepted = control / "kanban/accepted/T-1.md"
+        accepted.write_text(accepted.read_text() + "\nUnreviewed requirements.\n")
+        git(control, "add", "kanban/accepted/T-1.md")
     git(control, "add", str(artifact.relative_to(control)))
     git(control, "commit", "-m", "review amended ticket")
     git(control, "push", "origin", "devlegate/control")
 
-    if decision in {"accept", "stale", "stale-rework"}:
+    if decision in {"accept", "stale", "stale-rework", "bad-accept", "changed-accept"}:
         monkeypatch.setattr(
             owner._workers, "run", lambda *_a, **_k: pytest.fail("duplicate worker")
         )
-        if decision in {"stale", "stale-rework"}:
+        if decision in {"stale", "stale-rework", "bad-accept", "changed-accept"}:
             with pytest.raises(
                 DevlegateError,
                 match=(
@@ -1099,6 +1110,15 @@ def test_owner_admits_amended_continuation_with_historical_review(
     else:
         git(control, "add", str(artifact.relative_to(control)))
     git(control, "commit", "-m", "defer reviewed ticket")
+    if scenario == "valid":
+        git(control, "push", "origin", "devlegate/control")
+        with owner._lock():
+            deferred_head, _remote = owner.recovery_sync_control()
+        deferred = owner._runtime_store.disposition(report.execution_id)
+        assert deferred is not None
+        assert deferred.applicability == "deferred"
+        assert deferred.verified_through == deferred_head
+        assert owner._execution_admission() == original_admission
     ticket = control / "kanban/backlog/T-1.md"
     ticket.write_text(ticket.read_text() + "\nAmended requirements.\n")
     if scenario == "dependency":
@@ -1537,6 +1557,32 @@ def test_owner_sync_acquires_rework_relation_and_reuses_it(
     assert not any(
         item.startswith(f"{publication.publication_commit}..") for item in ranges
     )
+    sync_calls = len(calls)
+    from devlegate.review_provenance import resolve_rework_review
+
+    with restarted._lock():
+        calls.clear()
+        for _ in range(2):
+            old_binding = resolve_rework_review(
+                control, second_head, publication.publication_commit, report,
+                workflow_paths=restarted._workflow_paths(), runner=counting,
+            )
+        old_calls = len(calls)
+        calls.clear()
+        for _ in range(2):
+            _decision, binding = restarted._reuse_rework_disposition(
+                report, reviewed_blob=stored.reviewed_spec_blob,
+                current_blob=stored.current_spec_blob, amended=False,
+                control_head=second_head,
+            )
+            assert binding == old_binding
+        new_calls = len(calls)
+        assert not any("log" in call or "rev-list" in call for call in calls)
+    print(
+        f"rework same-head two resolutions: from-origin={old_calls} Git; "
+        f"relation={new_calls} Git; forward owner sync={sync_calls} Git "
+        "(includes independent synchronization proofs)"
+    )
     prompts = []
 
     def worker(_workspace, prompt, **_kwargs):
@@ -1550,15 +1596,20 @@ def test_owner_sync_acquires_rework_relation_and_reuses_it(
     assert retained.decision_commit == stored.decision_commit
 
 
+@pytest.mark.parametrize("evidence", ["review", "report", "report-artifact"])
 def test_live_rework_refuses_damaged_and_restored_review_artifact(
-    multi_commit_rework, monkeypatch,
+    multi_commit_rework, monkeypatch, evidence,
 ):
     _owner, config, report = multi_commit_rework
     restarted = Devlegate(config)
     with restarted._lock():
         baseline, _remote = restarted.recovery_sync_control()
     control = restarted.control_worktree
-    artifact = control / "reviews" / "T-1" / f"{report.execution_id}.md"
+    artifact = control / (
+        f"reviews/T-1/{report.execution_id}.md" if evidence == "review"
+        else f"executions/T-1/{report.execution_id}."
+        + ("json" if evidence == "report" else "md")
+    )
     original = artifact.read_text()
 
     def publish(message):
@@ -1566,7 +1617,10 @@ def test_live_rework_refuses_damaged_and_restored_review_artifact(
         git(control, "commit", "-m", message)
         git(control, "push", "origin", "devlegate/control")
 
-    artifact.write_text(original + "tampered\n")
+    if evidence == "review":
+        artifact.unlink()
+    else:
+        artifact.write_text(original + "tampered\n")
     publish("damage review artifact")
     with restarted._lock():
         restarted.recovery_sync_control()
@@ -1586,3 +1640,95 @@ def test_live_rework_refuses_damaged_and_restored_review_artifact(
     )
     with pytest.raises(WorkflowBlockedError):
         run_test_iteration(restarted)
+
+
+@pytest.mark.parametrize("subject", ["exact", "equal-checkpoint-rework", "missing"])
+def test_pending_acceptance_replays_exact_real_generation(
+    tmp_path, monkeypatch, subject,
+):
+    repo, config, _state = control_fixture(tmp_path)
+    assert invoke(repo, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(repo)
+    owner = Devlegate(config)
+
+    def first_worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "implementation.txt").write_text("implementation\n")
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", first_worker)
+    assert run_test_iteration(owner) == 0
+    first = owner._published_report(owner._state["execution_id"])[1]
+    publish_rework(owner, first)
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: completed())
+    assert run_test_iteration(owner) == 0
+    second = owner._published_report(owner._state["execution_id"])[1]
+    assert first.execution_id != second.execution_id
+    assert first.workspace_head == second.workspace_head
+    control = owner.control_worktree
+    git(control, "mv", "kanban/review/T-1.md", "kanban/accepted/T-1.md")
+    git(control, "commit", "-m", "accept second same-checkpoint generation")
+    git(control, "push", "origin", "devlegate/control")
+    with monkeypatch.context() as patch:
+        def lose_process(*_args, **_kwargs):
+            raise ProcessLoss
+
+        patch.setattr(owner, "_integrate_accepted", lose_process)
+        with pytest.raises(ProcessLoss):
+            run_test_iteration(owner)
+    pending = owner._state["accepted_integration"]
+    assert pending["execution_id"] == second.execution_id
+    assert owner._runtime_store.disposition(second.execution_id).disposition == "accept"
+    if subject == "equal-checkpoint-rework":
+        with owner._lock():
+            owner._save_state("idle", accepted_integration={
+                **pending, "execution_id": first.execution_id,
+            })
+    restarted = Devlegate(config)
+    if subject == "missing":
+        original = restarted._runtime_store.disposition
+        monkeypatch.setattr(
+            restarted._runtime_store, "disposition",
+            lambda execution: None if execution == second.execution_id
+            else original(execution),
+        )
+    monkeypatch.setattr(
+        restarted._workers, "run", lambda *_a, **_k: pytest.fail("duplicate worker"),
+    )
+    before_product = git(repo, "ls-remote", "origin", "refs/heads/main").stdout
+    if subject == "exact":
+        assert run_test_iteration(restarted) == 0
+        assert (control / "kanban/done/T-1.md").is_file()
+        assert restarted._state.get("accepted_integration") is None
+    else:
+        with pytest.raises(WorkflowBlockedError, match="exact ACCEPT relation"):
+            run_test_iteration(restarted)
+        assert git(repo, "ls-remote", "origin", "refs/heads/main").stdout == (
+            before_product
+        )
+        assert not (control / "kanban/done/T-1.md").exists()
+
+
+@pytest.mark.parametrize("missing", ["publication", "disposition"])
+def test_pending_rework_requires_retained_subject_before_workspace_effect(
+    multi_commit_rework, monkeypatch, missing,
+):
+    owner, config, source = multi_commit_rework
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            owner, "_stop_before_admission",
+            lambda: owner._state.get("phase") == "agent_pending",
+        )
+        assert run_test_iteration(owner) == 0
+    restarted = Devlegate(config)
+    read = getattr(restarted._runtime_store, missing)
+    monkeypatch.setattr(
+        restarted._runtime_store, missing,
+        lambda execution: None if execution == source.execution_id else read(execution),
+    )
+    monkeypatch.setattr(
+        restarted._workers, "run", lambda *_a, **_k: pytest.fail("unsafe worker"),
+    )
+    before = git(owner.repo, "show-ref").stdout
+    with pytest.raises(WorkflowBlockedError, match="publication|REWORK relation"):
+        run_test_iteration(restarted)
+    assert git(owner.repo, "show-ref").stdout == before

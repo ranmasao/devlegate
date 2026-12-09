@@ -177,8 +177,19 @@ def test_done_cleanup_recovery_after_process_loss_before_state_clear(
         working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
     ).stdout
 
+    # Synchronization may advance applicability past DONE before its local
+    # acknowledgement. Replay must keep the original obligation, rather than
+    # trying to rewind the retained verified boundary to the integration.
+    (control / "unrelated-after-done.txt").write_text("later canonical commit\n")
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "advance control after done before acknowledgement")
+    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
     restarted = Devlegate(config)
     assert restarted._state.get("accepted_integration", {}).get("ticket_id") == "T-1"
+    monkeypatch.setattr(
+        ExecutionReportStore, "list",
+        lambda *_a, **_k: pytest.fail("settled cleanup rediscovered report history"),
+    )
     assert run_test_iteration(restarted) == 0
     assert restarted._state.get("accepted_integration") is None
     assert (working / "implementation.txt").is_file()
@@ -536,6 +547,10 @@ def test_zero_delta_stale_conclusions_are_historical_only(
         "T-1", pending["stale_execution_id"]
     )
     assert old_report.result.conclusion == conclusion
+    stale_publication = engine._runtime_store.publication(old_report.execution_id)
+    assert stale_publication.publication_kind == "report-only"
+    assert stale_publication.reviewed_spec_blob is None
+    assert engine._runtime_store.disposition(old_report.execution_id) is None
     assert "T-1" not in engine._state.get("failed_executions", {})
 
     restarted = Devlegate(config)
@@ -553,6 +568,8 @@ def test_zero_delta_stale_conclusions_are_historical_only(
     fresh_report = ExecutionReportStore(control).read("T-1", fresh_ids[0])
     assert fresh_report.code_base_head != old_report.code_base_head
     assert fresh_report.result.conclusion == "blocked"
+    fresh_publication = restarted._runtime_store.publication(fresh_report.execution_id)
+    assert fresh_publication.publication_kind == "review"
     assert "T-1" not in restarted._state.get("failed_executions", {})
 
 def test_zero_delta_remote_only_descendant_is_safely_retried(tmp_path, monkeypatch):
@@ -951,3 +968,191 @@ def test_accepted_decision_refuses_relevant_change_even_when_restored(
     ):
         run_test_iteration(devlegate)
     assert not (control / "kanban/done/T-1.md").exists()
+
+
+def test_review_observation_restart_and_accepted_resolution_cost(tmp_path, monkeypatch):
+    from devlegate.execution_provenance import resolve_accepted_execution_report
+
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    owner = Devlegate(config)
+
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "implementation.txt").write_text("worker change\n")
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "implemented", (), ()), None,
+        )
+
+    monkeypatch.setattr(owner._workers, "run", worker)
+    assert run_test_iteration(owner) == 0
+    execution_id = owner._state["execution_id"]
+    control = owner.control_worktree
+
+    def publish(message):
+        git(control, "add", "-A")
+        git(control, "commit", "-m", message)
+        git(control, "push", "origin", "devlegate/control")
+        return git(control, "rev-parse", "HEAD").stdout.strip()
+
+    (control / "unrelated.txt").write_text("first\n")
+    boundary = publish("advance before review decision")
+    with owner._lock():
+        owner.recovery_sync_control()
+    observed = owner._runtime_store.review_observation(execution_id)
+    publication = owner._runtime_store.publication(execution_id)
+    assert observed[0] == boundary
+    assert owner._runtime_store.disposition(execution_id) is None
+    restarted = Devlegate(config)
+    calls = []
+    real = restarted._git_runtime
+
+    def counting(repo, *args, **kwargs):
+        calls.append(args)
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(restarted, "_git_runtime", counting)
+    with restarted._lock():
+        before = restarted._runtime_store.observe()
+        restarted._observe_review_dispositions(boundary)
+        assert restarted._runtime_store.observe() == before
+        assert not calls  # durable pending progress survives restart
+        (control / "kanban/review/T-1.md").rename(
+            control / "kanban/accepted/T-1.md",
+        )
+        decision_head = publish("accept exact reviewed subject")
+        restarted.recovery_sync_control()
+        decision = restarted._runtime_store.disposition(execution_id)
+        assert decision.decision_commit == decision_head
+        assert not any(
+            item.startswith(f"{publication.publication_commit}..")
+            for call in calls for item in call
+        )
+        _publication, report = restarted._published_report(execution_id)
+
+        def historical_resolution():
+            return resolve_accepted_execution_report(
+                control, decision_head, boundary, [report],
+                todo_path=restarted.todo_path, review_path=restarted.review_path,
+                accepted_path=restarted.accepted_path,
+                expected_branch=report.execution_branch,
+                remote_head=report.workspace_head, runner=counting,
+            )
+
+        calls.clear()
+        for _ in range(2):
+            old = historical_resolution()
+            assert old == report
+        old_count = len(calls)
+        calls.clear()
+        for _ in range(2):
+            assert restarted._accepted_execution_report("T-1") == report
+        new_count = len(calls)
+        assert not any(
+            "log" in call and any("executions/" in item for item in call)
+            for call in calls
+        )
+        (control / "unrelated.txt").write_text("second\n")
+        forward = publish("unrelated after acceptance")
+        calls.clear()
+        assert historical_resolution() == report
+        old_forward_count = len(calls)
+        calls.clear()
+        restarted._observe_review_dispositions(forward)
+        forward_count = len(calls)
+        assert not any("cat-file" in call for call in calls)
+        assert restarted._runtime_store.disposition(execution_id).verified_through == (
+            forward
+        )
+        assert restarted._accepted_execution_report("T-1") == report
+    print(
+        f"accepted same-head two resolutions: historical discovery={old_count} Git; "
+        f"relation plus independent eligibility/ref proofs={new_count} Git; "
+        f"forward historical reconstruction={old_forward_count} Git; "
+        f"forward relation acquisition={forward_count} Git"
+    )
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("failure", ["lost-ack", "sql"])
+def test_real_publication_relation_survives_unacknowledged_effect(
+    tmp_path, monkeypatch, failed, failure,
+):
+    import sqlite3
+
+    working, config, _state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    owner = Devlegate(config)
+    captured = {}
+
+    def worker(workspace, _prompt, **_kwargs):
+        execution = owner._state["execution_id"]
+        assert owner._runtime_store.publication(execution) is None
+        (workspace.path / "implementation.txt").write_text("worker change\n")
+        return (
+            WorkerRunResult(1, "worker transport failed", None, None) if failed
+            else WorkerRunResult(
+                0, None, WorkerClaim("completed", "implemented", (), (), "Detail.\n"),
+                None,
+            )
+        )
+
+    monkeypatch.setattr(owner._workers, "run", worker)
+    finalize = owner._finalize_execution_lifecycle
+
+    def unacknowledged(report, publication, *args, **kwargs):
+        captured.update(report=report, publication=publication)
+        assert owner._runtime_store.publication(report.execution_id) is None
+        if failure == "sql":
+            def fail_commit(_connection):
+                raise sqlite3.OperationalError("injected publication settlement")
+
+            monkeypatch.setattr(owner._runtime_store, "_commit", fail_commit)
+            return finalize(report, publication, *args, **kwargs)
+        raise DevlegateError("injected publication acknowledgement loss")
+
+    monkeypatch.setattr(owner, "_finalize_execution_lifecycle", unacknowledged)
+    with pytest.raises(DevlegateError, match="injected publication"):
+        run_test_iteration(owner)
+    report, publication = captured["report"], captured["publication"]
+    assert owner._runtime_store.publication(report.execution_id) is None
+    unsettled = owner._runtime_store.load()
+    assert unsettled["phase"] == "agent_running"
+    assert unsettled["execution_stage"] == "lifecycle"
+    assert unsettled["pending_execution_report"]["execution_id"] == report.execution_id
+    control = owner.control_worktree
+    (control / "later-control.txt").write_text("published after lost acknowledgement\n")
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "later canonical descendant")
+    decided = not failed and failure == "lost-ack"
+    if decided:
+        git(control, "mv", "kanban/review/T-1.md", "kanban/accepted/T-1.md")
+        git(control, "commit", "-m", "accept before publication acknowledgement")
+    git(control, "push", "origin", "devlegate/control")
+    later = git(control, "rev-parse", "HEAD").stdout.strip()
+    assert later != publication.commit
+    restarted = Devlegate(config)
+    monkeypatch.setattr(
+        restarted._workers, "run", lambda *_a, **_k: pytest.fail("duplicate worker"),
+    )
+    assert run_test_iteration(restarted) == int(failed)
+    retained = restarted._runtime_store.publication(report.execution_id)
+    assert retained.publication_commit == publication.commit
+    assert retained.report_blob == git(
+        control, "rev-parse",
+        f"{publication.commit}:executions/T-1/{report.execution_id}.json",
+    ).stdout.strip()
+    assert retained.control_head == restarted._execution_admission().admitted_control
+    assert retained.publication_kind == ("report-only" if failed else "review")
+    assert (retained.reviewed_spec_blob is None) == failed
+    if report.report_artifact is not None:
+        assert retained.artifact_blob == git(
+            control, "rev-parse", f"{publication.commit}:{report.report_artifact}",
+        ).stdout.strip()
+    decision = restarted._runtime_store.disposition(report.execution_id)
+    if decided:
+        assert decision.disposition == "accept"
+        assert decision.decision_commit == later
+    else:
+        assert decision is None

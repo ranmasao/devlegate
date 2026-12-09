@@ -336,6 +336,27 @@ corresponding state settlement where an own publication is confirmed, and are
 validated atomically on replay. A fresh schema is required; incompatible
 installed databases are refused rather than converted in place.
 
+Owner control synchronization and verified own-publication settlement acquire
+external decisions for the exact retained live publication. Before a decision,
+`review_observation` retains only the verified control boundary and current review
+specification blob; it is not an implicit reviewer decision. After acquisition,
+the decision's own `verified_through` bounds applicability. Unchanged input does
+no historical acquisition or semantic rewrite. Forward observations validate the
+linear unobserved interval, checking the full initial decision commit and each
+relevant later transition, including report/artifact damage and restoration.
+Legal deferral, backlog amendment and promotion preserve the original reviewed
+specification. A failed interval never extends the previous verified boundary or
+repairs itself through endpoint equality. Acquired progress uses the owner state
+write lock and revision/CAS transaction without normalizing coordinator phase or
+discarding pending effect evidence. Pending accepted integration names the exact
+execution/immutable ACCEPT before effects; historical DONE acknowledgement is
+bounded by that obligation's exact publication, even after later reopening.
+Retained-cycle cleanup also takes its subject from the exact DONE publication
+and retained publication/ACCEPT relations, rather than listing all reports again.
+Only settled work without an execution admission uses the explicit historical
+report resolver. Current ref, resource generation, product publication and
+deletion proofs remain separate at their effect boundaries.
+
 Terminal service failures have a separate lifetime from workflow runtime state.
 When a hosted service escapes its service boundary unexpectedly,
 Devlegate records the latest small versioned diagnostic under the project state

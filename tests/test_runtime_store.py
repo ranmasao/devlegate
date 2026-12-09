@@ -581,7 +581,7 @@ def test_report_publication_settles_with_state_and_selects_by_admission(tmp_path
         publications=(publication(first.execution_id),),
     )
     assert store.publication(first.execution_id) == publication(first.execution_id)
-    assert store.latest_publication("TASK-1") == publication(first.execution_id)
+    assert store.live_publications("TASK-1") == (publication(first.execution_id),)
 
     # A second cycle for the same ticket can be admitted after closure.
     store.settle(
@@ -597,9 +597,10 @@ def test_report_publication_settles_with_state_and_selects_by_admission(tmp_path
         publications=(publication(second.execution_id, commit="2" * 40),),
     )
     # Chronological admission wins even though the first ID sorts later.
-    assert store.latest_publication("TASK-1") == publication(
-        second.execution_id, commit="2" * 40,
+    assert store.live_publications("TASK-1") == (
+        publication(second.execution_id, commit="2" * 40),
     )
+    assert store.publication(first.execution_id) == publication(first.execution_id)
 
 
 def test_conflicting_report_publication_replay_is_atomic(tmp_path):
@@ -627,6 +628,22 @@ def test_report_publication_requires_its_execution_admission(tmp_path):
         )
 
 
+def test_stale_publication_revision_cannot_split_local_settlement(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    request = admission()
+    admit(store, request)
+    state, revision = store.observe()
+    store.replace(state, expected_revision=revision)
+    before = store.observe()
+    with pytest.raises(RuntimeStoreError, match="generation changed"):
+        store.replace(
+            {"phase": "idle"}, expected_revision=revision,
+            publications=(publication(request.execution_id),),
+        )
+    assert store.observe() == before
+    assert store.publication(request.execution_id) is None
+
+
 def test_review_disposition_identity_is_immutable_but_applicability_advances(
     tmp_path,
 ):
@@ -639,7 +656,9 @@ def test_review_disposition_identity_is_immutable_but_applicability_advances(
     original = disposition(request.execution_id)
     store.replace({"phase": "idle"}, dispositions=(original,))
     assert store.disposition(request.execution_id) == original
-    assert store.latest_disposition("TASK-1", "rework") == original
+    assert store.live_review_subjects() == (
+        ("TASK-1", publication(request.execution_id), original),
+    )
     store.replace({"phase": "idle"}, dispositions=(original,))
 
     deferred = disposition(request.execution_id, applicability="deferred",
@@ -677,3 +696,38 @@ def test_report_only_publication_cannot_admit_review_disposition(tmp_path):
         store.replace(
             {"phase": "idle"}, dispositions=(disposition(request.execution_id),),
         )
+
+
+def test_predecision_observation_is_durable_and_uses_owner_cas(tmp_path, monkeypatch):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    request = admission()
+    admit(store, request)
+    store.replace(
+        {"phase": "idle"}, publications=(publication(request.execution_id),),
+    )
+    state, revision = store.observe()
+    progress = (request.execution_id, "a" * 40, "b" * 40)
+    store.replace(state, expected_revision=revision, review_observation=progress)
+    restarted = SQLiteRuntimeStore(tmp_path, "checkout")
+    assert restarted.review_observation(request.execution_id) == progress[1:]
+    assert restarted.disposition(request.execution_id) is None
+    before = restarted.observe()
+    with pytest.raises(RuntimeStoreError, match="generation changed"):
+        restarted.replace(
+            state, expected_revision=revision,
+            review_observation=(request.execution_id, "c" * 40, "b" * 40),
+        )
+    assert restarted.observe() == before
+    assert restarted.review_observation(request.execution_id) == progress[1:]
+
+    def fail(_connection):
+        raise sqlite3.OperationalError("injected SQL settlement failure")
+
+    monkeypatch.setattr(restarted, "_commit", fail)
+    with pytest.raises(RuntimeStoreError, match="injected SQL settlement failure"):
+        restarted.replace(
+            state, expected_revision=before[1],
+            review_observation=(request.execution_id, "c" * 40, "b" * 40),
+        )
+    assert restarted.observe() == before
+    assert restarted.review_observation(request.execution_id) == progress[1:]
