@@ -82,6 +82,12 @@ def test_snapshot_does_not_follow_mutable_state():
 def test_gate_checks_earlier_dependencies_before_integration(state, reason):
     state["accepted_integration"] = []
     owner = SimpleNamespace(_state=state)
+    owner._bound_ticket_id = lambda state=None: ServiceEngine._bound_ticket_id(
+        owner, state
+    )
+    owner._execution_admission = lambda *_: pytest.fail(
+        "an invalid active identity must not consult an admission"
+    )
     report = SimpleNamespace(
         ticket_id="T-1", execution_id="exec-1", workspace_head=SHA,
         execution_branch="devlegate/work/T-1", execution_path="/work/T-1",

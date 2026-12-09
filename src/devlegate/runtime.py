@@ -7140,8 +7140,10 @@ class ServiceEngine:
         )
         # Keep this per-ticket event separate from the aggregate inventory
         # consumed by `devlegate clean`; the next owner pass may still have a
-        # large backlog after this integration.
+        # large backlog after this integration. Persist it now: the next owner
+        # transaction must observe the same durable state it holds in memory.
         self._state["workspace_cleanup_event"] = cleanup
+        self._save_state(str(self._state["phase"]))
 
     def _require_report_generation(
         self, report: ExecutionReport, manager: ExecutionWorkspaceManager
