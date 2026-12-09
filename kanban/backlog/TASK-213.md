@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235", "TASK-238", "TASK-239", "TASK-240", "TASK-241", "TASK-243"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235", "TASK-238", "TASK-239", "TASK-240", "TASK-241", "TASK-243", "TASK-247"]
 ---
 
 ## Milestone
@@ -262,3 +262,9 @@ Curator accepted the architect's proposals for ordinary last-observed inspection
 ## IM2a admission replacement — 2026-12-08
 
 TASK-243 is the next mandatory implementation child, promoted to TODO after the curator agreed to replace monolithic admission state before adding report/review relations. TASK-241/242 DONE, runtime/artifacts updated according to curator. See docs/architecture/im2a-admission-cycle-2026-12-08.md for the selected boundary and TASK-243 for the self-contained specification. IM2b publication/review relations and G2–G5 resource/effect replacements remain later scopes. No production migration or broader parallelism. Local legacy obligations must be checked before deployment; no claim of quiescence based only on empty queues.
+
+## IM2a delivery and IM2b authorization — 2026-12-09
+
+TASK-243 DONE. Exact integrated product/checkpoint 054ef482269af1caf3f4a2f183af950737840b99; integration control 9ffd18f60392631ea93a14e390f37e3a53cb30db; ACCEPT control 85ae9539996f7b5badd3824ac13d50272d8d0403; execution ec201683b5d9435c86734b02b56d0ac0. Independent hosted CI 48197323299: 2832 passed, 5 skipped, 0 failed, Ruff green, coverage 46%. Final REWORK fixed the actual unsaved cleanup event producer without weakening admission CAS/equality and adapted successor/cleanup fixtures to real relational identity. Curator confirmed successful local service startup following the separately authorized quiescent one-shot schema conversion and retirement of automatic continuation rights for four deferred legacy tickets, preserving historical work/evidence and archiving the six old upstream execution checkpoints. The architect inspected pre-conversion observations and Git records; post-conversion DB, installed artifact, refs and readiness were not independently inspected. This is an operator disposition, not product migration support.
+
+Curator approved IM2b as the next mandatory child, TASK-247 promoted to TODO on TASK-243. See the self-contained child for publication/review relations, applicability acquisition on new canonical intervals, atomic local settlement and exact pending acceptance binding. Replace repeated live discovery in runtime.py, execution_provenance.py and review_provenance.py; retain explicit historical reads and actual current external-effect proofs. No report/review format change, G2 custody, G3 integration redesign, G4 candidate protocol, G5 workspace/checkpoint replacement or G6 QA expansion. No new parallelism or production migration. Compare actual discovery work before/after; no speedup claim yet.
