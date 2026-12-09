@@ -1,0 +1,30 @@
+{
+  "code_base_head": "c54771dea5f74be3eb6eeabb9d31203c6bc90e46",
+  "conclusion": "completed",
+  "control_head": "8ad925291f05e8fbfe778764dfecb0ffd019d23e",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-243",
+  "execution_id": "ec201683b5d9435c86734b02b56d0ac0",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-243",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-243/ec201683b5d9435c86734b02b56d0ac0.md",
+  "report_sha256": "bd9232c212399c5dc99d2c8d9da854dad1c1875891d92a4bc18e63c10206fcd6",
+  "resource_generation": "7761868891a1bf47bffe342919f133a4c68a27e9b99c3fbbf4eb9c28505a6c34",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-243",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Primary blocker: _finish_integrated_workspace_cleanup mutated _state[\"workspace_cleanup_event\"] in memory only. The T-2 admission transaction then observed persisted state without that key and refused with \"runtime state changed before operational transaction\". Fixed by saving the event via _save_state at the cleanup boundary (src/devlegate/runtime.py:7153); the revision/CAS and persisted-vs-memory guard are untouched.\n\nDependent corrections: tests/test_control_cross_layer.py::test_accepted_ticket_uses_newest_review_generation_at_same_checkpoint now admits retry-generation through the real owner continuation (admit_binding with preceding_execution=first.execution_id) and returns the owner to idle before publication, instead of fabricating a report/resource handoff. tests/test_cleanup_dependency.py active-phase fixture now drives the real relational _bound_ticket_id and fails if an admission is consulted for an invalid identity; no flat execution_ticket_id was restored.\n\nCommands and actual results:\n- python -m pytest tests/test_control_cross_layer.py::test_integrated_ticket_does_not_suppress_next_runnable_ticket tests/test_control_cross_layer.py::test_accepted_ticket_uses_newest_review_generation_at_same_checkpoint tests/test_cleanup_dependency.py -q -> 20 passed\n- python -m pytest tests/test_control_workspace.py -q -> 135 passed (373s)\n- python -m pytest tests/test_runtime_store.py -q -> 37 passed\n- python -m pytest tests/test_resource_binding_owner.py -q -> 27 passed\n- python -m pytest tests/test_recovery_boundaries.py tests/test_reconciliation.py tests/test_state_validation_purity.py -q -> 57 passed\n- python -m pytest tests/test_rework_handoff.py -q -n 4 --dist worksteal -> 70 passed (13m14s)\n- python -m pytest tests/test_ticket_reset.py -q -n 4 --dist worksteal -> 65 passed (3m50s)\n- ./dev lint -> All checks passed\n- git diff --check -> clean\n- Full suite, python -m pytest -n 8 --dist worksteal -q -> 2800 passed, 4 skipped, 29 failed, 4 errors (35m36s). All task-domain failures reran green serially: daemon_recovery hosted tests + control_recovery publication recovery -> 3 passed; cli_topology named force-restart/watchdog/auto-resume tests -> 20 passed; worker_process stubborn-group test -> 2 passed. Remaining failures are environment-only: dpkg-deb missing (9 deb_package), node missing (diagnostics_plugin, blackboard, change_channel), and the subprocess interpreter cannot import devlegate (ticket_source).\n\nLimitations: no installed-instance conversion was attempted (separate operator action). The full-suite parallel run is not clean, but every failure touching this assignment's domains passed serially; the rest are missing external tools or load-sensitive process tests.",
+    "summary": "Persisted the integrated-workspace cleanup event through the owner state API so the next admission transaction observes the durable state it holds in memory. Replaced the fabricated retry-generation fixture with a real owner continuation admission, and adapted the cleanup dependency fixture to the relational admission lookup rather than the retired flat identity."
+  },
+  "workspace_head": "054ef482269af1caf3f4a2f183af950737840b99"
+}
