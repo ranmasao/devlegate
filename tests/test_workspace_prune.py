@@ -120,7 +120,8 @@ def test_prune_preserves_unsafe_or_unproven_resources(done, change, tmp_path):
         git(done.repo, "worktree", "lock", str(manager.path))
     elif change == "unproven":
         binding = ResourceBinding.for_execution(
-            manager, done._accepted_execution_report("T-1").execution_id,
+            manager,
+            done._accepted_execution_report("T-1", historical=True).execution_id,
         )
         (binding.directory / "intent.json").rename(binding.directory / "preserved.json")
     else:
@@ -230,7 +231,7 @@ def test_cli_table_reports_partial_effects(done, monkeypatch, capsys):
 
 
 def test_immediate_automatic_cleanup_also_preserves_unbound_history(done):
-    report = done._accepted_execution_report("T-1")
+    report = done._accepted_execution_report("T-1", historical=True)
     integration = done._find_accepted_integration_commit("T-1", report)
     before = snapshot(done.repo.parent)
     with pytest.raises(WorkflowBlockedError, match="generation is unproven"):

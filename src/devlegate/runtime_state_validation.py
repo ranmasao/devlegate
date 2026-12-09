@@ -584,9 +584,9 @@ def validate_state_invariant(state: dict[str, object]) -> None:
         )
         if (
             not isinstance(accepted_integration, dict)
-            or not {"ticket_id", "checkpoint", "control_head"}.issubset(
-                integration_keys
-            )
+            or not {
+                "ticket_id", "checkpoint", "control_head", "execution_id",
+            }.issubset(integration_keys)
             or integration_keys - {
                 "ticket_id",
                 "checkpoint",
@@ -606,13 +606,8 @@ def validate_state_invariant(state: dict[str, object]) -> None:
                         accepted_integration.get("control_predecessor")
                     )
                 )
-                and (
-                    "execution_id" not in accepted_integration
-                    or (
-                        isinstance(accepted_integration.get("execution_id"), str)
-                        and bool(accepted_integration["execution_id"])
-                    )
-                )
+                and isinstance(accepted_integration.get("execution_id"), str)
+                and bool(accepted_integration["execution_id"])
             )
             or (
                 product_transition is not None

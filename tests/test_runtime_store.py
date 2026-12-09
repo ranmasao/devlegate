@@ -42,7 +42,7 @@ def test_sqlite_store_configures_schema_and_pragmas(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = store._connect(read_only=False)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
     assert connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_state'"
     ).fetchone() == ("runtime_state",)
@@ -154,7 +154,7 @@ def test_sqlite_store_rejects_unsupported_schema_version(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = sqlite3.connect(store.path)
-    connection.execute("PRAGMA user_version = 5")
+    connection.execute("PRAGMA user_version = 6")
     connection.commit()
     connection.close()
 

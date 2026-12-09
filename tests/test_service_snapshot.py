@@ -825,6 +825,7 @@ def test_accepted_integration_takes_plan_and_status_precedence(tmp_path, monkeyp
         "idle",
         accepted_integration={
             "ticket_id": "T-1",
+            "execution_id": "e" * 32,
             "checkpoint": checkpoint,
             "control_head": control_head,
         },
@@ -854,7 +855,8 @@ def test_status_integration_uses_durable_state_after_failed_save(tmp_path, monke
     head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
     checkpoint = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
     engine._save_state("idle", accepted_integration={
-        "ticket_id": "T-1", "checkpoint": checkpoint, "control_head": head,
+        "ticket_id": "T-1", "execution_id": "e" * 32,
+        "checkpoint": checkpoint, "control_head": head,
     })
     # An owner operation may mutate nested state before a save is attempted.
     engine._state["accepted_integration"]["ticket_id"] = "T-2"
@@ -878,7 +880,8 @@ def test_status_reads_integration_and_workflow_in_one_snapshot(tmp_path, monkeyp
     checkpoint = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
     engine._observe_workflow_index(head)
     engine._save_state("idle", accepted_integration={
-        "ticket_id": "T-1", "checkpoint": checkpoint, "control_head": head,
+        "ticket_id": "T-1", "execution_id": "e" * 32,
+        "checkpoint": checkpoint, "control_head": head,
     })
     original = workflow_index.observed_graph
 

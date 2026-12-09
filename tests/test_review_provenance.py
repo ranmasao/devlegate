@@ -224,6 +224,9 @@ class _PublicationStore:
     def publications(self, ticket_id):
         return tuple(publication for publication, _ in self._pairs)
 
+    def live_publications(self, ticket_id):
+        return self.publications(ticket_id)
+
 
 def _publication_engine(pairs):
     by_execution = {report.execution_id: (publication, report)
@@ -529,6 +532,17 @@ def test_advance_review_disposition_observes_only_clean_linear_interval(tmp_path
         _workflow_paths=lambda: WORKFLOW,
         _is_ancestor_runtime=ancestor,
     )
+    engine._linear_first_parent_interval = (
+        runtime.ServiceEngine._linear_first_parent_interval
+    )
+    engine._disposition_paths = lambda ticket_id, execution_id: (
+        runtime.ServiceEngine._disposition_paths(engine, ticket_id, execution_id)
+    )
+    engine._classify_disposition_change = (
+        lambda *args, **kwargs: runtime.ServiceEngine._classify_disposition_change(
+            engine, *args, **kwargs
+        )
+    )
     advance = runtime.ServiceEngine._advance_review_disposition
     advanced = advance(engine, stored, ticket_id="TASK-1", control_head=unrelated)
     assert advanced is not None and advanced.verified_through == unrelated
@@ -537,3 +551,111 @@ def test_advance_review_disposition_observes_only_clean_linear_interval(tmp_path
         engine, advanced, ticket_id="TASK-1", control_head=relevant
     ) is None
     assert advance(engine, stored, ticket_id="TASK-1", control_head=merged) is None
+
+
+def test_advance_review_disposition_tracks_legal_moves_and_damage(tmp_path):
+    from devlegate.runtime_store import ReviewDisposition
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, text=True,
+            capture_output=True,
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    for name in ("todo", "backlog", "review", "reviews/TASK-1"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "todo/TASK-1.md").write_text("spec\n")
+    artifact = tmp_path / "reviews/TASK-1/execution.md"
+    artifact.write_text("feedback\n")
+    (tmp_path / "unrelated.txt").write_text("one\n")
+    git("add", ".")
+    git("commit", "-qm", "admission")
+    admission = git("rev-parse", "HEAD")
+    spec = git("rev-parse", f"{admission}:todo/TASK-1.md")
+    artifact_blob = git("rev-parse", f"{admission}:reviews/TASK-1/execution.md")
+
+    def commit(message):
+        git("add", "-A")
+        git("commit", "-qm", message)
+        return git("rev-parse", "HEAD")
+
+    (tmp_path / "unrelated.txt").write_text("two\n")
+    unrelated = commit("unrelated")
+    git("mv", "todo/TASK-1.md", "backlog/TASK-1.md")
+    deferred = commit("defer")
+    (tmp_path / "backlog/TASK-1.md").write_text("amended spec\n")
+    amended = commit("amend")
+    (tmp_path / "unrelated.txt").write_text("three\n")
+    commit("unrelated again")
+    git("mv", "backlog/TASK-1.md", "todo/TASK-1.md")
+    promoted = commit("promote")
+    amended_spec = git("rev-parse", f"{promoted}:todo/TASK-1.md")
+    artifact.write_text("tampered\n")
+    commit("damage artifact")
+    artifact.write_text("feedback\n")
+    restored = commit("restore artifact")
+    git("rm", "reviews/TASK-1/execution.md")
+    commit("remove artifact")
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text("feedback\n")
+    readded = commit("readd artifact")
+    git("checkout", "-q", "-b", "side", unrelated)
+    (tmp_path / "side.txt").write_text("side\n")
+    side = commit("side")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "merge", side)
+    merged = git("rev-parse", "HEAD")
+
+    def ancestor(_repo, older, newer):
+        return subprocess.run(
+            ["git", "merge-base", "--is-ancestor", older, newer],
+            cwd=tmp_path,
+        ).returncode == 0
+
+    engine = SimpleNamespace(
+        control_worktree=tmp_path,
+        _git_runtime=run_git,
+        _workflow_paths=lambda: WORKFLOW,
+        _is_ancestor_runtime=ancestor,
+    )
+    engine._linear_first_parent_interval = (
+        runtime.ServiceEngine._linear_first_parent_interval
+    )
+    engine._disposition_paths = lambda ticket_id, execution_id: (
+        runtime.ServiceEngine._disposition_paths(engine, ticket_id, execution_id)
+    )
+    engine._classify_disposition_change = (
+        lambda *args, **kwargs: runtime.ServiceEngine._classify_disposition_change(
+            engine, *args, **kwargs
+        )
+    )
+    stored = ReviewDisposition(
+        "execution", "rework", admission, spec, spec, admission, artifact_blob,
+        (admission,), "applicable", admission,
+    )
+    advance = runtime.ServiceEngine._advance_review_disposition
+
+    unchanged = advance(engine, stored, ticket_id="TASK-1", control_head=admission)
+    assert unchanged == stored
+    seen = advance(engine, stored, ticket_id="TASK-1", control_head=unrelated)
+    assert seen is not None and seen.verified_through == unrelated
+    continued = advance(
+        engine, stored, ticket_id="TASK-1", control_head=promoted,
+    )
+    assert continued is not None
+    assert continued.applicability == "promoted"
+    assert continued.current_spec_blob == amended_spec
+    assert continued.verified_through == promoted
+    assert advance(
+        engine, stored, ticket_id="TASK-1", control_head=deferred,
+    ).applicability == "deferred"
+    assert advance(
+        engine, stored, ticket_id="TASK-1", control_head=amended,
+    ).applicability == "amended"
+    for damaged in (restored, readded, merged):
+        assert advance(
+            engine, stored, ticket_id="TASK-1", control_head=damaged,
+        ) is None

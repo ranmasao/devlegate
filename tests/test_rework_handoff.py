@@ -1035,7 +1035,11 @@ def test_running_amendment_publishes_and_reviews_current_spec(
         if decision in {"stale", "stale-rework"}:
             with pytest.raises(
                 DevlegateError,
-                match="review content changed|review disposition history",
+                match=(
+                    "review content changed|review disposition history|"
+                    "review specification changed|"
+                    "no applicable retained review relation|no live ACCEPT relation"
+                ),
             ):
                 run_test_iteration(owner)
             assert not (control / "kanban/done/T-1.md").exists()
@@ -1490,3 +1494,95 @@ def test_uncertain_rework_handoff_never_admits_another_generation(
         assert (prior.manager.path / "untracked.txt").read_text() == (
             "dirty untracked WIP\n"
         )
+
+
+def test_owner_sync_acquires_rework_relation_and_reuses_it(
+    multi_commit_rework, monkeypatch,
+):
+    _owner, config, report = multi_commit_rework
+    restarted = Devlegate(config)
+    with restarted._lock():
+        first_head, _remote = restarted.recovery_sync_control()
+    stored = restarted._runtime_store.disposition(report.execution_id)
+    assert stored is not None
+    assert (stored.disposition, stored.applicability) == ("rework", "applicable")
+    assert stored.verified_through == first_head
+    publication = restarted._runtime_store.publication(report.execution_id)
+    assert publication is not None
+    control = restarted.control_worktree
+    (control / "unrelated-control.txt").write_text("forward\n")
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "unrelated control change")
+    git(control, "push", "origin", "devlegate/control")
+    calls = []
+    real = restarted._git_runtime
+
+    def counting(repo, *args, **kwargs):
+        calls.append(args)
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(restarted, "_git_runtime", counting)
+    with restarted._lock():
+        second_head, _remote = restarted.recovery_sync_control()
+    advanced = restarted._runtime_store.disposition(report.execution_id)
+    assert advanced.verified_through == second_head
+    assert advanced.applicability == "applicable"
+    ranges = [
+        argument for call in calls for argument in call
+        if isinstance(argument, str) and ".." in argument
+    ]
+    # Only the unobserved interval is inspected; the publication origin is not
+    # walked again and an unchanged head does no history work at all.
+    assert any(item.startswith(f"{first_head}..") for item in ranges)
+    assert not any(
+        item.startswith(f"{publication.publication_commit}..") for item in ranges
+    )
+    prompts = []
+
+    def worker(_workspace, prompt, **_kwargs):
+        prompts.append(prompt)
+        return completed()
+
+    monkeypatch.setattr(restarted._workers, "run", worker)
+    assert run_test_iteration(restarted) == 0
+    assert prompts and "Keep both implementation commits." in prompts[0]
+    retained = restarted._runtime_store.disposition(report.execution_id)
+    assert retained.decision_commit == stored.decision_commit
+
+
+def test_live_rework_refuses_damaged_and_restored_review_artifact(
+    multi_commit_rework, monkeypatch,
+):
+    _owner, config, report = multi_commit_rework
+    restarted = Devlegate(config)
+    with restarted._lock():
+        baseline, _remote = restarted.recovery_sync_control()
+    control = restarted.control_worktree
+    artifact = control / "reviews" / "T-1" / f"{report.execution_id}.md"
+    original = artifact.read_text()
+
+    def publish(message):
+        git(control, "add", "-A")
+        git(control, "commit", "-m", message)
+        git(control, "push", "origin", "devlegate/control")
+
+    artifact.write_text(original + "tampered\n")
+    publish("damage review artifact")
+    with restarted._lock():
+        restarted.recovery_sync_control()
+    retained = restarted._runtime_store.disposition(report.execution_id)
+    assert retained.verified_through == baseline
+    # Same-byte restoration cannot repair the observed removal of authority.
+    artifact.write_text(original)
+    publish("restore review artifact")
+    with restarted._lock():
+        restarted.recovery_sync_control()
+    assert (
+        restarted._runtime_store.disposition(report.execution_id).verified_through
+        == baseline
+    )
+    monkeypatch.setattr(
+        restarted._workers, "run", lambda *_a, **_k: pytest.fail("unsafe worker")
+    )
+    with pytest.raises(WorkflowBlockedError):
+        run_test_iteration(restarted)

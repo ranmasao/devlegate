@@ -306,12 +306,23 @@ def test_control_lineage_invalid_evidence_ref_never_mutates(
 def test_accepted_integration_state_requires_idle_and_exact_identity():
     complete = {
         "ticket_id": "T-1",
+        "execution_id": "d" * 32,
         "checkpoint": "a" * 40,
         "control_head": "b" * 40,
     }
     with pytest.raises(DevlegateError, match="invalid accepted integration state"):
         runtime.ServiceEngine._validate_state_invariant(
             {"phase": "idle", "accepted_integration": {"ticket_id": "T-1"}}
+        )
+    with pytest.raises(DevlegateError, match="invalid accepted integration state"):
+        runtime.ServiceEngine._validate_state_invariant(
+            {
+                "phase": "idle",
+                "accepted_integration": {
+                    key: value for key, value in complete.items()
+                    if key != "execution_id"
+                },
+            }
         )
     with pytest.raises(DevlegateError, match="only valid while idle"):
         runtime.ServiceEngine._validate_state_invariant(

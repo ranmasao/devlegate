@@ -42,6 +42,12 @@ _HEADER = re.compile(
 )
 
 
+def review_header(content: str) -> dict[str, str] | None:
+    """Return the attributed review header fields, or ``None`` when absent."""
+    match = _HEADER.match(content)
+    return None if match is None else match.groupdict()
+
+
 @dataclass(frozen=True)
 class ReviewBinding:
     content: str
@@ -413,4 +419,5 @@ __all__ = [
     "restore_review_binding",
     "resolve_rework_review",
     "resolve_amended_rework_review",
+    "review_header",
 ]

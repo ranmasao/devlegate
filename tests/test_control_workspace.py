@@ -2261,7 +2261,7 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
     )
-    report = engine._accepted_execution_report("T-1")
+    report = engine._accepted_execution_report("T-1", historical=True)
     historical_checkpoint = git(control, "rev-parse", "HEAD").stdout.strip()
     admit_unprepared_execution(engine, "T-2", "live-execution", checkpoint)
     engine._state.update(
@@ -2332,7 +2332,7 @@ def test_workspace_cleanup_retains_matching_resolved_reconciliation(tmp_path):
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
     )
-    report = engine._accepted_execution_report("T-1")
+    report = engine._accepted_execution_report("T-1", historical=True)
     engine._state["reconciliation"] = {
         "status": "resolved",
         "ticket_id": report.ticket_id,
@@ -2381,7 +2381,7 @@ def test_workspace_cleanup_retains_candidate_owned_runtime_dependencies(
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
     )
-    report = engine._accepted_execution_report("T-1")
+    report = engine._accepted_execution_report("T-1", historical=True)
     engine._state.update(
         {
             "execution_id": report.execution_id,
@@ -2450,7 +2450,7 @@ def test_workspace_cleanup_retains_published_pending_candidate_integration(tmp_p
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
     )
-    report = engine._accepted_execution_report("T-1")
+    report = engine._accepted_execution_report("T-1", historical=True)
     engine._state["accepted_integration"] = {
         "ticket_id": report.ticket_id,
         "checkpoint": report.workspace_head,
@@ -2498,7 +2498,7 @@ def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
     )
-    report = engine._accepted_execution_report("T-1")
+    report = engine._accepted_execution_report("T-1", historical=True)
     original_validate = ExecutionWorkspaceManager._validate_existing
     admitted = False
 
@@ -2618,7 +2618,7 @@ def test_workspace_cleanup_retains_candidate_for_malformed_unrelated_provenance(
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
     )
-    report = engine._accepted_execution_report("T-1")
+    report = engine._accepted_execution_report("T-1", historical=True)
     engine._state["reconciliation"] = {
         "status": "resolved",
         "ticket_id": "T-3",
@@ -3668,7 +3668,10 @@ def test_unattributed_or_mismatched_review_blocks_before_worker_launch(
     git(control, "commit", "-m", "publish malformed review")
     git(control, "push", "origin", "devlegate/control")
 
-    with pytest.raises(runtime_module.WorkflowBlockedError, match=error):
+    with pytest.raises(
+        runtime_module.WorkflowBlockedError,
+        match=f"{error}|no applicable retained review relation",
+    ):
         run_test_iteration(devlegate)
     assert calls == 1
     assert devlegate._state["phase"] == "idle"
@@ -3700,7 +3703,11 @@ def test_missing_review_artifact_fails_closed(tmp_path, monkeypatch, deferred):
     git(control, "push", "origin", "devlegate/control")
 
     with pytest.raises(
-        WorkflowBlockedError, match="curator review feedback is missing"
+        WorkflowBlockedError,
+        match=(
+            "curator review feedback is missing|"
+            "no applicable retained review relation"
+        ),
     ):
         run_test_iteration(devlegate)
     assert calls == 1
@@ -3733,7 +3740,11 @@ def test_historical_marker_does_not_enable_feedback_free_rework(tmp_path, monkey
     git(control, "push", "origin", "devlegate/control")
 
     with pytest.raises(
-        WorkflowBlockedError, match="curator review feedback is missing"
+        WorkflowBlockedError,
+        match=(
+            "curator review feedback is missing|"
+            "no applicable retained review relation"
+        ),
     ):
         run_test_iteration(devlegate)
     assert calls == 1
@@ -3872,7 +3883,10 @@ def test_independently_published_headerless_review_is_rejected(tmp_path, monkeyp
     git(control, "commit", "-m", "return historical review for rework")
     git(control, "push", "origin", "devlegate/control")
 
-    with pytest.raises(WorkflowBlockedError, match="malformed attribution header"):
+    with pytest.raises(
+        WorkflowBlockedError,
+        match="malformed attribution header|review disposition history is conflicting",
+    ):
         run_test_iteration(devlegate)
     assert len(prompts) == 1
 

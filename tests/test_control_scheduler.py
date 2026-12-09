@@ -293,6 +293,7 @@ def test_accepted_boundary_diagnostic_is_not_reported_as_dependencies(
         "idle",
         accepted_integration={
             "ticket_id": "T-1",
+            "execution_id": "e" * 32,
             "checkpoint": checkpoint,
             "control_head": control_head,
         },

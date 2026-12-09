@@ -283,7 +283,10 @@ def test_unclassified_review_edit_after_admission_fails_closed(
     git(control, "commit", "-m", "accept altered implementation")
     git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
 
-    with pytest.raises(DevlegateError, match="review content changed after admission"):
+    with pytest.raises(
+        DevlegateError,
+        match="review content changed after admission|no live ACCEPT relation",
+    ):
         run_test_iteration(devlegate)
 
 
@@ -906,3 +909,45 @@ def test_first_creation_remains_bound_to_planned_product_head_if_product_moves(
 
     assert workspace.base_head == base
     assert workspace.head == base
+
+
+def test_accepted_decision_refuses_relevant_change_even_when_restored(
+    tmp_path, monkeypatch,
+):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    devlegate = Devlegate(config)
+
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "implementation.txt").write_text("worker change\n")
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "implemented", (), ()), None
+        )
+
+    monkeypatch.setattr(devlegate._workers, "run", worker)
+    assert run_test_iteration(devlegate) == 0
+    control = next((state / "worktrees").glob("*/control"))
+    accepted = control / "kanban/accepted/T-1.md"
+    (control / "kanban/review/T-1.md").rename(accepted)
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "accept implementation")
+    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
+    original = accepted.read_text()
+    accepted.write_text(original + "\nUnreviewed change.\n")
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "change accepted specification")
+    accepted.write_text(original)
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "restore accepted specification")
+    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
+
+    # Same final bytes do not exclude the intervening withdrawal of authority.
+    with pytest.raises(
+        DevlegateError,
+        match=(
+            "not applicable|no live ACCEPT relation|review disposition history"
+        ),
+    ):
+        run_test_iteration(devlegate)
+    assert not (control / "kanban/done/T-1.md").exists()
