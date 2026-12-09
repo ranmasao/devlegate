@@ -336,6 +336,17 @@ corresponding state settlement where an own publication is confirmed, and are
 validated atomically on replay. A fresh schema is required; incompatible
 installed databases are refused rather than converted in place.
 
+Before an ordinary lifecycle push, the actual local commit must have the observed
+remote parent and pass the same exact-effect verifier used by lost-acknowledgement
+replay: complete change set, intended report and separate artifact bytes, and the
+unchanged TODO-to-REVIEW specification when applicable. Effective commit hooks
+remain enabled; a nonexact effect refuses before push and retains pending evidence.
+Settlement consumes that verified actual publication, not a later observed HEAD.
+Readers use its known report blob directly. Newest-subject relational queries stop
+at the newest actual publication, crossing a pending attempt only as necessary;
+retry selection that needs older publications follows the admitted predecessor
+links in one SQL query rather than per-execution queries.
+
 Owner control synchronization and verified own-publication settlement acquire
 external decisions for the exact retained live publication. Before a decision,
 `review_observation` retains only the verified control boundary and current review

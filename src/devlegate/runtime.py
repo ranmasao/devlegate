@@ -6737,14 +6737,6 @@ class ServiceEngine:
                 f"execution {execution_id} has no retained report publication"
             )
         try:
-            supplied = path_object(
-                self.control_worktree,
-                publication.publication_commit,
-                f"executions/"
-                f"{self._execution_admission(execution_id).ticket_id}/"
-                f"{execution_id}.json",
-                runner=self._git_runtime,
-            )
             observed = read_object(
                 self.control_worktree, publication.report_blob,
                 runner=self._git_runtime,
@@ -6753,10 +6745,6 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "cannot read retained execution report"
             ) from error
-        if supplied != publication.report_blob:
-            raise WorkflowBlockedError(
-                "retained report publication does not match its commit"
-            )
         if observed is None or observed[0] != "blob":
             raise WorkflowBlockedError("retained execution report is unavailable")
         try:
@@ -7677,7 +7665,7 @@ class ServiceEngine:
             if stored is None:
                 head = self._resolve_commit_runtime(self.control_worktree, "HEAD")
                 publications = (
-                    self._runtime_store.live_publications(ticket_id)
+                    self._runtime_store.live_publications(ticket_id, newest_only=True)
                     if head is not None else ()
                 )
                 if publications:
@@ -7872,7 +7860,9 @@ class ServiceEngine:
         if cycle is None:
             return None
         try:
-            publications = self._runtime_store.live_publications(ticket_id)
+            publications = self._runtime_store.live_publications(
+                ticket_id, newest_only=True,
+            )
             if not publications:
                 return None
             stored = self._runtime_store.disposition(
@@ -11288,6 +11278,20 @@ class ServiceEngine:
             lifecycle_head = self._apply_lifecycle_once(
                 report, head=remote_head, apply_conclusion=apply_conclusion,
             )
+            # Hooks participate in the real commit. Cleanliness and matching
+            # report IDs cannot prove that they preserved the admitted effect.
+            # Use the same exact proof as lost-ack replay, before publishing it.
+            if (
+                parent_commit(
+                    self.control_worktree, lifecycle_head, runner=self._git_runtime,
+                ) != remote_head
+                or not self._lifecycle_commit_is_exact(
+                    lifecycle_head, report, apply_conclusion=apply_conclusion,
+                )
+            ):
+                raise WorkflowBlockedError(
+                    "local control commit is not the exact lifecycle mutation"
+                )
             pushed = push_refs(
                 self.control_worktree,
                 self.remote_name,

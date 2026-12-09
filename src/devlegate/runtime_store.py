@@ -266,7 +266,9 @@ class RuntimeStore(Protocol):
 
     def publication(self, execution_id: str) -> ReportPublication | None: ...
 
-    def live_publications(self, ticket_id: str) -> tuple[ReportPublication, ...]: ...
+    def live_publications(
+        self, ticket_id: str, *, newest_only: bool = False,
+    ) -> tuple[ReportPublication, ...]: ...
 
     def disposition(self, execution_id: str) -> ReviewDisposition | None: ...
 
@@ -815,35 +817,37 @@ class SQLiteRuntimeStore:
     def publication(self, execution_id: str) -> ReportPublication | None:
         return self._read_publication(execution_id)
 
-    @staticmethod
-    def _cycle_executions(
-        connection: sqlite3.Connection, latest_execution_id: str,
-    ) -> tuple[str, ...]:
-        """Return one cycle's admitted executions newest first.
+    def _cycle_publications(
+        self, connection: sqlite3.Connection, latest_execution_id: str,
+        *, newest_only: bool = False,
+    ) -> tuple[ReportPublication, ...]:
+        """Follow admitted chronology, stopping at the first fact when sufficient.
 
-        Chronology comes from the durable predecessor links, never from
-        implicit row order, timestamps or report filenames.
+        A pending execution has no publication yet; its predecessor may still
+        need observation. No timestamp, checkpoint or new ordering is involved.
+        Foreign keys and immutable admission insertion constrain this chain.
         """
-        chain: list[str] = []
-        seen: set[str] = set()
-        current: str | None = latest_execution_id
-        while current is not None:
-            if current in seen:
-                raise RuntimeStoreError("execution predecessor chain is cyclic")
-            seen.add(current)
-            chain.append(current)
-            row = connection.execute(
-                "SELECT predecessor_id FROM execution WHERE execution_id = ?",
-                (current,),
-            ).fetchone()
-            if row is None:
-                raise RuntimeStoreError(
-                    f"missing execution admission: {current}"
-                )
-            current = row[0]
-        return tuple(chain)
+        columns = ", ".join(
+            "p." + name.strip() for name in self._PUBLICATION_COLUMNS.split(",")
+        )
+        rows = connection.execute(
+            "WITH RECURSIVE chain(execution_id, predecessor_id, depth) AS ("
+            "SELECT execution_id, predecessor_id, 0 FROM execution "
+            "WHERE execution_id = ? UNION ALL "
+            "SELECT e.execution_id, e.predecessor_id, c.depth + 1 "
+            "FROM chain c JOIN execution e ON e.execution_id = c.predecessor_id "
+            "WHERE NOT ? OR NOT EXISTS (SELECT 1 FROM report_publication p "
+            "WHERE p.execution_id = c.execution_id)) "
+            f"SELECT {columns} "
+            "FROM chain c JOIN report_publication p USING (execution_id) "
+            "ORDER BY c.depth",
+            (latest_execution_id, newest_only),
+        ).fetchall()
+        return tuple(ReportPublication(*row) for row in rows)
 
-    def live_publications(self, ticket_id: str) -> tuple[ReportPublication, ...]:
+    def live_publications(
+        self, ticket_id: str, *, newest_only: bool = False,
+    ) -> tuple[ReportPublication, ...]:
         """Publications of the open cycle in exact admission order."""
         if not self._path.exists():
             return ()
@@ -857,15 +861,9 @@ class SQLiteRuntimeStore:
             ).fetchone()
             if cycle is None:
                 return ()
-            rows: list[ReportPublication] = []
-            for execution_id in self._cycle_executions(connection, cycle[0]):
-                row = connection.execute(
-                    f"SELECT {self._PUBLICATION_COLUMNS} FROM report_publication "
-                    "WHERE execution_id = ?", (execution_id,),
-                ).fetchone()
-                if row is not None:
-                    rows.append(ReportPublication(*row))
-            return tuple(rows)
+            return self._cycle_publications(
+                connection, cycle[0], newest_only=newest_only,
+            )
         except sqlite3.Error as error:
             raise RuntimeStoreError(
                 f"cannot read live report publications: {error}"
@@ -910,8 +908,8 @@ class SQLiteRuntimeStore:
     ) -> tuple[tuple[str, ReportPublication, ReviewDisposition | None], ...]:
         """Return each open cycle's newest publication and actual decision.
 
-        Only the newest admitted execution can be the live review subject; an
-        older successful disposition is never presented as current authority.
+        A pending attempt need not have published yet. Once it does, its actual
+        publication (including report-only) displaces the prior subject.
         """
         if not self._path.exists():
             return ()
@@ -925,17 +923,12 @@ class SQLiteRuntimeStore:
             ).fetchall()
             subjects = []
             for ticket_id, latest in cycles:
-                publication = None
-                for execution_id in self._cycle_executions(connection, latest):
-                    row = connection.execute(
-                        f"SELECT {self._PUBLICATION_COLUMNS} FROM report_publication "
-                        "WHERE execution_id = ?", (execution_id,),
-                    ).fetchone()
-                    if row is not None:
-                        publication = ReportPublication(*row)
-                        break
-                if publication is None:
+                publications = self._cycle_publications(
+                    connection, latest, newest_only=True,
+                )
+                if not publications:
                     continue
+                publication = publications[0]
                 row = connection.execute(
                     f"SELECT {self._DISPOSITION_COLUMNS} FROM review_disposition "
                     "WHERE execution_id = ?", (publication.execution_id,),

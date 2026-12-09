@@ -619,6 +619,27 @@ def test_conflicting_report_publication_replay_is_atomic(tmp_path):
     assert store.observe() == before
 
 
+def test_newest_publication_observes_pending_predecessor_without_old_fallback(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    first = admission("opaque-z")
+    admit(store, first)
+    original = publication(first.execution_id)
+    decision = disposition(first.execution_id)
+    store.replace(
+        {"phase": "idle"}, publications=(original,), dispositions=(decision,),
+    )
+    second = admission("opaque-a", cycle=first.execution_id)
+    admit(store, second)
+    assert store.live_publications("TASK-1", newest_only=True) == (original,)
+    assert store.live_review_subjects() == (("TASK-1", original, decision),)
+    newer = publication(second.execution_id, kind="report-only")
+    store.replace({"phase": "idle"}, publications=(newer,))
+    restarted = SQLiteRuntimeStore(tmp_path, "checkout")
+    assert restarted.live_publications("TASK-1") == (newer, original)
+    assert restarted.live_publications("TASK-1", newest_only=True) == (newer,)
+    assert restarted.live_review_subjects() == (("TASK-1", newer, None),)
+
+
 def test_report_publication_requires_its_execution_admission(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()

@@ -1156,3 +1156,89 @@ def test_real_publication_relation_survives_unacknowledged_effect(
         assert decision.decision_commit == later
     else:
         assert decision is None
+
+
+@pytest.mark.parametrize(("alteration", "failed"), [
+    ("report", False), ("report", True), ("artifact", False),
+    ("spec", False), ("spec", True), ("unrelated", False), ("unrelated", True),
+])
+def test_real_publication_refuses_hook_altered_effect(
+    tmp_path, monkeypatch, failed, alteration,
+):
+    import sys
+
+    working, config, _state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    owner = Devlegate(config)
+    control = owner.control_worktree
+    original_remote = git(
+        control, "rev-parse", "refs/remotes/origin/devlegate/control",
+    ).stdout.strip()
+
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "implementation.txt").write_text("worker change\n")
+        return (
+            WorkerRunResult(1, "worker transport failed", None, None) if failed
+            else WorkerRunResult(
+                0, None, WorkerClaim("completed", "implemented", (), (), "Detail.\n"),
+                None,
+            )
+        )
+
+    monkeypatch.setattr(owner._workers, "run", worker)
+    apply = owner._apply_lifecycle_once
+    hooks = tmp_path / "effect-hooks"
+    hooks.mkdir()
+    captured = {}
+
+    def altered_commit(report, **kwargs):
+        captured["report"] = report
+        path = {
+            "report": f"executions/T-1/{report.execution_id}.json",
+            "artifact": report.report_artifact,
+            "spec": f"kanban/{'todo' if failed else 'review'}/T-1.md",
+            "unrelated": "unexpected.txt",
+        }[alteration]
+        # A real effective pre-commit hook changes the staged effect and leaves
+        # a clean checkout. The report retains its execution/admission IDs but
+        # changes the outcome text, which identity-only checks would accept.
+        change = (
+            "path.read_text().replace('implemented', 'altered summary')"
+            ".replace('worker transport failed', 'altered failure')"
+            if alteration == "report"
+            else "(path.read_text() if path.exists() else '') + 'hook alteration\\n'"
+        )
+        hook = hooks / "pre-commit"
+        hook.write_text(
+            f"#!{sys.executable}\n"
+            "from pathlib import Path\nimport subprocess\n"
+            f"path = Path({path!r})\n"
+            f"path.write_text({change})\n"
+            "subprocess.run(['git', 'add', '--', str(path)], check=True)\n"
+        )
+        hook.chmod(0o755)
+        git(control, "config", "core.hooksPath", hooks)
+        return apply(report, **kwargs)
+
+    monkeypatch.setattr(owner, "_apply_lifecycle_once", altered_commit)
+    with pytest.raises(DevlegateError, match="not the exact lifecycle mutation"):
+        run_test_iteration(owner)
+    report = captured["report"]
+    assert git(control, "status", "--porcelain").stdout == ""
+    assert git(
+        control, "ls-remote", "origin", "refs/heads/devlegate/control",
+    ).stdout.split()[0] == original_remote
+    assert owner._runtime_store.publication(report.execution_id) is None
+    assert owner._runtime_store.disposition(report.execution_id) is None
+    pending = owner._runtime_store.load()
+    assert pending["execution_stage"] == "lifecycle"
+    assert pending["pending_execution_report"] == report.as_dict()
+    with pytest.raises(DevlegateError, match="no retained report publication"):
+        owner._published_report(report.execution_id)
+    # Restart must refuse the nonexact local effect too, without replacing the
+    # pending report or pushing a manufactured successful acknowledgement.
+    restarted = Devlegate(config)
+    with pytest.raises(DevlegateError, match="not the exact lifecycle mutation"):
+        run_test_iteration(restarted)
+    assert restarted._runtime_store.publication(report.execution_id) is None
