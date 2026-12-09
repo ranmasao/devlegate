@@ -100,12 +100,16 @@ def test_integrate_reopen_and_repeat(tmp_path, monkeypatch, retained):
         monkeypatch.setattr(owner, "_finish_integrated_workspace_cleanup", lambda: None)
     assert run_test_iteration(owner) == 0
     assert (control / "kanban/done/T-1.md").is_file()
+    accepted_disposition = owner._runtime_store.latest_disposition("T-1", "accept")
+    assert accepted_disposition is not None
+    assert accepted_disposition.execution_id == first.execution_id
     assert Path(first.execution_path).exists() == retained
     if retained:
         # The done publication survived, but model loss of the acknowledgement.
         with owner._lock():
             owner._save_state("idle", accepted_integration={
-                "ticket_id": "T-1", "checkpoint": first.workspace_head,
+                "ticket_id": "T-1", "execution_id": first.execution_id,
+                "checkpoint": first.workspace_head,
                 "control_head": accepted, "control_predecessor": accepted,
             })
 
@@ -204,7 +208,8 @@ def test_integrate_reopen_and_repeat(tmp_path, monkeypatch, retained):
         # newly admitted workspace, even while the same ticket is accepted.
         with owner._lock():
             owner._save_state("idle", accepted_integration={
-                "ticket_id": "T-1", "checkpoint": first.workspace_head,
+                "ticket_id": "T-1", "execution_id": first.execution_id,
+                "checkpoint": first.workspace_head,
                 "control_head": accepted, "control_predecessor": accepted,
             })
         owner = Devlegate(config)

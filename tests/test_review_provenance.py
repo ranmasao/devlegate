@@ -6,6 +6,7 @@
 import hashlib
 import json
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -216,19 +217,38 @@ def test_real_git_amended_rework_does_not_rebind_historical_review(tmp_path):
     assert (tmp_path / "todo/TASK-1.md").read_text() == "B1\n"
 
 
-def test_transport_failure_is_not_selected_as_reviewed(monkeypatch, tmp_path):
+class _PublicationStore:
+    def __init__(self, pairs):
+        self._pairs = pairs
+
+    def publications(self, ticket_id):
+        return tuple(publication for publication, _ in self._pairs)
+
+
+def _publication_engine(pairs):
+    by_execution = {report.execution_id: (publication, report)
+                    for publication, report in pairs}
+    return SimpleNamespace(
+        control_worktree=Path("."), _git_runtime=run_git, _state={},
+        _runtime_store=_PublicationStore(pairs),
+        _published_report=lambda execution_id: by_execution[execution_id],
+    )
+
+
+def test_transport_failure_is_not_selected_as_reviewed(monkeypatch):
     report = SimpleNamespace(
         ticket_id="TASK-1",
         execution_id="a" * 32,
         result=SimpleNamespace(egress_ok=True, transport_error="oversized event"),
     )
-    path = f"executions/{report.ticket_id}/{report.execution_id}.json"
-    monkeypatch.setattr(
-        runtime, "history_changes", lambda *a, **kw: (("b" * 40, (f"A\t{path}",)),)
+    publication = SimpleNamespace(
+        execution_id=report.execution_id, publication_kind="report-only",
+        publication_commit="b" * 40, control_head="c" * 40,
     )
-    engine = SimpleNamespace(control_worktree=tmp_path, _git_runtime=run_git, _state={})
+    engine = _publication_engine([(publication, report)])
     assert (
-        runtime.ServiceEngine._latest_reviewed_rework_report(engine, (report,)) is None
+        runtime.ServiceEngine._latest_reviewed_rework_report(engine, "TASK-1")
+        is None
     )
 
 
@@ -335,22 +355,27 @@ def test_real_git_failed_attempt_preserves_prior_review_on_restart(tmp_path):
                 workflow_paths=WORKFLOW,
                 runner=run_git,
             )
-        engine = SimpleNamespace(
-            control_worktree=tmp_path, _git_runtime=run_git, _state={},
-        )
+        engine = _publication_engine([
+            (SimpleNamespace(
+                execution_id=failed.execution_id, publication_kind="report-only",
+                publication_commit=head, control_head=failed.control_head,
+            ), failed),
+            (SimpleNamespace(
+                execution_id=reviewed.execution_id, publication_kind="review",
+                publication_commit=lifecycle, control_head=reviewed.control_head,
+            ), reviewed),
+        ])
         with pytest.raises(
             runtime.WorkflowBlockedError, match="continuation ownership"
         ):
-            runtime.ServiceEngine._latest_reviewed_rework_report(
-                engine, (reviewed, failed)
-            )
+            runtime.ServiceEngine._latest_reviewed_rework_report(engine, "TASK-1")
         assert git("show-ref") == refs
         assert git("status", "--porcelain") == ""
         assert {path: path.read_bytes() for path in evidence} == evidence
         assert (tmp_path / "todo/TASK-1.md").read_text() == "canonical ticket\n"
 
 
-def test_failed_execution_does_not_fall_back_to_older_review(monkeypatch, tmp_path):
+def test_failed_execution_does_not_fall_back_to_older_review(monkeypatch):
     failed = SimpleNamespace(
         ticket_id="TASK-1", execution_id="a" * 32,
         result=SimpleNamespace(egress_ok=True, transport_error="oversized event"),
@@ -359,16 +384,18 @@ def test_failed_execution_does_not_fall_back_to_older_review(monkeypatch, tmp_pa
         ticket_id="TASK-1", execution_id="b" * 32,
         result=SimpleNamespace(egress_ok=True, transport_error=None),
     )
-    monkeypatch.setattr(
-        runtime, "history_changes",
-        lambda *a, **kw: tuple(
-            (commit * 40, (f"A\texecutions/TASK-1/{report.execution_id}.json",))
-            for commit, report in (("c", failed), ("d", older))
-        ),
-    )
-    engine = SimpleNamespace(control_worktree=tmp_path, _git_runtime=run_git, _state={})
+    engine = _publication_engine([
+        (SimpleNamespace(
+            execution_id=failed.execution_id, publication_kind="report-only",
+            publication_commit="c" * 40, control_head="c" * 40,
+        ), failed),
+        (SimpleNamespace(
+            execution_id=older.execution_id, publication_kind="review",
+            publication_commit="d" * 40, control_head="d" * 40,
+        ), older),
+    ])
     with pytest.raises(runtime.WorkflowBlockedError, match="continuation ownership"):
-        runtime.ServiceEngine._latest_reviewed_rework_report(engine, (failed, older))
+        runtime.ServiceEngine._latest_reviewed_rework_report(engine, "TASK-1")
 
 
 @pytest.mark.parametrize(("damage", "reason"), [
@@ -450,3 +477,63 @@ def test_real_git_rework_rejects_damaged_evidence(tmp_path, damage, reason):
             workflow_paths=WORKFLOW,
             runner=run_git,
         )
+
+
+def test_advance_review_disposition_observes_only_clean_linear_interval(tmp_path):
+    from devlegate.runtime_store import ReviewDisposition
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, text=True,
+            capture_output=True,
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    (tmp_path / "todo").mkdir()
+    (tmp_path / "todo/TASK-1.md").write_text("spec\n")
+    (tmp_path / "unrelated.txt").write_text("one\n")
+    git("add", ".")
+    git("commit", "-qm", "admission")
+    admission = git("rev-parse", "HEAD")
+    (tmp_path / "unrelated.txt").write_text("two\n")
+    git("add", ".")
+    git("commit", "-qm", "unrelated forward change")
+    unrelated = git("rev-parse", "HEAD")
+    (tmp_path / "todo/TASK-1.md").write_text("amended\n")
+    git("add", ".")
+    git("commit", "-qm", "relevant change")
+    relevant = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "side", unrelated)
+    (tmp_path / "side.txt").write_text("side\n")
+    git("add", ".")
+    git("commit", "-qm", "side")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "merge", "side")
+    merged = git("rev-parse", "HEAD")
+
+    def ancestor(_repo, older, newer):
+        return subprocess.run(
+            ["git", "merge-base", "--is-ancestor", older, newer],
+            cwd=tmp_path,
+        ).returncode == 0
+
+    stored = ReviewDisposition(
+        "execution", "rework", "d" * 40, "e" * 40, "f" * 40, None, None,
+        ("d" * 40,), "applicable", admission,
+    )
+    engine = SimpleNamespace(
+        control_worktree=tmp_path,
+        _git_runtime=run_git,
+        _workflow_paths=lambda: WORKFLOW,
+        _is_ancestor_runtime=ancestor,
+    )
+    advance = runtime.ServiceEngine._advance_review_disposition
+    advanced = advance(engine, stored, ticket_id="TASK-1", control_head=unrelated)
+    assert advanced is not None and advanced.verified_through == unrelated
+    assert advance(engine, stored, ticket_id="TASK-1", control_head=relevant) is None
+    assert advance(
+        engine, advanced, ticket_id="TASK-1", control_head=relevant
+    ) is None
+    assert advance(engine, stored, ticket_id="TASK-1", control_head=merged) is None

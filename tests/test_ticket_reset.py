@@ -797,7 +797,8 @@ def test_stale_started_blocker_is_read_only_history(owner):
         )
     assert "reset" not in status.plan.reason
     assert restored._state["reset_boundaries"]["T-1"] == [discarded.execution_id]
-    assert restored._latest_reviewed_rework_report([discarded]) is None
+    selected = restored._latest_reviewed_rework_report("T-1")
+    assert selected is None or selected[1].execution_id != discarded.execution_id
     assert restored._runtime_store.observe() == before
 
 

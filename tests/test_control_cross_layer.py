@@ -340,6 +340,37 @@ def test_accepted_ticket_uses_newest_review_generation_at_same_checkpoint(
     (control / "kanban/todo/T-1.md").rename(review)
     git(control, "add", "-A")
     git(control, "commit", "-m", "publish retry generation")
+    publication = git(control, "rev-parse", "HEAD").stdout.strip()
+    from devlegate.runtime_store import ReportPublication
+
+    with devlegate._lock():
+        devlegate._save_state(
+            "idle",
+            publications=(ReportPublication(
+                execution_id=second.execution_id,
+                publication_commit=publication,
+                report_blob=git(
+                    control, "rev-parse",
+                    f"{publication}:executions/T-1/{second.execution_id}.json",
+                ).stdout.strip(),
+                report_artifact=second.report_artifact,
+                artifact_blob=(
+                    git(
+                        control, "rev-parse",
+                        f"{publication}:{second.report_artifact}",
+                    ).stdout.strip()
+                    if second.report_artifact is not None else None
+                ),
+                publication_kind="review",
+                reviewed_spec_blob=git(
+                    control, "rev-parse", f"{publication}:kanban/review/T-1.md"
+                ).stdout.strip(),
+                checkpoint=second.workspace_head,
+                code_base_head=second.code_base_head,
+                control_head=second.control_head,
+                conclusion="completed",
+            ),),
+        )
 
     review.rename(control / "kanban/accepted/T-1.md")
     git(control, "add", "-A")

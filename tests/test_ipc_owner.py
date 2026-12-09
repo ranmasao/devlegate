@@ -265,10 +265,10 @@ def test_force_write_failure_never_grants_signal_permission(
     before = engine._runtime_store.load()
     replace = engine._runtime_store.replace
 
-    def fail_replace(value):
+    def fail_replace(value, **kwargs):
         assert value["manual_retry_required"]["request_id"] == "graceful"
         if committed:
-            replace(value)
+            replace(value, **kwargs)
         raise RuntimeStoreError("injected uncertain cancellation")
 
     monkeypatch.setattr(engine._runtime_store, "replace", fail_replace)

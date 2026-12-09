@@ -577,31 +577,24 @@ def validate_state_invariant(state: dict[str, object]) -> None:
             if isinstance(accepted_integration, dict)
             else None
         )
+        integration_keys = (
+            set(accepted_integration)
+            if isinstance(accepted_integration, dict)
+            else set()
+        )
         if (
             not isinstance(accepted_integration, dict)
-            or set(accepted_integration)
-            not in (
-                {"ticket_id", "checkpoint", "control_head"},
-                {
-                    "ticket_id",
-                    "checkpoint",
-                    "control_head",
-                    "control_predecessor",
-                },
-                {
-                    "ticket_id",
-                    "checkpoint",
-                    "control_head",
-                    "product_transition",
-                },
-                {
-                    "ticket_id",
-                    "checkpoint",
-                    "control_head",
-                    "control_predecessor",
-                    "product_transition",
-                },
+            or not {"ticket_id", "checkpoint", "control_head"}.issubset(
+                integration_keys
             )
+            or integration_keys - {
+                "ticket_id",
+                "checkpoint",
+                "control_head",
+                "control_predecessor",
+                "product_transition",
+                "execution_id",
+            }
             or not (
                 isinstance(accepted_integration.get("ticket_id"), str)
                 and bool(accepted_integration["ticket_id"])
@@ -611,6 +604,13 @@ def validate_state_invariant(state: dict[str, object]) -> None:
                     "control_predecessor" not in accepted_integration
                     or _is_git_identity(
                         accepted_integration.get("control_predecessor")
+                    )
+                )
+                and (
+                    "execution_id" not in accepted_integration
+                    or (
+                        isinstance(accepted_integration.get("execution_id"), str)
+                        and bool(accepted_integration["execution_id"])
                     )
                 )
             )

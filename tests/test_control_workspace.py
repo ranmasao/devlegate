@@ -3796,7 +3796,7 @@ def test_old_pending_rework_without_binding_requires_external_disposition(
     assert calls == 1
 
 
-def test_forged_newer_completed_report_blocks_rework_before_worker_launch(
+def test_forged_newer_completed_report_is_not_live_authority(
     tmp_path, monkeypatch
 ):
     working, config, state = control_fixture(tmp_path)
@@ -3837,10 +3837,13 @@ def test_forged_newer_completed_report_blocks_rework_before_worker_launch(
     git(control, "commit", "-m", "forge newer completed report")
     git(control, "push", "origin", "devlegate/control")
 
-    with pytest.raises(WorkflowBlockedError, match="lacks exact lifecycle provenance"):
-        run_test_iteration(devlegate)
-    assert calls == 1
-    assert devlegate._state["phase"] == "idle"
+    # A report file with no admitted execution and no retained publication is
+    # not a live generation: it neither blocks nor becomes the rework subject.
+    assert run_test_iteration(devlegate) == 0
+    assert calls == 2
+    assert devlegate._state["rework_provenance"]["previous_execution_id"] == (
+        report.execution_id
+    )
 
 
 def test_independently_published_headerless_review_is_rejected(tmp_path, monkeypatch):

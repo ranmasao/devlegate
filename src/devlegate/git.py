@@ -764,6 +764,28 @@ def commit_range(
     return values
 
 
+def range_parents(
+    cwd: Path,
+    range_spec: str,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = run_git,
+) -> tuple[tuple[str, ...], ...]:
+    """Return ``(commit, *parents)`` newest first for commits in a range."""
+    result = runner(cwd, "rev-list", "--parents", range_spec, check=False)
+    if result.returncode:
+        raise GitObservationError(
+            f"cannot inspect Git range {range_spec!r}: "
+            f"{_stderr(result).strip() or 'unknown Git error'}"
+        )
+    entries: list[tuple[str, ...]] = []
+    for line in result.stdout.splitlines():
+        fields = tuple(line.split())
+        if not fields or any(not _is_object_id(field) for field in fields):
+            raise GitObservationError("Git returned malformed parent output")
+        entries.append(fields)
+    return tuple(entries)
+
+
 def commit_changes(
     cwd: Path,
     commit: str,
@@ -869,6 +891,20 @@ def history_changes(
     runner: Callable[..., subprocess.CompletedProcess[str]] = run_git,
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Return path changes for each revision touching ``path``."""
+    return history_changes_paths(cwd, revision, (path,), runner=runner)
+
+
+def history_changes_paths(
+    cwd: Path,
+    revision: str,
+    paths: Sequence[str],
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = run_git,
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Return changes for revisions touching any of ``paths`` in one walk."""
+    selected = tuple(paths)
+    if not selected:
+        raise GitObservationError("history inspection requires at least one path")
     result = runner(
         cwd,
         "log",
@@ -877,12 +913,12 @@ def history_changes(
         "--no-renames",
         revision,
         "--",
-        path,
+        *selected,
         check=False,
     )
     if result.returncode:
         raise GitObservationError(
-            f"cannot inspect history for {path!r}: "
+            f"cannot inspect history for {selected!r}: "
             f"{_stderr(result).strip() or 'unknown Git error'}"
         )
     records: list[tuple[str, tuple[str, ...]]] = []

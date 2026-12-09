@@ -320,6 +320,22 @@ atomic with Git, worker processes, or remote effects. Shallow replacement does
 not make nested state immutable, and a store revision alone is not authority to
 repeat an external effect.
 
+Alongside the singleton state row, the same owner database retains immutable
+operational relations for the current implementation model. `report_publication`
+is keyed by the admitted execution and records its one final control
+publication: the exact lifecycle commit, committed report and artifact blob
+identities, whether that publication was a review transition or report-only, the
+reviewed specification blob when a review was published, and compact
+result/checkpoint facts. `review_disposition` is keyed by the reviewed execution
+and records an immutable ACCEPT or REWORK decision with its decision commit,
+reviewed/current specification blobs, artifact coordinates, transition
+identities and the smallest verified applicability state. Git remains the
+canonical owner of report and review bytes; these rows hold coordinates, not a
+second content store. They are written in the same SQLite transaction as the
+corresponding state settlement where an own publication is confirmed, and are
+validated atomically on replay. A fresh schema is required; incompatible
+installed databases are refused rather than converted in place.
+
 Terminal service failures have a separate lifetime from workflow runtime state.
 When a hosted service escapes its service boundary unexpectedly,
 Devlegate records the latest small versioned diagnostic under the project state

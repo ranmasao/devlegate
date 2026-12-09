@@ -68,6 +68,68 @@ _ADMISSION_SCHEMA = {
         "CREATE TRIGGER cycle_no_delete BEFORE DELETE ON cycle BEGIN "
         "SELECT RAISE(ABORT, 'cycle admission is retained'); END"
     ),
+    "report_publication": (
+        "CREATE TABLE report_publication ("
+        "execution_id TEXT PRIMARY KEY NOT NULL "
+        "REFERENCES execution(execution_id), "
+        "publication_commit TEXT NOT NULL CHECK (length(publication_commit) = 40), "
+        "report_blob TEXT NOT NULL CHECK (length(report_blob) = 40), "
+        "report_artifact TEXT, "
+        "artifact_blob TEXT, "
+        "publication_kind TEXT NOT NULL "
+        "CHECK (publication_kind IN ('review', 'report-only')), "
+        "reviewed_spec_blob TEXT, "
+        "checkpoint TEXT, "
+        "code_base_head TEXT NOT NULL, "
+        "control_head TEXT NOT NULL, "
+        "conclusion TEXT NOT NULL CHECK (conclusion IN "
+        "('completed', 'incomplete', 'blocked', 'failed')), "
+        "CHECK ((report_artifact IS NULL) = (artifact_blob IS NULL)), "
+        "CHECK ((publication_kind = 'review') = (reviewed_spec_blob IS NOT NULL)))"
+    ),
+    "report_publication_no_update": (
+        "CREATE TRIGGER report_publication_no_update BEFORE UPDATE ON "
+        "report_publication BEGIN SELECT RAISE(ABORT, "
+        "'report publication is immutable'); END"
+    ),
+    "report_publication_no_delete": (
+        "CREATE TRIGGER report_publication_no_delete BEFORE DELETE ON "
+        "report_publication BEGIN SELECT RAISE(ABORT, "
+        "'report publication is retained'); END"
+    ),
+    "review_disposition": (
+        "CREATE TABLE review_disposition ("
+        "execution_id TEXT PRIMARY KEY NOT NULL "
+        "REFERENCES report_publication(execution_id), "
+        "disposition TEXT NOT NULL CHECK (disposition IN ('accept', 'rework')), "
+        "decision_commit TEXT NOT NULL CHECK (length(decision_commit) = 40), "
+        "reviewed_spec_blob TEXT NOT NULL CHECK (length(reviewed_spec_blob) = 40), "
+        "current_spec_blob TEXT, "
+        "artifact_publication TEXT, "
+        "artifact_blob TEXT, "
+        "transitions TEXT NOT NULL, "
+        "applicability TEXT NOT NULL CHECK (applicability IN "
+        "('applicable', 'deferred', 'promoted', 'amended')), "
+        "verified_through TEXT NOT NULL CHECK (length(verified_through) = 40), "
+        "CHECK ((artifact_publication IS NULL) = (artifact_blob IS NULL)))"
+    ),
+    "review_disposition_identity_immutable": (
+        "CREATE TRIGGER review_disposition_identity_immutable BEFORE UPDATE ON "
+        "review_disposition WHEN NEW.execution_id != OLD.execution_id "
+        "OR NEW.disposition != OLD.disposition "
+        "OR NEW.decision_commit != OLD.decision_commit "
+        "OR NEW.reviewed_spec_blob != OLD.reviewed_spec_blob "
+        "OR NEW.artifact_publication IS NOT OLD.artifact_publication "
+        "OR NEW.artifact_blob IS NOT OLD.artifact_blob "
+        "OR NEW.transitions != OLD.transitions "
+        "BEGIN SELECT RAISE(ABORT, "
+        "'review disposition identity is immutable'); END"
+    ),
+    "review_disposition_no_delete": (
+        "CREATE TRIGGER review_disposition_no_delete BEFORE DELETE ON "
+        "review_disposition BEGIN SELECT RAISE(ABORT, "
+        "'review disposition is retained'); END"
+    ),
 }
 
 
@@ -86,6 +148,69 @@ class ExecutionAdmission:
     admitted_spec_blob: str
     admitted_base: str
     predecessor_id: str | None
+
+
+@dataclass(frozen=True)
+class ReportPublication:
+    """One immutable final control publication of an execution report.
+
+    The row is keyed by the admission identity and retains only compact
+    coordinates: the exact lifecycle commit, the committed report/artifact
+    blobs and the specification blob reviewed by that publication. Report and
+    review text stay in Git.
+    """
+
+    execution_id: str
+    publication_commit: str
+    report_blob: str
+    report_artifact: str | None
+    artifact_blob: str | None
+    publication_kind: str
+    reviewed_spec_blob: str | None
+    checkpoint: str | None
+    code_base_head: str
+    control_head: str
+    conclusion: str
+
+    def columns(self) -> tuple[object, ...]:
+        return (
+            self.execution_id, self.publication_commit, self.report_blob,
+            self.report_artifact, self.artifact_blob, self.publication_kind,
+            self.reviewed_spec_blob, self.checkpoint, self.code_base_head,
+            self.control_head, self.conclusion,
+        )
+
+
+@dataclass(frozen=True)
+class ReviewDisposition:
+    """One immutable review decision with its smallest applicability state."""
+
+    execution_id: str
+    disposition: str
+    decision_commit: str
+    reviewed_spec_blob: str
+    current_spec_blob: str | None
+    artifact_publication: str | None
+    artifact_blob: str | None
+    transitions: tuple[str, ...]
+    applicability: str
+    verified_through: str
+
+    def identity(self) -> tuple[object, ...]:
+        return (
+            self.execution_id, self.disposition, self.decision_commit,
+            self.reviewed_spec_blob, self.artifact_publication,
+            self.artifact_blob, self.transitions,
+        )
+
+    def columns(self) -> tuple[object, ...]:
+        return (
+            self.execution_id, self.disposition, self.decision_commit,
+            self.reviewed_spec_blob, self.current_spec_blob,
+            self.artifact_publication, self.artifact_blob,
+            json.dumps(list(self.transitions)),
+            self.applicability, self.verified_through,
+        )
 
 
 @dataclass(frozen=True)
@@ -127,18 +252,42 @@ class RuntimeStore(Protocol):
 
     def open_cycle(self, ticket_id: str) -> ExecutionAdmission | None: ...
 
+    def publication(self, execution_id: str) -> ReportPublication | None: ...
+
+    def latest_publication(self, ticket_id: str) -> ReportPublication | None: ...
+
+    def publications(self, ticket_id: str) -> tuple[ReportPublication, ...]: ...
+
+    def disposition(self, execution_id: str) -> ReviewDisposition | None: ...
+
+    def latest_disposition(
+        self, ticket_id: str, disposition: str | None = None, *,
+        cycle_id: str | None = None,
+    ) -> ReviewDisposition | None: ...
+
+    def record_disposition(self, disposition: ReviewDisposition) -> None: ...
+
+    def live_dispositions(
+        self,
+    ) -> tuple[tuple[str, ReviewDisposition], ...]: ...
+
     def replace(
         self, state: dict[str, object], *, expected_revision: str | None = None,
+        publications: tuple[ReportPublication, ...] = (),
+        dispositions: tuple[ReviewDisposition, ...] = (),
     ) -> None: ...
 
     def admit(
         self, state: dict[str, object], admission: AdmissionRequest, *,
         expected_revision: str,
+        dispositions: tuple[ReviewDisposition, ...] = (),
     ) -> None: ...
 
     def settle(
         self, state: dict[str, object], execution_ids: tuple[str, ...], *,
         expected_revision: str,
+        publications: tuple[ReportPublication, ...] = (),
+        dispositions: tuple[ReviewDisposition, ...] = (),
     ) -> None: ...
 
 
@@ -150,7 +299,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 3
+    schema_version = 4
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -334,30 +483,44 @@ class SQLiteRuntimeStore:
 
     def replace(
         self, state: dict[str, object], *, expected_revision: str | None = None,
+        publications: tuple[ReportPublication, ...] = (),
+        dispositions: tuple[ReviewDisposition, ...] = (),
     ) -> None:
-        self._replace(state, expected_revision=expected_revision)
+        self._replace(
+            state, expected_revision=expected_revision,
+            publications=publications, dispositions=dispositions,
+        )
 
     def admit(
         self, state: dict[str, object], admission: AdmissionRequest, *,
         expected_revision: str,
+        dispositions: tuple[ReviewDisposition, ...] = (),
     ) -> None:
         """Admit and bind in the same owner CAS transaction, before effects."""
         if not isinstance(expected_revision, str) or not expected_revision:
             raise RuntimeStoreError("admission requires an observed state revision")
         if state.get("execution_id") != admission.execution_id:
             raise RuntimeStoreError("admission does not match coordinator binding")
-        self._replace(state, expected_revision=expected_revision, admission=admission)
+        self._replace(
+            state, expected_revision=expected_revision, admission=admission,
+            dispositions=dispositions,
+        )
 
     def settle(
         self, state: dict[str, object], execution_ids: tuple[str, ...], *,
         expected_revision: str,
+        publications: tuple[ReportPublication, ...] = (),
+        dispositions: tuple[ReviewDisposition, ...] = (),
     ) -> None:
         """Close exactly the operation's implementation cycles with settlement."""
         if not isinstance(expected_revision, str) or not expected_revision:
             raise RuntimeStoreError("settlement requires an observed state revision")
         if not all(isinstance(value, str) and value for value in execution_ids):
             raise RuntimeStoreError("settlement requires exact execution identities")
-        self._replace(state, expected_revision=expected_revision, close=execution_ids)
+        self._replace(
+            state, expected_revision=expected_revision, close=execution_ids,
+            publications=publications, dispositions=dispositions,
+        )
 
     @staticmethod
     def _admission(
@@ -472,9 +635,280 @@ class SQLiteRuntimeStore:
             (request.execution_id, cycle_id),
         )
 
+    _PUBLICATION_COLUMNS = (
+        "execution_id, publication_commit, report_blob, report_artifact, "
+        "artifact_blob, publication_kind, reviewed_spec_blob, checkpoint, "
+        "code_base_head, control_head, conclusion"
+    )
+    _DISPOSITION_COLUMNS = (
+        "execution_id, disposition, decision_commit, reviewed_spec_blob, "
+        "current_spec_blob, artifact_publication, artifact_blob, transitions, "
+        "applicability, verified_through"
+    )
+
+    @staticmethod
+    def _record_publication(
+        connection: sqlite3.Connection, publication: ReportPublication,
+    ) -> None:
+        admission = SQLiteRuntimeStore._admission(
+            connection, publication.execution_id,
+        )
+        if admission is None:
+            raise RuntimeStoreError(
+                "report publication has no execution admission: "
+                f"{publication.execution_id}"
+            )
+        if publication.control_head != admission.admitted_control:
+            raise RuntimeStoreError(
+                "report publication control differs from its admission"
+            )
+        existing = connection.execute(
+            f"SELECT {SQLiteRuntimeStore._PUBLICATION_COLUMNS} "
+            "FROM report_publication WHERE execution_id = ?",
+            (publication.execution_id,),
+        ).fetchone()
+        if existing is not None:
+            if existing != publication.columns():
+                raise RuntimeStoreError("conflicting report publication replay")
+            return
+        connection.execute(
+            "INSERT INTO report_publication "
+            f"({SQLiteRuntimeStore._PUBLICATION_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            publication.columns(),
+        )
+
+    @staticmethod
+    def _record_disposition(
+        connection: sqlite3.Connection, disposition: ReviewDisposition,
+    ) -> None:
+        publication = connection.execute(
+            "SELECT publication_kind, reviewed_spec_blob FROM report_publication "
+            "WHERE execution_id = ?", (disposition.execution_id,),
+        ).fetchone()
+        if publication is None:
+            raise RuntimeStoreError(
+                "review disposition has no report publication: "
+                f"{disposition.execution_id}"
+            )
+        if publication[0] != "review":
+            raise RuntimeStoreError(
+                "a report-only publication cannot admit a review disposition"
+            )
+        if publication[1] != disposition.reviewed_spec_blob:
+            raise RuntimeStoreError(
+                "review disposition differs from its reviewed specification"
+            )
+        existing = connection.execute(
+            f"SELECT {SQLiteRuntimeStore._DISPOSITION_COLUMNS} "
+            "FROM review_disposition WHERE execution_id = ?",
+            (disposition.execution_id,),
+        ).fetchone()
+        if existing is None:
+            connection.execute(
+                "INSERT INTO review_disposition "
+                f"({SQLiteRuntimeStore._DISPOSITION_COLUMNS}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                disposition.columns(),
+            )
+            return
+        stored = SQLiteRuntimeStore._decode_disposition(existing)
+        if stored.identity() != disposition.identity():
+            raise RuntimeStoreError("conflicting review disposition replay")
+        if stored.applicability == disposition.applicability:
+            if stored.current_spec_blob != disposition.current_spec_blob:
+                raise RuntimeStoreError("review disposition replay changed its spec")
+            if stored.verified_through != disposition.verified_through:
+                # The caller proves the new boundary descends from the stored
+                # one with no relevant change before advancing applicability.
+                connection.execute(
+                    "UPDATE review_disposition SET verified_through = ? "
+                    "WHERE execution_id = ?",
+                    (disposition.verified_through, disposition.execution_id),
+                )
+            return
+        allowed = {
+            "applicable": {"deferred", "amended"},
+            "deferred": {"promoted", "amended"},
+            "promoted": set(),
+            "amended": set(),
+        }
+        if disposition.applicability not in allowed[stored.applicability]:
+            raise RuntimeStoreError("review disposition applicability regressed")
+        connection.execute(
+            "UPDATE review_disposition SET current_spec_blob = ?, "
+            "applicability = ?, verified_through = ? WHERE execution_id = ?",
+            (
+                disposition.current_spec_blob, disposition.applicability,
+                disposition.verified_through, disposition.execution_id,
+            ),
+        )
+
+    @staticmethod
+    def _decode_disposition(row: tuple[object, ...]) -> ReviewDisposition:
+        (
+            execution_id, disposition, decision_commit, reviewed_spec_blob,
+            current_spec_blob, artifact_publication, artifact_blob, transitions,
+            applicability, verified_through,
+        ) = row
+        if not isinstance(transitions, str):
+            raise RuntimeStoreError("review disposition transitions are invalid")
+        try:
+            decoded = tuple(json.loads(transitions))
+        except (TypeError, json.JSONDecodeError) as error:
+            raise RuntimeStoreError(
+                "review disposition transitions are invalid"
+            ) from error
+        if not all(
+            isinstance(item, str) and len(item) == 40 for item in decoded
+        ):
+            raise RuntimeStoreError("review disposition transitions are invalid")
+        return ReviewDisposition(
+            execution_id, disposition, decision_commit, reviewed_spec_blob,
+            current_spec_blob, artifact_publication, artifact_blob, decoded,
+            applicability, verified_through,
+        )
+
+    def _read_publication(
+        self, execution_id: str,
+    ) -> ReportPublication | None:
+        if not self._path.exists():
+            return None
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                f"SELECT {self._PUBLICATION_COLUMNS} FROM report_publication "
+                "WHERE execution_id = ?", (execution_id,),
+            ).fetchone()
+            return None if row is None else ReportPublication(*row)
+        finally:
+            connection.close()
+
+    def publication(self, execution_id: str) -> ReportPublication | None:
+        return self._read_publication(execution_id)
+
+    def latest_publication(self, ticket_id: str) -> ReportPublication | None:
+        """Select by chronological admission, never by ID, time or checkpoint."""
+        rows = self.publications(ticket_id)
+        return rows[0] if rows else None
+
+    def publications(self, ticket_id: str) -> tuple[ReportPublication, ...]:
+        if not self._path.exists():
+            return ()
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            rows = connection.execute(
+                f"SELECT {self._PUBLICATION_COLUMNS} FROM report_publication p "
+                "JOIN execution e USING (execution_id) "
+                "JOIN cycle c ON c.cycle_id = e.cycle_id "
+                "WHERE c.ticket_id = ? ORDER BY e.rowid DESC", (ticket_id,),
+            ).fetchall()
+            return tuple(ReportPublication(*row) for row in rows)
+        finally:
+            connection.close()
+
+    def disposition(self, execution_id: str) -> ReviewDisposition | None:
+        if not self._path.exists():
+            return None
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                f"SELECT {self._DISPOSITION_COLUMNS} FROM review_disposition "
+                "WHERE execution_id = ?", (execution_id,),
+            ).fetchone()
+            return None if row is None else self._decode_disposition(row)
+        finally:
+            connection.close()
+
+    def latest_disposition(
+        self, ticket_id: str, disposition: str | None = None, *,
+        cycle_id: str | None = None,
+    ) -> ReviewDisposition | None:
+        if not self._path.exists():
+            return None
+        clauses = ["c.ticket_id = ?"]
+        values: list[object] = [ticket_id]
+        if disposition is not None:
+            clauses.append("d.disposition = ?")
+            values.append(disposition)
+        if cycle_id is not None:
+            clauses.append("e.cycle_id = ?")
+            values.append(cycle_id)
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            selected = ", ".join(
+                "d." + name.strip()
+                for name in self._DISPOSITION_COLUMNS.split(",")
+            )
+            row = connection.execute(
+                f"SELECT {selected} "
+                "FROM review_disposition d "
+                "JOIN report_publication p USING (execution_id) "
+                "JOIN execution e USING (execution_id) "
+                "JOIN cycle c ON c.cycle_id = e.cycle_id "
+                f"WHERE {' AND '.join(clauses)} ORDER BY e.rowid DESC LIMIT 1",
+                values,
+            ).fetchone()
+            return None if row is None else self._decode_disposition(row)
+        finally:
+            connection.close()
+
+    def live_dispositions(
+        self,
+    ) -> tuple[tuple[str, ReviewDisposition], ...]:
+        """Return dispositions whose implementation cycle is still open."""
+        if not self._path.exists():
+            return ()
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            selected = ", ".join(
+                "d." + name.strip()
+                for name in self._DISPOSITION_COLUMNS.split(",")
+            )
+            rows = connection.execute(
+                f"SELECT c.ticket_id, {selected} "
+                "FROM review_disposition d "
+                "JOIN report_publication p USING (execution_id) "
+                "JOIN execution e USING (execution_id) "
+                "JOIN cycle c ON c.cycle_id = e.cycle_id "
+                "WHERE c.closed = 0 ORDER BY e.rowid DESC"
+            ).fetchall()
+            return tuple(
+                (row[0], self._decode_disposition(row[1:])) for row in rows
+            )
+        finally:
+            connection.close()
+
+    def record_disposition(self, disposition: ReviewDisposition) -> None:
+        connection = None
+        try:
+            connection = self._connect(read_only=False)
+            self._initialize_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            self._record_disposition(connection, disposition)
+            connection.commit()
+        except Exception as error:
+            if connection is not None:
+                connection.rollback()
+            if isinstance(error, RuntimeStoreError):
+                raise
+            raise RuntimeStoreError(
+                f"cannot record review disposition in {self._path}: {error}"
+            ) from error
+        finally:
+            if connection is not None:
+                connection.close()
+
     def _replace(
         self, state: dict[str, object], *, expected_revision: str | None = None,
         admission: AdmissionRequest | None = None, close: tuple[str, ...] = (),
+        publications: tuple[ReportPublication, ...] = (),
+        dispositions: tuple[ReviewDisposition, ...] = (),
     ) -> None:
         payload = json.dumps(state, sort_keys=True)
         connection = None
@@ -503,6 +937,10 @@ class SQLiteRuntimeStore:
                     "UPDATE cycle SET closed = 1 WHERE cycle_id = ?",
                     (admitted.cycle_id,),
                 )
+            for publication in publications:
+                self._record_publication(connection, publication)
+            for disposition in dispositions:
+                self._record_disposition(connection, disposition)
             if state.get("phase") in {"agent_pending", "agent_running"} and (
                 connection.execute(
                     "SELECT c.closed FROM cycle c JOIN execution e USING (cycle_id) "

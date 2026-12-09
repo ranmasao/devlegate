@@ -9,6 +9,8 @@ import pytest
 
 from devlegate.runtime_store import (
     AdmissionRequest,
+    ReportPublication,
+    ReviewDisposition,
     RuntimeStoreError,
     SQLiteRuntimeStore,
 )
@@ -40,7 +42,7 @@ def test_sqlite_store_configures_schema_and_pragmas(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = store._connect(read_only=False)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
     assert connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_state'"
     ).fetchone() == ("runtime_state",)
@@ -152,7 +154,7 @@ def test_sqlite_store_rejects_unsupported_schema_version(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = sqlite3.connect(store.path)
-    connection.execute("PRAGMA user_version = 4")
+    connection.execute("PRAGMA user_version = 5")
     connection.commit()
     connection.close()
 
@@ -521,7 +523,7 @@ def test_observation_keeps_state_admission_and_closure_in_one_snapshot(
     assert cycle(writer, "first")[2] == 1
 
 
-@pytest.mark.parametrize("version", [0, 1, 2])
+@pytest.mark.parametrize("version", [0, 1, 2, 3])
 def test_legacy_or_partial_database_is_refused_without_conversion(tmp_path, version):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     connection = sqlite3.connect(store.path)
@@ -549,3 +551,129 @@ def test_legacy_or_partial_database_is_refused_without_conversion(tmp_path, vers
         ).fetchone() is None
     finally:
         connection.close()
+
+
+def publication(execution_id, *, commit="1" * 40, kind="review", reviewed="2" * 40,
+                checkpoint="3" * 40):
+    return ReportPublication(
+        execution_id, commit, "4" * 40, None, None, kind,
+        reviewed if kind == "review" else None, checkpoint,
+        "c" * 40, "a" * 40, "completed",
+    )
+
+
+def disposition(execution_id, *, applicability="applicable", verified="8" * 40,
+                current="9" * 40):
+    return ReviewDisposition(
+        execution_id, "rework", "5" * 40, "2" * 40, current, "6" * 40,
+        "7" * 40, ("5" * 40,), applicability, verified,
+    )
+
+
+def test_report_publication_settles_with_state_and_selects_by_admission(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    first = admission("opaque-z")
+    admit(store, first)
+    before = store.observe()
+    store.replace(
+        {**before[0], "phase": "idle"},
+        expected_revision=before[1],
+        publications=(publication(first.execution_id),),
+    )
+    assert store.publication(first.execution_id) == publication(first.execution_id)
+    assert store.latest_publication("TASK-1") == publication(first.execution_id)
+
+    # A second cycle for the same ticket can be admitted after closure.
+    store.settle(
+        {"phase": "idle"}, (first.execution_id,),
+        expected_revision=store.observe()[1],
+    )
+    second = admission("opaque-a")
+    admit(store, second)
+    before = store.observe()
+    store.replace(
+        {**before[0], "phase": "idle"},
+        expected_revision=before[1],
+        publications=(publication(second.execution_id, commit="2" * 40),),
+    )
+    # Chronological admission wins even though the first ID sorts later.
+    assert store.latest_publication("TASK-1") == publication(
+        second.execution_id, commit="2" * 40,
+    )
+
+
+def test_conflicting_report_publication_replay_is_atomic(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    request = admission()
+    admit(store, request)
+    store.replace(
+        {"phase": "idle"}, publications=(publication(request.execution_id),),
+    )
+    before = store.observe()
+    with pytest.raises(RuntimeStoreError, match="conflicting report publication"):
+        store.replace(
+            {"phase": "idle", "changed": True},
+            publications=(publication(request.execution_id, commit="2" * 40),),
+        )
+    assert store.observe() == before
+
+
+def test_report_publication_requires_its_execution_admission(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    store.probe()
+    with pytest.raises(RuntimeStoreError, match="no execution admission"):
+        store.replace(
+            {"phase": "idle"}, publications=(publication("missing"),),
+        )
+
+
+def test_review_disposition_identity_is_immutable_but_applicability_advances(
+    tmp_path,
+):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    request = admission()
+    admit(store, request)
+    store.replace(
+        {"phase": "idle"}, publications=(publication(request.execution_id),),
+    )
+    original = disposition(request.execution_id)
+    store.replace({"phase": "idle"}, dispositions=(original,))
+    assert store.disposition(request.execution_id) == original
+    assert store.latest_disposition("TASK-1", "rework") == original
+    store.replace({"phase": "idle"}, dispositions=(original,))
+
+    deferred = disposition(request.execution_id, applicability="deferred",
+                           verified="a" * 40)
+    store.replace({"phase": "idle"}, dispositions=(deferred,))
+    promoted = disposition(request.execution_id, applicability="promoted",
+                           verified="b" * 40)
+    store.replace({"phase": "idle"}, dispositions=(promoted,))
+    assert store.disposition(request.execution_id) == promoted
+    advanced = disposition(request.execution_id, applicability="promoted",
+                           verified="c" * 40)
+    store.replace({"phase": "idle"}, dispositions=(advanced,))
+    assert store.disposition(request.execution_id) == advanced
+    with pytest.raises(RuntimeStoreError, match="regressed"):
+        store.replace(
+            {"phase": "idle"}, dispositions=(original,),
+        )
+    with pytest.raises(RuntimeStoreError, match="changed its spec"):
+        store.replace(
+            {"phase": "idle"},
+            dispositions=(disposition(request.execution_id, applicability="promoted",
+                                      verified="b" * 40, current="a" * 40),),
+        )
+
+
+def test_report_only_publication_cannot_admit_review_disposition(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    request = admission()
+    admit(store, request)
+    store.replace(
+        {"phase": "idle"},
+        publications=(publication(request.execution_id, kind="report-only"),),
+    )
+    with pytest.raises(RuntimeStoreError, match="report-only"):
+        store.replace(
+            {"phase": "idle"}, dispositions=(disposition(request.execution_id),),
+        )

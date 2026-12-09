@@ -45,6 +45,12 @@ diagnostics, Git-native ticket evolution, and improved local distribution.
 - Shared a bounded, commit-attributed workflow projection across scheduling,
   status and cleanup, avoiding repeated graph and ticket parsing
   without replacing fresh mutation-authority checks.
+- Retained exact report-publication and review-disposition relations beside the
+  admitted execution and cycle: the final lifecycle commit, committed report
+  and artifact blobs, reviewed specification, publication kind, and immutable
+  ACCEPT/REWORK decisions with their smallest verified applicability state.
+  Live rework and accepted-integration selection use these facts instead of
+  re-walking report and disposition history; Git keeps the canonical bytes.
 - Reduced ordinary ticket inspection to exact requested and direct-dependency
   reads, and execution inspection to canonical report/review attribution without
   historical artifact materialization or default local prompt/intent probes.

@@ -415,7 +415,7 @@ def test_forced_stop_save_failure_does_not_signal_worker(tmp_path, monkeypatch):
     stop = threading.Event()
     engine._stop_event = stop
 
-    def fail(_state):
+    def fail(_state, **_kwargs):
         raise RuntimeStoreError("forced failure")
 
     monkeypatch.setattr(engine._runtime_store, "replace", fail)
@@ -439,7 +439,7 @@ def test_cleanup_inventory_save_failure_leaves_memory_ahead_of_sqlite(
         engine, "cleanup_workspaces", lambda **_kwargs: {"decisions": []}
     )
 
-    def fail(_state):
+    def fail(_state, **_kwargs):
         raise RuntimeStoreError("forced failure")
 
     monkeypatch.setattr(engine._runtime_store, "replace", fail)
@@ -457,11 +457,11 @@ def test_forced_stop_waits_for_inflight_owner_save(tmp_path, monkeypatch):
     original = engine._runtime_store.replace
     errors = []
 
-    def replace(state):
+    def replace(state, **kwargs):
         if threading.current_thread().name == "owner-save":
             entered.set()
             assert release.wait(10)
-        original(state)
+        original(state, **kwargs)
 
     def save():
         try:
@@ -505,7 +505,7 @@ def test_state_save_reentry_fails_closed(tmp_path, monkeypatch):
     _persist_active_execution(engine, "agent_running", "worker-launch")
     before = engine._runtime_store.observe()
 
-    def replace(_state):
+    def replace(_state, **_kwargs):
         engine._save_state("agent_running", local_head="nested")
 
     monkeypatch.setattr(engine._runtime_store, "replace", replace)
@@ -567,8 +567,8 @@ def test_ambiguous_commit_blocks_later_saves_and_signals(tmp_path, monkeypatch):
     stop = threading.Event()
     engine._stop_event = stop
 
-    def commit_then_fail(state):
-        original(state)
+    def commit_then_fail(state, **kwargs):
+        original(state, **kwargs)
         raise RuntimeStoreError("ambiguous commit")
 
     monkeypatch.setattr(engine._runtime_store, "replace", commit_then_fail)

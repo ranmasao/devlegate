@@ -87,6 +87,13 @@ def advance_product(repo):
 
 def test_settled_task_199_rework_keeps_predecessor_authority(multi_commit_rework):
     owner, config, report = multi_commit_rework
+    retained = [
+        owner._runtime_store.disposition(publication.execution_id)
+        for publication in owner._runtime_store.publications("T-1")
+    ]
+    assert any(
+        item is not None and item.disposition == "rework" for item in retained
+    )
     with owner._lock():
         current = owner._execution_generation_binding()
         assert current.intent["prior_remote"] is not None

@@ -98,6 +98,7 @@ from devlegate.evidence_worker import (
 from devlegate.execution_containment import ContainmentError
 from devlegate.execution_provenance import (
     ExecutionProvenanceError,
+    _review_change_is_annotation,
     lifecycle_commit_is_exact,
     resolve_accepted_execution_report,
 )
@@ -130,13 +131,14 @@ from devlegate.git import (
     fetch_ref,
     file_history_commit,
     hash_object,
-    history_changes,
+    history_changes_paths,
     history_commits,
     is_ancestor,
     merge_fast_forward,
     parent_commit,
     path_object,
     push_refs,
+    range_parents,
     read_object,
     read_path,
     remote_exists,
@@ -185,6 +187,7 @@ from devlegate.recovery_workflow import (
 from devlegate.recovery_workspace import inspect_bound_workspace
 from devlegate.resource_binding import ResourceBinding, ResourceProof, UnprovenResource
 from devlegate.review_provenance import (
+    ReviewBinding,
     ReviewProvenanceError,
     resolve_amended_rework_review,
     resolve_rework_review,
@@ -205,6 +208,8 @@ from devlegate.runtime_state_validation import (
 from devlegate.runtime_store import (
     AdmissionRequest,
     ExecutionAdmission,
+    ReportPublication,
+    ReviewDisposition,
     RuntimeStoreError,
     SQLiteRuntimeStore,
 )
@@ -316,6 +321,15 @@ class GitObservation:
 
     def as_dict(self) -> dict[str, object]:
         return dataclasses.asdict(self)
+
+
+@dataclasses.dataclass(frozen=True)
+class LifecyclePublication:
+    """The exact own report publication and the head observed after replay."""
+
+    head: str
+    commit: str
+    apply_conclusion: bool
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3399,6 +3413,8 @@ class ServiceEngine:
         clear_pre_worker_generation: bool = False,
         admission: AdmissionRequest | None = None,
         close_cycles: tuple[str, ...] = (),
+        publications: tuple[ReportPublication, ...] = (),
+        dispositions: tuple[ReviewDisposition, ...] = (),
         **fields: object,
     ) -> None:
         if getattr(self._state_write_active, "saving", False):
@@ -3418,6 +3434,8 @@ class ServiceEngine:
                     clear_pre_worker_generation=clear_pre_worker_generation,
                     admission=admission,
                     close_cycles=close_cycles,
+                    publications=publications,
+                    dispositions=dispositions,
                     **fields,
                 )
                 if self._state.get("failed_executions") != previous_failures:
@@ -3445,6 +3463,8 @@ class ServiceEngine:
         expected_store_revision: str | None = None,
         admission: AdmissionRequest | None = None,
         close_cycles: tuple[str, ...] = (),
+        publications: tuple[ReportPublication, ...] = (),
+        dispositions: tuple[ReviewDisposition, ...] = (),
         **fields: object,
     ) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -3538,16 +3558,28 @@ class ServiceEngine:
                 if admission is not None:
                     if close_cycles:
                         raise RuntimeStoreError("admission cannot also settle a cycle")
+                    if publications:
+                        raise RuntimeStoreError(
+                            "admission cannot also record a report publication"
+                        )
                     self._runtime_store.admit(
                         state, admission, expected_revision=revision,
+                        dispositions=dispositions,
                     )
                 else:
                     self._runtime_store.settle(
                         state, close_cycles, expected_revision=revision,
+                        publications=publications, dispositions=dispositions,
                     )
             elif expected_store_revision is None:
-                self._runtime_store.replace(state)
+                self._runtime_store.replace(
+                    state, publications=publications, dispositions=dispositions,
+                )
             else:
+                if publications or dispositions:
+                    raise RuntimeStoreError(
+                        "relation settlement requires the exact observed revision"
+                    )
                 self._runtime_store.replace(
                     state, expected_revision=expected_store_revision,
                 )
@@ -3649,6 +3681,7 @@ class ServiceEngine:
                 log=_log,
             )
             self._observe_workflow_index(result[0])
+            self._observe_review_dispositions(result[0])
             return result
         except (ControlGitWorkflowError, GitObservationError) as error:
             from . import workflow_index
@@ -4318,7 +4351,9 @@ class ServiceEngine:
             if pending_state.state == "done":
                 checkpoint = accepted_integration.get("checkpoint")
             else:
-                checkpoint = self._accepted_checkpoint(str(pending_ticket))
+                checkpoint = self._accepted_execution_report(
+                    str(pending_ticket)
+                ).workspace_head
             if checkpoint != accepted_integration.get("checkpoint"):
                 raise WorkflowBlockedError(
                     "accepted integration checkpoint changed during recovery"
@@ -4350,11 +4385,21 @@ class ServiceEngine:
         if execution_plan.action == "integrate":
             assert execution_plan.ticket_id is not None
             assert execution_plan.control is not None
-            checkpoint = self._accepted_checkpoint(execution_plan.ticket_id)
+            acquired: list[ReviewDisposition] = []
+            accepted = self._accepted_execution_report(
+                execution_plan.ticket_id, dispositions=acquired,
+            )
+            checkpoint = accepted.workspace_head
+            if checkpoint is None:
+                raise WorkflowBlockedError(
+                    "accepted execution has no published checkpoint"
+                )
             self._save_state(
                 "idle",
+                dispositions=tuple(acquired),
                 accepted_integration={
                     "ticket_id": execution_plan.ticket_id,
+                    "execution_id": accepted.execution_id,
                     "checkpoint": checkpoint,
                     "control_head": execution_plan.control.local_head,
                     "control_predecessor": execution_plan.control.local_head,
@@ -4658,6 +4703,7 @@ class ServiceEngine:
                 rework_provenance, dict
             ):
                 raise WorkflowBlockedError("persisted rework provenance is malformed")
+            rework_disposition: ReviewDisposition | None = None
             admitted_retry = self._state.get("automatic_retry")
             zero_delta_admitted = (
                 isinstance(admitted_retry, dict)
@@ -4671,17 +4717,8 @@ class ServiceEngine:
                 pending_agent_execution and rework_provenance is None
                 and not zero_delta_admitted and not active_resume
             ):
-                try:
-                    pending_reports = ExecutionReportStore(self.control_worktree).list(
-                        selected_ticket.id
-                    )
-                except ExecutionReportError as error:
-                    raise WorkflowBlockedError(
-                        "cannot verify whether the persisted pending execution "
-                        "is rework"
-                    ) from error
                 if self._latest_reviewed_rework_report(
-                    pending_reports, reopening=reopening,
+                    selected_ticket.id, reopening=reopening,
                 ) is not None:
                     raise WorkflowBlockedError(
                         "persisted pending rework has no current review binding; "
@@ -4695,17 +4732,8 @@ class ServiceEngine:
                     authorization is not None and authorization.is_zero_delta_retry
                 )
             ):
-                try:
-                    reports = ExecutionReportStore(self.control_worktree).list(
-                        selected_ticket.id
-                    )
-                except ExecutionReportError as error:
-                    raise WorkflowBlockedError(
-                        "cannot read previous execution evidence for "
-                        f"{selected_ticket.id}"
-                    ) from error
                 previous_generation = self._latest_reviewed_rework_report(
-                    reports, reopening=reopening,
+                    selected_ticket.id, reopening=reopening,
                 )
                 if previous_generation is not None:
                     lifecycle_commit, previous = previous_generation
@@ -4747,16 +4775,45 @@ class ServiceEngine:
                                 "ticket specification is missing"
                             )
                         amended = reviewed_blob != current_blob
-                        resolver = (resolve_amended_rework_review if amended
-                                    else resolve_rework_review)
-                        review_binding = resolver(
-                            self.control_worktree,
-                            control_head,
-                            lifecycle_commit,
+                        reused = self._reuse_rework_disposition(
                             previous,
-                            workflow_paths=self._workflow_paths(),
-                            runner=self._git_runtime,
+                            reviewed_blob=reviewed_blob,
+                            current_blob=current_blob,
+                            amended=amended,
+                            control_head=control_head,
                         )
+                        if reused is not None:
+                            rework_disposition, review_binding = reused
+                        else:
+                            resolver = (resolve_amended_rework_review if amended
+                                        else resolve_rework_review)
+                            review_binding = resolver(
+                                self.control_worktree,
+                                control_head,
+                                lifecycle_commit,
+                                previous,
+                                workflow_paths=self._workflow_paths(),
+                                runner=self._git_runtime,
+                            )
+                            artifact_blob = path_object(
+                                self.control_worktree,
+                                review_binding.publication,
+                                review_binding.path,
+                                runner=self._git_runtime,
+                            )
+                            if artifact_blob is None:
+                                raise ReviewProvenanceError(
+                                    "curator review artifact is unavailable"
+                                )
+                            rework_disposition = self._rework_disposition(
+                                previous,
+                                review_binding,
+                                reviewed_blob=reviewed_blob,
+                                current_blob=current_blob,
+                                amended=amended,
+                                artifact_blob=artifact_blob,
+                                control_head=control_head,
+                            )
                     except (ReviewProvenanceError, GitObservationError) as error:
                         raise WorkflowBlockedError(
                             "cannot bind curator feedback for "
@@ -4861,6 +4918,9 @@ class ServiceEngine:
             self._save_state(
                 "agent_pending",
                 admission=admission,
+                dispositions=(
+                    (rework_disposition,) if rework_disposition is not None else ()
+                ),
                 clear_execution=not pending_agent_execution,
                 clear_pre_worker_generation=not pending_agent_execution,
                 local_head=local_head,
@@ -5501,11 +5561,12 @@ class ServiceEngine:
         )
         self._refresh_published_status()
         try:
-            control_head = self._apply_execution_lifecycle(report)
+            publication = self._apply_execution_lifecycle(report)
         except (DevlegateError, OSError, ExecutionReportError) as error:
             raise DevlegateError(f"control-plane lifecycle failed: {error}") from error
+        control_head = publication.head
         self._finalize_execution_lifecycle(
-            report, control_head, local_head, remote_head
+            report, publication, local_head, remote_head
         )
         if worker_run.interruption_kind is not None:
             _log(
@@ -5768,8 +5829,8 @@ class ServiceEngine:
                 automatic_retry=retry,
             )
             return self._resolve_zero_delta_retry(report)
-        control_head = self._apply_execution_lifecycle(report)
-        self._finalize_execution_lifecycle(report, control_head)
+        publication = self._apply_execution_lifecycle(report)
+        self._finalize_execution_lifecycle(report, publication)
         return 0 if report.result.conclusion != "failed" else 1
 
     def _is_zero_delta_stale_product_drift(
@@ -5868,7 +5929,7 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "zero-delta product drift is no longer safely provable"
             )
-        control_head = self._persist_historical_execution_report(report)
+        publication = self._persist_historical_execution_report(report)
         ticket_store = self._ticket_store()
         ticket = ticket_store.by_id.get(report.ticket_id)
         executable = (
@@ -5890,7 +5951,7 @@ class ServiceEngine:
             }
             self._finalize_execution_lifecycle(
                 report,
-                control_head,
+                publication,
                 product_head,
                 product_head,
                 clear_execution=True,
@@ -5909,7 +5970,7 @@ class ServiceEngine:
         }
         self._finalize_execution_lifecycle(
             report,
-            control_head,
+            publication,
             product_head,
             product_head,
             clear_execution=True,
@@ -5926,7 +5987,7 @@ class ServiceEngine:
     def _finalize_execution_lifecycle(
         self,
         report: ExecutionReport,
-        control_head: str,
+        publication: LifecyclePublication,
         product_head: str | None = None,
         product_remote_head: str | None = None,
         *,
@@ -5935,6 +5996,12 @@ class ServiceEngine:
         last_automatic_retry: object = _UNSET,
         apply_conclusion: bool = True,
     ) -> None:
+        if publication.apply_conclusion != apply_conclusion:
+            raise WorkflowBlockedError(
+                "lifecycle publication differs from its settlement"
+            )
+        control_head = publication.head
+        publication_facts = self._report_publication_facts(report, publication)
         interruption_kind = self._state.get("execution_interruption_kind")
         if not isinstance(interruption_kind, str):
             interruption_kind = None
@@ -6030,6 +6097,7 @@ class ServiceEngine:
         self._save_state(
             "idle",
             clear_execution=clear_execution,
+            publications=(publication_facts,),
             **fields,
         )
         with self._snapshot_lock:
@@ -6043,6 +6111,80 @@ class ServiceEngine:
             self._published_retry_candidates = None
         self._publish_service_snapshot(lifecycle="ready", worker_running=False)
         self._refresh_published_status()
+
+    def _report_publication_facts(
+        self, report: ExecutionReport, publication: LifecyclePublication,
+    ) -> ReportPublication:
+        """Read the exact published report tuple; never infer it from a claim."""
+        commit = publication.commit
+        report_path = f"executions/{report.ticket_id}/{report.execution_id}.json"
+        report_blob = path_object(
+            self.control_worktree, commit, report_path, runner=self._git_runtime,
+        )
+        if report_blob is None:
+            raise WorkflowBlockedError("published execution report is missing")
+        observed = read_object(
+            self.control_worktree, report_blob, runner=self._git_runtime,
+        )
+        if observed is None or observed[0] != "blob":
+            raise WorkflowBlockedError("published execution report is unavailable")
+        try:
+            committed = ExecutionReport.from_dict(json.loads(observed[1]))
+        except (ExecutionReportError, json.JSONDecodeError) as error:
+            raise WorkflowBlockedError(
+                f"published execution report is malformed: {error}"
+            ) from error
+        admission = self._execution_admission(report.execution_id)
+        if (
+            committed.execution_id != report.execution_id
+            or committed.ticket_id != admission.ticket_id
+            or committed.control_head != admission.admitted_control
+        ):
+            raise WorkflowBlockedError(
+                "published report differs from its execution admission"
+            )
+        kind = (
+            "review"
+            if publication.apply_conclusion and committed.result.conclusion != "failed"
+            else "report-only"
+        )
+        reviewed_spec_blob = None
+        if kind == "review":
+            reviewed_spec_blob = path_object(
+                self.control_worktree,
+                commit,
+                f"{self.review_path}/{report.ticket_id}.md",
+                runner=self._git_runtime,
+            )
+            if reviewed_spec_blob is None:
+                raise WorkflowBlockedError(
+                    "review publication has no reviewed specification"
+                )
+        artifact_blob = None
+        if committed.report_artifact is not None:
+            artifact_blob = path_object(
+                self.control_worktree,
+                commit,
+                committed.report_artifact,
+                runner=self._git_runtime,
+            )
+            if artifact_blob is None:
+                raise WorkflowBlockedError(
+                    "published execution report artifact is missing"
+                )
+        return ReportPublication(
+            execution_id=committed.execution_id,
+            publication_commit=commit,
+            report_blob=report_blob,
+            report_artifact=committed.report_artifact,
+            artifact_blob=artifact_blob,
+            publication_kind=kind,
+            reviewed_spec_blob=reviewed_spec_blob,
+            checkpoint=committed.workspace_head,
+            code_base_head=committed.code_base_head,
+            control_head=committed.control_head,
+            conclusion=committed.result.conclusion,
+        )
 
     def _record_post_worker_failure(
         self,
@@ -6543,7 +6685,7 @@ class ServiceEngine:
                 raise WorkflowBlockedError("resolved prior integration is not proven")
         if prior_cycle:
             settled_report = self._accepted_execution_report(
-                ticket_id, evidence_head=integration,
+                ticket_id, evidence_head=integration, historical=True,
             )
             if self._execution_admission(settled_report.execution_id).cycle_id != (
                 cycle.cycle_id
@@ -6554,7 +6696,7 @@ class ServiceEngine:
             )
         if retained:
             report = self._accepted_execution_report(
-                ticket_id, evidence_head=integration,
+                ticket_id, evidence_head=integration, historical=True,
                 cleanup_head=(retirement.get("expected_head")
                               if isinstance(retirement, dict)
                               and retirement.get("branch") == manager.branch else None),
@@ -6580,80 +6722,288 @@ class ServiceEngine:
         if fields:
             self._save_state("idle", clear_execution=old_execution, **fields)
 
-    def _latest_reviewed_rework_report(
-        self, reports: tuple[ExecutionReport, ...], *,
-        reopening: Reopening | None = None,
-    ) -> tuple[str, ExecutionReport] | None:
-        """Return only the newest exact normal lifecycle report for this ticket.
-
-        Report filenames are opaque IDs.  A newer failed or retry report must
-        not fall back to an older review publication and become a rework.
-        """
-        if not reports:
-            return None
-        from devlegate.ticket_reset import report_is_discarded
-
-        reports = tuple(r for r in reports if not report_is_discarded(self, r))
-        if not reports:
-            return None
-        by_path = {
-            f"executions/{report.ticket_id}/{report.execution_id}.json": report
-            for report in reports
-        }
-        ticket_id = reports[0].ticket_id
+    def _published_report(
+        self, execution_id: str,
+    ) -> tuple[ReportPublication, ExecutionReport]:
+        """Reconstruct one report from its retained exact publication blob."""
         try:
-            history = history_changes(
+            publication = self._runtime_store.publication(execution_id)
+        except RuntimeStoreError as error:
+            raise WorkflowBlockedError(str(error)) from error
+        if publication is None:
+            raise WorkflowBlockedError(
+                f"execution {execution_id} has no retained report publication"
+            )
+        try:
+            supplied = path_object(
                 self.control_worktree,
-                f"{reopening.previous}..HEAD" if reopening else "HEAD",
-                f"executions/{ticket_id}",
+                publication.publication_commit,
+                f"executions/"
+                f"{self._execution_admission(execution_id).ticket_id}/"
+                f"{execution_id}.json",
+                runner=self._git_runtime,
+            )
+            observed = read_object(
+                self.control_worktree, publication.report_blob,
                 runner=self._git_runtime,
             )
         except GitObservationError as error:
             raise WorkflowBlockedError(
-                "cannot inspect reviewed execution lifecycle history"
+                "cannot read retained execution report"
+            ) from error
+        if supplied != publication.report_blob:
+            raise WorkflowBlockedError(
+                "retained report publication does not match its commit"
+            )
+        if observed is None or observed[0] != "blob":
+            raise WorkflowBlockedError("retained execution report is unavailable")
+        try:
+            report = ExecutionReport.from_dict(json.loads(observed[1]))
+        except (ExecutionReportError, json.JSONDecodeError) as error:
+            raise WorkflowBlockedError(
+                f"retained execution report is malformed: {error}"
+            ) from error
+        if (
+            report.execution_id != publication.execution_id
+            or report.ticket_id
+            != self._execution_admission(publication.execution_id).ticket_id
+            or report.workspace_head != publication.checkpoint
+            or report.control_head != publication.control_head
+            or report.code_base_head != publication.code_base_head
+        ):
+            raise WorkflowBlockedError(
+                "retained report publication differs from its report"
+            )
+        return publication, report
+
+    def _latest_reviewed_rework_report(
+        self, ticket_id: str, *, reopening: Reopening | None = None,
+    ) -> tuple[str, ExecutionReport] | None:
+        """Return only the newest exact normal lifecycle report for this ticket.
+
+        Executions are ordered by chronological admission, never by report
+        filename, timestamp or checkpoint. A newer failed or report-only
+        publication must not fall back to an older review generation.
+        """
+        from devlegate.ticket_reset import report_is_discarded
+
+        try:
+            publications = self._runtime_store.publications(ticket_id)
+        except RuntimeStoreError as error:
+            raise WorkflowBlockedError(
+                "cannot read reviewed execution publications"
             ) from error
         failed_execution: ExecutionReport | None = None
-        for commit, changes in history:
-            touched = [
-                by_path[path]
-                for change in changes
-                if len(change) > 2
-                and change[1] == "\t"
-                and (path := change[2:]) in by_path
-            ]
-            if len(touched) > 1:
-                raise WorkflowBlockedError("reviewed execution lifecycle is ambiguous")
-            if touched:
-                report = touched[0]
-                if reopening and not reopening.includes(
+        for publication in publications:
+            _publication, report = self._published_report(publication.execution_id)
+            if report_is_discarded(self, report):
+                continue
+            if reopening:
+                if not self._is_ancestor_runtime(
+                    self.control_worktree,
+                    reopening.previous,
+                    publication.publication_commit,
+                ):
+                    # This publication predates the reopening's boundary.
+                    continue
+                if not reopening.includes(
                     self.control_worktree, report.control_head,
                     runner=self._git_runtime,
                 ):
                     raise WorkflowBlockedError("review evidence crosses a reopening")
-                # Failed transport attempts are not completed worker generations.
-                # A valid worker claim can still be reviewed after a no-op result.
-                if (
-                    not report.result.egress_ok
-                    or report.result.transport_error is not None
-                ):
-                    failed_execution = report
-                    continue
-                if failed_execution is not None:
-                    raise WorkflowBlockedError(
-                        "a failed execution follows an earlier potentially reviewed "
-                        f"generation (failed execution {failed_execution.execution_id}"
-                        ", "
-                        f"earlier execution {report.execution_id}); preserve both "
-                        "checkpoints, worktrees, refs and execution evidence until "
-                        "their continuation ownership is proven"
-                    )
-                if not self._lifecycle_commit_is_exact(commit, report):
-                    raise WorkflowBlockedError(
-                        "newest completed execution report lacks exact lifecycle "
-                        "provenance"
-                    )
-                return commit, report
+            # Failed transport attempts are not completed worker generations.
+            # A valid worker claim can still be reviewed after a no-op result.
+            if (
+                not report.result.egress_ok
+                or report.result.transport_error is not None
+            ):
+                failed_execution = report
+                continue
+            if failed_execution is not None:
+                raise WorkflowBlockedError(
+                    "a failed execution follows an earlier potentially reviewed "
+                    f"generation (failed execution {failed_execution.execution_id}"
+                    ", "
+                    f"earlier execution {report.execution_id}); preserve both "
+                    "checkpoints, worktrees, refs and execution evidence until "
+                    "their continuation ownership is proven"
+                )
+            if publication.publication_kind != "review":
+                raise WorkflowBlockedError(
+                    "newest completed execution report lacks exact lifecycle "
+                    "provenance"
+                )
+            return publication.publication_commit, report
         return None
+
+    def _advance_review_disposition(
+        self, stored: ReviewDisposition, *, ticket_id: str, control_head: str,
+    ) -> ReviewDisposition | None:
+        """Advance only across a proved linear interval with no relevant change."""
+        if stored.verified_through == control_head:
+            return stored
+        if not self._is_ancestor_runtime(
+            self.control_worktree, stored.verified_through, control_head,
+        ):
+            return None
+        try:
+            entries = range_parents(
+                self.control_worktree,
+                f"{stored.verified_through}..{control_head}",
+                runner=self._git_runtime,
+            )
+            paths = tuple(
+                f"{path}/{ticket_id}.md"
+                for path in self._workflow_paths().values()
+            ) + (f"reviews/{ticket_id}", f"executions/{ticket_id}")
+            touched = history_changes_paths(
+                self.control_worktree,
+                f"{stored.verified_through}..{control_head}",
+                paths,
+                runner=self._git_runtime,
+            )
+        except GitObservationError as error:
+            raise WorkflowBlockedError(
+                "cannot verify review applicability interval"
+            ) from error
+        # Newest first: a merge, missing chain link or any relevant change means
+        # the stored decision is not proven still applicable at this head.
+        for index, entry in enumerate(entries):
+            if len(entry) != 2:
+                return None
+            expected = (
+                entries[index + 1][0]
+                if index + 1 < len(entries)
+                else stored.verified_through
+            )
+            if entry[1] != expected:
+                return None
+        if touched:
+            return None
+        return dataclasses.replace(stored, verified_through=control_head)
+
+    def _observe_review_dispositions(self, head: str) -> None:
+        """Advance retained live decisions only across proved clean intervals.
+
+        Failure leaves the earlier verified boundary intact; consumers recheck
+        applicability before use rather than treating this observation as a
+        grant.
+        """
+        try:
+            subjects = self._runtime_store.live_dispositions()
+        except RuntimeStoreError as error:
+            _log(f"live review disposition observation unavailable: {error}")
+            return
+        for ticket_id, stored in subjects:
+            if stored.verified_through == head:
+                continue
+            try:
+                advanced = self._advance_review_disposition(
+                    stored, ticket_id=ticket_id, control_head=head,
+                )
+            except WorkflowBlockedError as error:
+                _log(
+                    "live review disposition retention blocked: "
+                    f"{ticket_id}: {error}"
+                )
+                continue
+            if advanced is None or advanced == stored:
+                continue
+            try:
+                self._runtime_store.record_disposition(advanced)
+            except RuntimeStoreError as error:
+                _log(
+                    "live review disposition update unavailable: "
+                    f"{ticket_id}: {error}"
+                )
+                return
+
+    def _reuse_rework_disposition(
+        self,
+        previous: ExecutionReport,
+        *,
+        reviewed_blob: str,
+        current_blob: str,
+        amended: bool,
+        control_head: str,
+    ) -> tuple[ReviewDisposition, ReviewBinding] | None:
+        """Reuse one verified REWORK decision at an unchanged applicability boundary."""
+        try:
+            stored = self._runtime_store.disposition(previous.execution_id)
+        except RuntimeStoreError as error:
+            raise WorkflowBlockedError(str(error)) from error
+        if stored is None or stored.disposition != "rework":
+            return None
+        if stored.applicability != ("amended" if amended else "applicable"):
+            return None
+        if (
+            stored.reviewed_spec_blob != reviewed_blob
+            or stored.current_spec_blob != current_blob
+            or stored.artifact_publication is None
+            or stored.artifact_blob is None
+        ):
+            return None
+        advanced = self._advance_review_disposition(
+            stored, ticket_id=previous.ticket_id, control_head=control_head,
+        )
+        if advanced is None:
+            return None
+        try:
+            observed = read_object(
+                self.control_worktree, stored.artifact_blob,
+                runner=self._git_runtime,
+            )
+        except GitObservationError as error:
+            raise WorkflowBlockedError(
+                "cannot read retained review artifact"
+            ) from error
+        if observed is None or observed[0] != "blob":
+            return None
+        content = observed[1]
+        binding = ReviewBinding(
+            content,
+            f"reviews/{previous.ticket_id}/{previous.execution_id}.md",
+            stored.artifact_publication,
+            stored.transitions,
+            hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        )
+        if previous.workspace_head is None:
+            return None
+        try:
+            restored = restore_review_binding(
+                binding.as_dict(),
+                ticket_id=previous.ticket_id,
+                execution_id=previous.execution_id,
+                checkpoint=previous.workspace_head,
+                control_head=previous.control_head,
+            )
+        except ReviewProvenanceError:
+            return None
+        return advanced, restored
+
+    @staticmethod
+    def _rework_disposition(
+        previous: ExecutionReport,
+        binding: ReviewBinding,
+        *,
+        reviewed_blob: str,
+        current_blob: str,
+        amended: bool,
+        artifact_blob: str,
+        control_head: str,
+    ) -> ReviewDisposition:
+        return ReviewDisposition(
+            execution_id=previous.execution_id,
+            disposition="rework",
+            decision_commit=binding.transition[0],
+            reviewed_spec_blob=reviewed_blob,
+            current_spec_blob=current_blob,
+            artifact_publication=binding.publication,
+            artifact_blob=artifact_blob,
+            transitions=binding.transition,
+            applicability="amended" if amended else "applicable",
+            verified_through=control_head,
+        )
 
     def _publish_execution_branch(
         self,
@@ -6718,8 +7068,15 @@ class ServiceEngine:
 
     def _accepted_execution_report(
         self, ticket_id: str, *, cleanup_head: str | None = None,
-        evidence_head: str = "HEAD",
+        evidence_head: str = "HEAD", historical: bool = False,
+        dispositions: list[ReviewDisposition] | None = None,
     ) -> ExecutionReport:
+        if not historical:
+            stored = self._stored_accepted_disposition(ticket_id)
+            if stored is not None:
+                return self._accepted_report_from_disposition(
+                    stored, ticket_id, cleanup_head=cleanup_head,
+                )
         root = self.control_worktree / "executions" / ticket_id
         if not root.is_dir() or root.is_symlink():
             raise WorkflowBlockedError(
@@ -6817,7 +7174,175 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "accepted execution evidence has invalid Git identity"
             )
+        if dispositions is not None:
+            publication = self._runtime_store.publication(report.execution_id)
+            if publication is not None:
+                acquired = self._accept_disposition(
+                    report, accepted_revision, publication,
+                )
+                if acquired is not None:
+                    dispositions.append(acquired)
         return report
+
+    def _stored_accepted_disposition(
+        self, ticket_id: str,
+    ) -> ReviewDisposition | None:
+        cycle = self._runtime_store.open_cycle(ticket_id)
+        try:
+            return self._runtime_store.latest_disposition(
+                ticket_id, "accept",
+                cycle_id=cycle.cycle_id if cycle is not None else None,
+            )
+        except RuntimeStoreError as error:
+            raise WorkflowBlockedError(str(error)) from error
+
+    def _accepted_report_from_disposition(
+        self, disposition: ReviewDisposition, ticket_id: str, *,
+        cleanup_head: str | None,
+    ) -> ExecutionReport:
+        """Read one accepted subject, then re-prove independent current facts."""
+        _publication, report = self._published_report(disposition.execution_id)
+        if report.ticket_id != ticket_id:
+            raise WorkflowBlockedError(
+                "accepted disposition names another ticket"
+            )
+        admission = self._execution_admission(report.execution_id)
+        if (
+            admission.ticket_id != ticket_id
+            or admission.admitted_control != report.control_head
+        ):
+            raise WorkflowBlockedError(
+                "accepted disposition differs from execution admission"
+            )
+        accepted_path = f"{self.accepted_path}/{ticket_id}.md"
+        accepted_revision = file_history_commit(
+            self.control_worktree, "HEAD", accepted_path, runner=self._git_runtime,
+        )
+        if accepted_revision is None:
+            raise WorkflowBlockedError("accepted ticket transition is unavailable")
+        accepted_blob = path_object(
+            self.control_worktree, accepted_revision, accepted_path,
+            runner=self._git_runtime,
+        )
+        if accepted_blob is None:
+            previous = parent_commit(
+                self.control_worktree, accepted_revision, runner=self._git_runtime,
+            )
+            if previous is None:
+                raise WorkflowBlockedError(
+                    "accepted ticket transition parent is unavailable"
+                )
+            accepted_revision = previous
+            accepted_blob = path_object(
+                self.control_worktree, accepted_revision, accepted_path,
+                runner=self._git_runtime,
+            )
+        if accepted_blob is None:
+            raise WorkflowBlockedError("accepted ticket specification is unavailable")
+        if accepted_blob != disposition.current_spec_blob:
+            reviewed = read_object(
+                self.control_worktree, disposition.reviewed_spec_blob,
+                runner=self._git_runtime,
+            )
+            accepted = read_object(
+                self.control_worktree, accepted_blob, runner=self._git_runtime,
+            )
+            if (
+                reviewed is None or reviewed[0] != "blob"
+                or accepted is None or accepted[0] != "blob"
+                or not _review_change_is_annotation(reviewed[1], accepted[1])
+            ):
+                raise WorkflowBlockedError(
+                    "review content changed after admission; specification changes "
+                    "are not trusted"
+                )
+        expected_branch = f"devlegate/work/{ticket_id}"
+        if report.execution_branch != expected_branch:
+            raise WorkflowBlockedError(
+                "accepted disposition names another execution branch"
+            )
+        remote_head = self._execution_remote_head(expected_branch)
+        if remote_head is None:
+            remote_head = resolve_ref_commit(
+                self.repo, f"refs/heads/{expected_branch}", runner=self._git_runtime,
+            )
+            if remote_head is None and cleanup_head is not None:
+                remote_head = cleanup_head
+        if not (
+            isinstance(report.workspace_head, str)
+            and (
+                report.workspace_head == remote_head
+                or (
+                    remote_head is None
+                    and report.workspace_head == report.code_base_head
+                )
+            )
+        ):
+            raise WorkflowBlockedError(
+                "accepted execution has ambiguous or missing completed evidence"
+            )
+        reopening = self._ticket_reopening("HEAD", ticket_id)
+        if reopening and not reopening.includes(
+            self.control_worktree, report.control_head, runner=self._git_runtime,
+        ):
+            raise WorkflowBlockedError("accepted execution predates the reopening")
+        return report
+
+    def _accept_disposition(
+        self,
+        report: ExecutionReport,
+        accepted_revision: str,
+        publication: ReportPublication,
+    ) -> ReviewDisposition | None:
+        """Retain a proved ACCEPT without reinterpreting its Git evidence."""
+        reviewed = publication.reviewed_spec_blob
+        if reviewed is None or publication.publication_kind != "review":
+            return None
+        try:
+            original = path_object(
+                self.control_worktree, report.control_head,
+                f"{self.todo_path}/{report.ticket_id}.md",
+                runner=self._git_runtime,
+            )
+            current = path_object(
+                self.control_worktree, accepted_revision,
+                f"{self.accepted_path}/{report.ticket_id}.md",
+                runner=self._git_runtime,
+            )
+        except GitObservationError as error:
+            raise WorkflowBlockedError(
+                "cannot verify accepted specification binding"
+            ) from error
+        if original is None or current is None:
+            return None
+        amended = original != reviewed
+        artifact_publication = accepted_revision if amended else None
+        artifact_blob = None
+        if amended:
+            try:
+                artifact_blob = path_object(
+                    self.control_worktree, accepted_revision,
+                    f"reviews/{report.ticket_id}/{report.execution_id}.md",
+                    runner=self._git_runtime,
+                )
+            except GitObservationError as error:
+                raise WorkflowBlockedError(
+                    "cannot verify accepted review artifact"
+                ) from error
+            if artifact_blob is None:
+                return None
+        return ReviewDisposition(
+            execution_id=report.execution_id,
+            disposition="accept",
+            decision_commit=accepted_revision,
+            reviewed_spec_blob=reviewed,
+            current_spec_blob=current,
+            artifact_publication=artifact_publication,
+            artifact_blob=artifact_blob,
+            transitions=(),
+            applicability="applicable",
+            verified_through=accepted_revision,
+        )
 
     def _published_accepted_execution_report(
         self, ticket_id: str, pending: dict[str, object], *,
@@ -6831,10 +7356,15 @@ class ServiceEngine:
         are the durable identity; temporary refs must not be required.
         """
         checkpoint = pending.get("checkpoint")
+        bound_execution = pending.get("execution_id")
         control_head = pending.get("control_head")
         control_predecessor = pending.get("control_predecessor", control_head)
         if not isinstance(checkpoint, str) or not _is_git_identity(checkpoint):
             raise WorkflowBlockedError("accepted integration checkpoint is invalid")
+        if not isinstance(bound_execution, str) or not bound_execution:
+            raise WorkflowBlockedError(
+                "accepted integration is not bound to an execution"
+            )
         if not isinstance(control_head, str) or not _is_git_identity(control_head):
             raise WorkflowBlockedError(
                 "accepted integration control identity is invalid"
@@ -6859,41 +7389,22 @@ class ServiceEngine:
                 "published accepted integration control lineage is not exact"
             )
         self._prove_published_product_checkpoint(checkpoint, integration=integration)
-        root = self.control_worktree / "executions" / ticket_id
-        if not root.is_dir() or root.is_symlink():
-            raise WorkflowBlockedError(
-                f"accepted ticket {ticket_id} has no durable execution evidence"
-            )
-        try:
-            reports = [
-                report
-                for report in ExecutionReportStore(self.control_worktree).list(
-                    ticket_id
-                )
-                if report.result.conclusion != "failed"
-                and report.workspace_head == checkpoint
-            ]
-        except ExecutionReportError as error:
-            raise WorkflowBlockedError(
-                f"malformed execution evidence for accepted ticket {ticket_id}"
-            ) from error
-        matches = [
-            report
-            for report in reports
-            if self._accepted_integration_commit_matches_report(
-                integration, ticket_id, report
-            )
-        ]
-        if len(matches) != 1:
+        _publication, report = self._published_report(bound_execution)
+        if (
+            report.ticket_id != ticket_id
+            or report.result.conclusion == "failed"
+            or report.workspace_head != checkpoint
+        ):
             raise WorkflowBlockedError(
                 "published accepted integration evidence is missing or ambiguous"
             )
-        return matches[0]
-
-    def _accepted_checkpoint(self, ticket_id: str) -> str:
-        checkpoint = self._accepted_execution_report(ticket_id).workspace_head
-        assert checkpoint is not None
-        return checkpoint
+        if not self._accepted_integration_commit_matches_report(
+            integration, ticket_id, report
+        ):
+            raise WorkflowBlockedError(
+                "published accepted integration evidence is missing or ambiguous"
+            )
+        return report
 
     def _integrate_accepted(
         self,
@@ -6927,7 +7438,15 @@ class ServiceEngine:
         else:
             if ticket is None or ticket.state != "accepted":
                 raise WorkflowBlockedError("ticket is not durably accepted")
-            report = self._accepted_execution_report(ticket_id)
+            bound = pending.get("execution_id") if isinstance(pending, dict) else None
+            if isinstance(bound, str) and bound:
+                _publication, report = self._published_report(bound)
+                if report.ticket_id != ticket_id:
+                    raise WorkflowBlockedError(
+                        "accepted integration subject names another ticket"
+                    )
+            else:
+                report = self._accepted_execution_report(ticket_id)
         admission = self._execution_admission(report.execution_id)
         if (admission.ticket_id != report.ticket_id
                 or admission.admitted_control != report.control_head):
@@ -7727,7 +8246,9 @@ class ServiceEngine:
             ticket = self._ticket_store().by_id.get(report.ticket_id)
             if ticket is None or ticket.state != "done":
                 raise WorkflowBlockedError("ticket is not durably done")
-            fresh = self._accepted_execution_report(report.ticket_id)
+            fresh = self._accepted_execution_report(
+                report.ticket_id, historical=True,
+            )
             integration = self._find_accepted_integration_commit(
                 report.ticket_id, fresh,
             )
@@ -7748,7 +8269,7 @@ class ServiceEngine:
             if integration is None:
                 raise WorkflowBlockedError("previous cycle integration is not proven")
             fresh = self._accepted_execution_report(
-                report.ticket_id, evidence_head=integration,
+                report.ticket_id, evidence_head=integration, historical=True,
                 cleanup_head=report.workspace_head,
             )
         if (
@@ -7825,7 +8346,7 @@ class ServiceEngine:
                 raise WorkflowBlockedError("cleanup admission predates the reopening")
         if completed_only:
             report = self._accepted_execution_report(
-                ticket_id, cleanup_head=expected_head,
+                ticket_id, cleanup_head=expected_head, historical=True,
             )
             if report.resource_generation is None:
                 raise WorkflowBlockedError("execution resource generation is unproven")
@@ -7867,7 +8388,7 @@ class ServiceEngine:
         reports = ExecutionReportStore(self.control_worktree).list(ticket_id)
         if any(report.resource_generation is not None for report in reports):
             report = self._accepted_execution_report(
-                ticket_id, cleanup_head=expected_head,
+                ticket_id, cleanup_head=expected_head, historical=True,
             )
             binding = ResourceBinding.for_execution(manager, report.execution_id)
             if binding.intent["generation"] != report.resource_generation:
@@ -9894,7 +10415,7 @@ class ServiceEngine:
         *,
         allow_unpublished: bool = False,
         apply_conclusion: bool = True,
-    ) -> str:
+    ) -> LifecyclePublication:
         self._require_report_generation_identity(report)
         if allow_unpublished:
             self._report_matches_execution_binding(report)
@@ -9979,7 +10500,7 @@ class ServiceEngine:
                     )
                 self._validate_control_worktree()
                 self._observe_published_workflow_index(head)
-                return head
+                return LifecyclePublication(head, existing, apply_conclusion)
             if local_head != report.control_head:
                 try:
                     admitted_local = is_ancestor(
@@ -10062,7 +10583,9 @@ class ServiceEngine:
                         "control HEAD changed during lifecycle publication"
                     )
                 self._observe_published_workflow_index(lifecycle_head)
-                return lifecycle_head
+                return LifecyclePublication(
+                    lifecycle_head, lifecycle_head, apply_conclusion,
+                )
             _log(
                 f"lifecycle push raced with control update; retrying ({_attempt + 1}/3)"
             )
@@ -10070,7 +10593,9 @@ class ServiceEngine:
             "control lifecycle reconciliation retry bound exceeded"
         )
 
-    def _persist_historical_execution_report(self, report: ExecutionReport) -> str:
+    def _persist_historical_execution_report(
+        self, report: ExecutionReport,
+    ) -> LifecyclePublication:
         return self._apply_execution_lifecycle(
             report, allow_unpublished=True, apply_conclusion=False
         )
@@ -12543,12 +13068,17 @@ class ServiceEngine:
         self._validate_control_worktree()
 
     def recovery_apply_lifecycle(self, report: ExecutionReport) -> str:
-        return self._apply_execution_lifecycle(report)
+        return self._apply_execution_lifecycle(report).head
 
     def recovery_finalize_lifecycle(
         self, report: ExecutionReport, control_head: str
     ) -> None:
-        self._finalize_execution_lifecycle(report, control_head)
+        publication = self._apply_execution_lifecycle(report)
+        if publication.head != control_head:
+            raise WorkflowBlockedError(
+                "recovered lifecycle publication moved before settlement"
+            )
+        self._finalize_execution_lifecycle(report, publication)
 
     def recovery_observe_product_generation(self) -> None:
         self._prove_product_generation()
