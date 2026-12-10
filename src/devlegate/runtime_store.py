@@ -1289,6 +1289,30 @@ class SQLiteRuntimeStore:
                 self._record_resource(connection, state, resource, admission)
             if admission is not None:
                 self._link_resource(connection, state, admission)
+            progress = state.get("transfer_progress") or {}
+            if (isinstance(progress, dict)
+                    and progress.get("active_generation") is not None):
+                if resource is None:
+                    previous = connection.execute(
+                        "SELECT payload FROM runtime_state WHERE id = 1",
+                    ).fetchone()
+                    prior = (json.loads(previous[0]).get("transfer_progress") or {}
+                             if previous else {})
+                    if prior.get("active_generation") != progress["active_generation"]:
+                        raise RuntimeStoreError(
+                            "pending transfer transition requires atomic reservation"
+                        )
+                target = connection.execute(
+                    "SELECT r.predecessor_generation FROM resource_intent r "
+                    "LEFT JOIN resource_admission a USING (generation) "
+                    "WHERE r.generation = ? AND r.reserved_control IS NOT NULL "
+                    "AND a.execution_id IS NULL",
+                    (progress["active_generation"],),
+                ).fetchone()
+                if target != (state.get("execution_resource_generation"),):
+                    raise RuntimeStoreError(
+                        "pending transfer has no matching resource reservation"
+                    )
             for execution_id in close:
                 admitted = self._admission(connection, execution_id)
                 if admitted is None:
@@ -1379,6 +1403,16 @@ class SQLiteRuntimeStore:
         if existing is not None:
             if existing[:19] != columns:
                 raise RuntimeStoreError("resource authorization identity changed")
+            if resource.reservation is not None:
+                previous = connection.execute(
+                    "SELECT payload FROM runtime_state WHERE id = 1",
+                ).fetchone()
+                progress = (json.loads(previous[0]).get("transfer_progress") or {}
+                            if previous else {})
+                if progress.get("active_generation") != resource.generation:
+                    raise RuntimeStoreError(
+                        "superseded resource reservation cannot be reused"
+                    )
             return
         connection.execute(
             "INSERT INTO resource_intent VALUES ("
@@ -1395,10 +1429,10 @@ class SQLiteRuntimeStore:
             "SELECT generation, ticket_id, reserved_control FROM resource_intent "
             "WHERE execution_id = ?", (admission.execution_id,),
         ).fetchone()
-        # TODO(G2): require a resource here once all production admissions pass an
-        # authorization and all live consumers use generation references.
         if row is None:
-            return
+            raise RuntimeStoreError(
+                "execution admission requires resource authorization"
+            )
         generation, ticket_id, reserved_control = row
         if state.get("execution_resource_generation") != generation:
             raise RuntimeStoreError(

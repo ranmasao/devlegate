@@ -190,9 +190,9 @@ def test_same_base_retained_rework_refuses_unproven_handoff_before_effects(
     manager = owner.recovery_workspace_manager("T-1")
     current = ResourceBinding.for_execution(manager, reconciliation["execution_id"])
     handoff = json.loads((current.directory / "transfer-started.json").read_text())
-    previous_intent = json.loads(
-        (current.directory.parent / handoff["predecessor"] / "intent.json").read_text()
-    )
+    previous_intent = ResourceBinding.from_subject(
+        manager, current.store(manager).resource_for_generation(handoff["predecessor"]),
+    ).intent
     predecessor = ResourceBinding.for_execution(
         manager, previous_intent["execution_id"],
     )
@@ -284,10 +284,8 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         return
 
     if boundary == "generation":
-        wrong = dict(owner._state["execution_resource_binding"], generation="f" * 64)
-        owner._save_state("idle", execution_resource_binding=wrong)
-        with pytest.raises(DevlegateError, match="independent intent or receipt"):
-            run_test_iteration(owner)
+        with pytest.raises(DevlegateError, match="missing resource authorization"):
+            owner._save_state("idle", execution_resource_generation="f" * 64)
         assert owner._state.get("transfer_progress") is None
         assert git(path, "rev-parse", "HEAD").stdout.strip() == head
         return
@@ -330,7 +328,13 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     assert fired
     assert owner._state["reconciliation"] == source
     assert ExecutionReportStore(owner.control_worktree).list("T-1") == reports
-    intent = owner._state["transfer_progress"]["active_binding"]
+    generation = owner._state["transfer_progress"]["active_generation"]
+    subject = owner._runtime_store.resource_for_generation(generation)
+    assert subject.admission is None
+    intent = ResourceBinding.from_subject(
+        owner._execution_generation_binding().manager, subject,
+    ).intent
+    assert owner._runtime_store.open_cycle("T-1") == source_admission
     from devlegate.runtime_store import RuntimeStoreError
 
     with pytest.raises(RuntimeStoreError, match="missing execution admission"):
@@ -361,7 +365,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         ):
             admit(restarted, "T-1")
         assert restarted._state["reconciliation"] == source
-        assert restarted._state["transfer_progress"]["active_binding"] == intent
+        assert restarted._state["transfer_progress"]["active_generation"] == generation
     launches = []
 
     def worker(workspace, prompt, *, execution_id, revisions, **_kwargs):
@@ -382,7 +386,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
             run_test_iteration(restarted)
         assert not launches
         assert restarted._state["reconciliation"] == source
-        assert restarted._state["transfer_progress"]["active_binding"] == intent
+        assert restarted._state["transfer_progress"]["active_generation"] == generation
         assert ExecutionReportStore(restarted.control_worktree).list("T-1") == reports
         assert sum(name == "cas" for name, _ in effects) == 1
         return
@@ -434,6 +438,78 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         release.unlink()
         with pytest.raises(ExecutionWorkspaceError, match="transfer evidence missing"):
             binding.abandonment_remote_authority()
+
+
+@pytest.mark.parametrize("boundary", ["reservation", "link"])
+def test_owner_active_transfer_transaction_rollback(
+    multi_commit_rework, monkeypatch, boundary,
+):
+    import sqlite3
+
+    from devlegate.runtime_store import RuntimeStoreError
+
+    owner, config, _reviewed = multi_commit_rework
+
+    def drift(workspace, _prompt, **_kwargs):
+        (workspace.path / "third.txt").write_text("active checkpoint\n")
+        advance_product(owner.repo)
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", drift)
+    assert run_test_iteration(owner) == 1
+    source = owner._execution_admission()
+    commit = owner._runtime_store._commit
+    attempted = []
+
+    def fail(connection):
+        targets = connection.execute(
+            "SELECT r.execution_id, r.generation, a.execution_id "
+            "FROM resource_intent r LEFT JOIN resource_admission a USING (generation) "
+            "WHERE r.reserved_control IS NOT NULL",
+        ).fetchall()
+        if targets and (boundary == "reservation" or targets[-1][2] is not None):
+            attempted.append(targets[-1][:2])
+            raise sqlite3.OperationalError("injected active transfer commit failure")
+        commit(connection)
+
+    monkeypatch.setattr(owner._runtime_store, "_commit", fail)
+    with pytest.raises(DevlegateError, match="injected active transfer commit failure"):
+        run_test_iteration(owner)
+    execution, generation = attempted.pop()
+    assert not attempted and owner._state_write_uncertain
+    store = owner._runtime_store
+    assert store.open_cycle("T-1") == source
+    assert store.find_execution(execution) is None
+    if boundary == "reservation":
+        assert store.load().get("transfer_progress") is None
+        with pytest.raises(RuntimeStoreError, match="missing resource authorization"):
+            store.resource_for_generation(generation)
+    else:
+        assert store.load()["transfer_progress"]["active_generation"] == generation
+        subject = store.resource_for_generation(generation)
+        assert subject.admission is None
+        target = ResourceBinding.from_subject(
+            owner._execution_generation_binding().manager, subject,
+        )
+        before = set(target.directory.iterdir())
+        for operation in ("worker", "checkpoint", "publication"):
+            with pytest.raises(
+                ExecutionWorkspaceError, match="actual execution admission",
+            ):
+                target.begin_operation(operation, {})
+        assert set(target.directory.iterdir()) == before
+
+    restarted = Devlegate(config)
+    monkeypatch.setattr(
+        restarted._workers, "run", lambda *_a, **_k: pytest.fail("reservation launch"),
+    )
+    assert run_test_iteration(restarted) == 0
+    admitted = restarted._execution_admission()
+    assert admitted.cycle_id == source.cycle_id
+    assert admitted.predecessor_id == source.execution_id
+    if boundary == "link":
+        assert admitted.execution_id == execution
+        assert store.resource_for_generation(generation).admission == admitted
 
 
 @pytest.mark.parametrize("source_kind", ["no-op", "retired-no-op", "incorporated"])
@@ -628,15 +704,11 @@ def test_waiting_rework_missing_binding_refuses_before_effects(
         run_test_iteration(owner)
     assert owner._state["rework_provenance"]["review"]["content"]
     assert owner._state["transfer_progress"]["conflict"]
-    assert owner._state["execution_resource_binding"]["execution_id"] == (
-        owner._state["execution_id"]
-    )
-    with owner._lock():
-        owner._save_state("agent_pending", execution_resource_binding=None)
-
-    restarted = Devlegate(config)
-    assert restarted._state["execution_resource_binding"] is None
-    monkeypatch.setattr(restarted._workers, "run", no_launch)
+    assert owner._resource_intent()["execution_id"] == owner._state["execution_id"]
+    persisted = owner._runtime_store.observe()
+    with owner._lock(), pytest.raises(DevlegateError, match="differs from immutable"):
+        owner._save_state("agent_pending", execution_resource_generation=None)
+    assert owner._runtime_store.observe() == persisted
 
     def forbidden_fetch(*_args, **_kwargs):
         pytest.fail("missing binding fetched a generation")
@@ -646,23 +718,24 @@ def test_waiting_rework_missing_binding_refuses_before_effects(
 
     monkeypatch.setattr(runtime_module, "fetch_ref", forbidden_fetch)
     monkeypatch.setattr(runtime_module.ServiceEngine, "_save_state", forbidden_save)
-    persisted = restarted._runtime_store.observe()
     watched_refs = (
         "refs/heads/main",
         "devlegate/control",
-        f"refs/heads/{restarted._state['execution_branch']}",
+        f"refs/heads/{owner._state['execution_branch']}",
     )
     remote_heads = {
         ref: git(repo, "ls-remote", "origin", ref).stdout for ref in watched_refs
     }
-    execution_path = restarted._state["execution_path"]
+    execution_path = owner._state["execution_path"]
     local_head = git(execution_path, "rev-parse", "HEAD").stdout
 
-    with pytest.raises(
-        WorkspacePreparationBlockedError, match="no current generation authority"
-    ):
-        run_test_iteration(restarted)
-    assert restarted._runtime_store.observe() == persisted
+    owner._runtime_store.replace({
+        **owner._state, "execution_resource_generation": None,
+    })
+    corrupted = owner._runtime_store.observe()
+    with pytest.raises(DevlegateError, match="differs from immutable"):
+        Devlegate(config)
+    assert owner._runtime_store.observe() == corrupted
     assert {
         ref: git(repo, "ls-remote", "origin", ref).stdout for ref in watched_refs
     } == remote_heads
@@ -822,7 +895,7 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
     assert len(reports) == 3 and source in reports
     new = next(item for item in reports if item.execution_id == launches[0])
     assert new.resource_generation == (
-        state_at_fault["execution_resource_binding"]["generation"]
+        state_at_fault["execution_resource_generation"]
     )
     assert new.resource_generation != source.resource_generation
     for reference, head in ((ref, new.workspace_head), (pin, source.workspace_head)):
@@ -1321,33 +1394,25 @@ def interrupted_rework(tmp_path, monkeypatch):
     return owner, config, prior, copy.deepcopy(owner._state["rework_provenance"])
 
 
-@pytest.mark.parametrize("boundary", ["before-intent", "intent", "receipt"])
+@pytest.mark.parametrize("boundary", ["before-effect", "receipt"])
 def test_rework_process_loss_replays_same_admitted_handoff(
     interrupted_rework, monkeypatch, boundary,
 ):
     owner, config, prior, review = interrupted_rework
     prior.record_worker_retirement()
     old_head = git(prior.manager.path, "rev-parse", "HEAD").stdout.strip()
-    original_record = ResourceBinding.record_intent
     original_handoff = ResourceBinding.prepare_handoff
 
-    def record(binding):
-        if boundary != "before-intent":
-            original_record(binding)
-        if boundary in {"before-intent", "intent"}:
-            raise ProcessLoss()
-
     def handoff(binding, predecessor, **kwargs):
-        original_handoff(binding, predecessor, **kwargs)
+        if boundary == "receipt":
+            original_handoff(binding, predecessor, **kwargs)
         raise ProcessLoss()
 
-    monkeypatch.setattr(ResourceBinding, "record_intent", record)
-    if boundary == "receipt":
-        monkeypatch.setattr(ResourceBinding, "prepare_handoff", handoff)
+    monkeypatch.setattr(ResourceBinding, "prepare_handoff", handoff)
     resumed = Devlegate(config)
     with pytest.raises(ProcessLoss):
         run_test_iteration(resumed)
-    admitted = copy.deepcopy(resumed._state["execution_resource_binding"])
+    admitted = resumed._resource_intent()
     assert admitted["execution_id"] != prior.intent["execution_id"]
     assert admitted["generation"] != prior.intent["generation"]
     assert admitted["predecessor_execution"] == prior.intent["execution_id"]
@@ -1356,7 +1421,6 @@ def test_rework_process_loss_replays_same_admitted_handoff(
     assert resumed._state["rework_provenance"] == review
     assert git(prior.manager.path, "rev-parse", "HEAD").stdout.strip() == old_head
     assert len(list(prior.directory.glob("worker-retired.*.json"))) == 1
-    monkeypatch.setattr(ResourceBinding, "record_intent", original_record)
     monkeypatch.setattr(ResourceBinding, "prepare_handoff", original_handoff)
 
     # Repeated pre-launch restart must neither admit nor publish another generation.
@@ -1365,7 +1429,7 @@ def test_rework_process_loss_replays_same_admitted_handoff(
         with monkeypatch.context() as patch:
             patch.setattr(pending, "_stop_before_admission", lambda: True)
             assert run_test_iteration(pending) == 0
-        assert pending._state["execution_resource_binding"] == admitted
+        assert pending._resource_intent() == admitted
 
     final = Devlegate(config)
     launches = []
@@ -1392,7 +1456,7 @@ def test_rework_process_loss_replays_same_admitted_handoff(
     )
     assert run_test_iteration(final) == 0
     assert launches == [admitted["execution_id"]]
-    assert final._state["execution_resource_binding"] == admitted
+    assert final._resource_intent() == admitted
     assert final._state["rework_provenance"] == review
     head = git(prior.manager.path, "rev-parse", "HEAD").stdout.strip()
     assert head != old_head
@@ -1418,17 +1482,12 @@ def test_pending_rework_retry_reobserves_predecessor_worker(
 ):
     _owner, config, prior, _review = interrupted_rework
     resumed = Devlegate(config)
-    record = ResourceBinding.record_intent
-
-    def crash(binding):
-        record(binding)
-        raise ProcessLoss()
-
     with monkeypatch.context() as patch:
-        patch.setattr(ResourceBinding, "record_intent", crash)
+        patch.setattr(resumed, "_prepare_execution_workspace",
+                      lambda _plan: (_ for _ in ()).throw(ProcessLoss()))
         with pytest.raises(ProcessLoss):
             run_test_iteration(resumed)
-    admitted = resumed._state["execution_resource_binding"]
+    admitted = resumed._resource_intent()
     pending = Devlegate(config)
     assert pending._state["worker_identity"] is None
     monkeypatch.setattr(pending._workers, "observe", lambda _identity: observation)
@@ -1439,7 +1498,7 @@ def test_pending_rework_retry_reobserves_predecessor_worker(
         (DevlegateError, ExecutionWorkspaceError), match="absence is unproven"
     ):
         run_test_iteration(pending)
-    assert pending._state["execution_resource_binding"] == admitted
+    assert pending._resource_intent() == admitted
     assert (prior.manager.path / "untracked.txt").read_text() == "dirty untracked WIP\n"
     assert not list(prior.directory.glob("worker-retired.*.json"))
 
@@ -1458,7 +1517,7 @@ def test_repeated_rework_process_loss_uses_immediate_resource_predecessor(
         )
         with pytest.raises(ProcessLoss):
             run_test_iteration(resumed)
-        current = resumed._state["execution_resource_binding"]
+        current = resumed._resource_intent()
         assert current["predecessor_execution"] == generation["execution_id"]
         assert current["predecessor_generation"] == generation["generation"]
         assert resumed._state["rework_provenance"] == review
@@ -1477,7 +1536,7 @@ def test_pending_rework_handoff_rejects_altered_control_lineage(
             lambda: resumed._state.get("phase") == "agent_pending",
         )
         assert run_test_iteration(resumed) == 0
-    admitted = resumed._state["execution_resource_binding"]
+    admitted = resumed._resource_intent()
     control = owner.control_worktree
     ticket = control / "kanban/todo/T-1.md"
     ticket.write_text(ticket.read_text() + "\nChanged assignment.\n")
@@ -1490,7 +1549,7 @@ def test_pending_rework_handoff_rejects_altered_control_lineage(
     )
     with pytest.raises(DevlegateError):
         run_test_iteration(pending)
-    assert pending._state["execution_resource_binding"] == admitted
+    assert pending._resource_intent() == admitted
     assert (prior.manager.path / "untracked.txt").read_text() == "dirty untracked WIP\n"
 
 
@@ -1515,7 +1574,7 @@ def test_uncertain_rework_handoff_never_admits_another_generation(
         patch.setattr(module, "_write_once", crash)
         with pytest.raises(ProcessLoss):
             run_test_iteration(resumed)
-    admitted = resumed._state["execution_resource_binding"]
+    admitted = resumed._resource_intent()
     bindings = set(prior.directory.parent.iterdir())
     for _ in range(2):
         pending = Devlegate(config)
@@ -1527,7 +1586,7 @@ def test_uncertain_rework_handoff_never_admits_another_generation(
             match="receipt missing; preserve the worktree",
         ):
             run_test_iteration(pending)
-        assert pending._state["execution_resource_binding"] == admitted
+        assert pending._resource_intent() == admitted
         assert pending._state["rework_provenance"] == review
         assert set(prior.directory.parent.iterdir()) == bindings
         assert (prior.manager.path / "implementation.txt").read_text() == (

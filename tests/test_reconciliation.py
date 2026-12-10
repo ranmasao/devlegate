@@ -160,18 +160,30 @@ def product_evidence(tmp_path):
     engine.repo = tmp_path
     engine._host_owner_thread_id = None
     engine._stop_event = None
-    from devlegate.runtime_store import AdmissionRequest, SQLiteRuntimeStore
+    from devlegate.runtime_store import (
+        AdmissionRequest,
+        ResourceAuthorization,
+        SQLiteRuntimeStore,
+    )
 
     spec = tmp_path / "T-1.md"
     spec.write_text(
         '---\n"type": "devlegate.ticket"\n"title": "Evidence"\n---\nwork\n',
     )
     blob = git("hash-object", "-w", str(spec))
-    engine._state = {"phase": "idle", "execution_id": "exec", "control_head": base}
+    engine._state = {
+        "phase": "idle", "execution_id": "exec", "control_head": base,
+        "execution_resource_generation": "d" * 64,
+    }
     engine._runtime_store = SQLiteRuntimeStore(tmp_path / "state", "key")
     engine._runtime_store.admit(
         engine._state, AdmissionRequest("exec", "T-1", base, blob, base),
         expected_revision="missing",
+        resource=ResourceAuthorization(
+            "d" * 64, "exec", "T-1", base, str(tmp_path / ".git"),
+            str(tmp_path / "work"), "refs/heads/work", "origin", "/remote.git",
+            "refs/heads/work", None, None, False,
+        ),
     )
     report = SimpleNamespace(
         ticket_id="T-1", execution_id="exec", code_base_head=base,
@@ -354,7 +366,7 @@ def test_legacy_checkpoint_publication_without_generation_refuses(
         return subprocess.CompletedProcess(args, 1, "", "connection lost")
 
     monkeypatch.setattr("devlegate.runtime._git", failed_push)
-    with pytest.raises(DevlegateError, match="no independent generation intent"):
+    with pytest.raises(DevlegateError, match="no committed resource authorization"):
         engine._publish_execution_branch(workspace, "checkpoint", None)
     assert calls == []
 
@@ -381,7 +393,7 @@ def test_admitted_checkpoint_stop_refuses_legacy_without_generation(
         return subprocess.CompletedProcess(args, 1, "", "connection lost")
 
     monkeypatch.setattr(runtime, "_git", interrupted_push)
-    with pytest.raises(DevlegateError, match="no independent generation intent"):
+    with pytest.raises(DevlegateError, match="no committed resource authorization"):
         engine._publish_execution_branch(workspace, "checkpoint", None)
     assert calls == []
 

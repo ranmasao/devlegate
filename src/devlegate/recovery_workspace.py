@@ -59,12 +59,13 @@ def inspect_bound_workspace(
         return WorkspaceInspection(
             "UNSAFE", "persisted execution workspace binding is invalid"
         )
-    intent = state.get("execution_resource_binding")
-    if isinstance(intent, dict):
+    intent = None
+    if state.get("execution_resource_generation") is not None:
         try:
-            if intent.get("execution_id") != execution_id:
-                raise ExecutionWorkspaceError("generation intent has wrong execution")
-            binding = ResourceBinding(manager, intent)
+            binding = ResourceBinding.for_generation(
+                manager, execution_id, state["execution_resource_generation"],
+            )
+            intent = binding.intent
             rework = state.get("rework_provenance")
             if (
                 state.get("phase") == "agent_pending"
@@ -85,6 +86,8 @@ def inspect_bound_workspace(
             return WorkspaceInspection(
                 "UNSAFE", f"generation identity unproven: {error}"
             )
+    else:
+        return WorkspaceInspection("UNSAFE", "execution has no resource authorization")
     expected_head = state.get("execution_start_head")
     topology = manager.inspect(
         base_head, expected_head if isinstance(expected_head, str) else None

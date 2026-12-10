@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from resource_helpers import commit_resource_plan
 
 from devlegate.execution_workspace import (
     ExecutionWorkspaceError,
@@ -37,13 +38,15 @@ def resources(tmp_path):
     run_git(repo, "init", "--bare", str(remote))
     run_git(repo, "remote", "add", "origin", str(remote))
     base = run_git(repo, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(repo, tmp_path / "resources", "TASK-001")
+    manager = ExecutionWorkspaceManager(
+        repo, tmp_path / "state" / "worktrees" / "project", "TASK-001",
+    )
     binding = ResourceBinding.plan(
         manager, execution_id="execution-one", base=base, control=base,
         ticket_blob=run_git(repo, "rev-parse", "HEAD:source").stdout.strip(),
         remote="origin", remote_head=None,
     )
-    binding.record_intent()
+    commit_resource_plan(binding)
     return binding
 
 
@@ -70,6 +73,9 @@ def snapshot(root):
 def test_fresh_restart_and_read_only_proof(resources):
     binding = resources
     workspace = binding.prepare(remote_head=None)
+    assert json.loads((binding._admin() / "devlegate-generation.json").read_text()) == {
+        "generation": binding.intent["generation"],
+    }
     before = snapshot(binding.manager.root.parent)
     first = proof(binding)
     second = proof(binding)
@@ -81,6 +87,18 @@ def test_fresh_restart_and_read_only_proof(resources):
     assert snapshot(binding.manager.root.parent) == before
     restarted = ResourceBinding.for_execution(binding.manager, "execution-one")
     assert restarted.prepare(remote_head=None) == workspace
+    assert snapshot(binding.manager.root.parent) == before
+
+
+def test_committed_authorization_does_not_adopt_partial_creation_evidence(resources):
+    binding = resources
+    binding.directory.mkdir(parents=True)
+    (binding.directory / "reservation.json").write_text('{"identity": [1, 2]}\n')
+    before = snapshot(binding.manager.root.parent)
+    with pytest.raises(ExecutionWorkspaceError, match="creation is ambiguous"):
+        binding.prepare(remote_head=None)
+    assert not binding.manager.path.exists()
+    assert not binding.manager._branch_exists()
     assert snapshot(binding.manager.root.parent) == before
 
 
@@ -164,7 +182,7 @@ def test_an_unrelated_execution_never_inherits_identical_resources(resources):
         ticket_blob=str(intent["ticket_blob"]), remote="origin", remote_head=None,
     )
     assert new.intent["generation"] != binding.intent["generation"]
-    new.record_intent()
+    commit_resource_plan(new)
     before = snapshot(binding.manager.root.parent)
     with pytest.raises(ExecutionWorkspaceError, match="foreign"):
         new.prepare(remote_head=None)
@@ -226,12 +244,12 @@ def test_wrong_generation_and_common_directory(resources):
         assert proof(bad).local_state != "proved"
 
 
-def test_marker_contents_cannot_be_reconstructed_from_runtime_intent(resources):
+def test_marker_contents_cannot_be_reconstructed_from_logical_subject(resources):
     binding = resources
     binding.prepare(remote_head=None)
     marker = binding._admin() / "devlegate-generation.json"
     marker.unlink()
-    marker.write_text(json.dumps(binding.intent))
+    marker.write_text(json.dumps({"generation": binding.intent["generation"]}))
     assert proof(binding).local_state != "proved"
     assert os.stat(marker).st_ino != os.stat(
         binding.directory / "witness-marker"
@@ -251,7 +269,7 @@ def test_explicit_retry_handoff_requires_independent_predecessor(resources):
         "predecessor_execution": previous.intent["execution_id"],
         "predecessor_generation": previous.intent["generation"],
     })
-    next_binding.record_intent()
+    commit_resource_plan(next_binding)
     next_binding.prepare_handoff(previous, remote_head=None)
     assert proof(next_binding).local_state == "proved"
     assert proof(previous).local_state != "proved"
@@ -283,7 +301,7 @@ def test_retry_handoff_interruption_requires_independent_creation_receipt(
     (workspace.path / "source").write_text("tracked WIP\n")
     (workspace.path / "untracked").write_text("untracked WIP\n")
     binding = retry_binding(previous)
-    binding.record_intent()
+    commit_resource_plan(binding)
     write = module._write_once
 
     def crash(path, value):
@@ -320,11 +338,12 @@ def test_retry_handoff_rejects_foreign_or_uncertain_evidence(resources, change):
     previous = resources
     workspace = previous.prepare(remote_head=None)
     binding = retry_binding(previous)
+    commit_resource_plan(binding)
+    binding._effect_directory()
     if change == "nonce":
         binding.intent["predecessor_generation"] = "f" * 64
     elif change == "execution":
         binding.intent["predecessor_execution"] = "foreign-execution"
-    binding.record_intent()
     if change == "inode":
         previous.manager.path.rename(previous.manager.path.with_name("preserved"))
         previous.manager.path.mkdir()
@@ -388,7 +407,7 @@ def test_submodule_changes_are_not_a_valid_generation(resources, monkeypatch, ch
         ticket_blob=str(binding.intent["ticket_blob"]),
         remote="origin", remote_head=None,
     )
-    binding.record_intent()
+    commit_resource_plan(binding)
     workspace = binding.prepare(remote_head=None)
     checkout = workspace.path / "dependency"
     (checkout / "library").write_text("changed\n")
@@ -596,7 +615,11 @@ def test_zero_delta_rework_after_ordinary_retirement(
         ticket_blob=str(previous.intent["ticket_blob"]),
         remote="origin", remote_head=None,
     )
-    current.record_intent()
+    current.intent.update(
+        predecessor_generation=previous.intent["generation"],
+        predecessor_execution=previous.intent["execution_id"],
+    )
+    commit_resource_plan(current)
     original = manager._runner
 
     def create(repo, *args, **kwargs):

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Developer-only, read-only ticket resolution and private build capture.
 
-This module deliberately does not construct the runtime engine or open SQLite.
+This module reads the project SQLite authorization without constructing the engine.
 Resource observations confer no owner, retry, rewrite or integration authority.
 """
 
@@ -28,6 +28,7 @@ from devlegate.execution_result import ExecutionReport
 from devlegate.execution_workspace import ExecutionWorkspaceManager
 from devlegate.resource_binding import ResourceBinding, _read, _safe_path
 from devlegate.runtime_locator import RuntimeLocator, read_env
+from devlegate.runtime_store import RuntimeStoreError, SQLiteRuntimeStore
 from devlegate.ticket_cycle import latest_reopening
 from devlegate.tickets import is_canonical_ticket_name
 
@@ -135,19 +136,40 @@ def resolve(
     root = locator.state_dir / "worktrees" / locator.state_key
     manager = ExecutionWorkspaceManager(repo, root, ticket, runner=git)
     bindings = []
-    _safe_path(root / "bindings")
-    if (root / "bindings").exists():
-        for directory in (root / "bindings").iterdir():
-            _safe_path(directory)
-            if not directory.is_dir() or not (directory / "intent.json").is_file():
-                raise TicketSourceError("uncertain project generation evidence")
-    for path in (root / "bindings").glob("*/intent.json"):
-        intent = _read(path)
-        if intent.get("ticket_id") != ticket:
+    store = SQLiteRuntimeStore(locator.state_dir, locator.state_key)
+    subjects = []
+    if store.path.exists():
+        after = ""
+        try:
+            operation = store.observe_operation()
+            progress = operation.state.get("transfer_progress") or {}
+            if (not isinstance(progress, dict) or "active_binding" in progress
+                    or "execution_resource_binding" in operation.state):
+                raise TicketSourceError("obsolete or invalid resource operation state")
+            if (progress.get("active_generation") is not None
+                    and operation.admission is None):
+                raise TicketSourceError("pending transfer has no admitted source")
+            if (operation.admission is not None
+                    and operation.admission.ticket_id == ticket
+                    and progress.get("active_generation") is not None):
+                # This operation has not reached actual successor admission.
+                # Historical superseded reservations below are not live subjects.
+                store.resource_for_generation(progress["active_generation"])
+                raise TicketSourceError("unsettled reserved ticket resource")
+            while page := store.resources_for_ticket(ticket, after=after):
+                subjects.extend(page)
+                after = page[-1].authorization.generation
+        except RuntimeStoreError as error:
+            raise TicketSourceError(str(error)) from error
+    for subject in subjects:
+        if subject.admission is None:
             continue
-        binding = ResourceBinding(manager, intent)
-        if path.parent != binding.directory:
-            raise TicketSourceError("generation intent has a foreign storage identity")
+        binding = ResourceBinding.from_subject(manager, subject)
+        intent = binding.intent
+        if not binding.directory.exists():
+            # Only the report-only path below may export such historical objects.
+            # It independently refuses every remaining live path/registration/ref.
+            continue
         binding._validate_intent()
         if reopening and not reopening.includes(repo, intent["control"], runner=git):
             continue

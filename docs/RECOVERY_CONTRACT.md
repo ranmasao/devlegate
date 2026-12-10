@@ -27,7 +27,7 @@ There is no live workspace-repair backend and no automatic SHA repair.
 a topology that cannot be proved reusable is reported as `UNSAFE` and blocked.
 The only current bound preparation is `ResourceBinding.prepare`/`prepare_handoff`
 and `ReworkTransfer` in `ServiceEngine._prepare_execution_workspace`, each driven
-by independent generation intent and receipts. No CLI, IPC, startup route,
+by committed relational authorization and independent effect receipts. No CLI, IPC, startup route,
 matching path, ref, or SHA creates generation authority.
 
 Immutable admission identity includes the admitted control revision, ticket

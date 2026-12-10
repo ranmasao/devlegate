@@ -649,7 +649,7 @@ def test_drop_owner_refuses_unproven_live_authority(tmp_path, monkeypatch, defec
         tmp_path, monkeypatch
     )
     if defect == "generation":
-        engine._state.pop("execution_resource_binding")
+        engine._state.pop("execution_resource_generation")
     elif defect == "generation-mismatch":
         engine._state["pending_execution_report"]["resource_generation"] = "foreign"
     elif defect in {"retirement", "retirement-mismatch"}:

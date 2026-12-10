@@ -123,7 +123,9 @@ def test_prune_preserves_unsafe_or_unproven_resources(done, change, tmp_path):
             manager,
             done._accepted_execution_report("T-1", historical=True).execution_id,
         )
-        (binding.directory / "intent.json").rename(binding.directory / "preserved.json")
+        (binding.directory / "receipt.json").rename(
+            binding.directory / "preserved.json",
+        )
     else:
         git(done.repo, "remote", "set-url", "origin", str(tmp_path / "missing-remote"))
     result = admit(done, "cleanup-workspaces", {"apply": True, "limit": 20})

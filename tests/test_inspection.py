@@ -49,6 +49,13 @@ def owner(request):
     return request.getfixturevalue("preview_owner")
 
 
+def durable_snapshot(root):
+    # mode=ro uses SQLite's transient WAL read marks in shared memory. Preserve
+    # main database/WAL bytes and all other filesystem evidence in this assertion.
+    return {path: value for path, value in snapshot(root).items()
+            if not path.endswith(".sqlite3-shm")}
+
+
 @pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
 def test_views_read_only(owner, kind):
     owner.status_view()  # Publish diagnostics before recording the read boundary.
@@ -594,7 +601,8 @@ def test_exact_report_does_not_traverse_other_attempts(owner, monkeypatch):
 
 
 @pytest.mark.parametrize("change", [
-    "matching", "assignment", "other-product", "omitted-source", "legacy", "no-intent",
+    "matching", "assignment", "other-product", "omitted-source", "legacy",
+    "no-authorization",
 ])
 def test_historical_prompt_checks_independent_admission(owner, journal, change):
     identifier, path = journal
@@ -632,10 +640,9 @@ def test_historical_prompt_checks_independent_admission(owner, journal, change):
     elif change == "legacy":
         del saved["components"]
         path.write_text(json.dumps(saved))
-    elif change == "no-intent":
-        intent = (owner.execution_worktree_root / "bindings"
-                  / first.resource_generation / "intent.json")
-        intent.unlink()
+    elif change == "no-authorization":
+        database = owner._runtime_store.path
+        database.rename(database.with_suffix(".preserved"))
 
     for include_prompt in (False, True):
         observation = inspect_object(
@@ -667,7 +674,7 @@ def test_historical_prompt_checks_independent_admission(owner, journal, change):
                 "assignment": "admitted ticket",
                 "other-product": "component provenance",
                 "omitted-source": "component provenance",
-                "no-intent": "independent prompt admission",
+                "no-authorization": "independent prompt admission",
             }[change] in prompt["reason"].lower()
 
 
@@ -1376,7 +1383,6 @@ def test_independent_execution_revision_reopen_and_retired_workspace(
 ):
     import devlegate.inspection as inspection
     from devlegate.ipc_server import UnixIPCServer
-    from devlegate.resource_binding import ResourceBinding
 
     identifier = owner._state["execution_id"]
     initial = inspect_object(owner, "execution", identifier)["observation"]
@@ -1439,8 +1445,8 @@ def test_independent_execution_revision_reopen_and_retired_workspace(
         manager.path.rename(manager.path.with_name("retired-fixture"))
         assert request(server.path, "inspect", payload) == current
         # Loss of required local admission proof refuses only the optional prompt.
-        binding = ResourceBinding.for_execution(manager, identifier)
-        (binding.directory / "intent.json").unlink()
+        database = owner._runtime_store.path
+        database.rename(database.with_suffix(".preserved"))
         unavailable = request(server.path, "inspect", payload)["observation"]
         assert unavailable["report"] == initial["report"]
         assert unavailable["review"] == current["observation"]["review"]
@@ -1454,7 +1460,7 @@ def test_independent_execution_revision_reopen_and_retired_workspace(
 
 @pytest.mark.parametrize("change", [
     "missing-report", "malformed-report", "malformed-review", "unavailable-git",
-    "unauthorized", "oversized-intent", "foreign-intent",
+    "unauthorized", "missing-authorization",
 ])
 def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, change):
     from devlegate.ipc_client import IPCClientError
@@ -1471,19 +1477,9 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
         review = control / f"reviews/T-1/{identifier}.md"
         review.parent.mkdir(parents=True, exist_ok=True)
         review.write_text("Feedback without exact attribution.\n")
-    elif change in {"oversized-intent", "foreign-intent"}:
-        from devlegate.resource_binding import ResourceBinding
-
-        binding = ResourceBinding.for_execution(
-            owner.recovery_workspace_manager("T-1"), identifier,
-        )
-        intent_path = binding.directory / "intent.json"
-        value = json.loads(intent_path.read_text())
-        if change == "oversized-intent":
-            value["padding"] = "x" * (64 * 1024)
-        else:
-            value["execution_id"] = "f" * 32
-        intent_path.write_text(json.dumps(value))
+    elif change == "missing-authorization":
+        database = owner._runtime_store.path
+        database.rename(database.with_suffix(".preserved"))
     if change in {"missing-report", "malformed-report", "malformed-review"}:
         git(control, "add", ".")
         git(control, "commit", "-m", "Unavailable exact evidence fixture")
@@ -1499,7 +1495,7 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
     state = owner._runtime_store.observe()
     server = UnixIPCServer(owner, short_state_dir / "refusal.sock")
     server.start()
-    before = snapshot(owner.repo.parent)
+    before = durable_snapshot(owner.repo.parent)
     try:
         payload = {"object_type": "execution", "object_id": identifier,
                    "include_prompt": True}
@@ -1508,7 +1504,7 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
             assert value["observation"]["provenance_state"] == "proved"
             assert value["observation"]["review"]["state"] == "unproven"
             assert any("review unproven" in blocker for blocker in value["blockers"])
-        elif change in {"oversized-intent", "foreign-intent"}:
+        elif change == "missing-authorization":
             value = request(server.path, "inspect", payload)
             observation = value["observation"]
             assert observation["provenance_state"] == "proved"
@@ -1523,7 +1519,7 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
                     request(server.path, "inspect", {
                         "object_type": "workspace", "object_id": "T-1",
                     })
-        assert snapshot(owner.repo.parent) == before
+        assert durable_snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == state
     finally:
         server.stop()
@@ -1650,7 +1646,7 @@ def test_independent_execution_rework_prompt_exact_prior_review(
             occurrence = calls[:prompt_offsets[-1]].count(target)
             assert occurrence > 0
         state = owner._runtime_store.observe()
-        before = snapshot(owner.repo.parent)
+        before = durable_snapshot(owner.repo.parent)
         hits = 0
         refused = 0
 
@@ -1692,7 +1688,7 @@ def test_independent_execution_rework_prompt_exact_prior_review(
             assert "EXACT PRIOR REVIEW" not in json.dumps(observed["worker_prompt"])
             assert "PRIVATE-OPTIONAL-PROOF-DIAGNOSTIC" not in json.dumps(result)
         assert refused >= 1
-        assert snapshot(owner.repo.parent) == before
+        assert durable_snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == state
     finally:
         server.stop()

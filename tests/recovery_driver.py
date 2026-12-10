@@ -202,7 +202,7 @@ def main() -> int:
         def record(path, value):
             original_record(path, value)
             progress = engine._state.get("transfer_progress") or {}
-            if path.name == filename and progress.get("active_binding"):
+            if path.name == filename and progress.get("active_generation"):
                 crash()
 
         resource_binding._publish_once = record

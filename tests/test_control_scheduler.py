@@ -903,7 +903,7 @@ def test_unbound_preworker_state_cannot_adopt_product_descendant(
         lambda *_args, **_kwargs: pytest.fail("unbound execution mutated product"),
     )
     with pytest.raises(
-        ExecutionWorkspaceError, match="no independent generation intent",
+        ExecutionWorkspaceError, match="no committed resource authorization",
     ):
         devlegate._prepare_execution_workspace(advanced)
     assert git(working, "rev-parse", "HEAD").stdout.strip() == base
@@ -935,7 +935,7 @@ def test_bound_pending_product_advance_keeps_admitted_base(tmp_path, monkeypatch
     prepare = devlegate._prepare_execution_workspace
 
     def advance_then_prepare(plan):
-        assert devlegate._state["execution_resource_binding"] is not None
+        assert devlegate._state["execution_resource_generation"] is not None
         (publisher / "parallel.txt").write_text("parallel\n")
         git(publisher, "add", "parallel.txt")
         git(publisher, "commit", "-m", "parallel product advance")

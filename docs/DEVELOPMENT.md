@@ -180,8 +180,8 @@ exist. Historical refs and reports may remain as immutable evidence. After
 installation, require the fresh `ping` instance, a ready status with no recovery
 blocker, and unchanged receipt/ref/report evidence.
 
-Active drop requires the current SQLite resource intent, matching independent
-generation intent and worker-retirement receipt, and an exact checkpoint report.
+Active drop requires the current indexed SQLite resource authorization, matching
+generation witnesses and worker-retirement receipt, and an exact checkpoint report.
 The drop IPC request names the exact ticket and execution; an absent worker field
 alone is not retirement proof. The disposition and execution pin are retained
 evidence, including their independent pin receipt. Before upgrading, settle every
@@ -421,10 +421,13 @@ described below. It does not create implementation continuation authority.
 
 ### Operational implementation admission
 
-The unfinished resource-authorization store foundation, production consumer map
-and isolated measurements are recorded in
-[logical resource authorization work](resource-authorization-work.md). That work
-has not yet replaced the live resource dictionary/intent-file protocol.
+The indexed resource-authorization relation, production transaction/consumer map
+and historical isolated measurements are recorded in
+[logical resource authorization work](resource-authorization-work.md). Ordinary
+admission commits its authorization atomically; ActiveTransfer reserves before
+actual admission and links only at completion. Coordinator and reset state keep
+exact generation references. Generation intent files and directory discovery are
+retired; independent physical, process and operation receipts remain necessary.
 
 Fresh project databases retain immutable `execution` rows and small `cycle` rows
 alongside the coordinator JSON. A cycle starts only at actual implementation
@@ -731,16 +734,16 @@ report/review proofs remain fail-closed; an absent review needs only a bounded
 exact-path history existence probe to distinguish absent from deleted feedback.
 Use workspace/status for current observations and `logs execution ID` for logs.
 
-Only explicit `--prompt` / `include_prompt=true` reads local intent and prompt
+Only explicit `--prompt` / `include_prompt=true` reads local authorization and prompt
 journal or validates saved-prompt components/prior-review evidence. Ordinary
 inspection has no dependency on these optional files. The intent read selects
-only `bindings/<report-generation>/intent.json`
+the indexed resource relation for the exact report generation
 and checks its execution, ticket, generation, control, consumed ticket blob,
 admitted product base, common repository, path, branch and remote bindings. It
-does not scan unrelated generations or inspect live worktrees/refs. This regular,
-non-symlink file is limited to 64 KiB and checked for changes during the read.
-Missing or mismatched intent refuses the prompt independently of immutable
-report attribution. The receipt is input to prompt proof only; it
+does not scan unrelated generations or inspect live worktrees/refs. The SQLite
+read is read-only and cannot create an absent database or authority relation.
+Missing or mismatched authorization refuses the prompt independently of immutable
+report attribution. The subject is input to prompt proof only; it
 cannot grant mutation authority.
 
 Saved prompt reads retain the journal's existing safe-file and payload limits,
@@ -1065,7 +1068,7 @@ The owner records the generation intent before creating execution resources.
 After worker group retirement, `runtime.py` adds that exact token to the report
 before saving the `checkpointing` WAL stage. Adding `workspace_head` preserves
 the token. Recovery (`recovery_workflow.py`) deserializes and replaces only the
-checkpoint field; the owner verifies the token against the independent intent
+checkpoint field; the owner verifies the token against the committed authorization
 before immutable lifecycle publication, including recovered reports. At the
 checkpoint/publication boundary the same guard also requires exact report and
 durable-state identity, a valid durable start HEAD, the independent

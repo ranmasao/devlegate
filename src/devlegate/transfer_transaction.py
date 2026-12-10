@@ -128,6 +128,9 @@ class TransferTransaction:
         )
         if (
             source.intent["execution_id"] == binding.intent["execution_id"]
+            or source.intent["generation"] != binding.intent.get(
+                "predecessor_generation",
+            )
             or source.intent["base"] != base
             or any(source.intent[key] != binding.intent[key] for key in (
                 "path", "ref", "common", "remote", "remote_ref", "remote_urls",
@@ -145,7 +148,10 @@ class TransferTransaction:
 
     def save(self, **fields):
         progress = {**self.progress, **fields}
-        self.owner._save_state(self.owner._state["phase"], transfer_progress=progress)
+        self.owner._save_state(
+            self.owner._state["phase"], transfer_progress=progress,
+            reserve_resource=(self.binding if "active_generation" in fields else None),
+        )
         self.progress = progress
 
     def require_assignment(self):
@@ -519,14 +525,19 @@ class ReworkTransfer(TransferTransaction):
         )
         intent = successor.intent
         intent["transfer_origin"] = origin_digest(provenance)
+        intent["predecessor_generation"] = (
+            installed["generation"] if installed else self.source.intent["generation"]
+        )
         owner._save_state(
             "agent_pending", clear_pre_worker_generation=True, transfer_progress=None,
             admission=owner._admission_request(
                 successor, preceding_execution=binding.intent["execution_id"],
             ),
+            resource=successor,
             local_head=target, remote_head=target,
             rework_provenance=provenance, execution_id=intent["execution_id"],
             execution_base_head=target,
-            execution_resource_binding=intent, execution_remote_head=remote,
+            execution_resource_generation=intent["generation"],
+            execution_remote_head=remote,
             worker_identity=None,
         )

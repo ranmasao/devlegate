@@ -113,9 +113,11 @@ def admit_binding(engine, binding, *, preceding_execution=None):
         admission=engine._admission_request(
             binding, preceding_execution=preceding_execution,
         ),
+        resource=binding,
         execution_id=intent["execution_id"], execution_base_head=intent["base"],
         execution_branch=manager.branch, execution_path=str(manager.path),
-        execution_resource_binding=intent, execution_remote_head=intent["prior_remote"],
+        execution_resource_generation=intent["generation"],
+        execution_remote_head=intent["prior_remote"],
         local_head=intent["base"], remote_head=intent["base"], changed_paths="",
         control_head=intent["control"], worker_identity=None,
     )
@@ -123,12 +125,13 @@ def admit_binding(engine, binding, *, preceding_execution=None):
 def persist_pending_admission(engine):
     """Stop the real ordinary owner after SQL admission and before preparation."""
     from unittest.mock import patch
-    from devlegate.resource_binding import ResourceBinding
 
     class AdmissionPause(BaseException):
         pass
 
-    with patch.object(ResourceBinding, "record_intent", side_effect=AdmissionPause):
+    with patch.object(
+        engine, "_prepare_execution_workspace", side_effect=AdmissionPause,
+    ):
         with pytest.raises(AdmissionPause):
             run_test_iteration(engine)
     return engine._execution_admission()
@@ -136,9 +139,9 @@ def persist_pending_admission(engine):
 def admit_unprepared_execution(engine, ticket_id, execution_id, base):
     """Set up an exact admitted context for lower-boundary ownership tests.
 
-    No independent resource intent is fabricated; this context cannot launch.
+    The authorization freezes any foreign preconditions; it is not an effect receipt.
     """
-    from devlegate.runtime_store import AdmissionRequest
+    from devlegate.resource_binding import ResourceBinding
 
     control = engine.control_worktree
     path = control / engine.todo_path / f"{ticket_id}.md"
@@ -152,15 +155,14 @@ def admit_unprepared_execution(engine, ticket_id, execution_id, base):
     blob = git(
         control, "rev-parse", f"{head}:{engine.todo_path}/{ticket_id}.md",
     ).stdout.strip()
-    engine._save_state(
-        "agent_pending", clear_execution=True, clear_pre_worker_generation=True,
-        admission=AdmissionRequest(execution_id, ticket_id, head, blob, base),
-        execution_id=execution_id, execution_base_head=base,
-        execution_branch=f"devlegate/work/{ticket_id}",
-        execution_path=str(engine.execution_worktree_root / "work" / ticket_id),
-        execution_remote_head=None, worker_identity=None,
-        local_head=base, remote_head=base, changed_paths="", control_head=head,
+    binding = ResourceBinding.plan(
+        ExecutionWorkspaceManager(
+            engine.repo, engine.execution_worktree_root, ticket_id,
+        ),
+        execution_id=execution_id, base=base, control=head, ticket_blob=blob,
+        remote=engine.remote_name, remote_head=None,
     )
+    admit_binding(engine, binding)
 
 def persist_agent_running(
     devlegate,
@@ -190,7 +192,6 @@ def persist_agent_running(
         remote="origin", remote_head=None,
     )
     admit_binding(devlegate, binding)
-    binding.record_intent()
     workspace = binding.prepare(remote_head=None)
     if checkpointed:
         binding.begin_operation("checkpoint", {"before": workspace.head})
@@ -223,7 +224,7 @@ def persist_agent_running(
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
         execution_id=execution_id,
-        execution_resource_binding=binding.intent,
+        execution_resource_generation=binding.intent["generation"],
         execution_remote_head=workspace.head if publish else None,
         worker_identity={
             "execution_id": execution_id,
@@ -273,7 +274,6 @@ def prepare_bound_publication(
         ticket_blob=ticket_blob, remote="origin", remote_head=remote_head,
     )
     admit_binding(engine, binding)
-    binding.record_intent()
     workspace = binding.prepare(remote_head=remote_head)
     binding.begin_operation("worker", {"start": workspace.head})
     identity = {
@@ -299,7 +299,7 @@ def prepare_bound_publication(
         execution_base_head=base,
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
-        execution_resource_binding=binding.intent,
+        execution_resource_generation=binding.intent["generation"],
         execution_remote_head=remote_head,
         execution_start_head=workspace.head,
         local_head=workspace.head,
@@ -340,7 +340,6 @@ def prepare_bound_publication_with_predecessor(engine):
         "predecessor_generation": prior.intent["generation"],
     })
     admit_binding(engine, binding, preceding_execution=prior.intent["execution_id"])
-    binding.record_intent()
     workspace = binding.prepare_handoff(prior, remote_head=predecessor)
     binding.begin_operation("worker", {"start": workspace.head})
     identity = {
@@ -367,7 +366,7 @@ def prepare_bound_publication_with_predecessor(engine):
         execution_base_head=base,
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
-        execution_resource_binding=binding.intent,
+        execution_resource_generation=binding.intent["generation"],
         execution_remote_head=predecessor,
         execution_start_head=workspace.head,
         local_head=workspace.head,
@@ -573,7 +572,6 @@ def fixture_workspace(engine, base, execution_id):
         remote="origin", remote_head=None,
     )
     admit_binding(engine, binding)
-    binding.record_intent()
     return binding.prepare(remote_head=None)
 
 
@@ -589,9 +587,15 @@ def _persist_pending_execution(
         devlegate.repo, devlegate.execution_worktree_root, "T-1"
     )
     try:
-        binding = ResourceBinding.for_execution(manager, execution_id).intent
+        binding = ResourceBinding.for_execution(manager, execution_id)
     except ExecutionWorkspaceError:
-        binding = None
+        binding = ResourceBinding.plan(
+            manager, execution_id=execution_id, base=base_head, control=control_head,
+            ticket_blob=git(
+                control, "rev-parse", "HEAD:kanban/todo/T-1.md",
+            ).stdout.strip(),
+            remote=devlegate.remote_name, remote_head=None,
+        )
     try:
         devlegate._runtime_store.execution(execution_id)
     except RuntimeStoreError:
@@ -608,6 +612,7 @@ def _persist_pending_execution(
     devlegate._save_state(
         "agent_pending",
         **({"admission": admission} if admission is not None else {}),
+        resource=binding if admission is not None else None,
         local_head=base_head,
         remote_head=base_head,
         changed_paths="",
@@ -616,7 +621,7 @@ def _persist_pending_execution(
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
         execution_id=execution_id,
-        execution_resource_binding=binding,
+        execution_resource_generation=binding.intent["generation"],
         execution_start_head=start_head or getattr(workspace, "head", base_head),
         execution_remote_head=None,
         worker_identity=None,

@@ -7,6 +7,27 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from devlegate.runtime_store import AdmissionRequest
+
+
+def commit_resource_plan(binding):
+    """Use real admission for isolated Git/effect proof fixtures."""
+    intent = binding.intent
+    store = binding.store(binding.manager)
+    cycle = store.open_cycle(intent["ticket_id"]) if store.path.exists() else None
+    state, revision = store.observe()
+    state.update(
+        phase="agent_pending", execution_id=intent["execution_id"],
+        execution_resource_generation=intent["generation"],
+    )
+    store.admit(
+        state, AdmissionRequest(
+            intent["execution_id"], intent["ticket_id"], intent["control"],
+            intent["ticket_blob"], intent["base"],
+            cycle_id=cycle.cycle_id if cycle else None,
+        ), expected_revision=revision, resource=binding.authorization(),
+    )
+
 
 @contextmanager
 def owned_short_state_dir() -> Iterator[Path]:

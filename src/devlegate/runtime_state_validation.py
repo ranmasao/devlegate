@@ -269,33 +269,13 @@ def validate_state_invariant(state: dict[str, object]) -> None:
                 for key, receipt in cleanup["receipts"].items()
             ):
                 raise DevlegateError("invalid per-resource abandonment receipt")
-    resource = state.get("execution_resource_binding")
+    if "execution_resource_binding" in state:
+        raise DevlegateError("obsolete execution resource dictionary")
+    resource = state.get("execution_resource_generation")
     if resource is not None:
-        if not isinstance(resource, dict):
-            raise DevlegateError("invalid execution resource generation intent")
-        generation = resource.get("generation")
         if (
-            resource.get("version") != 1
-            or not isinstance(generation, str)
-            or len(generation) != 64
-            or any(character not in "0123456789abcdef" for character in generation)
-            or any(
-                not _is_git_identity(resource.get(field))
-                for field in ("base", "control", "ticket_blob")
-            )
-            or any(
-                resource.get(field) != state.get(state_field)
-                for field, state_field in (
-                    ("execution_id", "execution_id"),
-                    ("path", "execution_path"),
-                )
-            )
-            or resource.get("ref") != f"refs/heads/{state.get('execution_branch')}"
-            or resource.get("remote_ref") != resource.get("ref")
-            or not isinstance(resource.get("common"), str)
-            or not resource["common"].startswith("/")
-            or not isinstance(resource.get("remote"), str)
-            or not isinstance(resource.get("prior_path_exists"), bool)
+            not isinstance(resource, str) or len(resource) != 64
+            or any(character not in "0123456789abcdef" for character in resource)
         ):
             raise DevlegateError("invalid execution resource generation intent")
     valid_phases = {
@@ -811,22 +791,18 @@ def _validate_transfer_progress(state):
     if progress is None:
         return
     if not isinstance(progress, dict) or not progress.keys() <= {
-        "active_binding", "conflict", "confirmation",
+        "active_generation", "conflict", "confirmation",
         "resolution_error", "candidate", "automatic",
     }:
         raise DevlegateError("invalid transfer progress")
-    active = progress.get("active_binding")
+    active = progress.get("active_generation")
     if active is not None:
         source = state.get("reconciliation") or {}
         if (
-            not isinstance(active, dict)
+            not isinstance(active, str) or len(active) != 64
+            or any(character not in "0123456789abcdef" for character in active)
             or state.get("phase") != "idle"
             or source.get("status") != "pending"
-            or active.get("ticket_id") != source.get("ticket_id")
-            or active.get("execution_id") == source.get("execution_id")
-            or not _is_git_identity(active.get("base"))
-            or active.get("base") == source.get("original_base")
-            or active.get("prior_remote") != source.get("execution_remote_head")
             or ("automatic" in progress and progress["automatic"] is not True)
         ):
             raise DevlegateError("invalid active transfer admission")

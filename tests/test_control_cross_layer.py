@@ -342,9 +342,8 @@ def test_accepted_ticket_uses_newest_review_generation_at_same_checkpoint(
             "predecessor_execution": first.execution_id,
             "predecessor_generation": prior.intent["generation"],
         })
-        current.record_intent()
-        current.prepare_handoff(prior, remote_head=first.workspace_head)
         admit_binding(devlegate, current, preceding_execution=first.execution_id)
+        current.prepare_handoff(prior, remote_head=first.workspace_head)
         devlegate._save_state("idle")
     second = replace(
         first, execution_id="retry-generation", control_head=retry_parent,

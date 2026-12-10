@@ -219,6 +219,12 @@ def test_superseded_reservation_is_retained_and_cannot_be_linked(tmp_path):
         admit(store, old, cycle=first.execution_id)
     assert store.find_execution(old.execution_id) is None
     assert store.resource_for_execution(old.execution_id).admission is None
+    before = store.observe()
+    with pytest.raises(RuntimeStoreError, match="requires atomic reservation"):
+        store.replace(pending(first, old), expected_revision=before[1])
+    with pytest.raises(RuntimeStoreError, match="cannot be reused"):
+        store.reserve_resource(pending(first, old), old, expected_revision=before[1])
+    assert store.observe() == before
     admit(store, new, cycle=first.execution_id)
     assert store.execution(new.execution_id).predecessor_id == first.execution_id
 

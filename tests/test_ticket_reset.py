@@ -185,8 +185,8 @@ def test_reset_requeues_exact_blob_and_discards_rework(owner, state, monkeypatch
     assert "PAST_FEEDBACK_MUST_NOT_CONTINUE" not in captured[0][1]
     assert captured[0][0].head == current_product
     assert owner._workers.opencode_model == "fresh-model"
-    assert owner._state["execution_resource_binding"]["generation"] != (
-        owner._state["ticket_reset"]["binding"]["generation"]
+    assert owner._state["execution_resource_generation"] != (
+        owner._state["ticket_reset"]["binding"]
     )
 
 
@@ -382,8 +382,8 @@ def test_live_reset_cancels_before_checkpoint_and_restarts_fresh(
         assert not (workspace.path / "old-source.py").exists()
         assert "OLD_TRACKED_CODE" not in prompt
         assert "OLD_UNTRACKED_CODE" not in prompt
-        assert restarted._state["execution_resource_binding"]["generation"] != (
-            restarted._state["ticket_reset"]["binding"]["generation"]
+        assert restarted._state["execution_resource_generation"] != (
+            restarted._state["ticket_reset"]["binding"]
         )
         return worker(workspace, prompt, **kwargs)
 
@@ -518,7 +518,7 @@ def test_reset_never_adopts_replaced_or_unbound_resources(owner, replacement):
     elif replacement == "lock":
         git(owner.repo, "worktree", "lock", str(manager.path))
     else:
-        generation = owner._state["ticket_reset"]["binding"]["generation"]
+        generation = owner._state["ticket_reset"]["binding"]
         directory = owner.execution_worktree_root / "bindings" / generation
         directory.rename(directory.with_name(generation + "-preserved"))
     with pytest.raises((ExecutionWorkspaceError, ValueError, OSError)):
@@ -695,7 +695,7 @@ def test_unbound_queue_resumes_proven_preparation_boundary(owner, monkeypatch):
     restored = Devlegate(owner.env_file)
     assert restored._state["ticket_reset"] == queued
     pending_id = restored._state["execution_id"]
-    generation = restored._state["execution_resource_binding"]["generation"]
+    generation = restored._state["execution_resource_generation"]
     monkeypatch.setattr(restored._workers, "run", owner._workers.run)
     assert run_test_iteration(restored) == 0
     completed = restored._state["ticket_reset"]
@@ -755,7 +755,7 @@ def test_queued_uncertain_launch_holds_same_operation_after_restart(owner, monke
     before = copy.deepcopy(restored._state["ticket_reset"])
     assert before["fresh_execution_id"] == restored._state["execution_id"]
     assert before["fresh_generation"] == (
-        restored._state["execution_resource_binding"]["generation"]
+        restored._state["execution_resource_generation"]
     )
     blocked = admit(restored, "T-1")
     assert blocked["operation_id"] == ack["operation_id"]
@@ -905,7 +905,7 @@ def test_worker_retirement_refusal_is_independent_of_reset_history(
         assert runs[0] != runs[1]
     if completed:
         assert restored._state["execution_id"] != completed[0]["fresh_execution_id"]
-        assert restored._state["execution_resource_binding"]["generation"] != (
+        assert restored._state["execution_resource_generation"] != (
             completed[0]["fresh_generation"]
         )
 

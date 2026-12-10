@@ -210,14 +210,11 @@ def test_force_retry_admission_refuses_unproven_generation_before_effects(
         tmp_path, monkeypatch
     )
     if corruption == "missing":
-        engine._state["execution_resource_binding"] = None
-        expected = "independent generation intent"
+        engine._state["execution_resource_generation"] = None
+        expected = "committed resource authorization"
     else:
-        engine._state["execution_resource_binding"] = {
-            **engine._state["execution_resource_binding"],
-            "execution_id": "contradictory",
-        }
-        expected = "generation does not match runtime"
+        engine._state["execution_resource_generation"] = "f" * 64
+        expected = "missing resource authorization"
     before = state_payload(engine.state_dir)
     refs_before = git(workspace.path, "for-each-ref", "refs/devlegate").stdout
     control_before = git(control, "rev-parse", "HEAD").stdout

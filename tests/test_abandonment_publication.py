@@ -377,10 +377,13 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
         )
         from _control_support import admit_binding
 
+        successor.intent.update(
+            predecessor_generation=binding.intent["generation"],
+            predecessor_execution=binding.intent["execution_id"],
+        )
         admit_binding(
             engine, successor, preceding_execution=binding.intent["execution_id"],
         )
-        successor.record_intent()
         workspace = successor.install_transfer(
             binding, head, head, advanced, require_current=lambda: None,
         )

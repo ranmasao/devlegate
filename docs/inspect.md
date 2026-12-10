@@ -126,7 +126,7 @@ has no worker documents. Older journals without a project key require independen
 generation intent evidence. Exact text requires independently proved admission
 and a validated component manifest. A journal without a component manifest can
 show metadata, but its text is unavailable: a mutable owner-recorded digest is
-not independent proof. Missing or mismatched generation intent or other required
+not independent proof. Missing or mismatched relational generation authorization or other required
 prompt proof refuses the optional prompt without hiding the committed report or
 review. Manifest-bearing current and historical prompts remain retrievable when
 their proofs suffice, without a live workspace.

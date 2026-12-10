@@ -4,12 +4,14 @@
 import sqlite3
 import threading
 from dataclasses import replace
+from hashlib import sha256
 
 import pytest
 
 from devlegate.runtime_store import (
     AdmissionRequest,
     ReportPublication,
+    ResourceAuthorization,
     ReviewDisposition,
     RuntimeStoreError,
     SQLiteRuntimeStore,
@@ -187,10 +189,33 @@ def admission(execution="first", *, cycle=None, ticket="TASK-1"):
 
 
 def admit(store, request, *, revision=None):
-    store.admit(
-        {"phase": "agent_pending", "execution_id": request.execution_id}, request,
-        expected_revision=revision or store.observe()[1],
+    generation = sha256(request.execution_id.encode()).hexdigest()
+    resource = ResourceAuthorization(
+        generation, request.execution_id, request.ticket_id, request.admitted_base,
+        "/repo/.git", f"/work/{request.ticket_id}",
+        f"refs/heads/work/{request.ticket_id}", "origin", "/remote.git",
+        f"refs/heads/work/{request.ticket_id}", None, None, False,
     )
+    store.admit(
+        {"phase": "agent_pending", "execution_id": request.execution_id,
+         "execution_resource_generation": generation}, request,
+        expected_revision=revision or store.observe()[1],
+        resource=resource,
+    )
+
+
+def test_admission_without_resource_rolls_back_all_relations(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    store.probe()
+    before = store.observe()
+    with pytest.raises(RuntimeStoreError, match="requires resource authorization"):
+        store.admit(
+            {"phase": "agent_pending", "execution_id": "first"}, admission(),
+            expected_revision=before[1],
+        )
+    assert store.observe() == before
+    assert store.find_execution("first") is None
+    assert store.open_cycle("TASK-1") is None
 
 
 def cycle(store, cycle_id):
@@ -231,6 +256,9 @@ def test_admission_replay_and_chronological_successors(tmp_path):
         assert store.observe_operation() == before
     assert before.state == {
         "phase": "agent_pending", "execution_id": third.execution_id,
+        "execution_resource_generation": (
+            sha256(third.execution_id.encode()).hexdigest()
+        ),
     }
     admit(store, third)
     assert store.execution(first.execution_id) == old
@@ -390,7 +418,10 @@ def test_uncertain_commit_is_exactly_observable_after_restart(
             observed.state, ("first",), expected_revision=observed.revision,
         )
     else:
-        assert observed.state == {"phase": "agent_pending", "execution_id": "first"}
+        assert observed.state == {
+            "phase": "agent_pending", "execution_id": "first",
+            "execution_resource_generation": sha256(b"first").hexdigest(),
+        }
         assert observed.admission == restarted.execution("first")
         assert observed.cycle_closed is False
         admit(restarted, admission())
@@ -515,7 +546,10 @@ def test_observation_keeps_state_admission_and_closure_in_one_snapshot(
     assert not thread.is_alive()
     assert not errors
     observed, = observations
-    assert observed.state == {"phase": "agent_pending", "execution_id": "first"}
+    assert observed.state == {
+        "phase": "agent_pending", "execution_id": "first",
+        "execution_resource_generation": sha256(b"first").hexdigest(),
+    }
     assert observed.revision == "sqlite:1"
     assert observed.admission.execution_id == "first"
     assert observed.cycle_closed is False

@@ -1,12 +1,12 @@
-# Logical resource authorization: implementation work in progress
+# Logical resource authorization: replacement and evidence
 
-This document records the relational store foundation and the traced replacement
-boundary. **The production substitution is unfinished.** `ResourceBinding` and
-the runtime still use the existing dictionary and `intent.json` protocol described
-in [resource identity](resource-identity.md). The new store API is not yet called
-by production admission, transfer, inspection or packaging. It must not be treated
-as evidence that those consumers have switched authority. There is no migration,
-history importer or permission to convert an installed instance.
+The production owner now writes resource authorization through its existing
+SQLite transaction. ResourceBinding projects that committed subject for physical
+and operation proofs; no full intent is retained in coordinator or reset state.
+Generation `intent.json`, its publication/replay protocol and directory discovery
+are retired. See [resource identity](resource-identity.md). This document also
+retains the earlier inventory and isolated measurements as historical research.
+There is no migration, history importer or permission to convert an installed instance.
 
 ## Store foundation
 
@@ -51,13 +51,56 @@ Each read brackets authorization and admission in one SQLite read transaction.
 Schema declarations are compared exactly in one bounded schema-inventory query,
 retaining the existing schema guard without a separate query per declaration.
 
-**Transitional boundary:** `admit` still allows an admission without a relational
-resource for existing production callers. The local TODO in `_link_resource`
-must become a refusal after all producers and consumers are replaced together.
-No production path currently writes both the new relation and the old resource
-dictionary as parallel authorization. Store-level tests call the new API directly.
+`admit` refuses a missing relational resource. Exact replay can omit a new plan
+only because the same committed subject already exists. The owner accepts a new
+ResourceBinding plan explicitly as transaction input, stores only its generation
+reference, and validates existing subjects by indexed lookup. It never repairs
+missing authorization from a runtime dictionary or effect receipt.
 
-## Traced production replacement map
+Manual `reconcile-authorize-product` retains its typed plan only in the pending
+operator command. `_record_operator_admission` commits the target reservation,
+generation-only progress and exact mutable-request acknowledgement together.
+Automatic reconciliation uses `TransferTransaction.save` at the same store boundary.
+The store refuses a new pending target without its atomic reservation and refuses
+reuse of a superseded reservation, even when its old immutable fields still match.
+Completion is the only production link to successor execution chronology.
+Worker, checkpoint and ordinary publication journals require actual execution
+admission; a reserved target can perform only its separately authorized transfer
+publication operation before that link. A failed link preserves the installed
+target and replays its same reservation without permitting a worker launch.
+
+Read-only SQLite connections use `mode=ro`; they never refresh runtime facts or
+write the database/WAL. SQLite may update transient WAL reader marks in the shared
+memory (`-shm`) file. Read-only tests retain database/WAL bytes, revisions and
+effect-file snapshots, excluding only that transient lock metadata. They do not
+use `immutable=1`, which would incorrectly ignore an active owner's WAL.
+
+## Historical inventory used for the replacement
+
+The table below records the former mechanisms and the planned substitutions;
+those production substitutions are now implemented. Validation results must be
+read from the current worker evidence, not inferred from this inventory.
+
+Current transaction map:
+
+| Producer | Owner/store boundary | Subject after commit |
+| --- | --- | --- |
+| Fresh, exact retry, reviewed REWORK | `_run_iteration_body` → `_save_state_locked` → `admit(resource=...)` under owner lock/revision CAS | Authorization, actual execution/cycle and generation-only coordinator reference are visible together. Review origin and immediate resource predecessor remain separate. |
+| Exact same-admission replay | Same owner `admit`, resolving the committed reference | Same immutable authorization/link; no new execution or copy publication. |
+| Superseding stale REWORK | `ReworkTransfer.advance_stale` → same admission transaction | New token with exact installed resource source (or original reviewed source before installation); original review remains independently attributed. |
+| Automatic active target | `TransferTransaction.save` → `_save_state_locked` → `reserve_resource` | Authorized reserved target and pending operation; no execution row/cycle advance. |
+| Explicit product authorization | Typed `OperatorCommand.transfer_plan` → `_record_operator_admission` → same `reserve_resource` | Target reservation, pending generation reference and mutable acknowledgement commit together. |
+| Active installation completion | `ActiveTransfer.complete` → owner `admit` of the reserved execution | Existing authorization links to the actual successor in its existing cycle only after installation proofs; source/target effect receipts remain independent. |
+
+Current consumers use the same relation: runtime/recovery resolve the coordinator's
+exact generation; reset stores exact current/disposal references; cleanup, DROP,
+abandonment and their pin helpers use indexed execution/generation lookup plus
+their existing physical/effect proofs. Optional prompt inspection selects the
+report's exact execution/generation, without owner state or resource refresh.
+Standalone packaging uses bounded ticket pages and the exact pending-operation
+reference to refuse an unsettled target. Retained superseded reservations are
+not admitted source candidates. Report-only export remains separate and never
+imports a historical report into the relation.
 
 | Producer / boundary | Existing path and required substitution |
 | --- | --- |
@@ -72,11 +115,17 @@ dictionary as parallel authorization. Store-level tests call the new API directl
 | Exact inspection | `inspection._execution_prompt` uses `ResourceBinding.for_generation` for the report's exact generation and checks assignment/repository bindings. Use a read-only relation lookup. Missing historical authority may make prompt proof unavailable without invalidating independently committed report/review evidence. |
 | Standalone packaging | `tools/ticket_source.resolve` walks all binding directories and intent files before selecting a ticket source. Replace only this authorization discovery with bounded ticket-local relation queries under its existing absence guard. Preserve committed publication history, source lineage, worker retirement, WIP and submodule proofs. |
 
-`ResourceBinding.for_execution` currently scans `bindings/*/intent.json`;
-`for_generation` reads an independent intent file; `_validate_intent` compares it
-to the in-memory dictionary. All three are still live and need replacement.
-`record_intent`, `intent_pending` and their dedicated tests/fixtures are still
-present. No removed-mechanism or material net-simplification claim is made yet.
+`ResourceBinding.for_execution` now uses the unique execution index;
+`for_generation` uses the generation primary key. `_validate_intent` validates the
+ephemeral projection against that relation plus fresh repository/endpoint facts.
+`record_intent` and `intent_pending` are removed. Preparation no longer publishes
+or repairs an independent authorization file. `tools/ticket_source` uses bounded
+ticket queries rather than enumerating directories; orphan directories are inert.
+Reset pins a generation reference, including its retained prior execution reference.
+Its prior-execution record retains only execution/generation and the frozen phase
+needed for launch/retirement classification. The independently obtained launch-root
+observation is retained separately when containment retirement needs it; assignment,
+base, path/ref, endpoint and prior topology are looked up rather than copied.
 
 Packaging also has a distinct report-only branch: when no binding remains,
 `resolve` can select an exactly attributed committed checkpoint only after
@@ -95,10 +144,9 @@ The following mechanisms remain live and are not retired by this foundation:
   creation or an absent receipt cannot be adopted from an equal path or SHA.
 - Git admin generation marker, hard-link `witness-marker`, `witness-checkout`,
   `witness-registration` and `witness-reflog`, inode identities and reflog-prefix
-  digest/size. `_record_creation` writes the full intent to the marker and
-  `require_local`/`require_ref` and handoff readers check it. Replace the marker
-  payload with minimal generation identity only after tracing every reader;
-  retain its hard-link continuity and stale-owner refusal.
+  digest/size. The marker now contains only `generation`. Its readers are
+  `_record_creation`, `_validate_local_identity` and `require_unlaunched_install`;
+  all compare that exact token and retain hard-link continuity and stale-owner refusal.
 - Operation-specific worker/checkpoint/publication journals and receipts, process
   identity/containment, launch admission and worker retirement. A committed
   generation does not establish process absence or publication success.
@@ -117,7 +165,7 @@ physical witness. Expected path, equal SHA, current cycle latest or report time
 alone is insufficient. This work has not changed workspace lifetime, checkpoint
 formation, candidate/ref protocols or integration policy.
 
-## Store proof and isolated cost observation
+## Historical store-only proof and isolated cost observation
 
 `tests/test_resource_authorization_store.py` exercises real SQLite transactions:
 visibility from a second connection before/after commit, exact replay, rollback
@@ -175,4 +223,78 @@ opens are absent from the relation-only experiment. SQLite durability costs are
 retained and not measured by those fsync counters. Reused roots, warm OS caches,
 one generation and highly variable sync latency limit this experiment. There is
 no claimed latency speedup or end-to-end resource-effect improvement. In the
-current production runtime the old publication and scan costs still occur.
+production runtime at that intermediate checkpoint the old publication and scan
+costs still occurred. These are not measurements of the completed production wiring.
+
+## Registration representation
+
+`prior_registration` remains a constrained structured Git topology observation,
+not an external document. Python validates the finite parser keys and string/null
+values; SQLite validates JSON shape. Actual consumers compare the entire exact
+observation with `ExecutionWorkspaceManager._registrations()` in untouched creation,
+retry handoff and transfer installation. Key presence distinguishes bare/detached/
+branch and optional locked/prunable observations, including null-valued flags.
+Keeping this one finite observation preserves that exact comparison without
+introducing a second registration interpretation in this substitution. Scalar
+conformance can replace it only while preserving those presence distinctions;
+the residual JSON encode/decode is explicit and is not generic evidence storage.
+
+## Production-path cost comparison
+
+A disposable comparison ran `python3 tests/_resource_cost_experiment.py` against
+the admitted baseline `a1f4ed9b9fb3dda71da9c3bb2f5dc1fcafc7f248` and this replacement,
+using Python 3.14 and the same real Git/owner fixture. The one-off experiment was
+removed after retaining this method and output. It extracted only baseline `src`
+with `git archive`, and supplied the already present NanoYAML dependency after
+verifying both baseline gitlink and current checkout were
+`31e946ff0af442d333b80ace6d8344a383a3920a`. No installed instance was accessed.
+
+Reproduction:
+
+1. In separate Python processes, import the selected product source and the shared
+   `git_support`/`_control_support` fixture helpers. Prepare disposable Git baselines,
+   call `control_fixture`, construct the real `Devlegate`, and initialize control
+   with its `control_init()` method. Keep setup outside measured regions.
+2. Wrap the owner's actual `_save_state`: enable counters when an `admission`
+   argument arrives. Stop counters and inject a BaseException at entry to
+   `_prepare_execution_workspace`. Run `run_test_iteration` twice. The first
+   region includes actual owner admission and BASE's subsequent `record_intent`;
+   the second is exact same-admission scheduler replay, with no first effect.
+3. Then measure actual `ResourceBinding.for_generation` and `for_execution` for
+   that execution. Wrap Python `os.stat/lstat/open/mkdir/fsync/scandir`, runtime
+   `_git`, and every store `_connect` with a SQLite trace callback. Count only
+   while each region is enabled; report elapsed `perf_counter` milliseconds.
+
+| Actual region | BASE / replacement Git | Python metadata calls, BASE → replacement | traced SELECTs | elapsed ms |
+| --- | ---: | --- | ---: | ---: |
+| Owner admission through pre-preparation | 0 / 0 | stat 6→6; lstat 21→0; mkdir 4→2; open 4→0; fsync 4→0 | 56 / 17 | 121.123 / 64.661 |
+| Same-admission owner replay | 0 / 0 | stat 6→6; lstat 0→5; mkdir 2→2; open/fsync 0→0 | 60 / 26 | 64.806 / 63.405 |
+| Exact generation binding lookup | 0 / 0 | lstat 11→0; open 1→0 | 0 / 6 | 0.575 / 2.462 |
+| Exact execution binding lookup (one generation) | 0 / 0 | lstat 21→0; open 1→0; scandir 1→0 | 0 / 6 | 0.859 / 2.445 |
+
+Both admissions and replays traced one COMMIT. Admission traced 3/7 INSERT and
+3/3 UPDATE events; replay 0/0 INSERT and 1/1 UPDATE. Trigger callbacks can repeat
+statement text, so these are not physical write counts. SQLite's native syscalls
+are invisible to the Python metadata wrappers: zero Python fsyncs does not mean
+SQLite durability was removed. Queries use a read transaction and existing schema
+guard. One warm, single-generation sample with instrumentation and variable sync
+latency establishes removed metadata work, not end-to-end speedup. Full scheduling,
+planning, creation, worker execution and publication are outside these regions.
+
+The removed mechanism is one generation intent file, its exclusive publication,
+directory discovery and interrupted-copy recovery/ordering states. Four BASE
+Python-level fsync calls leave the measured admission region; two directory
+durability calls remain at first receipt-storage allocation in `_effect_directory`.
+The authorization-copy file fsync and post-write parent fsync are eliminated;
+directory allocation is still required for independent effect evidence. Pin journals
+and independent physical/effect/process witnesses remain.
+
+The final cumulative `git diff --numstat` against that admitted baseline reports
+production +795/-271 lines across the eight touched source modules and packaging:
+binding +136/-108; runtime +96/-59; store +440/-11; validation +9/-33;
+active transfer +15/-11; transfer transaction +13/-2; reset +43/-29;
+recovery workspace +8/-5; packaging +35/-13. Tests/fixtures are +828/-199,
+including the new 375-line resource store regressions. These are measured sizes,
+not an acceptance quota. The constraints and projection add code while removing
+one durable authorization representation, its scan and its copy-recovery boundary.
+Meaningful owner, physical/effect, reset, transfer and packaging proofs remain.

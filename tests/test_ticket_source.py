@@ -134,7 +134,9 @@ def ticket(tmp_path, monkeypatch, isolated_git):
         ticket_blob=source.text(repo, "rev-parse", "HEAD:kanban/todo/TASK-001.md"),
         remote="origin", remote_head=None,
     )
-    binding.record_intent()
+    from resource_helpers import commit_resource_plan
+
+    commit_resource_plan(binding)
     binding.prepare(remote_head=None)
     binding.begin_operation("worker", {})
     binding.finish_operation("worker", {"identity": {"execution_id": "execution-one"}})
@@ -154,6 +156,51 @@ def ticket(tmp_path, monkeypatch, isolated_git):
 def select(ticket):
     repo, config, locator, _binding = ticket
     return source.resolve(repo, config, locator, "TASK-001")
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_missing_relation_never_adopts_live_resources_or_imports_reports(
+    ticket, historical,
+):
+    report, _control = publish_report(ticket)
+    binding = ticket[-1]
+    if historical:
+        retire(ticket)
+    database = binding.store(binding.manager).path
+    database.rename(database.with_suffix(".preserved"))
+    if historical:
+        selection = select(ticket)
+        assert selection.binding is None and selection.live is None
+        assert selection.head == report.workspace_head
+    else:
+        with pytest.raises(ValueError, match="live resources lack ownership"):
+            select(ticket)
+    assert not database.exists()
+
+
+def test_packaging_refuses_pending_but_not_superseded_reservation(ticket):
+    binding = ticket[-1]
+    store = binding.store(binding.manager)
+    target = ResourceBinding.plan(
+        binding.manager, execution_id="reserved-target", base=binding.intent["base"],
+        control=binding.intent["control"], ticket_blob=binding.intent["ticket_blob"],
+        remote="origin", remote_head=None,
+    )
+    target.intent.update(
+        transfer_origin="e" * 64, predecessor_generation=binding.intent["generation"],
+    )
+    state, revision = store.observe()
+    state.update(phase="idle", transfer_progress={
+        "active_generation": target.intent["generation"],
+    })
+    store.reserve_resource(state, target.authorization(reserved=True),
+                           expected_revision=revision)
+    with pytest.raises(ValueError, match="unsettled reserved ticket resource"):
+        select(ticket)
+    store.replace({**state, "transfer_progress": None},
+                  expected_revision=store.observe()[1])
+    assert select(ticket).generation == binding.intent["generation"]
+    assert store.resource_for_execution("reserved-target").admission is None
 
 
 def unchanged(binding):
@@ -515,22 +562,20 @@ def test_never_substitutes_product_when_latest_evidence_is_unavailable(ticket, m
         select(ticket)
 
 
-def test_ambiguous_generations_are_rejected(ticket):
+def test_unrelated_generation_directory_cannot_create_a_subject(ticket):
     binding = ticket[-1]
     other = ResourceBinding(binding.manager, {
         **binding.intent, "generation": "a" * 64, "execution_id": "other",
     })
     shutil.copytree(binding.directory, other.directory)
-    # Duplicate independent evidence with a different generation is not ordered
-    # by UUID, filename, status or timestamp. Both remain independently settled.
+    # Copied files do not create a committed logical authorization.
     for path in other.directory.glob("*.json"):
         payload = json.loads(path.read_text())
         serialized = json.dumps(payload).replace(
             str(binding.intent["generation"]), "a" * 64
         ).replace("execution-one", "other")
         path.write_text(serialized)
-    with pytest.raises(ValueError, match="ambiguous ticket generations"):
-        select(ticket)
+    assert select(ticket).generation == binding.intent["generation"]
 
 
 def test_parallel_publications_cannot_be_ordered_by_git_log_dates(ticket):
@@ -702,7 +747,8 @@ def test_real_owner_publication_and_normal_retirement(
     monkeypatch.setattr(owner._workers, "run", worker)
     assert run_test_iteration(owner) == 0
     binding = owner._execution_generation_binding()
-    intent = json.loads((binding.directory / "intent.json").read_text())
+    intent = binding.intent
+    assert not (binding.directory / "intent.json").exists()
     receipt = json.loads((binding.directory / "receipt.json").read_text())
     execution = intent["execution_id"]
     committed = json.loads(source.git(

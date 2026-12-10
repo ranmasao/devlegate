@@ -45,7 +45,8 @@ def admission_case(tmp_path):
     ticket(control, "A-TARGET")
     request(control, start_head=base)
     head = commit(control, "admit request and target")
-    return [product, control, base, head, tmp_path / "resources"]
+    return [product, control, base, head,
+            tmp_path / "state" / "worktrees" / "project"]
 
 
 def resources(case):
@@ -187,7 +188,10 @@ def bound_resources(case, *, owner=None):
         from _control_support import admit_binding
 
         admit_binding(owner, binding)
-    binding.record_intent()
+    else:
+        from resource_helpers import commit_resource_plan
+
+        commit_resource_plan(binding)
     workspace = binding.prepare(remote_head=None)
     binding.begin_operation("worker", {"start": base})
     binding.finish_operation("worker", {"start": base, "group_retired": True})

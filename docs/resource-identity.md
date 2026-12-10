@@ -19,11 +19,22 @@ this boundary. This is not a claim of uninterrupted identity against such an
 actor. Local ref observations rely on Git's reflog lifecycle: deleting and
 recreating a branch through Git replaces its log and loses the pinned witness.
 
-Each fresh admission gets a random, never-reissued generation token. An
-exclusive, durable intent file outside the mutable SQLite runtime payload binds
-the execution, ticket, original control commit and ticket blob, product base,
-Git common directory, lexical checkout path, local/upstream ref and exact
-preconditions. Independent receipt files and hard-link witnesses pin the
+Each resource plan gets a random, never-reissued generation token. The immutable
+`resource_intent` relation in the existing project SQLite database authorizes it;
+its reserved execution identity is unique. `resource_admission` links the exact
+actual execution when admitted. Ordinary authorization and execution/cycle
+admission commit together under the owner's revision CAS. ActiveTransfer reserves
+its target with pending owner state, without admitting an execution or advancing
+the cycle; installation completion links that same reservation at the existing
+admission boundary. Original control/spec/base come from the execution admission,
+or explicit reserved assignment preconditions until that admission exists.
+Effective base and the explicit resource predecessor remain distinct facts.
+The coordinator retains only `execution_resource_generation`; active transfer
+progress retains `active_generation`. Exact execution and generation reads are
+indexed; ticket queries use bounded indexed pages. No directory inventory, marker,
+receipt or report can manufacture authorization. Missing/conflicting subjects
+refuse, including historical optional prompt proof when its authority is unavailable.
+Independent receipt files and hard-link witnesses pin the
 checkout Git file and Git administrative files. Missing receipts after an
 external effect are ambiguous, even when the resulting SHA is expected.
 They must block rather than adopt or recreate resources.
@@ -43,9 +54,13 @@ Future reset previews must retain that limitation.
 
 ## Ordering and recovery
 
-SQLite uses WAL and synchronous FULL. Commit admission intent before creating
-the independent intent file, and fsync that file and its parent before creating
-any execution resource. Create resources only from the recorded preconditions.
+SQLite uses WAL and synchronous FULL. Commit resource authorization with the owner
+transition before any resource effect. There is no generation `intent.json`,
+publication fsync, copied runtime intent or interrupted-copy replay boundary.
+Generation directories store independent effect receipts and witnesses only;
+their existence grants no authority. The Git administrative generation marker
+contains only the exact generation token; its hard-link continuity remains
+required. Create resources only from the committed preconditions.
 Reserve an empty checkout directory exclusively and keep its directory file
 descriptor open through creation and receipt. This prevents directory inode
 reuse in the effect/receipt gap. Record its identity before Git worktree creation.
@@ -57,18 +72,13 @@ After creation, fsync witnesses and the exclusive receipt before recording
 prepared state or launching a worker. A retry with no effects may proceed;
 existing effects without exact independent receipts block. A lost marker or
 receipt is never regenerated from SQLite or from matching Git history.
-The one pre-effect exception is an admission interrupted before the independent
-intent directory exists. Its already committed SQLite token can finish the WAL
-write when recorded and current worktree, registration, local ref and upstream
-ref are all absent. An explicitly admitted retry can also finish that write
-against its exact independently proved predecessor generation: the recorded
-registration and HEAD must still match, filesystem witnesses must validate, and
-the upstream must match both admission and predecessor publication receipts.
-The owner separately proves prior worker retirement or observes the independently
-receipted process identity as absent. A partial evidence directory, an unrelated
-existing ref even at the expected SHA, or any creation reservation blocks replay.
-The proof API continues to report missing independent evidence until the owner
-finishes this step; the read path never repairs it.
+After a commit interrupted before first effect, replay uses the same indexed
+authorization. Fresh creation still requires absent resources; retry requires
+the exact committed predecessor, matching registration/HEAD, filesystem witnesses
+and upstream publication receipts. The owner separately proves prior worker
+retirement or observes the independently receipted process identity as absent.
+A partial effect directory, unrelated existing ref even at the expected SHA, or
+unreceipted creation reservation blocks replay. Read paths never repair evidence.
 
 Worker, checkpoint and publication attempts have independent, exclusive intent
 and receipt files. Missing/partial receipts, an attempted operation with unknown
@@ -116,7 +126,7 @@ Preparation selects the operation from the current independent admission:
   Do not retire the reviewed worktree again, reset to its checkpoint, or repeat
   reviewed predecessor/evidence publication. Dirty tracked and untracked WIP
   stays in the same worktree with unchanged committed history.
-- Without an admitted resource predecessor, use the strict reviewed rework
+- With a transfer origin, use the strict reviewed rework
   preparation protocol. The reviewed execution is not an implicit retry owner.
   Its clean checkpoint, review binding and remote evidence remain required.
 
@@ -125,8 +135,7 @@ whether a retry is pending, prepared, or uncertain:
 
 | Interruption boundary | Restart behavior |
 | --- | --- |
-| SQLite admission, before independent intent | Replay the same execution/token only against absent resources or the exact proved retry predecessor, with observed upstream and worker absence. |
-| Independent intent, before handoff effect | Prove admission, predecessor token, filesystem witnesses, HEAD, registration, upstream receipts and worker absence; perform the admitted handoff. |
+| SQLite admission, before first effect | Replay the same execution/token only against absent resources or the exact committed and physically proved predecessor, with observed upstream and worker absence. |
 | `handoff-intent.json`, before creation receipt | Effect is uncertain. Block, retain WIP and evidence, and require operator investigation. A matching HEAD or marker does not complete the receipt. |
 | Creation receipt, before launch | Validate the settled generation and handoff evidence; reuse the same execution/token without repeating publication. |
 | Worker launch | Use the existing independent launch receipt and process-lifetime recovery boundary. A live/indeterminate worker blocks another launch. Proven process loss may authorize a new retry execution/token; preparation interruption alone may not. |
@@ -148,24 +157,24 @@ SQLite correction: the corrected owner replays that existing admission through
 the handoff path. A partial evidence directory or unreceipted handoff effect is
 a different condition and is not repaired by this routing correction.
 
-No historical state migration or operator mutation script is needed for that
-untouched-intent case. Already integrated/archived resources must be left alone.
-Deploying the integrated fix and retiring a temporary bootstrap executable is a
-separate operator action. Compare runtime source provenance; package version
-alone does not identify the bootstrap's code.
+An untouched subject in the current relational schema needs no state correction.
+This is not a migration route for an older database or copied runtime intent:
+incompatible schema/state refuses. Settle old obligations with their admitting
+runtime before a separate quiescent operator conversion. Already integrated or
+archived resources and their evidence must be preserved.
 
 Checkpoint and publication retain the same generation. They require fresh
 identity observations in addition to the existing exact-HEAD, cleanliness,
 submodule, lease and provenance checks. There is no unbound live fallback:
 normal and recovered effects must first bind the durable state, pending report
-token, independent intent, worker retirement, and current generation journal to
+token, indexed authorization, worker retirement, and current generation journal to
 one admitted authority. Every launched generation on the handoff path, including
 historical generations, must prove its own worker retirement; an installed
 transfer that never launched a worker proves its completed install instead. A
 publication already receipted by the current generation can be replayed from
 that receipt without re-pushing. The report check compares
 execution identity, ticket, base/control heads, branch, path and generation to
-the independent intent; a recovered report may change only its checkpoint
+the committed subject; a recovered report may change only its checkpoint
 field. Recovery validates the durable start HEAD before replaying a pending
 publication. The checkpoint guard
 requires a settled checkpoint-family receipt whose `after` matches the reported
@@ -212,8 +221,9 @@ pristine GitHub CI worktrees with inherited unused filter configuration; see
 operations retain their existing trusted Git capability and configuration.
 
 No historical binding is synthesized. An operator must investigate uncertain
-resources without deleting preserved evidence. There is no reset command,
-non-done retirement, generic replay, or new deletion authority here.
+resources without deleting preserved evidence. Existing RESET, DROP, abandonment
+and cleanup require their own exact dispositions and independent retirement/effect
+proofs. A logical resource row adds no deletion authority or generic repair path.
 
 # Operator preview
 

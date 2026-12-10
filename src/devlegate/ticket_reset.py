@@ -90,6 +90,19 @@ def _validate(state):
         raise ValueError("invalid durable ticket reset fields")
     if intent["schema"] != SCHEMA or intent["status"] not in STAGES:
         raise ValueError("invalid durable ticket reset stage")
+    if intent["binding"] is not None and (
+        not isinstance(intent["binding"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", intent["binding"])
+    ):
+        raise ValueError("invalid reset resource generation reference")
+    prior = intent["prior_execution"]
+    if prior is not None and (
+        not isinstance(prior, dict)
+        or set(prior) - {"reset_launch_evidence"} != {
+            "execution_id", "execution_resource_generation", "phase",
+        }
+    ):
+        raise ValueError("invalid reset prior execution reference")
     if intent["cycle_execution_id"] is not None and (
         not isinstance(intent["cycle_execution_id"], str)
         or not intent["cycle_execution_id"]
@@ -175,15 +188,12 @@ def active(owner):
 
 
 def _owns_execution(state, ticket_id, execution_id, generation):
-    binding = state.get("execution_resource_binding")
+    binding = state.get("execution_resource_generation")
     return (
         isinstance(execution_id, str)
         and state.get("execution_id") == execution_id
         and (binding is None and generation is None or (
-            isinstance(binding, dict) and isinstance(generation, str)
-            and binding.get("generation") == generation
-            and binding.get("execution_id") == execution_id
-            and binding.get("ticket_id") == ticket_id
+            isinstance(binding, str) and binding == generation
         ))
     )
 
@@ -223,10 +233,10 @@ def _owns_prior(owner, intent):
     prior = intent["prior_execution"]
     if prior is None:
         return owner._bound_ticket_id() != intent["ticket_id"]
-    binding = prior.get("execution_resource_binding")
+    binding = prior.get("execution_resource_generation")
     return owner._bound_ticket_id() == intent["ticket_id"] and _owns_execution(
         owner._state, intent["ticket_id"], prior.get("execution_id"),
-        binding["generation"] if binding is not None else None,
+        binding,
     )
 
 
@@ -255,7 +265,7 @@ def bind_fresh(owner, intent, binding, *, pending):
         if (
             owner._state.get("execution_stage") is not None
             or resource["control"] != owner._execution_admission().admitted_control
-            or not binding.intent_pending()
+            or not binding.creation_pending()
             or not _namespace_absent(owner, binding.manager)
         ):
             raise ValueError("cannot prove unbound reset admission is pre-launch")
@@ -347,12 +357,12 @@ def admit(owner, ticket_id):
                 "reset installed resolution checkpoint or upstream changed"
             )
     elif reconciliation is not None:
-        active_binding = transfer.get("active_binding")
+        active_binding = transfer.get("active_generation")
         if not (
             reconciliation.get("status") == "pending"
             and reconciliation["ticket_id"] == ticket_id
             and owner._bound_ticket_id() == ticket_id
-            and isinstance(active_binding, dict)
+            and isinstance(active_binding, str)
             and isinstance(transfer.get("conflict"), dict)
         ):
             raise ValueError(
@@ -408,7 +418,7 @@ def admit(owner, ticket_id):
             owner.wake()
             return {"accepted": True, "ticket_id": ticket_id,
                     "status": "already-fresh", "reason": None}
-    binding = copy.deepcopy(owner._state.get("execution_resource_binding")) if (
+    binding = owner._resource_intent() if (
         current
     ) else None
     rework = owner._state.get("rework_provenance")
@@ -470,13 +480,15 @@ def admit(owner, ticket_id):
         "ticket_id": ticket_id, "status": "stopping-worker",
         "control": {"head": head, "resource": control}, "blob": tree[source],
         "source": source, "source_state": state,
-        "prior_execution": copy.deepcopy({
-            key: value for key, value in owner._state.items()
-            if key.startswith("execution_") or key in {
-                "worker_identity", "phase",
-            }
-        }) if current else None,
-        "prior_reports": [r.execution_id for r in reports], "binding": binding,
+        # Phase freezes the pre-launch/retirement proof boundary. Assignment,
+        # path/ref and resource preconditions remain in their exact relations.
+        "prior_execution": {
+            key: owner._state[key] for key in (
+                "execution_id", "execution_resource_generation", "phase",
+            )
+        } if current else None,
+        "prior_reports": [r.execution_id for r in reports],
+        "binding": binding["generation"] if binding is not None else None,
         "cycle_execution_id": cycle.execution_id if cycle is not None else None,
         "retirement": {}, "transaction": None, "blocker": None,
         "admission_revision": revision,
@@ -561,10 +573,17 @@ def _binding(owner, intent):
     if _namespace_absent(owner, manager):
         return None
     if intent["binding"] is not None:
-        binding = ResourceBinding(manager, intent["binding"])
+        binding = _reserved_binding(owner, intent)
         binding._validate_intent()
         return binding
     raise ValueError("reset resources have no exact independent generation binding")
+
+
+def _reserved_binding(owner, intent):
+    manager = _manager(owner, intent["ticket_id"])
+    return ResourceBinding.from_subject(
+        manager, owner._runtime_store.resource_for_generation(intent["binding"]),
+    )
 
 
 def _namespace_absent(owner, manager):
@@ -609,9 +628,7 @@ def advance(owner):
                 if identity is not None:
                     proved = False
                     if intent["binding"] is not None:
-                        binding = ResourceBinding(
-                            _manager(owner, intent["ticket_id"]), intent["binding"],
-                        )
+                        binding = _reserved_binding(owner, intent)
                         binding._validate_intent()
                         try:
                             binding.require_worker_retirement()
@@ -627,8 +644,7 @@ def advance(owner):
                 }:
                     raise ValueError("worker retirement cannot be proved")
                 if intent["binding"] is not None and prior.get("phase") != "idle":
-                    binding = ResourceBinding(_manager(owner, intent["ticket_id"]),
-                                              intent["binding"])
+                    binding = _reserved_binding(owner, intent)
                     binding._validate_intent()
                     unlaunched = binding.is_unlaunched_transfer()
                     if unlaunched:
@@ -692,10 +708,7 @@ def advance(owner):
                             if intent["prior_execution"] else None
                         ),
                         "disposition": "reset; prior attempt is not a continuation",
-                        "resource_generation": (
-                            intent["binding"]["generation"]
-                            if intent["binding"] else None
-                        ),
+                        "resource_generation": intent["binding"],
                     }),
                 }
                 if intent["source_state"] != "todo":
@@ -803,7 +816,8 @@ def require_control(owner, binding):
     """Reobserve exact admission lineage before each resource effect."""
     intent = owner._state["ticket_reset"]
     if intent["status"] != "retiring-old-generation" or (
-        intent["binding"] != binding.intent or not _owns_prior(owner, intent)
+        intent["binding"] != binding.intent["generation"]
+        or not _owns_prior(owner, intent)
     ):
         raise ValueError("reset does not own this generation retirement")
     head = owner._resolve_commit_runtime(owner.control_worktree, "HEAD")

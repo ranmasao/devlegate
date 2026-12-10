@@ -57,6 +57,7 @@ from devlegate.abandonment_refs import (
     require_pin,
 )
 from devlegate.active_transfer import (
+    ActiveTransfer,
     advance_pending,
     plan_transfer,
     planned_progress,
@@ -574,7 +575,7 @@ class OperatorCommand:
     execution_id: str | None = None
     force: bool = False
     plan_digest: str | None = None
-    transfer_plan: dict | None = None
+    transfer_plan: ActiveTransfer | None = None
     retry_retained: bool = False
     admission_event: threading.Event = dataclasses.field(
         default_factory=threading.Event
@@ -1002,19 +1003,18 @@ class ServiceEngine:
             if identity is not None:
                 if identity.containment_id is None:
                     raise DevlegateError("worker retirement is unproven")
-                if self._state.get("execution_resource_binding") is not None:
-                    binding = self._execution_generation_binding()
-                    receipt = binding.operation_receipt("worker")
-                    launch = self._workers.launch_evidence(identity.execution_id)
-                    if (
-                        receipt.get("identity") != identity.as_dict()
-                        or not isinstance(launch, dict)
-                        or launch.get("containment") != identity.containment_id
-                    ):
-                        raise DevlegateError(
-                            "worker retirement is unproven: identity differs from "
-                            "the current generation"
-                        )
+                binding = self._execution_generation_binding()
+                receipt = binding.operation_receipt("worker")
+                launch = self._workers.launch_evidence(identity.execution_id)
+                if (
+                    receipt.get("identity") != identity.as_dict()
+                    or not isinstance(launch, dict)
+                    or launch.get("containment") != identity.containment_id
+                ):
+                    raise DevlegateError(
+                        "worker retirement is unproven: identity differs from "
+                        "the current generation"
+                    )
                 deadline = time.monotonic() + 2
                 while True:
                     retired = (
@@ -1912,7 +1912,7 @@ class ServiceEngine:
             },
         )
 
-    def _plan_product_authorization(self, command: OperatorCommand) -> dict:
+    def _plan_product_authorization(self, command: OperatorCommand) -> ActiveTransfer:
         current = self.reconciliation_pending()
         if (
             self._state.get("phase") != "idle"
@@ -1934,8 +1934,7 @@ class ServiceEngine:
             )
         assert command.onto is not None
         try:
-            transaction = plan_transfer(self, current, command.onto, automatic=False)
-            return planned_progress(transaction)
+            return plan_transfer(self, current, command.onto, automatic=False)
         except (ExecutionWorkspaceError, EvidenceError, GitObservationError,
                 GitAncestryError, OSError, subprocess.CalledProcessError) as error:
             raise DevlegateError(str(error)) from error
@@ -2162,7 +2161,7 @@ class ServiceEngine:
             conflict = progress.get("conflict")
             if (
                 self._state.get("phase") != (
-                    "idle" if progress.get("active_binding") else "agent_pending"
+                    "idle" if progress.get("active_generation") else "agent_pending"
                 )
                 or self._bound_ticket_id() != command.ticket_id
                 or self._state.get("worker_identity") is not None
@@ -2339,7 +2338,10 @@ class ServiceEngine:
                 )
                 return
             updated[command.request_id] = receipt
-            transfer_progress = command.transfer_plan
+            transfer_progress = (
+                planned_progress(command.transfer_plan)
+                if command.transfer_plan else None
+            )
             if command.method == "reconcile-resolve":
                 # Persist the exact decision alongside its replay receipt. The
                 # scheduler validates and applies it under repository ownership,
@@ -2369,6 +2371,9 @@ class ServiceEngine:
             )
             self._save_state(
                 str(self._state["phase"]),
+                reserve_resource=(
+                    command.transfer_plan.binding if command.transfer_plan else None
+                ),
                 mutable_receipts=updated,
                 **({"manual_retry_required": None} if clear_manual_retry else {}),
                 **({"reconciliation": {
@@ -2776,9 +2781,8 @@ class ServiceEngine:
     ) -> None:
         from devlegate.ticket_reset import log_progress, queued_for_worker
 
-        if self._state.get("execution_resource_binding") is not None:
-            binding = self._execution_generation_binding()
-            binding.finish_operation("worker", {"identity": identity.as_dict()})
+        binding = self._execution_generation_binding()
+        binding.finish_operation("worker", {"identity": identity.as_dict()})
         reset = queued_for_worker(
             self._state, reset_admission, self._bound_ticket_id(),
             identity.execution_id,
@@ -3322,26 +3326,49 @@ class ServiceEngine:
 
     _validate_state_invariant = staticmethod(validate_state_invariant)
 
-    @staticmethod
     def _validate_admission_binding(
+        self,
         state: dict[str, object],
         admission: ExecutionAdmission | AdmissionRequest | None,
+        resource: ResourceBinding | None = None,
     ) -> None:
         if state.get("execution_id") is None:
             return
         if admission is None or state["execution_id"] != admission.execution_id:
             raise DevlegateError("bound execution has no matching durable admission")
-        resource = state.get("execution_resource_binding")
-        if isinstance(resource, dict) and any(
-            resource.get(field) != expected for field, expected in (
+        intent = (resource.intent if resource is not None
+                  else self._resource_intent(state))
+        if intent is None or any(
+            intent.get(field) != expected for field, expected in (
                 ("ticket_id", admission.ticket_id),
                 ("execution_id", admission.execution_id),
                 ("control", admission.admitted_control),
                 ("ticket_blob", admission.admitted_spec_blob),
                 ("base", admission.admitted_base),
+                ("generation", state.get("execution_resource_generation")),
+                ("path", state.get("execution_path")),
+                ("ref", f"refs/heads/{state.get('execution_branch')}"),
             )
         ):
             raise DevlegateError("resource generation differs from immutable admission")
+
+    def _resource_intent(self, state=None):
+        """Detached relation projection; the coordinator retains only its exact key."""
+        state = self._state if state is None else state
+        generation = state.get("execution_resource_generation")
+        if generation is None:
+            return None
+        try:
+            subject = self._runtime_store.resource_for_generation(generation)
+        except RuntimeStoreError as error:
+            raise DevlegateError(str(error)) from error
+        if subject.authorization.execution_id != state.get("execution_id"):
+            raise DevlegateError("resource generation execution mismatch")
+        manager = ExecutionWorkspaceManager(
+            self.repo, self.execution_worktree_root, subject.authorization.ticket_id,
+            runner=self._git_runtime,
+        )
+        return ResourceBinding.from_subject(manager, subject).intent
 
     def _bound_ticket_id(self, state: dict[str, object] | None = None) -> str | None:
         state = self._state if state is None else state
@@ -3415,6 +3442,8 @@ class ServiceEngine:
         preserve_resume_required: bool = False,
         clear_pre_worker_generation: bool = False,
         admission: AdmissionRequest | None = None,
+        resource: ResourceBinding | None = None,
+        reserve_resource: ResourceBinding | None = None,
         close_cycles: tuple[str, ...] = (),
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
@@ -3436,6 +3465,8 @@ class ServiceEngine:
                     preserve_resume_required=preserve_resume_required,
                     clear_pre_worker_generation=clear_pre_worker_generation,
                     admission=admission,
+                    resource=resource,
+                    reserve_resource=reserve_resource,
                     close_cycles=close_cycles,
                     publications=publications,
                     dispositions=dispositions,
@@ -3465,6 +3496,8 @@ class ServiceEngine:
         clear_pre_worker_generation: bool,
         expected_store_revision: str | None = None,
         admission: AdmissionRequest | None = None,
+        resource: ResourceBinding | None = None,
+        reserve_resource: ResourceBinding | None = None,
         close_cycles: tuple[str, ...] = (),
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
@@ -3481,7 +3514,7 @@ class ServiceEngine:
         if clear_execution:
             fields_to_clear = (
                 "execution_base_head",
-                "execution_resource_binding",
+                "execution_resource_generation",
                 "execution_branch",
                 "execution_path",
                 "execution_id",
@@ -3540,14 +3573,15 @@ class ServiceEngine:
         admitted = admission
         if admitted is None and state.get("execution_id") is not None:
             admitted = self._execution_admission(str(state["execution_id"]))
-        self._validate_admission_binding(state, admitted)
+        self._validate_admission_binding(state, admitted, resource)
         if (phase in {"agent_pending", "agent_running"}
                 and admission is None and admitted is not None):
             cycle = self._runtime_store.open_cycle(admitted.ticket_id)
             if cycle is None or cycle.cycle_id != admitted.cycle_id:
                 raise DevlegateError("cannot reactivate a closed implementation cycle")
         try:
-            if admission is not None or close_cycles or publications or dispositions:
+            if (admission is not None or reserve_resource is not None
+                    or close_cycles or publications or dispositions):
                 persisted, revision = self._runtime_store.observe()
                 if persisted != self._state:
                     raise RuntimeStoreError(
@@ -3568,6 +3602,14 @@ class ServiceEngine:
                     self._runtime_store.admit(
                         state, admission, expected_revision=revision,
                         dispositions=dispositions,
+                        resource=(resource.authorization() if resource else None),
+                    )
+                elif reserve_resource is not None:
+                    if close_cycles or publications or dispositions:
+                        raise RuntimeStoreError("reservation cannot settle relations")
+                    self._runtime_store.reserve_resource(
+                        state, reserve_resource.authorization(reserved=True),
+                        expected_revision=revision,
                     )
                 else:
                     self._runtime_store.settle(
@@ -3809,7 +3851,7 @@ class ServiceEngine:
             return 0
         self._workflow_validation_succeeded = False
         if self._state.get("phase") == "agent_pending":
-            pending_intent = self._state.get("execution_resource_binding")
+            pending_intent = self._resource_intent()
             if (
                 not isinstance(pending_intent, dict)
                 or pending_intent.get("execution_id")
@@ -3883,7 +3925,7 @@ class ServiceEngine:
         if self._state.get("phase") == "idle":
             self._reconcile_workspace_backlog()
         rework = self._state.get("rework_provenance")
-        intent = self._state.get("execution_resource_binding") or {}
+        intent = self._resource_intent() or {}
         if (self._state.get("phase") == "agent_pending" and isinstance(rework, dict)
                 and intent.get("transfer_origin") and queued_reset is None
                 and not intent.get("predecessor_execution")):
@@ -3995,7 +4037,7 @@ class ServiceEngine:
             rework = self._state.get("rework_provenance")
             if (
                 pending_agent_execution and isinstance(rework, dict)
-                and not (self._state.get("execution_resource_binding") or {}).get(
+                and not (self._resource_intent() or {}).get(
                     "predecessor_execution"
                 )
                 and (remote_head != rework.get("admitted_base_head")
@@ -4864,6 +4906,12 @@ class ServiceEngine:
                     resource_binding.intent["transfer_origin"] = origin_digest(
                         rework_provenance,
                     )
+                    resource_binding.intent["predecessor_generation"] = (
+                        (rework_provenance.get("installed_source") or {}).get(
+                            "generation",
+                        )
+                        or rework_provenance["previous_generation"]
+                    )
             self._ticket_store(head=control_head, require_clean=True)
             reset_fields = {}
             if queued_reset is not None and queued_reset["ticket_id"] == (
@@ -4905,6 +4953,7 @@ class ServiceEngine:
             self._save_state(
                 "agent_pending",
                 admission=admission,
+                resource=resource_binding,
                 dispositions=(
                     (rework_disposition,) if rework_disposition is not None else ()
                 ),
@@ -4924,9 +4973,10 @@ class ServiceEngine:
                 ),
                 execution_id=execution_id,
                 execution_remote_head=execution_remote_head,
-                execution_resource_binding=(
-                    resource_binding.intent if resource_binding is not None
-                    else self._state.get("execution_resource_binding")
+                execution_resource_generation=(
+                    resource_binding.intent["generation"]
+                    if resource_binding is not None
+                    else self._state.get("execution_resource_generation")
                 ),
                 worker_identity=None,
                 rework_provenance=rework_provenance,
@@ -4945,8 +4995,6 @@ class ServiceEngine:
                 ),
                 **reset_fields,
             )
-            if resource_binding is not None:
-                resource_binding.record_intent()
             if self._stop_before_admission():
                 return 0
             self._owned_execution_id = execution_id
@@ -4993,7 +5041,7 @@ class ServiceEngine:
             else WorkDirective.FRESH
         )
         retrying_interrupted = False
-        resource_intent = self._state["execution_resource_binding"]
+        resource_intent = self._resource_intent()
         if authorization is not None and authorization.is_explicit_retry:
             failures = self._state.get("failed_executions", {})
             failure = (
@@ -5241,7 +5289,7 @@ class ServiceEngine:
                     or self._state.get("phase") != "agent_running"
                     or self._state.get("execution_stage") != "worker-running"
                     or self._state.get("execution_id") != execution_id
-                    or self._state.get("execution_resource_binding") != binding.intent
+                    or self._resource_intent() != binding.intent
                     or self._state.get("worker_identity") != identity.as_dict()
                     or self._state.get("execution_interruption_kind") is not None
                     or not eligible()
@@ -6164,12 +6212,12 @@ class ServiceEngine:
     def execution_resource_proof(self) -> ResourceProof:
         """Read-only TASK-129 snapshot, not permission for any subsequent action."""
         state = dict(self._state)
-        intent = state.get("execution_resource_binding")
+        intent = self._resource_intent(state)
         if not isinstance(intent, dict):
             return ResourceProof(
                 str(self._bound_ticket_id(state) or ""),
                 str(state.get("execution_id", "")), "", "unproven",
-                "execution has no independent resource generation binding",
+                "execution has no committed resource authorization",
             )
 
         def observe(repo: Path, *args: str, **kwargs):
@@ -6231,10 +6279,10 @@ class ServiceEngine:
             binding.require_local(clean=clean)
 
     def _execution_generation_binding(self) -> ResourceBinding:
-        intent = self._state.get("execution_resource_binding")
+        intent = self._resource_intent()
         if not isinstance(intent, dict):
             raise ExecutionWorkspaceError(
-                "execution has no independent generation intent"
+                "execution has no committed resource authorization"
             )
         if intent.get("execution_id") != self._state.get("execution_id"):
             raise ExecutionWorkspaceError("execution generation does not match runtime")
@@ -6297,7 +6345,7 @@ class ServiceEngine:
             plan.ticket_id,
             runner=self._git_runtime,
         )
-        if self._state.get("execution_resource_binding") is None:
+        if self._state.get("execution_resource_generation") is None:
             raise ExecutionWorkspaceError(
                 "historical execution has no resource generation intent; "
                 "binding cannot be fabricated from matching Git state"
@@ -6315,7 +6363,7 @@ class ServiceEngine:
                 f"expected path {manager.path}"
             )
         rework = self._state.get("rework_provenance")
-        intent = self._state.get("execution_resource_binding")
+        intent = self._resource_intent()
         if intent is None:
             raise ExecutionWorkspaceError(
                 "historical execution has no resource generation intent; "
@@ -6351,17 +6399,6 @@ class ServiceEngine:
                         "retry predecessor worker absence is unproven; "
                         "preserve the worktree and resolve worker ownership"
                     ) from None
-        if (
-            isinstance(rework, dict) and predecessor is None
-            and not (binding.directory / "intent.json").exists()
-        ):
-            transaction = ReworkTransfer(self, binding, rework)
-            transaction.require_source(transaction.identity)
-            binding.record_intent()
-        elif binding.intent_pending():
-            if self._execution_remote_head(manager.branch) != intent["prior_remote"]:
-                raise ExecutionWorkspaceError("upstream changed before intent replay")
-            binding.record_intent()
         if predecessor is not None:
             # Review origin is immutable context, not this generation's progress.
             # An admitted resource predecessor names the last worker generation,
@@ -10994,7 +11031,7 @@ class ServiceEngine:
             return plan
         progress = self._state.get("transfer_progress") or {}
         conflict = progress.get("conflict")
-        intent = self._state.get("execution_resource_binding") or {}
+        intent = self._resource_intent() or {}
         if conflict and conflict["identity"]["attempt"] == intent.get("generation"):
             return dataclasses.replace(
                 plan, action="blocked",
@@ -13254,7 +13291,7 @@ class ServiceEngine:
         if (
             not isinstance(reconciliation, dict)
             or reconciliation.get("status") not in {"pending", "resolving"}
-            or (self._state.get("transfer_progress") or {}).get("active_binding")
+            or (self._state.get("transfer_progress") or {}).get("active_generation")
         ):
             raise DevlegateError("no retained checkpoint eligible for continuation")
         ticket_id = reconciliation["ticket_id"]
@@ -13363,7 +13400,7 @@ class ServiceEngine:
         failure = (
             failures.get(ticket_id) if isinstance(failures, dict) else None
         )
-        intent = self._state.get("execution_resource_binding")
+        intent = self._resource_intent()
         if not isinstance(failure, dict) or failure.get("interruption_kind") != (
             "worker_stalled"
         ) or not isinstance(intent, dict):

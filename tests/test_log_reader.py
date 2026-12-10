@@ -23,7 +23,11 @@ from devlegate.log_reader import (
     ticket_log,
 )
 from devlegate.operational_log import execution_log_path
-from devlegate.runtime_store import AdmissionRequest, SQLiteRuntimeStore
+from devlegate.runtime_store import (
+    AdmissionRequest,
+    ResourceAuthorization,
+    SQLiteRuntimeStore,
+)
 
 
 def _admit_execution(state, execution, ticket="ticket"):
@@ -31,12 +35,21 @@ def _admit_execution(state, execution, ticket="ticket"):
     store.probe()
     cycle = store.open_cycle(ticket)
     _, revision = store.observe()
+    import hashlib
+
+    generation = hashlib.sha256(execution.encode()).hexdigest()
     store.admit(
-        {"phase": "agent_running", "execution_id": execution},
+        {"phase": "agent_running", "execution_id": execution,
+         "execution_resource_generation": generation},
         AdmissionRequest(
             execution, ticket, "a" * 40, "b" * 40, "c" * 40,
             cycle_id=cycle.cycle_id if cycle is not None else None,
         ), expected_revision=revision,
+        resource=ResourceAuthorization(
+            generation, execution, ticket, "c" * 40, "/repo/.git", "/work/ticket",
+            "refs/heads/work/ticket", "origin", "/remote.git", "refs/heads/work/ticket",
+            None, None, False,
+        ),
     )
 
 

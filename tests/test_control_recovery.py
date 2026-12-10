@@ -898,7 +898,7 @@ def test_checkpoint_refuses_unproven_worker_retirement_without_effects(
         args[0] in {"add", "commit", "fetch", "push", "update-ref"}
         for args in trace
     )
-    generation = state_payload(state)["execution_resource_binding"]["generation"]
+    generation = state_payload(state)["execution_resource_generation"]
     evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
     assert not (evidence / "checkpoint-intent.json").exists()
     assert not (evidence / "checkpoint-receipt.json").exists()
@@ -958,7 +958,7 @@ def test_checkpoint_refuses_report_identity_drift_without_effects(
         args[0] in {"add", "commit", "fetch", "push", "update-ref"}
         for args in trace
     )
-    generation = state_payload(state)["execution_resource_binding"]["generation"]
+    generation = state_payload(state)["execution_resource_generation"]
     evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
     assert not (evidence / "checkpoint-intent.json").exists()
     assert not (evidence / "checkpoint-receipt.json").exists()
@@ -1002,7 +1002,7 @@ def test_checkpoint_replay_refuses_tampered_retirement_before_effect(
     monkeypatch.setattr(devlegate._workers, "run", worker)
     with pytest.raises(DevlegateError, match="checkpoint failed"):
         run_test_iteration(devlegate)
-    generation = state_payload(state)["execution_resource_binding"]["generation"]
+    generation = state_payload(state)["execution_resource_generation"]
     retirement = next(
         (state / "worktrees").glob(f"*/bindings/{generation}/worker-retired.*.json")
     )
@@ -1070,7 +1070,7 @@ def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
         run_test_iteration(devlegate)
     assert failed
 
-    generation = state_payload(state)["execution_resource_binding"]["generation"]
+    generation = state_payload(state)["execution_resource_generation"]
     evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
     retirement = next(evidence.glob("worker-retired.*.json"))
     for path in (evidence / "worker-intent.json", evidence / "worker-receipt.json"):
@@ -1161,7 +1161,7 @@ def test_checkpoint_refuses_contradictory_start_before_checkpoint_intent(
     assert not any(args[0] in effects for args in trace), [
         args for args in trace if args[0] in effects
     ]
-    generation = state_payload(state)["execution_resource_binding"]["generation"]
+    generation = state_payload(state)["execution_resource_generation"]
     evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
     assert not (evidence / "checkpoint-intent.json").exists()
     assert not (evidence / "checkpoint-receipt.json").exists()
@@ -2307,7 +2307,7 @@ def test_owner_refuses_unproven_same_base_checkpoint(tmp_path, monkeypatch, muta
                             "missing predecessor": "execution_remote_head"}[mutation])
         devlegate._save_state("idle", reconciliation=reconciliation)
     elif mutation == "missing generation":
-        devlegate._save_state("idle", execution_resource_binding=None)
+        devlegate._state["execution_resource_generation"] = None
     elif mutation == "wrong report generation":
         reconciliation = copy.deepcopy(reconciliation)
         reconciliation["execution_report"]["resource_generation"] = "0" * 64

@@ -61,10 +61,14 @@ def test_retired_admission_payload_is_refused_without_conversion(engine):
 def test_owner_admission_proof_and_restart_are_read_only(engine, monkeypatch):
     owner, config = engine
     observed = []
-    original = ResourceBinding.record_intent
+    original = ResourceBinding.prepare
 
-    def record(binding):
-        assert owner._state["execution_resource_binding"] == binding.intent
+    def prepare(binding, **kwargs):
+        generation = binding.intent["generation"]
+        assert owner._state["execution_resource_generation"] == generation
+        subject = owner._runtime_store.resource_for_generation(generation)
+        assert subject.admission == owner._execution_admission()
+        assert not binding.directory.joinpath("intent.json").exists()
         observation = owner._runtime_store.observe_operation()
         admission = observation.admission
         assert admission.execution_id == binding.intent["execution_id"]
@@ -83,9 +87,9 @@ def test_owner_admission_proof_and_restart_are_read_only(engine, monkeypatch):
         assert not binding.manager.path.exists()
         assert not binding.manager._branch_exists()
         observed.append(binding.intent["generation"])
-        original(binding)
+        return original(binding, **kwargs)
 
-    monkeypatch.setattr(ResourceBinding, "record_intent", record)
+    monkeypatch.setattr(ResourceBinding, "prepare", prepare)
     assert run_test_iteration(owner) == 0
     assert len(observed) == 1
     before = owner._runtime_store.observe()
@@ -100,9 +104,9 @@ def test_owner_admission_proof_and_restart_are_read_only(engine, monkeypatch):
 
 def test_original_assignment_survives_placement_loss_and_amendment(engine, monkeypatch):
     owner, config = engine
-    original = ResourceBinding.record_intent
+    original = owner._prepare_execution_workspace
     monkeypatch.setattr(
-        ResourceBinding, "record_intent",
+        owner, "_prepare_execution_workspace",
         lambda _binding: (_ for _ in ()).throw(InjectedCrash()),
     )
     with pytest.raises(InjectedCrash):
@@ -129,7 +133,7 @@ def test_original_assignment_survives_placement_loss_and_amendment(engine, monke
     plan = restarted.status_view().plan
     assert plan.action == "blocked" and "eligibility" in plan.reason
     assert restarted._execution_admission() == admission
-    monkeypatch.setattr(ResourceBinding, "record_intent", original)
+    monkeypatch.setattr(owner, "_prepare_execution_workspace", original)
     monkeypatch.setattr(
         restarted._workers, "run", lambda *_a, **_k: pytest.fail("amended launch"),
     )
@@ -166,11 +170,18 @@ def test_owner_admission_commit_failure_never_launches_or_splits(
     if committed:
         assert owner._runtime_store.execution(identity).cycle_id == identity
         assert owner._runtime_store.load()["execution_id"] == identity
+        subject = owner._runtime_store.resource_for_execution(identity)
+        assert subject.admission == owner._runtime_store.execution(identity)
+        assert subject.authorization.generation == owner._runtime_store.load()[
+            "execution_resource_generation"
+        ]
     else:
         with pytest.raises(RuntimeStoreError, match="missing execution admission"):
             owner._runtime_store.execution(identity)
         assert owner._runtime_store.open_cycle("T-1") is None
         assert owner._runtime_store.load().get("execution_id") is None
+        with pytest.raises(RuntimeStoreError, match="missing resource authorization"):
+            owner._runtime_store.resource_for_execution(identity)
     assert not owner.execution_worktree_root.joinpath("work", "T-1").exists()
     assert not (owner.execution_worktree_root / "bindings").exists()
     restarted = Devlegate(config)
@@ -296,7 +307,7 @@ def test_effect_receipt_crashes_recover_exactly_or_block(
     assert not launches
     assert git(owner.repo, "rev-parse", "HEAD").stdout == before_head
     if receipt_written and operation != "worker":
-        intent = owner._state["execution_resource_binding"]
+        intent = owner._resource_intent()
         payload = json.loads(git(
             owner.repo, "show",
             f"devlegate/control:executions/{intent['ticket_id']}/{intent['execution_id']}.json",
@@ -337,22 +348,20 @@ def test_recovery_refuses_missing_or_altered_report_generation(
     assert git(owner.repo, "rev-parse", "devlegate/control").stdout == before
 
 
-def test_admission_crash_before_independent_intent_replays_only_absent_resources(
+def test_admission_crash_before_first_effect_resumes_same_authorization(
     engine, monkeypatch
 ):
     owner, config = engine
-    original = ResourceBinding.record_intent
     monkeypatch.setattr(
-        ResourceBinding, "record_intent",
+        owner, "_prepare_execution_workspace",
         lambda _binding: (_ for _ in ()).throw(InjectedCrash()),
     )
     with pytest.raises(InjectedCrash):
         run_test_iteration(owner)
-    intent = owner._state["execution_resource_binding"]
+    intent = owner._resource_intent()
     admitted = owner._execution_admission()
     assert not owner.execution_worktree_root.joinpath("work", "T-1").exists()
     assert not git(owner.repo, "for-each-ref", intent["ref"]).stdout
-    monkeypatch.setattr(ResourceBinding, "record_intent", original)
     restarted = Devlegate(config)
     proof = restarted.execution_resource_proof()
     assert proof.state == "unproven" and "missing evidence" in proof.reason
@@ -363,7 +372,9 @@ def test_admission_crash_before_independent_intent_replays_only_absent_resources
 
     monkeypatch.setattr(restarted._workers, "run", worker)
     assert run_test_iteration(restarted) == 0
-    assert restarted._state["execution_resource_binding"] == intent
+    assert restarted._resource_intent() == intent
+    binding = restarted._execution_generation_binding()
+    assert not (binding.directory / "intent.json").exists()
     assert restarted._execution_admission() == admitted
     assert restarted._runtime_store.open_cycle("T-1") == admitted
     assert restarted.execution_resource_proof().local_state == "proved"
@@ -374,18 +385,20 @@ def test_worker_preparation_refuses_lost_or_changed_bound_identity(
     engine, monkeypatch, identity,
 ):
     owner, config = engine
-    original = ResourceBinding.record_intent
+    original = owner._save_state
     intents = []
 
-    def lose_binding(binding):
-        original(binding)
-        intents.append(dict(binding.intent))
+    def lose_binding(phase, **fields):
+        original(phase, **fields)
+        if fields.get("admission") is None:
+            return
+        intents.append(owner._resource_intent())
         # Lose the local coordinator binding after its durable save. It must
         # refuse before preparing resources, rather than invent a worker ID.
         owner._state["execution_id"] = identity
 
     launches = []
-    monkeypatch.setattr(ResourceBinding, "record_intent", lose_binding)
+    monkeypatch.setattr(owner, "_save_state", lose_binding)
     monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: launches.append(1))
     with pytest.raises(
         DevlegateError, match="durable execution identity|missing execution admission",
@@ -396,7 +409,7 @@ def test_worker_preparation_refuses_lost_or_changed_bound_identity(
     assert owner._runtime_store.load()["execution_id"] == intent["execution_id"]
     assert not owner.execution_worktree_root.joinpath("work", "T-1").exists()
     assert not git(owner.repo, "for-each-ref", intent["ref"]).stdout
-    monkeypatch.setattr(ResourceBinding, "record_intent", original)
+    monkeypatch.setattr(owner, "_save_state", original)
     restarted = Devlegate(config)
 
     def worker(_workspace, _prompt, **_kwargs):
@@ -408,7 +421,7 @@ def test_worker_preparation_refuses_lost_or_changed_bound_identity(
     monkeypatch.setattr(restarted._workers, "run", worker)
     assert run_test_iteration(restarted) == 0
     assert launches == [intent["execution_id"]]
-    assert restarted._state["execution_resource_binding"] == intent
+    assert restarted._resource_intent() == intent
 
 
 def test_second_owner_cannot_create_generation_evidence(engine):

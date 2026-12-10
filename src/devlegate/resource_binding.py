@@ -5,7 +5,7 @@
 
 See docs/resource-identity.md for the trusted-filesystem boundary and the
 deliberately unproved remote continuity claim. All Git IO uses the supplied
-capability. This module never owns an owner lock or a runtime store.
+capability. This module never owns an owner lock or writes runtime state.
 """
 
 from __future__ import annotations
@@ -22,13 +22,19 @@ import tempfile
 from pathlib import Path
 from typing import TypedDict
 
-from devlegate.change_explorer import observation_timeout
 from devlegate.execution_workspace import (
     ExecutionWorkspace,
     ExecutionWorkspaceError,
     ExecutionWorkspaceManager,
 )
 from devlegate.git import GitObservationError, GitRunner, remote_ref, resolve_ref_commit
+from devlegate.runtime_store import (
+    ReservedResourceAssignment,
+    ResourceAuthorization,
+    ResourceSubject,
+    RuntimeStoreError,
+    SQLiteRuntimeStore,
+)
 
 _OPERATIONS = (
     "worker", "checkpoint", "publication",
@@ -218,7 +224,7 @@ def read_only_status_runner(runner):
 
 
 class ResourceBinding:
-    """One immutable intent and independent creation receipt per generation."""
+    """One logical authorization and independent effect evidence per generation."""
 
     def __init__(
         self, manager: ExecutionWorkspaceManager, intent: dict[str, object]
@@ -272,50 +278,100 @@ class ResourceBinding:
             raise ExecutionWorkspaceError("resource intent paths must be absolute")
         self.directory = manager.root / "bindings" / token
 
+    @staticmethod
+    def store(manager: ExecutionWorkspaceManager) -> SQLiteRuntimeStore:
+        """The existing project database beside worktrees/<state-key>."""
+        return SQLiteRuntimeStore(manager.root.parent.parent, manager.root.name)
+
+    def authorization(self, *, reserved: bool = False) -> ResourceAuthorization:
+        """Project a new plan into resource facts; never persist assignment copies."""
+        intent = self.intent
+        registration = intent["prior_registration"]
+        return ResourceAuthorization(
+            generation=intent["generation"], execution_id=intent["execution_id"],
+            ticket_id=intent["ticket_id"], effective_base=intent["base"],
+            common_dir=intent["common"], worktree_path=intent["path"],
+            local_ref=intent["ref"], remote_name=intent["remote"],
+            remote_endpoint=intent["remote_urls"][0], upstream_ref=intent["remote_ref"],
+            prior_local=intent["prior_local"], prior_upstream=intent["prior_remote"],
+            prior_path_exists=intent["prior_path_exists"],
+            prior_registration=(tuple(registration.items())
+                                if registration is not None else None),
+            predecessor_generation=intent.get("predecessor_generation"),
+            transfer_origin=intent.get("transfer_origin"),
+            reservation=(ReservedResourceAssignment(
+                intent["control"], intent["ticket_blob"], intent["base"],
+            ) if reserved else None),
+        )
+
+    @classmethod
+    def from_subject(cls, manager, subject: ResourceSubject) -> ResourceBinding:
+        """Ephemeral projection of the single committed authorization."""
+        resource, admission = subject.authorization, subject.admission
+        assignment = admission or resource.reservation
+        if assignment is None:
+            raise ExecutionWorkspaceError("resource has no assignment subject")
+        intent = {
+            "version": 1, "generation": resource.generation,
+            "execution_id": resource.execution_id, "ticket_id": resource.ticket_id,
+            "base": resource.effective_base,
+            "control": (admission.admitted_control if admission
+                        else assignment.control),
+            "ticket_blob": (admission.admitted_spec_blob if admission
+                            else assignment.spec_blob),
+            "common": resource.common_dir, "path": resource.worktree_path,
+            "ref": resource.local_ref, "remote": resource.remote_name,
+            "remote_urls": [resource.remote_endpoint],
+            "push_urls": [resource.remote_endpoint],
+            "remote_ref": resource.upstream_ref,
+            "prior_local": resource.prior_local,
+            "prior_remote": resource.prior_upstream,
+            "prior_path_exists": resource.prior_path_exists,
+            "prior_registration": (
+                dict(resource.prior_registration)
+                if resource.prior_registration is not None else None
+            ),
+        }
+        if resource.predecessor_generation is not None:
+            predecessor = cls.store(manager).resource_for_generation(
+                resource.predecessor_generation,
+            ).authorization
+            intent["predecessor_generation"] = predecessor.generation
+            if resource.transfer_origin is None:
+                intent["predecessor_execution"] = predecessor.execution_id
+        if resource.transfer_origin is not None:
+            intent["transfer_origin"] = resource.transfer_origin
+        if resource.ticket_id != manager.ticket_id:
+            raise ExecutionWorkspaceError("resource authorization ticket mismatch")
+        return cls(manager, intent)
+
     @classmethod
     def for_generation(
         cls, manager: ExecutionWorkspaceManager, execution_id: str, generation: str,
     ) -> ResourceBinding:
-        """Read one exact attributed intent without scanning unrelated generations."""
+        """Read one exact authorization without scanning unrelated generations."""
         if (not isinstance(generation, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", generation)):
             raise ExecutionWorkspaceError("invalid resource generation token")
-        path = manager.root / "bindings" / generation / "intent.json"
-        intent = _read(path, max_bytes=64 * 1024)
-        binding = cls(manager, intent)
-        if (intent["generation"] != generation
-                or intent["execution_id"] != execution_id
-                or intent["ticket_id"] != manager.ticket_id
-                or path.parent != binding.directory):
-            raise ExecutionWorkspaceError("generation intent identity mismatch")
-        return binding
+        try:
+            subject = cls.store(manager).resource_for_generation(generation)
+            if subject.authorization.execution_id != execution_id:
+                raise ExecutionWorkspaceError("generation execution identity mismatch")
+            return cls.from_subject(manager, subject)
+        except RuntimeStoreError as error:
+            raise ExecutionWorkspaceError(str(error)) from error
 
     @classmethod
     def for_execution(
         cls, manager: ExecutionWorkspaceManager, execution_id: str
     ) -> ResourceBinding:
         """Locate independently recorded evidence, without inventing old bindings."""
-        root = manager.root / "bindings"
-        _safe_path(root)
-        matches = []
-        for path in root.glob("*/intent.json"):
-            observation_timeout()
-            intent = _read(path)
-            if (
-                intent.get("execution_id") == execution_id
-                and intent.get("ticket_id") == manager.ticket_id
-            ):
-                binding = cls(manager, intent)
-                if path.parent != binding.directory:
-                    raise ExecutionWorkspaceError(
-                        "generation evidence stored at wrong path"
-                    )
-                matches.append(binding)
-        if len(matches) != 1:
-            raise ExecutionWorkspaceError(
-                "execution has no unique independent generation intent"
+        try:
+            return cls.from_subject(
+                manager, cls.store(manager).resource_for_execution(execution_id),
             )
-        return matches[0]
+        except RuntimeStoreError as error:
+            raise ExecutionWorkspaceError(str(error)) from error
 
     @classmethod
     def plan(
@@ -379,27 +435,24 @@ class ResourceBinding:
             "prior_registration": prior_registration,
         })
 
-    def record_intent(self) -> None:
-        """Called only after SQLite admission commits, under the service lock."""
+    def _effect_directory(self) -> None:
+        """Allocate receipt storage only; directory existence grants no authority."""
+        self._validate_intent()
         _safe_path(self.directory)
+        if self.directory.is_dir():
+            return
         self.directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         _sync_directory(self.directory.parent.parent)
-        if self.intent.get("transfer_origin") is not None:
-            self.directory.mkdir(mode=0o700, exist_ok=True)
-            _sync_directory(self.directory.parent)
-            if any(not p.name.startswith(".pending-")
-                   for p in self.directory.iterdir()):
-                raise ExecutionWorkspaceError("transfer generation intent is not empty")
-            _publish_once(self.directory / "intent.json", self.intent)
-            return
-        self.directory.mkdir(mode=0o700)
+        self.directory.mkdir(mode=0o700, exist_ok=True)
         _sync_directory(self.directory.parent)
-        _write_once(self.directory / "intent.json", self.intent)
 
     def _validate_intent(self) -> None:
-        if _read(self.directory / "intent.json") != self.intent:
+        committed = self.for_generation(
+            self.manager, self.intent["execution_id"], self.intent["generation"],
+        )
+        if committed.intent != self.intent:
             raise ExecutionWorkspaceError(
-                "independent creation intent differs from admission"
+                "resource projection differs from committed authorization"
             )
         manager = self.manager
         if (
@@ -434,12 +487,10 @@ class ResourceBinding:
 
     def creation_pending(self) -> bool:
         """An untouched admission may prepare; an interrupted effect may not."""
-        if self.intent_pending():
-            return True
         self._validate_intent()
         if (self.directory / "receipt.json").exists():
             return False
-        if any(path.name != "intent.json" for path in self.directory.iterdir()):
+        if self.directory.exists() and any(self.directory.iterdir()):
             raise UnprovenResource(
                 "creation effect is uncertain: receipt missing; preserve the "
                 "worktree and independent evidence; do not infer a generation "
@@ -457,49 +508,6 @@ class ResourceBinding:
                 "creation preconditions changed since admission"
             )
         return True
-
-    def intent_pending(self) -> bool:
-        """SQLite intent can precede its independent WAL, never any Git effect.
-
-        An absent evidence directory permits finishing that ordering step only
-        for wholly absent resources or the exact independently proved retry
-        predecessor. A partial directory always blocks. The owner must separately
-        prove predecessor worker absence before recording or handing off intent.
-        """
-        _safe_path(self.directory)
-        _safe_path(self.manager.path)
-        if not self.directory.exists() and isinstance(
-            self.intent.get("predecessor_execution"), str
-        ):
-            predecessor = ResourceBinding.for_execution(
-                self.manager, str(self.intent["predecessor_execution"])
-            )
-            self._validate_handoff_predecessor(predecessor)
-            workspace = predecessor.require_local(clean=False)
-            if (
-                workspace.head != self.intent["prior_local"]
-                or self.manager.path.exists() != self.intent["prior_path_exists"]
-                or self.manager._registrations().get(self.manager.path.resolve())
-                != self.intent["prior_registration"]
-            ):
-                raise ExecutionWorkspaceError(
-                    "retry preconditions changed before independent intent replay"
-                )
-            return True
-        return (
-            not self.directory.exists()
-            and self.intent["prior_local"] is None
-            and self.intent["prior_remote"] is None
-            and self.intent["prior_registration"] is None
-            and not self.intent["prior_path_exists"]
-            and not self.manager.path.exists()
-            and not self.manager._branch_exists()
-            and not any(
-                item.get("branch") == self.manager.branch
-                or path == self.manager.path.resolve()
-                for path, item in self.manager._registrations().items()
-            )
-        )
 
     def _attempts(self) -> list[tuple[int, str, Path]]:
         """Read the immutable, globally ordered operation journal."""
@@ -562,7 +570,18 @@ class ResourceBinding:
         """Reserve a unique stage; never reuse or overwrite an uncertain attempt."""
         if operation not in _OPERATIONS:
             raise ValueError("invalid resource operation")
-        self._validate_intent()
+        if operation != "predecessor-publication":
+            try:
+                subject = self.store(self.manager).resource_for_execution(
+                    self.intent["execution_id"],
+                )
+            except RuntimeStoreError as error:
+                raise ExecutionWorkspaceError(str(error)) from error
+            if subject.admission is None:
+                raise UnprovenResource(
+                    "implementation operation requires actual execution admission"
+                )
+        self._effect_directory()
         self._require_settled()
         attempts = self._attempts()
         sequence = len(attempts) + 1
@@ -729,10 +748,10 @@ class ResourceBinding:
         predecessor = started.get("predecessor")
         if not isinstance(predecessor, str) or not re.fullmatch(
             r"[0-9a-f]{64}", predecessor,
-        ) or predecessor == self.intent["generation"]:
+        ) or predecessor != self.intent.get("predecessor_generation"):
             raise UnprovenResource("installed transfer predecessor is unproved")
-        prior = ResourceBinding(
-            self.manager, evidence(self.directory.parent / predecessor / "intent.json"),
+        prior = self.from_subject(
+            self.manager, self.store(self.manager).resource_for_generation(predecessor),
         )
         prior._validate_intent()
         prior_remote = prior.latest_remote(prior.intent["prior_remote"])
@@ -756,7 +775,7 @@ class ResourceBinding:
             or receipt.get("path_identity") != reserved.get("identity")
             or receipt.get("common_identity")
             != _identity(Path(str(self.intent["common"])))
-            or evidence(self.directory / "witness-marker") != self.intent
+            or evidence(self.directory / "witness-marker") != self.marker_identity
             or claim.get("head") != head
             or any(identity.get(key) != value for key, value in {
                 "ticket": self.intent["ticket_id"],
@@ -858,12 +877,13 @@ class ResourceBinding:
                     predecessor = _read(path).get("predecessor")
             if not isinstance(predecessor, str) or not re.fullmatch(
                 r"[0-9a-f]{64}", predecessor
-            ):
+            ) or predecessor != self.intent.get("predecessor_generation"):
                 raise ExecutionWorkspaceError(
                     "remote creation has no independent generation handoff receipt"
                 )
-            prior = ResourceBinding(
-                self.manager, _read(self.directory.parent / predecessor / "intent.json")
+            prior = self.from_subject(
+                self.manager,
+                self.store(self.manager).resource_for_generation(predecessor),
             )
             if prior.intent["generation"] != predecessor:
                 raise ExecutionWorkspaceError("remote predecessor generation differs")
@@ -901,7 +921,7 @@ class ResourceBinding:
 
     def prepare(self, *, remote_head: str | None) -> ExecutionWorkspace:
         """Fresh creation or exact receipt replay; never SHA-based adoption."""
-        self._validate_intent()
+        self._effect_directory()
         manager = self.manager
         if (self.directory / "receipt.json").exists():
             return self.require_local(clean=True)
@@ -930,7 +950,7 @@ class ResourceBinding:
                 item.get("branch") == manager.branch
                 for item in manager._registrations().values()
             )
-            or any(self.directory.glob("witness-*"))
+            or any(self.directory.iterdir())
         ):
             raise ExecutionWorkspaceError(
                 "creation is ambiguous or resources are foreign; exact generation "
@@ -997,10 +1017,10 @@ class ResourceBinding:
         marker = admin / "devlegate-generation.json"
         writer = _publish_once if replay else _write_once
         if replay and marker.exists():
-            if _read(marker) != self.intent:
+            if _read(marker) != self.marker_identity:
                 raise ExecutionWorkspaceError("creation generation marker differs")
         else:
-            writer(marker, self.intent)
+            writer(marker, self.marker_identity)
         targets = self._targets(admin)
         for name, target in targets.items():
             _safe_path(target)
@@ -1033,12 +1053,20 @@ class ResourceBinding:
         if not replay:
             self.require_local(clean=clean)
 
+    @property
+    def marker_identity(self) -> dict[str, object]:
+        return {"generation": self.intent["generation"]}
+
     def install_transfer(
         self, predecessor: ResourceBinding, previous_base: str, checkpoint: str,
         candidate: str, *, require_current, require_source_retirement=None,
     ) -> ExecutionWorkspace:
         """Install an exact candidate under an independently journaled handoff."""
-        self._validate_intent()
+        if self.intent.get("predecessor_generation") != (
+            predecessor.intent["generation"]
+        ):
+            raise ExecutionWorkspaceError("transfer resource predecessor differs")
+        self._effect_directory()
         (require_source_retirement or predecessor.require_worker_retirement)()
         manager = self.manager
         ref = str(self.intent["ref"])
@@ -1207,7 +1235,7 @@ class ResourceBinding:
         self, predecessor: ResourceBinding, *, remote_head: str | None
     ) -> ExecutionWorkspace:
         """Rebind proven resources only after the owner admits an explicit retry."""
-        self._validate_intent()
+        self._effect_directory()
         self._validate_handoff_predecessor(predecessor)
         if remote_head != self.latest_remote(self.intent["prior_remote"]):
             raise ExecutionWorkspaceError("retry upstream differs from admission")
@@ -1390,7 +1418,7 @@ class ResourceBinding:
             digest = hashlib.sha256(stream.read(size)).hexdigest()
         if digest != receipt.get("reflog_prefix_sha256"):
             raise ExecutionWorkspaceError("local ref generation reflog prefix changed")
-        if _read(admin / "devlegate-generation.json") != self.intent:
+        if _read(admin / "devlegate-generation.json") != self.marker_identity:
             raise ExecutionWorkspaceError("changed resource generation marker")
         common_target = Path((admin / "commondir").read_text().strip())
         if not common_target.is_absolute():

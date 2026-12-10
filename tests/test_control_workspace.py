@@ -54,7 +54,10 @@ def _bound_cleanup_workspace(manager, control, base, execution_id, *, owner=None
     )
     if owner is not None:
         admit_binding(owner, binding)
-    binding.record_intent()
+    else:
+        from resource_helpers import commit_resource_plan
+
+        commit_resource_plan(binding)
     workspace = binding.prepare(remote_head=None)
     if owner is not None:
         owner._save_state("idle", clear_execution=True)
@@ -4176,7 +4179,7 @@ def test_restart_resumes_dirty_published_rework_workspace_once(tmp_path, monkeyp
     assert set(provenance["review"]) == {
         "content", "path", "publication", "transition", "sha256",
     }
-    assert persisted["execution_resource_binding"]["transfer_origin"] == (
+    assert devlegate._resource_intent(persisted)["transfer_origin"] == (
         hashlib.sha256(json.dumps(provenance, sort_keys=True).encode()).hexdigest()
     )
     # An unrelated control descendant must be validated and adopted, not mask

@@ -47,7 +47,11 @@ class ActiveTransfer(TransferTransaction):
     def admitted(cls, owner, source, reconciliation):
         progress = owner._state["transfer_progress"]
         return cls(
-            owner, ResourceBinding(source.manager, progress["active_binding"]),
+            owner, ResourceBinding.from_subject(
+                source.manager, owner._runtime_store.resource_for_generation(
+                    progress["active_generation"],
+                ),
+            ),
             source, reconciliation, progress.get("automatic", False),
         )
 
@@ -185,7 +189,8 @@ class ActiveTransfer(TransferTransaction):
             execution_base_head=target,
             execution_branch=workspace.branch, execution_path=str(workspace.path),
             execution_id=binding.intent["execution_id"], execution_remote_head=remote,
-            execution_resource_binding=binding.intent, worker_identity=None,
+            execution_resource_generation=binding.intent["generation"],
+            worker_identity=None,
         )
         return 0
 
@@ -268,7 +273,9 @@ def advance_pending(owner):
     value = owner.reconciliation_pending()
     ticket, base = value["ticket_id"], value["original_base"]
     progress = owner._state.get("transfer_progress") or {}
-    intent = progress.get("active_binding")
+    generation = progress.get("active_generation")
+    intent = (owner._runtime_store.resource_for_generation(generation).authorization
+              if generation else None)
     if intent:
         source = owner._execution_generation_binding()
         transaction = ActiveTransfer.admitted(owner, source, value)
@@ -300,9 +307,9 @@ def advance_pending(owner):
     if target == base and not intent:
         return owner._continue_retained_checkpoint()
     source = owner._execution_generation_binding()
-    if intent and intent["base"] != target:
+    if intent and intent.effective_base != target:
         if target == base or not owner._is_ancestor_runtime(
-            owner.repo, intent["base"], target,
+            owner.repo, intent.effective_base, target,
         ):
             raise ExecutionWorkspaceError("admitted target lost forward lineage")
         transaction.require_supersedable()
@@ -325,7 +332,7 @@ def advance_pending(owner):
     ):
         raise ExecutionWorkspaceError("execution checkpoint or upstream changed")
     synchronize_target(owner, product, target)
-    if intent and intent["base"] != target:
+    if intent and intent.effective_base != target:
         # Keep the old attempt and H on disk. A new generation cannot consume its
         # confirmation, even if a client submits the old candidate path again.
         owner._save_state("idle", transfer_progress=None)
@@ -401,6 +408,7 @@ def plan_transfer(owner, value, target, *, automatic):
         remote_head=before,
     )
     binding.intent["transfer_origin"] = _origin(value, automatic)
+    binding.intent["predecessor_generation"] = source.intent["generation"]
     transaction = ActiveTransfer(
         owner, binding, source, value, automatic,
     )
@@ -411,14 +419,10 @@ def plan_transfer(owner, value, target, *, automatic):
 
 def planned_progress(transaction):
     return {
-        "active_binding": transaction.binding.intent,
+        "active_generation": transaction.binding.intent["generation"],
         **({"automatic": True} if transaction.automatic else {}),
     }
 
 
 def complete_admitted(transaction):
-    binding = transaction.binding
-    if not (binding.directory / "intent.json").exists():
-        transaction.require_source(transaction.identity)
-        binding.record_intent()
     return transaction.complete()

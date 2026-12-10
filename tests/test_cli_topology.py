@@ -3245,7 +3245,14 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
             _wait_process_death(service)
             assert not worker.with_suffix(".resume").exists()
             crashed_transfer = _disk_state(config)["transfer_progress"]
-            attempt = crashed_transfer["active_binding"]["execution_id"]
+            from devlegate.runtime_store import SQLiteRuntimeStore
+
+            resources = SQLiteRuntimeStore(
+                service.locator.state_dir, service.locator.state_key,
+            )
+            attempt = resources.resource_for_generation(
+                crashed_transfer["active_generation"],
+            ).authorization.execution_id
             monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         if case == "reset-chain":
             (publisher / "implementation.txt").write_text("product C\n")
@@ -3283,9 +3290,17 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
                 key for key, receipt in admitted["mutable_receipts"].items()
                 if receipt["method"] == "reconcile-authorize-product"
             )
-            binding = admitted["transfer_progress"]["active_binding"]
-            assert binding["base"] == target
-            attempt = binding["execution_id"]
+            from devlegate.runtime_store import SQLiteRuntimeStore
+
+            resources = SQLiteRuntimeStore(
+                service.locator.state_dir, service.locator.state_key,
+            )
+            subject = resources.resource_for_generation(
+                admitted["transfer_progress"]["active_generation"],
+            )
+            assert subject.admission is None
+            assert subject.authorization.effective_base == target
+            attempt = subject.authorization.execution_id
             assert git(execution, "rev-parse", "HEAD").stdout.strip() == source
             assert not worker.with_suffix(".resume").exists()
             monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
@@ -3387,11 +3402,20 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
                     == "started"
                 ))
                 reset = _disk_state(config)["ticket_reset"]
-                assert reset["binding"]["execution_id"] == waiting.get(
+                from devlegate.runtime_store import SQLiteRuntimeStore
+
+                resources = SQLiteRuntimeStore(
+                    service.locator.state_dir, service.locator.state_key,
+                )
+                assert resources.resource_for_generation(
+                    reset["binding"],
+                ).authorization.execution_id == waiting.get(
                     "resumed_execution_id", waiting["execution_id"],
                 )
                 assert reset["fresh_execution_id"] != (
-                    progress["active_binding"]["execution_id"]
+                    resources.resource_for_generation(
+                        progress["active_generation"],
+                    ).authorization.execution_id
                 )
                 if case == "reset-settled":
                     manual = git(
