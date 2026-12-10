@@ -1,0 +1,30 @@
+{
+  "code_base_head": "e5af7464c2eb7f36c7b65c34f488ee1d9a2573c0",
+  "conclusion": "completed",
+  "control_head": "6d53d85265d40b5a8e4e147833bf8a8ca96f279c",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-249",
+  "execution_id": "c7ee769a51064de68becc23547fe8b29",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-249",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-249/c7ee769a51064de68becc23547fe8b29.md",
+  "report_sha256": "60d5024b3ddcc181f283116becd2de1d43c511f7e18191f7820160e4eb587fa7",
+  "resource_generation": "a57ab98fce8f0bdd47ed62021e0072e6159844db01bba841c57907ad7b802422",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-249",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Changed only guidance and existing prompt tests: .devlegate/worker.md, docs/DEVELOPMENT.md, docs/change-explorer.md, docs/WORKER_PROMPT.md, src/devlegate/default_templates/prompts/change_explorer.txt, and tests/test_worker_prompt.py. The project owns the final check requirement; generic guidance applies conditionally to project/assignment policy and retains advisory findings. Incremental HEAD-to-WORKTREE checks cannot replace final cumulative validation. Guidance requires necessary continuation pages, truthful partial/unavailable reporting, resolving applicable findings, and repeating affected validation after edits. Fallback coverage includes retained task changes and final editable staged, unstaged, and eligible new-file contents against an accessible admitted base without private-history access.\n\nProduction inspection confirmed worker_prompt.py conditionally includes the existing change_explorer.txt template using change_explorer_available; no renderer, tool implementation, permissions, dependency, or runtime changes were needed. Existing authority, attribution, omission, and byte-composition tests were retained. Added six cases spanning FRESH/RESUME/REWORK with and without Change Explorer, including coherent project policy when the optional section is absent and policy isolation from generic sections/unrelated projects.\n\nValidation:\n- ./dev test tests/test_worker_prompt.py tests/test_prompt_journal.py \u2014 final run: 75 passed in 32.95s (Python 3.14.10). Initial run had six new-test failures caused by an incorrect expectation that the renderer strips the project document's final newline; corrected the assertion to preserve the actual document bytes and reran successfully.\n- ./dev lint \u2014 passed, 'All checks passed!' (default scope src, tests, tools).\n- git diff --check \u2014 passed, exit 0 with no output; supplementary only.\n- revisions() \u2014 complete inventory, BASE and HEAD alias the admitted base, no task checkpoints.\n- changes(BASE, WORKTREE) \u2014 complete six-file inventory, no continuation pages.\n- check(BASE, WORKTREE) \u2014 status clean, complete true, has_more false, next_cursor null, diagnostics empty. This was the final cumulative whitespace/conflict-marker validation after edits.\n\nThe cumulative check is a live worker-side observation, not immutable hosted checkpoint QA evidence. No required worker validation was unavailable or incomplete.",
+    "summary": "Aligned project worker instructions, development documentation, and the conditional Change Explorer prompt to prefer cumulative BASE-to-WORKTREE validation with complete-result handling and cumulative fallback coverage. Added directive/tool-availability rendering regressions and labeled the prompt-size comparison historical."
+  },
+  "workspace_head": "a1f4ed9b9fb3dda71da9c3bb2f5dc1fcafc7f248"
+}
