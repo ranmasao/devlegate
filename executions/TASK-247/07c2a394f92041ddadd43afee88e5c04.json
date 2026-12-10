@@ -1,0 +1,30 @@
+{
+  "code_base_head": "054ef482269af1caf3f4a2f183af950737840b99",
+  "conclusion": "completed",
+  "control_head": "39bc49627a80a9c9af6499724b23895ffac75351",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-247",
+  "execution_id": "07c2a394f92041ddadd43afee88e5c04",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-247",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-247/07c2a394f92041ddadd43afee88e5c04.md",
+  "report_sha256": "e177ff7a92e2f67f89a6fc5bbe52049c7c6c09c9722260eb0aafe96e8e9210ac",
+  "resource_generation": "e2a68027c0232134a0245236d0f878141bb745a7d5fb9079ac8482b0340084b9",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-247",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Confirmed the reported cause: ExecutionReportStore.list sorts report filenames (src/devlegate/execution_result.py:565), and ticket_reset.admit validates live reports sequentially (src/devlegate/ticket_reset.py:397\u2013404). The test left the conflicting admitted report in place when adding the missing-admission report, so either specific refusal could occur first depending on the generated execution ID. No unexpected product issue was found; production code and ordering are unchanged. Only tests/test_ticket_reset.py was edited in this rework. The legitimate current report is saved/restored byte-for-byte; both specific error expectations remain, with runtime-store observation (including revision) and control HEAD equality checked after each refused admission.\nValidation completed: `./dev test -q tests/test_ticket_reset.py::test_reset_ignores_discarded_historical_report_without_admission_row` \u2014 1 passed in 14.61s. `./dev test -q tests/test_ticket_reset.py` \u2014 65 passed in 378.99s; the initial run of this file hit the 120-second command timeout, then the same command completed with a 600-second timeout. `./dev lint` \u2014 All checks passed (src, tests, tools). `git diff --check` \u2014 exit 0, no findings. Hosted CI was not run by this worker.",
+    "summary": "Isolated the conflicting-admission and missing-admission RESET assertions by restoring the exact legitimate report between scenarios. Added checks that each refusal preserves runtime state/revision and control HEAD while retaining the real reset/re-admission cycles and discarded historical evidence."
+  },
+  "workspace_head": "d02b34f05528b25917bd9d08aef2ffccd989f4a2"
+}
