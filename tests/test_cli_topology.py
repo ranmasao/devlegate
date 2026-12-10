@@ -2375,6 +2375,9 @@ def test_real_service_rejects_changed_accepted_integration_descendant(
             "rev-parse",
             "HEAD",
         ).stdout.strip()
+        product_before = git(
+            engine.repo, "ls-remote", "origin", "refs/heads/main",
+        ).stdout
 
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         service.restart()
@@ -2383,8 +2386,8 @@ def test_real_service_rejects_changed_accepted_integration_descendant(
             "accepted integration eligibility changed"
             if mutation == "dependency"
             else (
-                "review content changed after admission; "
-                "specification changes are not trusted"
+                "review disposition for T-1 is not applicable "
+                "at the observed control head"
                 if mutation == "ticket"
                 else "accepted ticket changed during integration"
             )
@@ -2411,6 +2414,12 @@ def test_real_service_rejects_changed_accepted_integration_descendant(
             == remote_before
         )
         assert isinstance(_disk_state(config).get("accepted_integration"), dict)
+        if mutation == "ticket":
+            # Applicability refuses before even the product effect; the other
+            # variants exercise the independent control-publication guards.
+            assert git(
+                engine.repo, "ls-remote", "origin", "refs/heads/main",
+            ).stdout == product_before
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
         service.stop()

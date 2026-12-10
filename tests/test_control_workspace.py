@@ -2415,6 +2415,7 @@ def test_workspace_cleanup_retains_candidate_owned_runtime_dependencies(
     engine._state["automatic_retry"] = None
     engine._state["accepted_integration"] = {
         "ticket_id": report.ticket_id,
+        "execution_id": report.execution_id,
         "checkpoint": report.workspace_head,
         "control_head": checkpoint,
     }
@@ -2453,6 +2454,7 @@ def test_workspace_cleanup_retains_published_pending_candidate_integration(tmp_p
     report = engine._accepted_execution_report("T-1", historical=True)
     engine._state["accepted_integration"] = {
         "ticket_id": report.ticket_id,
+        "execution_id": report.execution_id,
         "checkpoint": report.workspace_head,
         "control_head": git(control, "rev-parse", "HEAD").stdout.strip(),
     }
@@ -2476,29 +2478,42 @@ def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
     engine = Devlegate(config)
     control = next((state / "worktrees").glob("*/control"))
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(
-        engine.repo, engine.execution_worktree_root, "T-1"
-    )
-    workspace, generation = _bound_cleanup_workspace(
-        manager, control, checkpoint, "done-execution", owner=engine,
-    )
-    assert (
-        git(
-            working,
-            "push",
-            "origin",
-            f"{workspace.branch}:refs/heads/{workspace.branch}",
-        ).returncode
-        == 0
-    )
-    _publish_done_execution(
-        control, workspace, "T-1", checkpoint, "done-execution", generation=generation,
-    )
+
+    def worker(_workspace, _prompt, **_kwargs):
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "done", (), ()), None,
+        )
+
+    monkeypatch.chdir(working)
+    monkeypatch.setattr(engine._workers, "run", worker)
+    assert run_test_iteration(engine) == 0
+    execution_id = engine._state["execution_id"]
+    publication = engine._runtime_store.publication(execution_id)
+    assert publication is not None
+    (control / "kanban/review/T-1.md").rename(control / "kanban/accepted/T-1.md")
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "accept cleanup candidate")
+    decision_head = git(control, "rev-parse", "HEAD").stdout.strip()
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
     )
+    # Settle the real accepted subject, retaining its resources so this test can
+    # inject ownership at the later explicit cleanup removal boundary.
+    with monkeypatch.context() as settlement:
+        settlement.setattr(engine, "_finish_integrated_workspace_cleanup", lambda: None)
+        assert run_test_iteration(engine) == 0
+    decision = engine._runtime_store.disposition(execution_id)
+    assert decision is not None and decision.decision_commit == decision_head
+    assert (control / "kanban/done/T-1.md").is_file()
     report = engine._accepted_execution_report("T-1", historical=True)
+    assert report.execution_id == execution_id
+    manager = ExecutionWorkspaceManager(
+        engine.repo, engine.execution_worktree_root, "T-1"
+    )
+    workspace = manager._validate_existing(
+        manager._registrations().get(manager.path.resolve()), checkpoint,
+    )
     original_validate = ExecutionWorkspaceManager._validate_existing
     admitted = False
 
@@ -2509,6 +2524,7 @@ def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
             if dependency == "accepted_integration":
                 engine._state["accepted_integration"] = {
                     "ticket_id": report.ticket_id,
+                    "execution_id": report.execution_id,
                     "checkpoint": report.workspace_head,
                     "control_head": checkpoint,
                 }

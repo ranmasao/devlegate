@@ -23,23 +23,37 @@ BOUND = "accepted execution has a pending integration dependency"
     ("pending", "reason"),
     [
         (None, None),
-        ({"ticket_id": "T-2", "checkpoint": OTHER, "control_head": SHA}, None),
-        ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA}, BOUND),
-        ({"ticket_id": "T-1", "checkpoint": OTHER, "control_head": SHA}, CONTRADICTS),
-        ({"ticket_id": "T-2", "checkpoint": "bad", "control_head": SHA}, INVALID),
+        ({"ticket_id": "T-2", "checkpoint": OTHER, "control_head": SHA,
+          "execution_id": "exec-2"}, None),
+        ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
+          "execution_id": "exec-1"}, BOUND),
+        ({"ticket_id": "T-1", "checkpoint": OTHER, "control_head": SHA,
+          "execution_id": "exec-1"}, CONTRADICTS),
+        ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA}, INVALID),
+        ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
+          "execution_id": ""}, INVALID),
+        ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
+          "execution_id": []}, INVALID),
+        ({"ticket_id": "T-2", "checkpoint": "bad", "control_head": SHA,
+          "execution_id": "exec-2"}, INVALID),
         ([], INVALID),
-        ({"ticket_id": "T-1", "checkpoint": SHA}, INVALID),
+        ({"ticket_id": "T-1", "checkpoint": SHA, "execution_id": "exec-1"}, INVALID),
         (
-            {"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA, "extra": 1},
+            {"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
+             "execution_id": "exec-1", "extra": 1},
             INVALID,
         ),
-        ({"ticket_id": [], "checkpoint": SHA, "control_head": SHA}, INVALID),
-        ({"ticket_id": "", "checkpoint": SHA, "control_head": SHA}, INVALID),
-        ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": 1}, INVALID),
+        ({"ticket_id": [], "checkpoint": SHA, "control_head": SHA,
+          "execution_id": "exec-1"}, INVALID),
+        ({"ticket_id": "", "checkpoint": SHA, "control_head": SHA,
+          "execution_id": "exec-1"}, INVALID),
+        ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": 1,
+          "execution_id": "exec-1"}, INVALID),
         ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
-          "control_predecessor": None}, INVALID),
+          "execution_id": "exec-1", "control_predecessor": None}, INVALID),
         ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
-          "control_predecessor": OTHER, "product_transition": []}, BOUND),
+          "execution_id": "exec-1", "control_predecessor": OTHER,
+          "product_transition": []}, BOUND),
     ],
 )
 def test_integration_gate_preserves_original_decisions(pending, reason):
@@ -61,7 +75,7 @@ def test_integration_gate_preserves_original_decisions(pending, reason):
 
 def test_snapshot_does_not_follow_mutable_state():
     pending = {"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
-               "product_transition": {"nested": []}}
+               "execution_id": "exec-1", "product_transition": {"nested": []}}
     snapshot = snapshot_integration(pending)
     pending["ticket_id"] = "T-2"
     pending["product_transition"]["nested"].append("changed")

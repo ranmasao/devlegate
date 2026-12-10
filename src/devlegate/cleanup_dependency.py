@@ -16,6 +16,7 @@ class IntegrationSnapshot:
     checkpoint: str | None
     control_head: str | None
     control_predecessor: str | None
+    execution_id: str | None
 
 
 def snapshot_integration(value: object) -> IntegrationSnapshot | None:
@@ -23,7 +24,7 @@ def snapshot_integration(value: object) -> IntegrationSnapshot | None:
     if value is None:
         return None
     if not isinstance(value, dict):
-        return IntegrationSnapshot(False, frozenset(), None, None, None, None)
+        return IntegrationSnapshot(False, frozenset(), None, None, None, None, None)
 
     def string(field: str) -> str | None:
         item = value.get(field)
@@ -36,6 +37,7 @@ def snapshot_integration(value: object) -> IntegrationSnapshot | None:
     return IntegrationSnapshot(
         True, keys, string("ticket_id"), string("checkpoint"),
         string("control_head"), string("control_predecessor"),
+        string("execution_id"),
     )
 
 
@@ -45,7 +47,7 @@ def accepted_integration_dependency_reason(
     """Validate the complete record shape and decide its exact-SHA binding."""
     if pending is None:
         return None
-    required = frozenset({"ticket_id", "checkpoint", "control_head"})
+    required = frozenset({"ticket_id", "checkpoint", "control_head", "execution_id"})
     if (
         not pending.is_record
         or not required.issubset(pending.keys)
@@ -53,6 +55,7 @@ def accepted_integration_dependency_reason(
             required | {"control_predecessor", "product_transition"}
         )
         or not pending.ticket_id
+        or not pending.execution_id
         or not _is_git_identity(pending.checkpoint)
         or not _is_git_identity(pending.control_head)
         or (
