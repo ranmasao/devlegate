@@ -394,6 +394,10 @@ actual report/artifact bytes; settlement does not parse those bytes again.
 Pending REWORK identity checks use the retained publication's checkpoint/control
 facts without rereading the report. Prompt consumers still read feedback contents
 and pending consumed input is independently compared with its bound artifact.
+Local persisted review bindings accept only the canonical fields emitted by
+`ReviewBinding.as_dict`; transfer origin digests cover the complete persisted
+provenance without stripping fields. This local contract does not alter historical
+committed report/review formats or their inspection rules.
 `ServiceEngine` initiates observations, selects exact subjects, synchronizes the
 owner, translates refusals, and commits progress under the existing lock/CAS. It
 no longer parses decision commits or classifies provenance transitions. Current

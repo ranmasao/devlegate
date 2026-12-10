@@ -4171,19 +4171,16 @@ def test_restart_resumes_dirty_published_rework_workspace_once(tmp_path, monkeyp
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == predecessor
     marker = execution / "interrupted-worker-edit.txt"
     marker.write_text("preserve\n")
-    # This is a previously persisted v1 serialization, not new authority.
-    persisted = dict(devlegate._state)
-    rework = dict(persisted["rework_provenance"])
-    rework["review"] = {
-        **rework["review"],
-        "legacy": False,
-        "legacy_boundary": None,
+    persisted = devlegate._runtime_store.load()
+    provenance = persisted["rework_provenance"]
+    assert set(provenance["review"]) == {
+        "content", "path", "publication", "transition", "sha256",
     }
-    persisted["rework_provenance"] = rework
-    devlegate._runtime_store.replace(persisted)
-
+    assert persisted["execution_resource_binding"]["transfer_origin"] == (
+        hashlib.sha256(json.dumps(provenance, sort_keys=True).encode()).hexdigest()
+    )
     # An unrelated control descendant must be validated and adopted, not mask
-    # the compatible workspace replay.
+    # the exact workspace replay.
     (control / "kanban/todo/T-2.md").write_text(
         '---\n"type": "devlegate.ticket"\n"title": "Later ticket"\n---\nlater\n'
     )

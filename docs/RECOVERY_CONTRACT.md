@@ -36,8 +36,9 @@ observations include a later control descendant and remote heads. A control
 descendant is adopted only after ancestry and unchanged title, body,
 dependencies, state, and runnable eligibility are proved; it never rewrites the
 immutable admission revision. Unknown review fields, invalid review digests, or
-invalid attribution remain rejected. The two historical inert review fields
-`legacy: false` and `legacy_boundary: null` are accepted.
+invalid attribution remain rejected. Local persisted review bindings require the
+exact current fields (`content`, `path`, `publication`, `transition`, `sha256`);
+obsolete compatibility markers are unknown fields, not recovery authority.
 
 ### Failed execution after review
 

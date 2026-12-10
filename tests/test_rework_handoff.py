@@ -1584,13 +1584,14 @@ def test_owner_sync_acquires_rework_relation_and_reuses_it(
 
     with restarted._lock():
         calls.clear()
-        for _ in range(2):
-            old_binding = resolve_rework_review(
-                control, second_head, publication.publication_commit, report,
-                workflow_paths=restarted._workflow_paths(), runner=counting,
-            )
+        old_binding = resolve_rework_review(
+            control, second_head, publication.publication_commit, report,
+            workflow_paths=restarted._workflow_paths(), runner=counting,
+        )
         old_calls = len(calls)
         calls.clear()
+        restarted._observe_review_dispositions(second_head)
+        assert not calls
         for _ in range(2):
             _decision, binding = restarted._reuse_rework_disposition(
                 report, reviewed_blob=stored.reviewed_spec_blob,
@@ -1600,9 +1601,11 @@ def test_owner_sync_acquires_rework_relation_and_reuses_it(
             assert binding == old_binding
         new_calls = len(calls)
         assert not any("log" in call or "rev-list" in call for call in calls)
+        assert new_calls <= 6
     print(
-        f"rework same-head two resolutions: from-origin={old_calls} Git; "
-        f"relation={new_calls} Git; forward owner sync={sync_calls} Git "
+        f"rework same-head: historical single resolution={old_calls} Git; "
+        f"two relation resolutions={new_calls} Git; "
+        f"forward owner sync={sync_calls} Git "
         "(includes independent synchronization proofs)"
     )
     prompts = []

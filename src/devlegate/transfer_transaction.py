@@ -35,11 +35,7 @@ from devlegate.runtime_state_validation import DevlegateError
 
 
 def origin_digest(provenance):
-    origin = dict(provenance)
-    if "review" in origin:
-        origin["review"] = {key: value for key, value in origin["review"].items()
-                            if key not in {"legacy", "legacy_boundary"}}
-    return hashlib.sha256(json.dumps(origin, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(provenance, sort_keys=True).encode()).hexdigest()
 
 
 def conflict_record(conflict):

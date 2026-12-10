@@ -1040,35 +1040,34 @@ def test_review_observation_restart_and_accepted_resolution_cost(tmp_path, monke
             )
 
         calls.clear()
-        for _ in range(2):
-            old = historical_resolution()
-            assert old == report
+        assert historical_resolution() == report
         old_count = len(calls)
         calls.clear()
+        restarted._observe_review_dispositions(decision_head)
+        assert not calls
         for _ in range(2):
             assert restarted._accepted_execution_report("T-1") == report
         new_count = len(calls)
         assert not any(
-            "log" in call and any("executions/" in item for item in call)
+            "log" in call or "rev-list" in call
             for call in calls
         )
+        assert new_count <= 12
         (control / "unrelated.txt").write_text("second\n")
         forward = publish("unrelated after acceptance")
-        calls.clear()
-        assert historical_resolution() == report
-        old_forward_count = len(calls)
         calls.clear()
         restarted._observe_review_dispositions(forward)
         forward_count = len(calls)
         assert not any("cat-file" in call for call in calls)
+        assert forward_count <= 3
         assert restarted._runtime_store.disposition(execution_id).verified_through == (
             forward
         )
         assert restarted._accepted_execution_report("T-1") == report
     print(
-        f"accepted same-head two resolutions: historical discovery={old_count} Git; "
-        f"relation plus independent eligibility/ref proofs={new_count} Git; "
-        f"forward historical reconstruction={old_forward_count} Git; "
+        f"accepted same-head: historical single resolution={old_count} Git; "
+        "two relation resolutions plus independent eligibility/ref proofs="
+        f"{new_count} Git; "
         f"forward relation acquisition={forward_count} Git"
     )
 

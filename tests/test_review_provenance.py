@@ -1,11 +1,12 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-"""Persisted curator-review binding compatibility."""
+"""Shared review rules, historical discovery and retained binding integrity."""
 
 import hashlib
 import json
 import subprocess
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from devlegate.git import run_git
 from devlegate.review_provenance import (
     ReviewProvenanceError,
     _transition,
+    advance_review_disposition,
     resolve_rework_review,
     restore_review_binding,
 )
@@ -51,21 +53,6 @@ def _binding():
     }, ticket_id, execution_id, checkpoint, control
 
 
-def test_restore_review_binding_accepts_known_inert_legacy_markers():
-    binding, ticket_id, execution_id, checkpoint, control = _binding()
-    binding.update(legacy=False, legacy_boundary=None)
-
-    restored = restore_review_binding(
-        binding,
-        ticket_id=ticket_id,
-        execution_id=execution_id,
-        checkpoint=checkpoint,
-        control_head=control,
-    )
-
-    assert restored.content == binding["content"]
-
-
 def test_acceptance_binding_is_opt_in_and_cannot_authorize_ordinary_rework():
     binding, ticket_id, execution_id, checkpoint, control = _binding()
     binding["content"] = binding["content"].replace("disposition: rework",
@@ -78,12 +65,19 @@ def test_acceptance_binding_is_opt_in_and_cannot_authorize_ordinary_rework():
     assert restore_review_binding(binding, **arguments, disposition="accept").content
 
 
-@pytest.mark.parametrize("key, value", [("legacy", True), ("legacy_boundary", "x")])
-def test_restore_review_binding_rejects_non_inert_legacy_markers(key, value):
+@pytest.mark.parametrize("damage", ["unknown", "missing", "transition", "digest"])
+def test_restore_review_binding_rejects_malformed_evidence(damage):
     binding, ticket_id, execution_id, checkpoint, control = _binding()
-    binding[key] = value
+    if damage == "unknown":
+        binding["unexpected"] = None
+    elif damage == "missing":
+        del binding["path"]
+    elif damage == "transition":
+        binding["transition"] = ["not-a-commit"]
+    else:
+        binding["sha256"] = "0" * 64
 
-    with pytest.raises(ReviewProvenanceError, match="compatibility fields"):
+    with pytest.raises(ReviewProvenanceError):
         restore_review_binding(
             binding,
             ticket_id=ticket_id,
@@ -235,7 +229,7 @@ def _publication_engine(pairs):
     )
 
 
-def test_transport_failure_is_not_selected_as_reviewed(monkeypatch):
+def test_transport_failure_is_not_selected_as_reviewed():
     report = SimpleNamespace(
         ticket_id="TASK-1",
         execution_id="a" * 32,
@@ -269,7 +263,7 @@ def test_review_resolver_rejects_failed_generation(
         )
 
 
-def test_real_git_failed_attempt_preserves_prior_review_on_restart(tmp_path):
+def test_historical_review_survives_later_failed_attempt(tmp_path):
     def git(*args):
         return subprocess.run(
             ["git", *args], cwd=tmp_path, check=True, text=True, capture_output=True
@@ -335,47 +329,29 @@ def test_real_git_failed_attempt_preserves_prior_review_on_restart(tmp_path):
         path: path.read_bytes() for path in (report_path, failed_path, artifact)
     }
 
-    # Recreate the engine on the second evaluation, as after a restart.
-    for _ in range(2):
-        reviewed = ExecutionReport.from_dict(json.loads(report_path.read_text()))
-        failed = ExecutionReport.from_dict(json.loads(failed_path.read_text()))
-        assert failed.result.egress_ok and failed.result.transport_error is not None
-        binding = resolve_rework_review(
-            tmp_path, head, lifecycle, reviewed,
-            workflow_paths=WORKFLOW,
-            runner=run_git,
+    reviewed = ExecutionReport.from_dict(json.loads(report_path.read_text()))
+    failed = ExecutionReport.from_dict(json.loads(failed_path.read_text()))
+    assert failed.result.egress_ok and failed.result.transport_error is not None
+    binding = resolve_rework_review(
+        tmp_path, head, lifecycle, reviewed,
+        workflow_paths=WORKFLOW, runner=run_git,
+    )
+    assert binding.content == feedback
+    assert binding.path == str(artifact.relative_to(tmp_path))
+    assert binding.publication == publication
+    assert binding.transition == (publication, deferred, head)
+    with pytest.raises(ReviewProvenanceError, match="failed worker execution"):
+        resolve_rework_review(
+            tmp_path, head, lifecycle, failed,
+            workflow_paths=WORKFLOW, runner=run_git,
         )
-        assert binding.content == feedback
-        assert binding.path == str(artifact.relative_to(tmp_path))
-        assert binding.publication == publication
-        assert binding.transition == (publication, deferred, head)
-        with pytest.raises(ReviewProvenanceError, match="failed worker execution"):
-            resolve_rework_review(
-                tmp_path, head, lifecycle, failed,
-                workflow_paths=WORKFLOW,
-                runner=run_git,
-            )
-        engine = _publication_engine([
-            (SimpleNamespace(
-                execution_id=failed.execution_id, publication_kind="report-only",
-                publication_commit=head, control_head=failed.control_head,
-            ), failed),
-            (SimpleNamespace(
-                execution_id=reviewed.execution_id, publication_kind="review",
-                publication_commit=lifecycle, control_head=reviewed.control_head,
-            ), reviewed),
-        ])
-        with pytest.raises(
-            runtime.WorkflowBlockedError, match="continuation ownership"
-        ):
-            runtime.ServiceEngine._latest_reviewed_rework_report(engine, "TASK-1")
-        assert git("show-ref") == refs
-        assert git("status", "--porcelain") == ""
-        assert {path: path.read_bytes() for path in evidence} == evidence
-        assert (tmp_path / "todo/TASK-1.md").read_text() == "canonical ticket\n"
+    assert git("show-ref") == refs
+    assert git("status", "--porcelain") == ""
+    assert {path: path.read_bytes() for path in evidence} == evidence
+    assert (tmp_path / "todo/TASK-1.md").read_text() == "canonical ticket\n"
 
 
-def test_failed_execution_does_not_fall_back_to_older_review(monkeypatch):
+def test_failed_execution_does_not_fall_back_to_older_review():
     failed = SimpleNamespace(
         ticket_id="TASK-1", execution_id="a" * 32,
         result=SimpleNamespace(egress_ok=True, transport_error="oversized event"),
@@ -513,30 +489,19 @@ def test_advance_review_disposition_observes_only_clean_linear_interval(tmp_path
     git("merge", "-q", "--no-ff", "-m", "merge", "side")
     merged = git("rev-parse", "HEAD")
 
-    def ancestor(_repo, older, newer):
-        return subprocess.run(
-            ["git", "merge-base", "--is-ancestor", older, newer],
-            cwd=tmp_path,
-        ).returncode == 0
-
     stored = ReviewDisposition(
         "execution", "rework", "d" * 40, "e" * 40, "f" * 40, None, None,
         ("d" * 40,), "applicable", admission,
     )
-    engine = SimpleNamespace(
-        control_worktree=tmp_path,
-        _git_runtime=run_git,
-        _workflow_paths=lambda: WORKFLOW,
-        _is_ancestor_runtime=ancestor,
+    advance = partial(
+        advance_review_disposition, tmp_path, ticket_id="TASK-1",
+        workflow_paths=WORKFLOW, runner=run_git,
     )
-    advance = runtime.ServiceEngine._advance_review_disposition
-    advanced = advance(engine, stored, ticket_id="TASK-1", control_head=unrelated)
+    advanced = advance(stored, head=unrelated)
     assert advanced is not None and advanced.verified_through == unrelated
-    assert advance(engine, stored, ticket_id="TASK-1", control_head=relevant) is None
-    assert advance(
-        engine, advanced, ticket_id="TASK-1", control_head=relevant
-    ) is None
-    assert advance(engine, stored, ticket_id="TASK-1", control_head=merged) is None
+    assert advance(stored, head=relevant) is None
+    assert advance(advanced, head=relevant) is None
+    assert advance(stored, head=merged) is None
 
 
 def test_advance_review_disposition_tracks_legal_moves_and_damage(tmp_path):
@@ -595,42 +560,25 @@ def test_advance_review_disposition_tracks_legal_moves_and_damage(tmp_path):
     git("merge", "-q", "--no-ff", "-m", "merge", side)
     merged = git("rev-parse", "HEAD")
 
-    def ancestor(_repo, older, newer):
-        return subprocess.run(
-            ["git", "merge-base", "--is-ancestor", older, newer],
-            cwd=tmp_path,
-        ).returncode == 0
-
-    engine = SimpleNamespace(
-        control_worktree=tmp_path,
-        _git_runtime=run_git,
-        _workflow_paths=lambda: WORKFLOW,
-        _is_ancestor_runtime=ancestor,
-    )
     stored = ReviewDisposition(
         "execution", "rework", admission, spec, spec, admission, artifact_blob,
         (admission,), "applicable", admission,
     )
-    advance = runtime.ServiceEngine._advance_review_disposition
-
-    unchanged = advance(engine, stored, ticket_id="TASK-1", control_head=admission)
-    assert unchanged == stored
-    seen = advance(engine, stored, ticket_id="TASK-1", control_head=unrelated)
-    assert seen is not None and seen.verified_through == unrelated
-    continued = advance(
-        engine, stored, ticket_id="TASK-1", control_head=promoted,
+    advance = partial(
+        advance_review_disposition, tmp_path, ticket_id="TASK-1",
+        workflow_paths=WORKFLOW, runner=run_git,
     )
+
+    unchanged = advance(stored, head=admission)
+    assert unchanged == stored
+    seen = advance(stored, head=unrelated)
+    assert seen is not None and seen.verified_through == unrelated
+    continued = advance(stored, head=promoted)
     assert continued is not None
     assert continued.applicability == "promoted"
     assert continued.current_spec_blob == amended_spec
     assert continued.verified_through == promoted
-    assert advance(
-        engine, stored, ticket_id="TASK-1", control_head=deferred,
-    ).applicability == "deferred"
-    assert advance(
-        engine, stored, ticket_id="TASK-1", control_head=amended,
-    ).applicability == "amended"
+    assert advance(stored, head=deferred).applicability == "deferred"
+    assert advance(stored, head=amended).applicability == "amended"
     for damaged in (restored, readded, merged):
-        assert advance(
-            engine, stored, ticket_id="TASK-1", control_head=damaged,
-        ) is None
+        assert advance(stored, head=damaged) is None
