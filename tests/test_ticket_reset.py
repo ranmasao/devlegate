@@ -1162,6 +1162,8 @@ def test_reset_ignores_discarded_historical_report_without_admission_row(owner):
     assert (root / f"{old_id}.json").exists()
 
     # A live (non-discarded) report with conflicting admission still refuses.
+    current_report = root / f"{newer.execution_id}.json"
+    legitimate_report = current_report.read_bytes()
     conflicting = build_execution_report(
         execution_id=newer.execution_id,
         ticket_id="T-1",
@@ -1172,14 +1174,21 @@ def test_reset_ignores_discarded_historical_report_without_admission_row(owner):
         workspace_head=None,
         run=WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None),
     )
-    (root / f"{newer.execution_id}.json").write_text(conflicting.to_json())
+    current_report.write_text(conflicting.to_json())
     git(owner.control_worktree, "add", "executions")
     git(owner.control_worktree, "commit", "-m", "conflicting live report")
     git(owner.control_worktree, "push", "origin", owner.control_branch)
+    before = owner._runtime_store.observe()
+    head = git(owner.control_worktree, "rev-parse", "HEAD").stdout
     with pytest.raises(ValueError, match="differs from immutable admission"):
         admit(owner, "T-1")
+    assert owner._runtime_store.observe() == before
+    assert git(owner.control_worktree, "rev-parse", "HEAD").stdout == head
 
     # A live report with missing admission still refuses before effects.
+    # Restore the exact legitimate report so only the missing admission is invalid,
+    # independent of the generated execution ID's position in report filename order.
+    current_report.write_bytes(legitimate_report)
     live_id = "1" * 32
     live = build_execution_report(
         execution_id=live_id,
@@ -1195,5 +1204,9 @@ def test_reset_ignores_discarded_historical_report_without_admission_row(owner):
     git(owner.control_worktree, "add", "executions")
     git(owner.control_worktree, "commit", "-m", "live report without admission")
     git(owner.control_worktree, "push", "origin", owner.control_branch)
+    before = owner._runtime_store.observe()
+    head = git(owner.control_worktree, "rev-parse", "HEAD").stdout
     with pytest.raises(DevlegateError, match="missing execution admission"):
         admit(owner, "T-1")
+    assert owner._runtime_store.observe() == before
+    assert git(owner.control_worktree, "rev-parse", "HEAD").stdout == head
