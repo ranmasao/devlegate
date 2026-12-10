@@ -19,6 +19,18 @@ and proof boundary (real IPC, process identity, Git/SQLite effects and recovery
 where applicable). Avoid `./dev check`, unrestricted pytest and repeated full
 local suites during iteration. Before claiming `completed`, pass the final
 focused tests for the whole assignment, `./dev lint` across `src tests tools`
-and `git diff --check`. Fix and rerun failed checks; report unavailable checks
-honestly. Include exact focused commands and actual results in the structured
-report, with required research findings and relevant limitations.
+and a cumulative whitespace/conflict-marker check. Prefer Change Explorer
+`check(BASE, WORKTREE)` when available; `check(HEAD, WORKTREE)` during editing
+does not replace this final comparison. Follow all necessary continuation pages;
+only a complete clean result establishes no findings. Partial or unavailable
+results are not clean. Resolve findings required by project conventions and
+repeat affected validation after relevant edits.
+
+If the tool or cumulative comparison is unavailable, use a permitted equivalent
+against the accessible admitted base covering all actual cumulative assignment
+changes: retained task changes, staged and unstaged edits, and eligible new
+files at their final editable contents. A narrower `git diff --check` alone is
+not equivalent. Do not access private Git history to construct a fallback.
+Fix and rerun failed checks; report unavailable or incomplete required validation
+honestly. Include exact focused commands, check comparisons and actual results
+in the structured report, with required research findings and relevant limitations.

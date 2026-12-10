@@ -81,10 +81,27 @@ Runs the serial test suite and lint checks, returning a failure if either fails.
 For worker iterations, select focused tests by behavioral domain and proof
 boundary, including stronger tests for process, IPC, durable state, or recovery
 changes. Before a worker claims completion, its final focused tests, `./dev lint`,
-and `git diff --check` must pass. Avoid repeating an unchanged full local suite
-just to reproduce CI. Local tests are a cheap defect filter, not complete
-regression proof. The project-owned [Reviewer guidance](../.devlegate/reviewer.md)
-defines the separate hosted acceptance gate.
+and a cumulative whitespace/conflict-marker check must pass. Prefer Change
+Explorer `check(BASE, WORKTREE)` when available. `check(HEAD, WORKTREE)` is useful
+during editing but does not replace the final cumulative comparison. Follow all
+necessary continuation pages: only a complete clean result establishes no
+findings; partial or unavailable output is not clean. Resolve findings required
+by project conventions and repeat affected validation after relevant edits.
+
+If the tool or cumulative comparison is unavailable, use a permitted equivalent
+against the accessible admitted base covering the actual cumulative assignment
+changes, including retained task changes, staged and unstaged edits, and eligible
+new files at their final editable contents. For example, check a complete diff
+against that base and separately check eligible new-file contents omitted by
+Git's tracked diff. A narrower `git diff --check` alone is not equivalent. Do not
+access private Git history to build a fallback. Report unavailable or incomplete
+required validation honestly, including coverage limitations and actual results.
+See [Change Explorer](change-explorer.md) for comparison and pagination semantics.
+
+Avoid repeating an unchanged full local suite just to reproduce CI. Local tests
+and live checks are a cheap defect filter, not immutable QA evidence. The
+project-owned [Reviewer guidance](../.devlegate/reviewer.md) defines the separate
+hosted acceptance gate on the exact published checkpoint.
 
 ### Lifecycle outcomes and quiescent upgrade
 

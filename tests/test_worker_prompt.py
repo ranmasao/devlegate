@@ -164,7 +164,7 @@ def test_project_instructions_compose_with_common_report_contract():
         result, "Core Worker Contract",
     )
     assert "actual results" in untrusted_section(result, "Project Worker Instructions")
-    assert "structured\nreport" in untrusted_section(
+    assert "structured report" in untrusted_section(
         result, "Project Worker Instructions",
     )
 
@@ -192,7 +192,7 @@ def test_project_practices_and_acceptance_gate_are_routed_only_to_their_roles(
         "actual production producers, consumers and\nreachable paths",
         "fixtures manufacturing obsolete contracts", "removal or replacement condition",
         "one-off tools or tests without an\nongoing purpose", "./dev lint",
-        "git diff --check", "Python 3.12+",
+        "cumulative whitespace/conflict-marker check", "Python 3.12+",
     ):
         assert practice in devlegate
         assert practice not in unrelated
@@ -207,6 +207,46 @@ def test_project_practices_and_acceptance_gate_are_routed_only_to_their_roles(
     if instructions is not None:
         assert (untrusted_section(unrelated, "Project Worker Instructions")
                 == instructions)
+
+
+@pytest.mark.parametrize("directive", list(WorkDirective))
+@pytest.mark.parametrize("explorer", [False, True])
+def test_cumulative_validation_policy_with_and_without_explorer(directive, explorer):
+    worker = files("devlegate").joinpath("../../.devlegate/worker.md").read_text()
+    project = WorkerProjectContext(
+        "a" * 40, "b" * 40,
+        (WorkerContextDocument(".devlegate/worker.md", "c" * 40, worker),),
+    )
+    result = prompt(directive, project=project, change_explorer_available=explorer)
+    policy = untrusted_section(result, "Project Worker Instructions")
+    assert policy == worker
+    assert ("## Change Explorer\n" in result) is explorer
+    guidance = [policy]
+    if explorer:
+        optional = section(result, "Change Explorer")
+        assert "Where project/assignment policy requires" in optional
+        assert "advisory, not an automatic fix or failure" in optional
+        assert "not immutable checkpoint QA evidence" in optional
+        guidance.append(optional)
+    for text in guidance:
+        normalized = " ".join(text.split())
+        for requirement in (
+            "check(BASE, WORKTREE)", "check(HEAD, WORKTREE)",
+            "does not replace", "continuation pages", "complete clean result",
+            "not clean", "repeat affected validation after relevant edits",
+            "tool or cumulative comparison is unavailable", "permitted equivalent",
+            "retained task changes", "staged and unstaged edits", "eligible new",
+            "final editable contents", "narrower `git diff --check` alone",
+            "not equivalent", "unavailable or incomplete required validation honestly",
+        ):
+            assert requirement in normalized
+    assert "Do not access private Git history" in policy
+    unrelated = prompt(directive, change_explorer_available=explorer)
+    assert "Project Worker Instructions" not in unrelated
+    assert "./dev lint" not in unrelated
+    assert "Before claiming `completed`, pass" not in unrelated
+    for title in ("Core Worker Contract", "Engineering Principles"):
+        assert "check(BASE, WORKTREE)" not in section(result, title)
 
 
 @pytest.mark.parametrize("directive", list(WorkDirective))
