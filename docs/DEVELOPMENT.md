@@ -421,6 +421,11 @@ described below. It does not create implementation continuation authority.
 
 ### Operational implementation admission
 
+The unfinished resource-authorization store foundation, production consumer map
+and isolated measurements are recorded in
+[logical resource authorization work](resource-authorization-work.md). That work
+has not yet replaced the live resource dictionary/intent-file protocol.
+
 Fresh project databases retain immutable `execution` rows and small `cycle` rows
 alongside the coordinator JSON. A cycle starts only at actual implementation
 admission; its identity is that first execution ID. Successor admissions link the

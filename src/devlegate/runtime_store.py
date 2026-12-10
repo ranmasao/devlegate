@@ -143,6 +143,108 @@ _ADMISSION_SCHEMA = {
 }
 
 
+# Resource authorization and actual execution admission are different facts.
+# In particular, reserving an active-transfer target must not advance a cycle.
+_RESOURCE_SCHEMA = {
+    "resource_intent": (
+        "CREATE TABLE resource_intent ("
+        "generation TEXT PRIMARY KEY NOT NULL CHECK (length(generation) = 64 "
+        "AND generation NOT GLOB '*[^0-9a-f]*'), "
+        "execution_id TEXT UNIQUE NOT NULL CHECK (length(execution_id) > 0), "
+        "ticket_id TEXT NOT NULL CHECK (length(ticket_id) > 0), "
+        "effective_base TEXT NOT NULL CHECK (length(effective_base) = 40 "
+        "AND effective_base NOT GLOB '*[^0-9a-f]*'), "
+        "common_dir TEXT NOT NULL CHECK (substr(common_dir, 1, 1) = '/'), "
+        "worktree_path TEXT NOT NULL CHECK (substr(worktree_path, 1, 1) = '/'), "
+        "local_ref TEXT NOT NULL CHECK (local_ref LIKE 'refs/heads/%'), "
+        "remote_name TEXT NOT NULL CHECK (length(remote_name) > 0), "
+        "remote_endpoint TEXT NOT NULL CHECK (length(remote_endpoint) > 0), "
+        "upstream_ref TEXT NOT NULL CHECK (upstream_ref LIKE 'refs/heads/%'), "
+        "prior_local TEXT CHECK (length(prior_local) = 40 "
+        "AND prior_local NOT GLOB '*[^0-9a-f]*'), "
+        "prior_upstream TEXT CHECK (length(prior_upstream) = 40 "
+        "AND prior_upstream NOT GLOB '*[^0-9a-f]*'), "
+        "prior_path_exists INTEGER NOT NULL CHECK (prior_path_exists IN (0, 1)), "
+        "prior_registration TEXT CHECK (json_valid(prior_registration) "
+        "AND json_type(prior_registration) = 'object'), "
+        "predecessor_generation TEXT REFERENCES resource_intent(generation), "
+        "transfer_origin TEXT CHECK (length(transfer_origin) = 64 "
+        "AND transfer_origin NOT GLOB '*[^0-9a-f]*'), "
+        "reserved_control TEXT CHECK (length(reserved_control) = 40 "
+        "AND reserved_control NOT GLOB '*[^0-9a-f]*'), "
+        "reserved_spec_blob TEXT CHECK (length(reserved_spec_blob) = 40 "
+        "AND reserved_spec_blob NOT GLOB '*[^0-9a-f]*'), "
+        "reserved_base TEXT CHECK (length(reserved_base) = 40 "
+        "AND reserved_base NOT GLOB '*[^0-9a-f]*'), "
+        "required_admission TEXT GENERATED ALWAYS AS "
+        "(CASE WHEN reserved_control IS NULL THEN generation END) VIRTUAL "
+        "REFERENCES resource_admission(generation) DEFERRABLE INITIALLY DEFERRED, "
+        "UNIQUE(generation, execution_id, ticket_id), "
+        "CHECK (predecessor_generation IS NULL "
+        "OR predecessor_generation != generation), "
+        "CHECK ((reserved_control IS NULL) = (reserved_spec_blob IS NULL) "
+        "AND (reserved_control IS NULL) = (reserved_base IS NULL)), "
+        "CHECK (reserved_control IS NULL OR "
+        "(transfer_origin IS NOT NULL AND predecessor_generation IS NOT NULL)))"
+    ),
+    "resource_intent_ticket": (
+        "CREATE INDEX resource_intent_ticket ON resource_intent(ticket_id, generation)"
+    ),
+    "resource_intent_no_update": (
+        "CREATE TRIGGER resource_intent_no_update BEFORE UPDATE ON resource_intent "
+        "BEGIN SELECT RAISE(ABORT, 'resource authorization is immutable'); END"
+    ),
+    "resource_intent_no_delete": (
+        "CREATE TRIGGER resource_intent_no_delete BEFORE DELETE ON resource_intent "
+        "BEGIN SELECT RAISE(ABORT, 'resource authorization is retained'); END"
+    ),
+    "resource_intent_predecessor": (
+        "CREATE TRIGGER resource_intent_predecessor BEFORE INSERT ON resource_intent "
+        "WHEN NEW.predecessor_generation IS NOT NULL AND NOT EXISTS "
+        "(SELECT 1 FROM resource_intent p "
+        "WHERE p.generation = NEW.predecessor_generation "
+        "AND p.ticket_id = NEW.ticket_id AND p.common_dir = NEW.common_dir "
+        "AND p.worktree_path = NEW.worktree_path AND p.local_ref = NEW.local_ref) "
+        "BEGIN SELECT RAISE(ABORT, 'resource predecessor identity differs'); END"
+    ),
+    "resource_admission": (
+        "CREATE TABLE resource_admission ("
+        "generation TEXT PRIMARY KEY NOT NULL, "
+        "execution_id TEXT UNIQUE NOT NULL REFERENCES execution(execution_id), "
+        "ticket_id TEXT NOT NULL, "
+        "FOREIGN KEY (generation, execution_id, ticket_id) "
+        "REFERENCES resource_intent(generation, execution_id, ticket_id))"
+    ),
+    "resource_admission_matches": (
+        "CREATE TRIGGER resource_admission_matches BEFORE INSERT ON resource_admission "
+        "WHEN NOT EXISTS (SELECT 1 FROM resource_intent r "
+        "JOIN execution e ON e.execution_id = r.execution_id "
+        "JOIN cycle c ON c.cycle_id = e.cycle_id "
+        "WHERE r.generation = NEW.generation AND e.execution_id = NEW.execution_id "
+        "AND c.ticket_id = NEW.ticket_id AND r.ticket_id = c.ticket_id "
+        "AND (r.reserved_control IS NULL OR "
+        "(r.reserved_control = e.admitted_control "
+        "AND r.reserved_spec_blob = e.admitted_spec_blob "
+        "AND r.reserved_base = e.admitted_base AND EXISTS "
+        "(SELECT 1 FROM resource_admission source_link "
+        "JOIN execution source ON source.execution_id = source_link.execution_id "
+        "WHERE source_link.generation = r.predecessor_generation "
+        "AND source.cycle_id = e.cycle_id)))) "
+        "BEGIN SELECT RAISE(ABORT, 'resource admission identity differs'); END"
+    ),
+    "resource_admission_no_update": (
+        "CREATE TRIGGER resource_admission_no_update "
+        "BEFORE UPDATE ON resource_admission "
+        "BEGIN SELECT RAISE(ABORT, 'resource admission link is immutable'); END"
+    ),
+    "resource_admission_no_delete": (
+        "CREATE TRIGGER resource_admission_no_delete "
+        "BEFORE DELETE ON resource_admission "
+        "BEGIN SELECT RAISE(ABORT, 'resource admission link is retained'); END"
+    ),
+}
+
+
 class RuntimeStoreError(Exception):
     """The local runtime state could not be accessed."""
 
@@ -235,6 +337,85 @@ class AdmissionRequest:
 
 
 @dataclass(frozen=True)
+class ReservedResourceAssignment:
+    """Original assignment preconditions for a not-yet-admitted transfer target.
+
+    These are reservation facts, not an execution admission. Ordinary resources
+    obtain these coordinates from their actual execution row instead.
+    """
+
+    control: str
+    spec_blob: str
+    base: str
+
+
+@dataclass(frozen=True)
+class ResourceAuthorization:
+    """Immutable resource-specific authorization, separate from effect receipts."""
+
+    generation: str
+    execution_id: str
+    ticket_id: str
+    effective_base: str
+    common_dir: str
+    worktree_path: str
+    local_ref: str
+    remote_name: str
+    remote_endpoint: str
+    upstream_ref: str
+    prior_local: str | None
+    prior_upstream: str | None
+    prior_path_exists: bool
+    # Frozen key/value pairs describe only Git's exact registration observation.
+    prior_registration: tuple[tuple[str, str | None], ...] | None = None
+    predecessor_generation: str | None = None
+    transfer_origin: str | None = None
+    reservation: ReservedResourceAssignment | None = None
+
+    def __post_init__(self) -> None:
+        registration = self.prior_registration
+        if registration is not None:
+            fields = dict(registration)
+            if (type(registration) is not tuple
+                    or len(fields) != len(registration)
+                    or not {"path", "head"} <= fields.keys()
+                    or not {"branch", "bare", "detached"} & fields.keys()
+                    or fields.keys() - {
+                        "path", "head", "branch", "bare", "detached", "locked",
+                        "prunable",
+                    }
+                    or any(not isinstance(value, (str, type(None)))
+                           for value in fields.values())):
+                raise RuntimeStoreError("invalid resource registration observation")
+            object.__setattr__(
+                self, "prior_registration", tuple(sorted(fields.items())),
+            )
+
+    def columns(self) -> tuple[object, ...]:
+        reservation = self.reservation
+        return (
+            self.generation, self.execution_id, self.ticket_id, self.effective_base,
+            self.common_dir, self.worktree_path, self.local_ref, self.remote_name,
+            self.remote_endpoint, self.upstream_ref, self.prior_local,
+            self.prior_upstream, int(self.prior_path_exists),
+            (None if self.prior_registration is None else
+             json.dumps(dict(self.prior_registration), sort_keys=True)),
+            self.predecessor_generation, self.transfer_origin,
+            reservation.control if reservation else None,
+            reservation.spec_blob if reservation else None,
+            reservation.base if reservation else None,
+        )
+
+
+@dataclass(frozen=True)
+class ResourceSubject:
+    """One indexed authorization and its separately attributable actual admission."""
+
+    authorization: ResourceAuthorization
+    admission: ExecutionAdmission | None
+
+
+@dataclass(frozen=True)
 class OperationalObservation:
     """One coherent local read, without projecting an old assignment dictionary."""
 
@@ -289,7 +470,21 @@ class RuntimeStore(Protocol):
         self, state: dict[str, object], admission: AdmissionRequest, *,
         expected_revision: str,
         dispositions: tuple[ReviewDisposition, ...] = (),
+        resource: ResourceAuthorization | None = None,
     ) -> None: ...
+
+    def reserve_resource(
+        self, state: dict[str, object], resource: ResourceAuthorization, *,
+        expected_revision: str,
+    ) -> None: ...
+
+    def resource_for_generation(self, generation: str) -> ResourceSubject: ...
+
+    def resource_for_execution(self, execution_id: str) -> ResourceSubject: ...
+
+    def resources_for_ticket(
+        self, ticket_id: str, *, after: str = "", limit: int = 100,
+    ) -> tuple[ResourceSubject, ...]: ...
 
     def settle(
         self, state: dict[str, object], execution_ids: tuple[str, ...], *,
@@ -307,7 +502,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 5
+    schema_version = 6
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -362,14 +557,13 @@ class SQLiteRuntimeStore:
         ).fetchone()
         if authority is None:
             raise RuntimeStoreError("runtime database authority schema is incomplete")
-        for name, declaration in _ADMISSION_SCHEMA.items():
-            if connection.execute(
-                "SELECT sql FROM sqlite_master WHERE name = ?",
-                (name,),
-            ).fetchone() != (declaration,):
-                raise RuntimeStoreError(
-                    "runtime database admission schema is incomplete"
-                )
+        declarations = _ADMISSION_SCHEMA | _RESOURCE_SCHEMA
+        observed = dict(connection.execute(
+            "SELECT name, sql FROM sqlite_master WHERE name IN ("
+            + ", ".join("?" for _ in declarations) + ")", tuple(declarations),
+        ))
+        if observed != declarations:
+            raise RuntimeStoreError("runtime database admission schema is incomplete")
 
     @staticmethod
     def _initialize_schema(connection: sqlite3.Connection) -> None:
@@ -402,7 +596,7 @@ class SQLiteRuntimeStore:
                 "repository TEXT NOT NULL"
                 ")"
             )
-            for declaration in _ADMISSION_SCHEMA.values():
+            for declaration in (_ADMISSION_SCHEMA | _RESOURCE_SCHEMA).values():
                 connection.execute(declaration)
         if version != SQLiteRuntimeStore.schema_version:
             connection.execute(
@@ -505,6 +699,7 @@ class SQLiteRuntimeStore:
         self, state: dict[str, object], admission: AdmissionRequest, *,
         expected_revision: str,
         dispositions: tuple[ReviewDisposition, ...] = (),
+        resource: ResourceAuthorization | None = None,
     ) -> None:
         """Admit and bind in the same owner CAS transaction, before effects."""
         if not isinstance(expected_revision, str) or not expected_revision:
@@ -513,7 +708,109 @@ class SQLiteRuntimeStore:
             raise RuntimeStoreError("admission does not match coordinator binding")
         self._replace(
             state, expected_revision=expected_revision, admission=admission,
-            dispositions=dispositions,
+            dispositions=dispositions, resource=resource,
+        )
+
+    def reserve_resource(
+        self, state: dict[str, object], resource: ResourceAuthorization, *,
+        expected_revision: str,
+    ) -> None:
+        """Authorize a pending transfer atomically, without admitting its execution."""
+        if not isinstance(expected_revision, str) or not expected_revision:
+            raise RuntimeStoreError(
+                "resource reservation requires an observed revision"
+            )
+        progress = state.get("transfer_progress")
+        if (resource.reservation is None or not isinstance(progress, dict)
+                or progress.get("active_generation") != resource.generation):
+            raise RuntimeStoreError(
+                "resource reservation requires its exact pending transfer"
+            )
+        self._replace(state, expected_revision=expected_revision, resource=resource)
+
+    @staticmethod
+    def _resource_subject(
+        connection: sqlite3.Connection, row: tuple[object, ...],
+    ) -> ResourceSubject:
+        registration = json.loads(row[13]) if row[13] is not None else None
+        if registration is not None and (
+            not isinstance(registration, dict)
+            or any(not isinstance(key, str)
+                   or not isinstance(value, (str, type(None)))
+                   for key, value in registration.items())
+        ):
+            raise RuntimeStoreError("invalid resource registration observation")
+        authorization = ResourceAuthorization(
+            *row[:12], bool(row[12]),
+            (tuple(sorted(registration.items())) if registration is not None else None),
+            row[14], row[15],
+            (ReservedResourceAssignment(*row[16:19]) if row[16] is not None else None),
+        )
+        link = connection.execute(
+            "SELECT execution_id FROM resource_admission WHERE generation = ?",
+            (authorization.generation,),
+        ).fetchone()
+        admission = SQLiteRuntimeStore._admission(connection, link[0]) if link else None
+        reservation = authorization.reservation
+        if admission is None and (reservation is None or link is not None):
+            raise RuntimeStoreError("resource authorization has no actual admission")
+        if admission is not None and (
+            admission.execution_id != authorization.execution_id
+            or admission.ticket_id != authorization.ticket_id
+            or (reservation is not None and (
+                reservation.control != admission.admitted_control
+                or reservation.spec_blob != admission.admitted_spec_blob
+                or reservation.base != admission.admitted_base
+            ))
+        ):
+            raise RuntimeStoreError("resource admission identity differs")
+        return ResourceSubject(authorization, admission)
+
+    def _read_resources(
+        self, clause: str, parameters: tuple[object, ...],
+    ) -> tuple[ResourceSubject, ...]:
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN")
+            rows = connection.execute(
+                f"SELECT * FROM resource_intent WHERE {clause}", parameters,
+            ).fetchall()
+            return tuple(self._resource_subject(connection, row) for row in rows)
+        except (sqlite3.Error, ValueError, TypeError) as error:
+            raise RuntimeStoreError(
+                f"cannot read resource authorization: {error}"
+            ) from error
+        finally:
+            connection.close()
+
+    def resource_for_generation(self, generation: str) -> ResourceSubject:
+        """Exact primary-key lookup; neither files nor receipts can supply authority."""
+        subjects = self._read_resources("generation = ?", (generation,))
+        if not subjects:
+            raise RuntimeStoreError(f"missing resource authorization: {generation}")
+        return subjects[0]
+
+    def resource_for_execution(self, execution_id: str) -> ResourceSubject:
+        """Exact unique reserved-execution lookup, including pre-admission targets."""
+        subjects = self._read_resources("execution_id = ?", (execution_id,))
+        if not subjects:
+            raise RuntimeStoreError(
+                f"missing resource authorization for execution: {execution_id}"
+            )
+        return subjects[0]
+
+    def resources_for_ticket(
+        self, ticket_id: str, *, after: str = "", limit: int = 100,
+    ) -> tuple[ResourceSubject, ...]:
+        """Bounded ticket-local inventory; generation ordering is not chronology."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise RuntimeStoreError(
+                "resource inventory limit must be between 1 and 100"
+            )
+        return self._read_resources(
+            "ticket_id = ? AND generation > ? ORDER BY generation LIMIT ?",
+            (ticket_id, after, limit),
         )
 
     def settle(
@@ -952,6 +1249,7 @@ class SQLiteRuntimeStore:
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
         review_observation: tuple[str, str, str] | None = None,
+        resource: ResourceAuthorization | None = None,
     ) -> None:
         payload = json.dumps(state, sort_keys=True)
         connection = None
@@ -987,6 +1285,10 @@ class SQLiteRuntimeStore:
                 )
             if admission is not None:
                 self._admit(connection, admission)
+            if resource is not None:
+                self._record_resource(connection, state, resource, admission)
+            if admission is not None:
+                self._link_resource(connection, state, admission)
             for execution_id in close:
                 admitted = self._admission(connection, execution_id)
                 if admitted is None:
@@ -1031,6 +1333,99 @@ class SQLiteRuntimeStore:
         finally:
             if connection is not None:
                 connection.close()
+
+    @staticmethod
+    def _record_resource(
+        connection: sqlite3.Connection, state: dict[str, object],
+        resource: ResourceAuthorization, admission: AdmissionRequest | None,
+    ) -> None:
+        if type(resource.prior_path_exists) is not bool:
+            raise RuntimeStoreError("resource path observation must be boolean")
+        if resource.reservation is None:
+            if (admission is None
+                    or resource.execution_id != admission.execution_id
+                    or resource.ticket_id != admission.ticket_id):
+                raise RuntimeStoreError(
+                    "ordinary resource intent requires its atomic admission"
+                )
+        elif admission is None:
+            progress = state.get("transfer_progress")
+            source = connection.execute(
+                "SELECT e.execution_id FROM resource_admission r "
+                "JOIN execution e ON e.execution_id = r.execution_id "
+                "JOIN cycle c ON c.cycle_id = e.cycle_id "
+                "WHERE r.generation = ? AND c.closed = 0",
+                (resource.predecessor_generation,),
+            ).fetchone()
+            if (not isinstance(progress, dict)
+                    or progress.get("active_generation") != resource.generation
+                    or state.get("execution_resource_generation")
+                    != resource.predecessor_generation
+                    or source != (state.get("execution_id"),)):
+                raise RuntimeStoreError(
+                    "reserved resource differs from pending transfer source"
+                )
+            if SQLiteRuntimeStore._admission(
+                connection, resource.execution_id,
+            ) is not None:
+                raise RuntimeStoreError("cannot reserve an already admitted execution")
+        else:
+            raise RuntimeStoreError("a reservation must precede actual admission")
+        columns = resource.columns()
+        existing = connection.execute(
+            "SELECT * FROM resource_intent WHERE generation = ?",
+            (resource.generation,),
+        ).fetchone()
+        if existing is not None:
+            if existing[:19] != columns:
+                raise RuntimeStoreError("resource authorization identity changed")
+            return
+        connection.execute(
+            "INSERT INTO resource_intent VALUES ("
+            + ", ".join("?" for _ in columns) + ")",
+            columns,
+        )
+
+    @staticmethod
+    def _link_resource(
+        connection: sqlite3.Connection, state: dict[str, object],
+        admission: AdmissionRequest,
+    ) -> None:
+        row = connection.execute(
+            "SELECT generation, ticket_id, reserved_control FROM resource_intent "
+            "WHERE execution_id = ?", (admission.execution_id,),
+        ).fetchone()
+        # TODO(G2): require a resource here once all production admissions pass an
+        # authorization and all live consumers use generation references.
+        if row is None:
+            return
+        generation, ticket_id, reserved_control = row
+        if state.get("execution_resource_generation") != generation:
+            raise RuntimeStoreError(
+                "resource admission differs from coordinator generation"
+            )
+        existing = connection.execute(
+            "SELECT execution_id FROM resource_admission WHERE generation = ?",
+            (generation,),
+        ).fetchone()
+        if existing is not None:
+            return
+        if reserved_control is not None:
+            previous = connection.execute(
+                "SELECT payload FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            progress = (
+                (json.loads(previous[0]).get("transfer_progress") or {})
+                if previous else {}
+            )
+            if progress.get("active_generation") != generation:
+                raise RuntimeStoreError(
+                    "resource reservation is not the pending transfer target"
+                )
+        connection.execute(
+            "INSERT INTO resource_admission VALUES (?, ?, ?)",
+            (generation, admission.execution_id, ticket_id),
+        )
 
     def supervision_authority(self) -> dict[str, str] | None:
         result = self._read_authority()
