@@ -421,10 +421,10 @@ def test_actual_unrelated_execution_branch_keeps_hosted_service_available(
         time.sleep(0.01)
     snapshot = engine.service_snapshot()
     assert "bound execution workspace is unsafe" in snapshot.blocked_reason
-    assert "historical workspace reconstruction is unsupported" in (
+    assert "creation is ambiguous or resources are foreign" in (
         snapshot.blocked_reason
     )
-    assert "unrelated to planned code revision" in snapshot.blocked_reason
+    assert "exact generation receipt required" in snapshot.blocked_reason
     assert thread.is_alive()
     assert not (workspace.path / "unrelated.txt").exists()
     stop_event.set()

@@ -3911,9 +3911,19 @@ def test_automatic_repair_cannot_transfer_unbound_historical_resources(
     before_reports = {
         path.name: path.read_bytes() for path in (control / "executions/T-1").glob("*")
     }
-    with pytest.raises(DevlegateError, match="no current generation authority"):
+    with devlegate._lock():
+        devlegate._observe_workflow_index(
+            git(control, "rev-parse", "HEAD").stdout.strip(),
+        )
+    before_state = devlegate._runtime_store.observe()
+    before_refs = git(working, "show-ref").stdout
+    with pytest.raises(DevlegateError, match="exact generation receipt required"):
         run_test_iteration(devlegate)
     assert calls == []
+    # The owner may commit its unchanged observation under a new CAS revision;
+    # refusal must preserve the coordinator subject and all resource facts.
+    assert devlegate._runtime_store.observe()[0] == before_state[0]
+    assert git(working, "show-ref").stdout == before_refs
     assert devlegate._state["execution_id"] == "current"
     assert git(workspace.path, "rev-parse", "HEAD").stdout.strip() == old_head
     assert (workspace.path / "old.txt").read_text() == "old\n"

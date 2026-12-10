@@ -840,7 +840,7 @@ def test_execution_prompt_cli_over_real_owner_socket(
     owner.begin_hosted_owner()
     server.start()
     state = owner._runtime_store.observe()
-    before = snapshot(owner.repo.parent)
+    before = durable_snapshot(owner.repo.parent)
 
     def cli_request(flags, include_prompt):
         monkeypatch.setattr(sys, "argv", [
@@ -887,14 +887,14 @@ def test_execution_prompt_cli_over_real_owner_socket(
             assert "ADMITTED ASSIGNMENT: café 界 🙂" in explicit
             assert "\\u001b[2J" in explicit
             assert not set(explicit).intersection("\x1b\x00\r\x85\u202e")
-        assert snapshot(owner.repo.parent) == before
+        assert durable_snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == state
         if output == "--json":
             artifact = control / observation["report"]["report_artifact"]
             artifact.write_text("REWRITTEN ARTIFACT MUST NOT REPLACE REPORT\n")
             git(control, "add", ".")
             git(control, "commit", "-m", "rewrite immutable artifact fixture")
-            changed_before = snapshot(owner.repo.parent)
+            changed_before = durable_snapshot(owner.repo.parent)
             changed = request(socket, "inspect", {
                 "object_type": "execution", "object_id": identifier,
             })
@@ -903,7 +903,7 @@ def test_execution_prompt_cli_over_real_owner_socket(
             assert any("immutable artifact changed" in item
                        for item in changed["blockers"])
             assert "REWRITTEN ARTIFACT" not in json.dumps(changed)
-            assert snapshot(owner.repo.parent) == changed_before
+            assert durable_snapshot(owner.repo.parent) == changed_before
     finally:
         server.stop()
         owner.end_hosted_owner()

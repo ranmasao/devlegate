@@ -137,6 +137,12 @@ prompt/report historical inspection has an analogous availability distinction.
 ## Independent witnesses that must remain
 
 The relational subject is authorization, not evidence that an effect happened.
+Read-only pre-worker classification enforces exclusive fresh creation as well:
+an unchanged prior observation of a foreign branch, upstream ref, path or
+registration is not adoption authority. A branch registered at a different path
+also blocks fresh preparation. Exact predecessor handoff and reviewed transfer
+retain their separate preparation and retirement proofs. A later preparation
+refusal cannot justify advertising a foreign fresh workspace as runnable.
 The following mechanisms remain live and are not retired by this foundation:
 
 - Exclusive worktree directory creation, `reservation.json`, the generation
@@ -289,7 +295,8 @@ The authorization-copy file fsync and post-write parent fsync are eliminated;
 directory allocation is still required for independent effect evidence. Pin journals
 and independent physical/effect/process witnesses remain.
 
-The final cumulative `git diff --numstat` against that admitted baseline reports
+At the production-substitution checkpoint, cumulative `git diff --numstat`
+against that admitted baseline reported
 production +795/-271 lines across the eight touched source modules and packaging:
 binding +136/-108; runtime +96/-59; store +440/-11; validation +9/-33;
 active transfer +15/-11; transfer transaction +13/-2; reset +43/-29;

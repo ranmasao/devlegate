@@ -61,14 +61,55 @@ def _bound_cleanup_workspace(manager, control, base, execution_id, *, owner=None
     workspace = binding.prepare(remote_head=None)
     if owner is not None:
         owner._save_state("idle", clear_execution=True)
+    else:
+        # Isolated effect fixtures retain admission without leaving a partial
+        # coordinator pretending to be runnable by a later real service owner.
+        store = binding.store(manager)
+        payload, revision = store.observe()
+        payload.pop("execution_id", None)
+        payload.pop("execution_resource_generation", None)
+        payload.update(
+            phase="idle", local_head=base, remote_head=base, changed_paths="",
+            control_head=binding.intent["control"],
+        )
+        store.replace(payload, expected_revision=revision)
     return workspace, binding.intent["generation"]
 
 
 def _publish_done_execution(
     control, workspace, ticket_id, checkpoint, execution_id, *, trailers=True,
-    generation=None,
+    generation=None, owner=None,
 ):
     """Publish one completed execution through the normal admission history."""
+    if owner is not None:
+        from unittest.mock import patch
+
+        # Exercise publication/disposition retention, not just its Git projection.
+        admission = owner._runtime_store.execution(execution_id)
+        owner._save_state(
+            "agent_pending", clear_execution=True,
+            execution_id=execution_id, execution_base_head=checkpoint,
+            execution_branch=workspace.branch, execution_path=str(workspace.path),
+            execution_resource_generation=generation, execution_remote_head=None,
+            local_head=checkpoint, remote_head=checkpoint, changed_paths="",
+            control_head=admission.admitted_control, worker_identity=None,
+        )
+        with patch.object(owner._workers, "run", return_value=WorkerRunResult(
+            0, None, WorkerClaim("completed", "done", (), ()), None,
+        )):
+            assert run_test_iteration(owner) == 0
+        (control / f"kanban/review/{ticket_id}.md").rename(
+            control / f"kanban/accepted/{ticket_id}.md",
+        )
+        git(control, "add", "-A")
+        git(control, "commit", "-m", f"accept {ticket_id}")
+        git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
+        with (
+            patch.object(owner, "_finish_integrated_workspace_cleanup"),
+            patch.object(owner, "_reconcile_workspace_backlog"),
+        ):
+            assert run_test_iteration(owner) == 0
+        return
     control_head = git(control, "rev-parse", "HEAD").stdout.strip()
     ExecutionReportStore(control).write(
         _cleanup_report(
@@ -1343,6 +1384,8 @@ def test_hosted_cleanup_retires_later_proven_execution_after_blocked_first(tmp_p
         )
     git(control, "add", "kanban/todo")
     git(control, "commit", "-m", "add cleanup candidates")
+    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
+    engine = Devlegate(config)
     workspaces = {}
     for ticket_id in ("T-1", "T-2"):
         manager = ExecutionWorkspaceManager(
@@ -1351,56 +1394,12 @@ def test_hosted_cleanup_retires_later_proven_execution_after_blocked_first(tmp_p
             ticket_id,
         )
         workspace, generation = _bound_cleanup_workspace(
-            manager, control, base, f"cleanup-{ticket_id}",
+            manager, control, base, f"cleanup-{ticket_id}", owner=engine,
         )
         workspaces[ticket_id] = workspace
-        assert (
-            git(
-                working,
-                "push",
-                "origin",
-                f"{workspace.branch}:refs/heads/{workspace.branch}",
-            ).returncode
-            == 0
-        )
-        ExecutionReportStore(control).write(
-            _cleanup_report(
-                execution_id=f"cleanup-{ticket_id}",
-                resource_generation=generation,
-                ticket_id=ticket_id,
-                code_base_head=base,
-                control_head=git(control, "rev-parse", "HEAD").stdout.strip(),
-                execution_branch=workspace.branch,
-                execution_path=str(workspace.path),
-                workspace_head=workspace.head,
-                run=WorkerRunResult(
-                    0, None, WorkerClaim("completed", "done", (), ()), None
-                ),
-            )
-        )
-        (control / f"kanban/todo/{ticket_id}.md").rename(
-            control / f"kanban/review/{ticket_id}.md"
-        )
-        git(control, "add", "-A")
-        git(control, "commit", "-m", f"publish {ticket_id} execution")
-    for ticket_id in ("T-1", "T-2"):
-        (control / f"kanban/review/{ticket_id}.md").rename(
-            control / f"kanban/accepted/{ticket_id}.md"
-        )
-    git(control, "add", "-A")
-    git(control, "commit", "-m", "accept cleanup candidates")
-    for ticket_id in ("T-1", "T-2"):
-        (control / f"kanban/accepted/{ticket_id}.md").rename(
-            control / f"kanban/done/{ticket_id}.md"
-        )
-        git(control, "add", "-A")
-        git(
-            control,
-            "commit",
-            "-m",
-            f"{ticket_id}: Control ticket (integrated)\n\n"
-            f"Devlegate-Execution: cleanup-{ticket_id}\n"
-            f"Devlegate-Checkpoint: {base}",
+        _publish_done_execution(
+            control, workspace, ticket_id, base, f"cleanup-{ticket_id}",
+            generation=generation, owner=engine,
         )
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
@@ -1449,6 +1448,8 @@ def test_hosted_cleanup_recovers_partial_stages_after_remote_outage(tmp_path):
     )
     git(control, "add", "kanban/todo/T-2.md")
     git(control, "commit", "-m", "add recovery candidate")
+    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
+    engine = Devlegate(config)
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
     workspaces = {}
     for ticket_id in ("T-1", "T-2"):
@@ -1458,21 +1459,12 @@ def test_hosted_cleanup_recovers_partial_stages_after_remote_outage(tmp_path):
             ticket_id,
         )
         workspace, generation = _bound_cleanup_workspace(
-            manager, control, checkpoint, f"recovery-{ticket_id}",
+            manager, control, checkpoint, f"recovery-{ticket_id}", owner=engine,
         )
         workspaces[ticket_id] = workspace
-        assert (
-            git(
-                working,
-                "push",
-                "origin",
-                f"{workspace.branch}:refs/heads/{workspace.branch}",
-            ).returncode
-            == 0
-        )
         _publish_done_execution(
             control, workspace, ticket_id, checkpoint, f"recovery-{ticket_id}",
-            generation=generation,
+            generation=generation, owner=engine,
         )
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
@@ -2011,7 +2003,7 @@ def test_historical_cadence_excludes_non_done_and_reconsiders_done(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
     workspace, generation = _bound_cleanup_workspace(
-        manager, control, base, "done-execution",
+        manager, control, base, "done-execution", owner=engine,
     )
     clock = [1000.0]
     monkeypatch.setattr(runtime_module.time, "monotonic", lambda: clock[0])
@@ -2072,6 +2064,7 @@ def test_historical_cadence_excludes_non_done_and_reconsiders_done(
 
     _publish_done_execution(
         control, workspace, "T-1", base, "done-execution", generation=generation,
+        owner=engine,
     )
     clock[0] += 300
     commands.clear()
@@ -2246,19 +2239,11 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
         engine.repo, engine.execution_worktree_root, "T-1"
     )
     workspace, generation = _bound_cleanup_workspace(
-        manager, control, checkpoint, "done-execution",
-    )
-    assert (
-        git(
-            working,
-            "push",
-            "origin",
-            f"{workspace.branch}:refs/heads/{workspace.branch}",
-        ).returncode
-        == 0
+        manager, control, checkpoint, "done-execution", owner=engine,
     )
     _publish_done_execution(
         control, workspace, "T-1", checkpoint, "done-execution", generation=generation,
+        owner=engine,
     )
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
@@ -2267,9 +2252,8 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
     report = engine._accepted_execution_report("T-1", historical=True)
     historical_checkpoint = git(control, "rev-parse", "HEAD").stdout.strip()
     admit_unprepared_execution(engine, "T-2", "live-execution", checkpoint)
-    engine._state.update(
-        {
-            "phase": "agent_running",
+    engine._save_state(
+        "agent_running", **{
             "local_head": checkpoint,
             "remote_head": checkpoint,
             "changed_paths": "",
@@ -4606,10 +4590,7 @@ def test_pending_workspace_plan_is_reusable_only_for_exact_binding(
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
     base = git(working, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(
-        working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
-    )
-    workspace = manager.prepare(base)
+    workspace = fixture_workspace(devlegate, base, "current")
     _persist_pending_execution(devlegate, state, workspace, base, "current")
 
     plan = devlegate.status_view().plan
@@ -4676,12 +4657,23 @@ def test_unattributable_pending_branch_is_unsafe_and_untouched(tmp_path, monkeyp
     )
     workspace = manager
     _persist_pending_execution(devlegate, state, workspace, base, "current")
+    monkeypatch.setattr(
+        devlegate._workers, "run", lambda *_a, **_kw: pytest.fail("foreign worker"),
+    )
+    from test_clean_preview import snapshot
+
+    before = snapshot(manager.path.parent)
+    refs = git(working, "show-ref").stdout
 
     plan = devlegate.status_view().plan
 
     assert plan.action == "blocked"
     assert "unsafe" in plan.reason
     assert devlegate.status_view().plan.reason == plan.reason
+    with pytest.raises(DevlegateError, match="unsafe"):
+        run_test_iteration(devlegate)
+    assert snapshot(manager.path.parent) == before
+    assert git(working, "show-ref").stdout == refs
     assert git(working, "rev-parse", "devlegate/work/T-1").stdout.strip() == unrelated
 
 
@@ -4699,9 +4691,21 @@ def test_pending_workspace_with_wrong_registered_worktree_is_not_runnable(
     wrong_path = tmp_path / "wrong-worktree"
     git(working, "worktree", "move", workspace.path, wrong_path)
     _persist_pending_execution(devlegate, state, workspace, base, "current")
+    monkeypatch.setattr(
+        devlegate._workers, "run", lambda *_a, **_kw: pytest.fail("foreign worker"),
+    )
+    from test_clean_preview import snapshot
+
+    before = snapshot(wrong_path)
+    refs = git(working, "show-ref").stdout
 
     inspection = devlegate._inspect_bound_execution_workspace(devlegate._state)
 
     assert inspection.classification == "UNSAFE"
     assert devlegate.status_view().plan.action == "blocked"
     assert "unsafe" in devlegate.status_view().plan.reason
+    with pytest.raises(DevlegateError, match="unsafe"):
+        run_test_iteration(devlegate)
+    assert snapshot(wrong_path) == before
+    assert not manager.path.exists()
+    assert git(working, "show-ref").stdout == refs

@@ -197,4 +197,4 @@ def test_workspace_inspection_refuses_historical_rebuild():
     result = inspect_bound_workspace(_WorkspaceOwner(), state)
 
     assert result.classification == "UNSAFE"
-    assert "historical workspace reconstruction is unsupported" in result.reason
+    assert result.reason == "execution has no resource authorization"

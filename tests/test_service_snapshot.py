@@ -350,9 +350,17 @@ def _persist_active_execution(
     blob = git(
         engine.control_worktree, "rev-parse", "HEAD:kanban/todo/T-1.md",
     ).stdout.strip()
+    from devlegate.resource_binding import ResourceBinding
+
+    binding = ResourceBinding.plan(
+        engine.recovery_workspace_manager("T-1"), execution_id=execution_id,
+        base=base, control=control, ticket_blob=blob, remote="origin", remote_head=None,
+    )
     engine._save_state(
         phase,
         admission=AdmissionRequest(execution_id, "T-1", control, blob, base),
+        resource=binding,
+        execution_resource_generation=binding.intent["generation"],
         local_head=base,
         remote_head=base,
         changed_paths="",

@@ -507,6 +507,23 @@ class ResourceBinding:
             raise ExecutionWorkspaceError(
                 "creation preconditions changed since admission"
             )
+        if not self.intent.get("predecessor_generation") and (
+            self.intent["prior_local"] is not None
+            or self.intent["prior_remote"] is not None
+            or self.intent["prior_path_exists"]
+            or self.intent["prior_registration"] is not None
+            or any(
+                item.get("branch") == self.manager.branch
+                for item in self.manager._registrations().values()
+            )
+        ):
+            # Observing an existing resource at admission does not authorize
+            # adopting it. Fresh preparation requires exclusive creation;
+            # predecessor handoff has its own identity and retirement proofs.
+            raise ExecutionWorkspaceError(
+                "creation is ambiguous or resources are foreign; exact generation "
+                "receipt required, matching SHA is insufficient"
+            )
         return True
 
     def _attempts(self) -> list[tuple[int, str, Path]]:
