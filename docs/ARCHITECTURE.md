@@ -368,6 +368,38 @@ Only settled work without an execution admission uses the explicit historical
 report resolver. Current ref, resource generation, product publication and
 deletion proofs remain separate at their effect boundaries.
 
+`review_provenance.py` owns decision shape, feedback attribution, annotation and
+same-specification/current-specification ACCEPT binding, REWORK deferral,
+amendment and promotion, and immutable-evidence protection. Acquisition before a
+decision and advancement after it share one interval observation: parent topology
+proves the exact linear boundary without a separate ancestry query, and one
+path-limited history observation supplies relevant changes. Only pre-decision
+commits require their full change set; later scheduling moves permit unrelated
+edits. Already established parent and blob identities are reused. Equal blobs
+need no content read to prove an annotation-only change.
+
+Historical discovery retains its explicit contracts. REWORK inspection starts at
+the original lifecycle, discovers feedback publication, requires a final TODO
+placement, and records scheduling moves rather than backlog amendments in its
+binding. It shares interval, atomic-decision, feedback and continuation rules with
+live observation. Historical ACCEPT discovery in `execution_provenance.py`
+selects and proves the lifecycle subject, then uses the shared ACCEPT binding
+rule. Its same-spec historical contract does not acquire or validate optional
+feedback as live decision acquisition does. Neither historical path supplies
+missing live relations.
+
+`execution_provenance.py` also reads retained report content and materializes
+publication identities after the exact lifecycle-effect verifier has proved the
+actual report/artifact bytes; settlement does not parse those bytes again.
+Pending REWORK identity checks use the retained publication's checkpoint/control
+facts without rereading the report. Prompt consumers still read feedback contents
+and pending consumed input is independently compared with its bound artifact.
+`ServiceEngine` initiates observations, selects exact subjects, synchronizes the
+owner, translates refusals, and commits progress under the existing lock/CAS. It
+no longer parses decision commits or classifies provenance transitions. Current
+accepted placement, execution refs, resource/worker ownership, and mutation-time
+effect observations remain independent proofs.
+
 Terminal service failures have a separate lifetime from workflow runtime state.
 When a hosted service escapes its service boundary unexpectedly,
 Devlegate records the latest small versioned diagnostic under the project state

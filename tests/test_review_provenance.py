@@ -529,17 +529,6 @@ def test_advance_review_disposition_observes_only_clean_linear_interval(tmp_path
         _workflow_paths=lambda: WORKFLOW,
         _is_ancestor_runtime=ancestor,
     )
-    engine._linear_first_parent_interval = (
-        runtime.ServiceEngine._linear_first_parent_interval
-    )
-    engine._disposition_paths = lambda ticket_id, execution_id: (
-        runtime.ServiceEngine._disposition_paths(engine, ticket_id, execution_id)
-    )
-    engine._classify_disposition_change = (
-        lambda *args, **kwargs: runtime.ServiceEngine._classify_disposition_change(
-            engine, *args, **kwargs
-        )
-    )
     advance = runtime.ServiceEngine._advance_review_disposition
     advanced = advance(engine, stored, ticket_id="TASK-1", control_head=unrelated)
     assert advanced is not None and advanced.verified_through == unrelated
@@ -617,17 +606,6 @@ def test_advance_review_disposition_tracks_legal_moves_and_damage(tmp_path):
         _git_runtime=run_git,
         _workflow_paths=lambda: WORKFLOW,
         _is_ancestor_runtime=ancestor,
-    )
-    engine._linear_first_parent_interval = (
-        runtime.ServiceEngine._linear_first_parent_interval
-    )
-    engine._disposition_paths = lambda ticket_id, execution_id: (
-        runtime.ServiceEngine._disposition_paths(engine, ticket_id, execution_id)
-    )
-    engine._classify_disposition_change = (
-        lambda *args, **kwargs: runtime.ServiceEngine._classify_disposition_change(
-            engine, *args, **kwargs
-        )
     )
     stored = ReviewDisposition(
         "execution", "rework", admission, spec, spec, admission, artifact_blob,

@@ -1039,6 +1039,28 @@ def test_running_amendment_publishes_and_reviews_current_spec(
     git(control, "commit", "-m", "review amended ticket")
     git(control, "push", "origin", "devlegate/control")
 
+    if decision in {"accept", "bad-accept", "changed-accept"}:
+        from devlegate.execution_provenance import (
+            ExecutionProvenanceError,
+            resolve_accepted_execution_report,
+        )
+
+        def historical_acceptance():
+            return resolve_accepted_execution_report(
+                control, git(control, "rev-parse", "HEAD").stdout.strip(),
+                git(control, "rev-parse", "HEAD^").stdout.strip(), [report],
+                todo_path=owner.todo_path, review_path=owner.review_path,
+                accepted_path=owner.accepted_path,
+                expected_branch=report.execution_branch,
+                remote_head=report.workspace_head, runner=owner._git_runtime,
+            )
+
+        if decision == "accept":
+            assert historical_acceptance() == report
+        else:
+            with pytest.raises(ExecutionProvenanceError):
+                historical_acceptance()
+
     if decision in {"accept", "stale", "stale-rework", "bad-accept", "changed-accept"}:
         monkeypatch.setattr(
             owner._workers, "run", lambda *_a, **_k: pytest.fail("duplicate worker")

@@ -98,9 +98,10 @@ from devlegate.evidence_worker import (
 from devlegate.execution_containment import ContainmentError
 from devlegate.execution_provenance import (
     ExecutionProvenanceError,
-    _review_change_is_annotation,
     lifecycle_commit_is_exact,
+    report_publication_facts,
     resolve_accepted_execution_report,
+    retained_report,
 )
 from devlegate.execution_result import (
     ExecutionReport,
@@ -131,14 +132,12 @@ from devlegate.git import (
     fetch_ref,
     file_history_commit,
     hash_object,
-    history_changes_paths,
     history_commits,
     is_ancestor,
     merge_fast_forward,
     parent_commit,
     path_object,
     push_refs,
-    range_parents,
     read_object,
     read_path,
     remote_exists,
@@ -187,11 +186,15 @@ from devlegate.recovery_workflow import (
 from devlegate.recovery_workspace import inspect_bound_workspace
 from devlegate.resource_binding import ResourceBinding, ResourceProof, UnprovenResource
 from devlegate.review_provenance import (
-    MAX_REVIEW_BYTES,
     ReviewBinding,
     ReviewProvenanceError,
+    acquire_review_interval,
+    advance_review_disposition,
+    disposition_paths,
+    require_consumed_review,
     restore_review_binding,
-    review_header,
+    retained_rework_binding,
+    review_interval,
 )
 from devlegate.runtime_locator import (
     RuntimeLocator,
@@ -330,19 +333,6 @@ class LifecyclePublication:
     head: str
     commit: str
     apply_conclusion: bool
-
-
-@dataclasses.dataclass(frozen=True)
-class _DispositionProgress:
-    """Applicability facts proved for one decision over an observed interval."""
-
-    disposition: str
-    applicability: str
-    current_spec_blob: str
-    transitions: tuple[str, ...]
-    decision_commit: str
-    artifact_publication: str | None
-    artifact_blob: str | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -6117,75 +6107,22 @@ class ServiceEngine:
         self, report: ExecutionReport, publication: LifecyclePublication,
     ) -> ReportPublication:
         """Read the exact published report tuple; never infer it from a claim."""
-        commit = publication.commit
-        report_path = f"executions/{report.ticket_id}/{report.execution_id}.json"
-        report_blob = path_object(
-            self.control_worktree, commit, report_path, runner=self._git_runtime,
-        )
-        if report_blob is None:
-            raise WorkflowBlockedError("published execution report is missing")
-        observed = read_object(
-            self.control_worktree, report_blob, runner=self._git_runtime,
-        )
-        if observed is None or observed[0] != "blob":
-            raise WorkflowBlockedError("published execution report is unavailable")
-        try:
-            committed = ExecutionReport.from_dict(json.loads(observed[1]))
-        except (ExecutionReportError, json.JSONDecodeError) as error:
-            raise WorkflowBlockedError(
-                f"published execution report is malformed: {error}"
-            ) from error
         admission = self._execution_admission(report.execution_id)
         if (
-            committed.execution_id != report.execution_id
-            or committed.ticket_id != admission.ticket_id
-            or committed.control_head != admission.admitted_control
+            report.ticket_id != admission.ticket_id
+            or report.control_head != admission.admitted_control
         ):
             raise WorkflowBlockedError(
                 "published report differs from its execution admission"
             )
-        kind = (
-            "review"
-            if publication.apply_conclusion and committed.result.conclusion != "failed"
-            else "report-only"
-        )
-        reviewed_spec_blob = None
-        if kind == "review":
-            reviewed_spec_blob = path_object(
-                self.control_worktree,
-                commit,
-                f"{self.review_path}/{report.ticket_id}.md",
-                runner=self._git_runtime,
+        try:
+            return report_publication_facts(
+                self.control_worktree, report, publication.commit,
+                apply_conclusion=publication.apply_conclusion,
+                review_path=self.review_path, runner=self._git_runtime,
             )
-            if reviewed_spec_blob is None:
-                raise WorkflowBlockedError(
-                    "review publication has no reviewed specification"
-                )
-        artifact_blob = None
-        if committed.report_artifact is not None:
-            artifact_blob = path_object(
-                self.control_worktree,
-                commit,
-                committed.report_artifact,
-                runner=self._git_runtime,
-            )
-            if artifact_blob is None:
-                raise WorkflowBlockedError(
-                    "published execution report artifact is missing"
-                )
-        return ReportPublication(
-            execution_id=committed.execution_id,
-            publication_commit=commit,
-            report_blob=report_blob,
-            report_artifact=committed.report_artifact,
-            artifact_blob=artifact_blob,
-            publication_kind=kind,
-            reviewed_spec_blob=reviewed_spec_blob,
-            checkpoint=committed.workspace_head,
-            code_base_head=committed.code_base_head,
-            control_head=committed.control_head,
-            conclusion=committed.result.conclusion,
-        )
+        except (ExecutionProvenanceError, GitObservationError) as error:
+            raise WorkflowBlockedError(str(error)) from error
 
     def _record_post_worker_failure(
         self,
@@ -6737,33 +6674,15 @@ class ServiceEngine:
                 f"execution {execution_id} has no retained report publication"
             )
         try:
-            observed = read_object(
-                self.control_worktree, publication.report_blob,
+            report = retained_report(
+                self.control_worktree, publication,
+                self._execution_admission(publication.execution_id),
                 runner=self._git_runtime,
             )
-        except GitObservationError as error:
+        except (GitObservationError, ExecutionProvenanceError) as error:
             raise WorkflowBlockedError(
-                "cannot read retained execution report"
+                str(error)
             ) from error
-        if observed is None or observed[0] != "blob":
-            raise WorkflowBlockedError("retained execution report is unavailable")
-        try:
-            report = ExecutionReport.from_dict(json.loads(observed[1]))
-        except (ExecutionReportError, json.JSONDecodeError) as error:
-            raise WorkflowBlockedError(
-                f"retained execution report is malformed: {error}"
-            ) from error
-        if (
-            report.execution_id != publication.execution_id
-            or report.ticket_id
-            != self._execution_admission(publication.execution_id).ticket_id
-            or report.workspace_head != publication.checkpoint
-            or report.control_head != publication.control_head
-            or report.code_base_head != publication.code_base_head
-        ):
-            raise WorkflowBlockedError(
-                "retained report publication differs from its report"
-            )
         return publication, report
 
     def _latest_reviewed_rework_report(
@@ -6826,150 +6745,6 @@ class ServiceEngine:
             return publication.publication_commit, report
         return None
 
-    def _disposition_paths(
-        self, ticket_id: str, execution_id: str,
-    ) -> tuple[str, ...]:
-        """Exact local evidence whose change can affect one review decision."""
-        return tuple(
-            f"{path}/{ticket_id}.md" for path in self._workflow_paths().values()
-        ) + (
-            f"reviews/{ticket_id}/{execution_id}.md",
-            f"executions/{ticket_id}/{execution_id}.json",
-            f"executions/{ticket_id}/{execution_id}.md",
-        )
-
-    @staticmethod
-    def _linear_first_parent_interval(
-        entries: tuple[tuple[str, ...], ...], base: str, head: str,
-    ) -> tuple[str, ...] | None:
-        """Return an interval oldest first only for one linear first-parent chain."""
-        if (
-            not entries or any(len(entry) != 2 for entry in entries)
-            or entries[0][0] != head
-        ):
-            return None
-        for index, entry in enumerate(entries):
-            expected = entries[index + 1][0] if index + 1 < len(entries) else base
-            if entry[1] != expected:
-                return None
-        return tuple(entry[0] for entry in reversed(entries))
-
-    def _classify_disposition_change(
-        self,
-        progress: _DispositionProgress,
-        ticket_id: str,
-        execution_id: str,
-        commit: str,
-        changes: tuple[str, ...],
-    ) -> _DispositionProgress | None:
-        """Classify one relevant commit against the retained decision.
-
-        Only exact canonical moves continue a decision.  Any damage to the
-        immutable report/review artifact, specification edit outside a backlog
-        deferral, requeue or second decision refuses the whole interval.
-        """
-        paths = self._workflow_paths()
-        todo = f"{paths['todo']}/{ticket_id}.md"
-        backlog = f"{paths['backlog']}/{ticket_id}.md"
-        accepted = f"{paths['accepted']}/{ticket_id}.md"
-        done = f"{paths['done']}/{ticket_id}.md"
-        artifact = f"reviews/{ticket_id}/{execution_id}.md"
-        report_path = f"executions/{ticket_id}/{execution_id}.json"
-        report_artifact = f"executions/{ticket_id}/{execution_id}.md"
-        relevant = set(self._disposition_paths(ticket_id, execution_id))
-        observed = {change for change in changes if change[2:] in relevant}
-        if any(
-            change[2:] in {artifact, report_path, report_artifact}
-            for change in observed
-        ):
-            return None
-        parent = parent_commit(
-            self.control_worktree, commit, runner=self._git_runtime,
-        )
-        if parent is None:
-            return None
-        if progress.disposition == "rework":
-            if progress.applicability in {"applicable", "promoted"}:
-                expected = {f"D\t{todo}", f"A\t{backlog}"}
-                source, target = todo, backlog
-            elif progress.applicability in {"deferred", "amended"}:
-                expected = {f"D\t{backlog}", f"A\t{todo}"}
-                source, target = backlog, todo
-            else:
-                return None
-            if observed == {f"M\t{backlog}"} and progress.applicability in {
-                "deferred", "amended",
-            }:
-                if path_object(
-                    self.control_worktree, parent, backlog,
-                    runner=self._git_runtime,
-                ) != progress.current_spec_blob:
-                    return None
-                amended_blob = path_object(
-                    self.control_worktree, commit, backlog, runner=self._git_runtime,
-                )
-                if amended_blob is None or amended_blob == progress.current_spec_blob:
-                    return None
-                return dataclasses.replace(
-                    progress, applicability="amended",
-                    current_spec_blob=amended_blob,
-                    transitions=progress.transitions + (commit,),
-                )
-            if observed != expected:
-                return None
-            if (
-                path_object(
-                    self.control_worktree, parent, source,
-                    runner=self._git_runtime,
-                )
-                != progress.current_spec_blob
-                or path_object(
-                    self.control_worktree, commit, target,
-                    runner=self._git_runtime,
-                )
-                != progress.current_spec_blob
-            ):
-                return None
-            return dataclasses.replace(
-                progress,
-                applicability="promoted" if target == todo else "deferred",
-                transitions=progress.transitions + (commit,),
-            )
-        if observed == {f"D\t{accepted}", f"A\t{done}"}:
-            return progress
-        if observed == {f"M\t{accepted}"}:
-            current = path_object(
-                self.control_worktree, commit, accepted, runner=self._git_runtime,
-            )
-            if (
-                current is None
-                or path_object(
-                    self.control_worktree, parent, accepted,
-                    runner=self._git_runtime,
-                )
-                != progress.current_spec_blob
-            ):
-                return None
-            previous = read_object(
-                self.control_worktree, progress.current_spec_blob,
-                runner=self._git_runtime,
-            )
-            observed_content = read_object(
-                self.control_worktree, current, runner=self._git_runtime,
-            )
-            if (
-                previous is None or observed_content is None
-                or previous[0] != "blob" or observed_content[0] != "blob"
-                or not _review_change_is_annotation(
-                    previous[1], observed_content[1],
-                )
-            ):
-                return None
-            return dataclasses.replace(
-                progress, applicability="amended", current_spec_blob=current,
-            )
-        return None
-
     def _advance_review_disposition(
         self, stored: ReviewDisposition, *, ticket_id: str, control_head: str,
     ) -> ReviewDisposition | None:
@@ -6980,71 +6755,15 @@ class ServiceEngine:
         unknown history.  An earlier successful boundary is never treated as
         covering the new interval.
         """
-        if stored.verified_through == control_head:
-            return stored
         try:
-            if not self._is_ancestor_runtime(
-                self.control_worktree, stored.verified_through, control_head,
-            ):
-                return None
-            ordered = self._linear_first_parent_interval(
-                range_parents(
-                    self.control_worktree,
-                    f"{stored.verified_through}..{control_head}",
-                    runner=self._git_runtime,
-                ),
-                stored.verified_through,
-                control_head,
+            return advance_review_disposition(
+                self.control_worktree, stored, ticket_id, control_head,
+                workflow_paths=self._workflow_paths(), runner=self._git_runtime,
             )
-            if ordered is None:
-                return None
-            touched = dict(history_changes_paths(
-                self.control_worktree,
-                f"{stored.verified_through}..{control_head}",
-                self._disposition_paths(ticket_id, stored.execution_id),
-                runner=self._git_runtime,
-            ))
-            if not touched:
-                return dataclasses.replace(stored, verified_through=control_head)
-            progress = _DispositionProgress(
-                stored.disposition,
-                stored.applicability,
-                stored.current_spec_blob or stored.reviewed_spec_blob,
-                stored.transitions,
-                stored.decision_commit,
-                stored.artifact_publication,
-                stored.artifact_blob,
-            )
-            for commit in ordered:
-                if commit not in touched:
-                    continue
-                progress = self._classify_disposition_change(
-                    progress,
-                    ticket_id,
-                    stored.execution_id,
-                    commit,
-                    commit_changes(
-                        self.control_worktree, commit, runner=self._git_runtime,
-                    ),
-                )
-                if progress is None:
-                    return None
         except GitObservationError as error:
             raise WorkflowBlockedError(
                 "cannot verify review applicability interval"
             ) from error
-        return ReviewDisposition(
-            execution_id=stored.execution_id,
-            disposition=stored.disposition,
-            decision_commit=stored.decision_commit,
-            reviewed_spec_blob=stored.reviewed_spec_blob,
-            current_spec_blob=progress.current_spec_blob,
-            artifact_publication=stored.artifact_publication,
-            artifact_blob=stored.artifact_blob,
-            transitions=progress.transitions,
-            applicability=progress.applicability,
-            verified_through=control_head,
-        )
 
     def _observe_review_dispositions(self, head: str) -> None:
         """Acquire and advance review relations at one verified control head.
@@ -7145,36 +6864,20 @@ class ServiceEngine:
         if boundary == control_head:
             return None
         try:
-            if not self._is_ancestor_runtime(
+            interval = review_interval(
                 self.control_worktree, boundary, control_head,
-            ):
-                raise ReviewProvenanceError(
-                    "review observation does not extend the verified lineage"
-                )
-            ordered = self._linear_first_parent_interval(
-                range_parents(
-                    self.control_worktree,
-                    f"{boundary}..{control_head}",
-                    runner=self._git_runtime,
-                ),
-                boundary,
-                control_head,
+                disposition_paths(self._workflow_paths(), ticket_id, execution_id),
+                runner=self._git_runtime,
             )
-            if ordered is None:
+            if interval is None:
                 raise ReviewProvenanceError(
                     "review disposition history is not a linear first-parent chain"
                 )
-            touched = dict(history_changes_paths(
-                self.control_worktree,
-                f"{boundary}..{control_head}",
-                self._disposition_paths(ticket_id, execution_id),
-                runner=self._git_runtime,
-            ))
         except GitObservationError as error:
             raise ReviewProvenanceError(
                 "cannot inspect review disposition history"
             ) from error
-        if not touched:
+        if not interval:
             self._retain_review_progress(
                 observation=(execution_id, control_head, current_review),
             )
@@ -7184,247 +6887,23 @@ class ServiceEngine:
             raise ReviewProvenanceError(
                 "review publication names another ticket"
             )
-        review = f"{self.review_path}/{ticket_id}.md"
-        progress: _DispositionProgress | None = None
-        for commit in ordered:
-            if commit not in touched:
-                continue
-            changes = commit_changes(
-                self.control_worktree, commit, runner=self._git_runtime,
+        try:
+            progress, current_review = acquire_review_interval(
+                self.control_worktree, report, reviewed, current_review, interval,
+                control_head, workflow_paths=self._workflow_paths(),
+                admitted_spec=self._execution_admission(execution_id).admitted_spec_blob,
+                runner=self._git_runtime,
             )
-            if progress is None:
-                observed = set(changes)
-                if observed == {f"M\t{review}"}:
-                    current = path_object(
-                        self.control_worktree, commit, review,
-                        runner=self._git_runtime,
-                    )
-                    before = read_object(
-                        self.control_worktree, current_review,
-                        runner=self._git_runtime,
-                    )
-                    after = (
-                        None
-                        if current is None
-                        else read_object(
-                            self.control_worktree, current,
-                            runner=self._git_runtime,
-                        )
-                    )
-                    if (
-                        current is None or before is None or after is None
-                        or before[0] != "blob" or after[0] != "blob"
-                        or not _review_change_is_annotation(before[1], after[1])
-                    ):
-                        raise ReviewProvenanceError(
-                            "review content changed after admission; specification "
-                            "changes before its decision are not trusted"
-                        )
-                    current_review = current
-                    continue
-                progress = self._acquire_decision(
-                    publication, report, commit, changes,
-                    review_blob=current_review,
-                )
-                if progress is None:
-                    raise ReviewProvenanceError(
-                        "review disposition history is conflicting"
-                    )
-                continue
-            progress = self._classify_disposition_change(
-                progress, ticket_id, execution_id, commit, changes,
-            )
-            if progress is None:
-                raise ReviewProvenanceError(
-                    "review disposition history is conflicting"
-                )
+        except GitObservationError as error:
+            raise ReviewProvenanceError(
+                "cannot inspect review disposition history"
+            ) from error
         if progress is None:
             self._retain_review_progress(
                 observation=(execution_id, control_head, current_review),
             )
             return None
-        return ReviewDisposition(
-            execution_id=execution_id,
-            disposition=progress.disposition,
-            decision_commit=progress.decision_commit,
-            reviewed_spec_blob=reviewed,
-            current_spec_blob=progress.current_spec_blob,
-            artifact_publication=progress.artifact_publication,
-            artifact_blob=progress.artifact_blob,
-            transitions=progress.transitions,
-            applicability=progress.applicability,
-            verified_through=control_head,
-        )
-
-    def _acquire_decision(
-        self,
-        publication: ReportPublication,
-        report: ExecutionReport,
-        commit: str,
-        changes: tuple[str, ...],
-        *,
-        review_blob: str,
-    ) -> _DispositionProgress | None:
-        """Bind one exact review decision commit to its publication."""
-        paths = self._workflow_paths()
-        ticket_id = report.ticket_id
-        execution_id = report.execution_id
-        review = f"{paths['review']}/{ticket_id}.md"
-        todo = f"{paths['todo']}/{ticket_id}.md"
-        backlog = f"{paths['backlog']}/{ticket_id}.md"
-        accepted = f"{paths['accepted']}/{ticket_id}.md"
-        artifact = f"reviews/{ticket_id}/{execution_id}.md"
-        observed = set(changes)
-        reviewed = publication.reviewed_spec_blob
-        if reviewed is None:
-            return None
-        parent = parent_commit(
-            self.control_worktree, commit, runner=self._git_runtime,
-        )
-        if parent is None or path_object(
-            self.control_worktree, parent, review, runner=self._git_runtime,
-        ) != review_blob:
-            return None
-        rework_destinations = {
-            todo: "applicable",
-            backlog: "deferred",
-        }
-        for destination, applicability in rework_destinations.items():
-            if observed != {
-                f"D\t{review}", f"A\t{destination}", f"A\t{artifact}",
-            }:
-                continue
-            if path_object(
-                self.control_worktree, commit, destination,
-                runner=self._git_runtime,
-            ) != reviewed:
-                return None
-            artifact_blob = path_object(
-                self.control_worktree, commit, artifact, runner=self._git_runtime,
-            )
-            if artifact_blob is None:
-                return None
-            observed_artifact = read_object(
-                self.control_worktree, artifact_blob, runner=self._git_runtime,
-            )
-            if observed_artifact is None or observed_artifact[0] != "blob":
-                return None
-            content = observed_artifact[1]
-            if len(content.encode("utf-8")) > MAX_REVIEW_BYTES:
-                raise ReviewProvenanceError(
-                    f"curator review exceeds the {MAX_REVIEW_BYTES}-byte "
-                    "prompt limit"
-                )
-            header = review_header(content)
-            if header is None:
-                if not content.startswith("# REWORK\n"):
-                    raise ReviewProvenanceError(
-                        "curator review artifact has a malformed attribution header"
-                    )
-            elif header != {
-                "ticket": ticket_id,
-                "execution": execution_id,
-                "checkpoint": report.workspace_head,
-                "control": report.control_head,
-                "disposition": "rework",
-            }:
-                raise ReviewProvenanceError(
-                    "curator review attribution does not match the reviewed "
-                    "execution"
-                )
-            return _DispositionProgress(
-                "rework", applicability, reviewed, (commit,), commit, commit,
-                artifact_blob,
-            )
-        if observed in (
-            {f"D\t{review}", f"A\t{todo}"},
-            {f"D\t{review}", f"A\t{backlog}"},
-        ) and path_object(
-            self.control_worktree, parent, artifact, runner=self._git_runtime,
-        ) is None:
-            raise ReviewProvenanceError(
-                "curator review feedback is missing; explicitly dispose of this "
-                "pre-protocol rework outside the runtime, or publish a valid "
-                "review artifact with a new review disposition"
-            )
-        if observed not in (
-            {f"D\t{review}", f"A\t{accepted}"},
-            {f"D\t{review}", f"A\t{accepted}", f"A\t{artifact}"},
-        ):
-            return None
-        accepted_blob = path_object(
-            self.control_worktree, commit, accepted, runner=self._git_runtime,
-        )
-        before = read_object(
-            self.control_worktree, review_blob, runner=self._git_runtime,
-        )
-        after = (
-            None
-            if accepted_blob is None
-            else read_object(
-                self.control_worktree, accepted_blob, runner=self._git_runtime,
-            )
-        )
-        if (
-            accepted_blob is None or before is None or after is None
-            or before[0] != "blob" or after[0] != "blob"
-        ):
-            return None
-        annotation = _review_change_is_annotation(before[1], after[1])
-        disposition = self._accept_disposition(report, commit, publication)
-        if disposition is None:
-            return None
-        if not annotation:
-            return None
-        if disposition.artifact_publication == commit:
-            # Amended execution requires the existing explicit current-spec
-            # ACCEPT contract, not merely an artifact at the expected path.
-            feedback = read_path(
-                self.control_worktree, commit, artifact, runner=self._git_runtime,
-            )
-            if (
-                f"A\t{artifact}" not in observed
-                or feedback is None or not feedback.startswith("# ACCEPT\n")
-            ):
-                return None
-        elif f"A\t{artifact}" in observed and not self._accept_artifact_is_valid(
-            commit, artifact, report,
-        ):
-            return None
-        return _DispositionProgress(
-            "accept",
-            "applicable",
-            disposition.current_spec_blob or accepted_blob,
-            (),
-            commit,
-            disposition.artifact_publication,
-            disposition.artifact_blob,
-        )
-
-    def _accept_artifact_is_valid(
-        self, commit: str, artifact: str, report: ExecutionReport,
-    ) -> bool:
-        """Allow an unrequired ACCEPT artifact only as attributed feedback."""
-        blob = path_object(
-            self.control_worktree, commit, artifact, runner=self._git_runtime,
-        )
-        if blob is None:
-            return False
-        observed = read_object(
-            self.control_worktree, blob, runner=self._git_runtime,
-        )
-        if observed is None or observed[0] != "blob":
-            return False
-        content = observed[1]
-        if content.startswith("# ACCEPT\n"):
-            return True
-        return review_header(content) == {
-            "ticket": report.ticket_id,
-            "execution": report.execution_id,
-            "checkpoint": report.workspace_head,
-            "control": report.control_head,
-            "disposition": "accept",
-        }
+        return progress
 
     def _acquire_live_disposition(
         self, ticket_id: str, execution_id: str, control_head: str,
@@ -7513,37 +6992,15 @@ class ServiceEngine:
         ):
             return None
         try:
-            observed = read_object(
-                self.control_worktree, advanced.artifact_blob,
+            binding = retained_rework_binding(
+                self.control_worktree, advanced, previous.ticket_id,
                 runner=self._git_runtime,
             )
         except GitObservationError as error:
             raise WorkflowBlockedError(
                 "cannot read retained review artifact"
             ) from error
-        if observed is None or observed[0] != "blob":
-            return None
-        content = observed[1]
-        binding = ReviewBinding(
-            content,
-            f"reviews/{previous.ticket_id}/{previous.execution_id}.md",
-            advanced.artifact_publication,
-            advanced.transitions,
-            hashlib.sha256(content.encode("utf-8")).hexdigest(),
-        )
-        if previous.workspace_head is None:
-            return None
-        try:
-            restored = restore_review_binding(
-                binding.as_dict(),
-                ticket_id=previous.ticket_id,
-                execution_id=previous.execution_id,
-                checkpoint=previous.workspace_head,
-                control_head=previous.control_head,
-            )
-        except ReviewProvenanceError:
-            return None
-        return advanced, restored
+        return None if binding is None else (advanced, binding)
 
     def _require_retained_rework_disposition(self, control_head: str) -> None:
         """Pending transfer/retry keeps its consumed decision, not just its text.
@@ -7557,7 +7014,9 @@ class ServiceEngine:
         execution_id = rework.get("previous_execution_id")
         if not isinstance(execution_id, str):
             raise WorkflowBlockedError("pending rework has no reviewed execution")
-        publication, previous = self._published_report(execution_id)
+        publication = self._runtime_store.publication(execution_id)
+        if publication is None:
+            raise WorkflowBlockedError("pending rework has no retained publication")
         stored = self._runtime_store.disposition(execution_id)
         if stored is None or stored.disposition != "rework":
             raise WorkflowBlockedError("pending rework has no exact REWORK relation")
@@ -7566,8 +7025,8 @@ class ServiceEngine:
         if (
             original.cycle_id != current.cycle_id
             or publication.reviewed_spec_blob != stored.reviewed_spec_blob
-            or previous.workspace_head != rework.get("previous_report_checkpoint")
-            or previous.control_head != rework.get("previous_control_head")
+            or publication.checkpoint != rework.get("previous_report_checkpoint")
+            or publication.control_head != rework.get("previous_control_head")
         ):
             raise WorkflowBlockedError("pending rework subject differs from admission")
         stored = self._applicable_disposition(
@@ -7575,25 +7034,14 @@ class ServiceEngine:
             allowed=frozenset({"applicable", "promoted", "amended"}),
         )
         try:
-            consumed = restore_review_binding(
-                rework.get("review"), ticket_id=original.ticket_id,
-                execution_id=execution_id, checkpoint=previous.workspace_head,
-                control_head=previous.control_head,
+            require_consumed_review(
+                self.control_worktree, stored, rework.get("review"),
+                ticket_id=original.ticket_id, checkpoint=publication.checkpoint,
+                control_head=publication.control_head,
+                current_spec=current.admitted_spec_blob, runner=self._git_runtime,
             )
-        except ReviewProvenanceError as error:
+        except (ReviewProvenanceError, GitObservationError) as error:
             raise WorkflowBlockedError(str(error)) from error
-        if (
-            stored.artifact_blob is None
-            or stored.artifact_publication != consumed.publication
-            or stored.transitions[:len(consumed.transition)] != consumed.transition
-            or stored.current_spec_blob != current.admitted_spec_blob
-        ):
-            raise WorkflowBlockedError("pending rework differs from retained decision")
-        observed = read_object(
-            self.control_worktree, stored.artifact_blob, runner=self._git_runtime,
-        )
-        if observed != ("blob", consumed.content):
-            raise WorkflowBlockedError("pending rework input differs from its artifact")
 
     def _publish_execution_branch(
         self,
@@ -7891,26 +7339,6 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "accepted disposition names another ticket"
             )
-        admission = self._execution_admission(report.execution_id)
-        if (
-            admission.ticket_id != ticket_id
-            or admission.admitted_control != report.control_head
-        ):
-            raise WorkflowBlockedError(
-                "accepted disposition differs from execution admission"
-            )
-        if disposition.artifact_publication is not None:
-            artifact = f"reviews/{ticket_id}/{report.execution_id}.md"
-            artifact_blob = path_object(
-                self.control_worktree, head, artifact, runner=self._git_runtime,
-            )
-            if (
-                artifact_blob is None
-                or artifact_blob != disposition.artifact_blob
-            ):
-                raise WorkflowBlockedError(
-                    "accepted review artifact is missing or changed"
-                )
         accepted_path = f"{self.accepted_path}/{ticket_id}.md"
         accepted_blob = path_object(
             self.control_worktree, head, accepted_path,
@@ -7954,62 +7382,6 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "accepted execution has ambiguous or missing completed evidence"
             )
-    def _accept_disposition(
-        self,
-        report: ExecutionReport,
-        accepted_revision: str,
-        publication: ReportPublication,
-    ) -> ReviewDisposition | None:
-        """Retain a proved ACCEPT without reinterpreting its Git evidence."""
-        reviewed = publication.reviewed_spec_blob
-        if reviewed is None or publication.publication_kind != "review":
-            return None
-        try:
-            original = path_object(
-                self.control_worktree, report.control_head,
-                f"{self.todo_path}/{report.ticket_id}.md",
-                runner=self._git_runtime,
-            )
-            current = path_object(
-                self.control_worktree, accepted_revision,
-                f"{self.accepted_path}/{report.ticket_id}.md",
-                runner=self._git_runtime,
-            )
-        except GitObservationError as error:
-            raise WorkflowBlockedError(
-                "cannot verify accepted specification binding"
-            ) from error
-        if original is None or current is None:
-            return None
-        amended = original != reviewed
-        artifact_publication = accepted_revision if amended else None
-        artifact_blob = None
-        if amended:
-            try:
-                artifact_blob = path_object(
-                    self.control_worktree, accepted_revision,
-                    f"reviews/{report.ticket_id}/{report.execution_id}.md",
-                    runner=self._git_runtime,
-                )
-            except GitObservationError as error:
-                raise WorkflowBlockedError(
-                    "cannot verify accepted review artifact"
-                ) from error
-            if artifact_blob is None:
-                return None
-        return ReviewDisposition(
-            execution_id=report.execution_id,
-            disposition="accept",
-            decision_commit=accepted_revision,
-            reviewed_spec_blob=reviewed,
-            current_spec_blob=current,
-            artifact_publication=artifact_publication,
-            artifact_blob=artifact_blob,
-            transitions=(),
-            applicability="applicable",
-            verified_through=accepted_revision,
-        )
-
     def _published_accepted_execution_report(
         self, ticket_id: str, pending: dict[str, object], *,
         historical_head: str | None = None,

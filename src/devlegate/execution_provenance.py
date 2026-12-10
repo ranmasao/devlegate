@@ -21,8 +21,15 @@ from devlegate.git import (
     history_changes,
     is_ancestor,
     path_object,
+    read_object,
     read_path,
 )
+from devlegate.review_provenance import (
+    ReviewProvenanceError,
+    require_acceptance_binding,
+    review_change_is_annotation,
+)
+from devlegate.runtime_store import ExecutionAdmission, ReportPublication
 
 
 class ExecutionProvenanceError(ValueError):
@@ -32,22 +39,75 @@ class ExecutionProvenanceError(ValueError):
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 
-def _control_report_at(
-    repo: Path, commit: str, report: ExecutionReport, runner: Runner
-) -> bool:
-    shown = read_path(
-        repo,
-        commit,
-        f"executions/{report.ticket_id}/{report.execution_id}.json",
+def retained_report(
+    repo: Path, publication: ReportPublication, admission: ExecutionAdmission, *,
+    runner: Runner,
+) -> ExecutionReport:
+    """Read content only when needed, using the retained immutable blob identity."""
+    observed = read_object(repo, publication.report_blob, runner=runner)
+    if observed is None or observed[0] != "blob":
+        raise ExecutionProvenanceError("retained execution report is unavailable")
+    try:
+        report = ExecutionReport.from_dict(json.loads(observed[1]))
+    except (ExecutionReportError, json.JSONDecodeError) as error:
+        raise ExecutionProvenanceError(
+            f"retained execution report is malformed: {error}"
+        ) from error
+    if (
+        report.execution_id != publication.execution_id
+        or report.ticket_id != admission.ticket_id
+        or report.workspace_head != publication.checkpoint
+        or report.control_head != publication.control_head
+        or report.code_base_head != publication.code_base_head
+    ):
+        raise ExecutionProvenanceError(
+            "retained report publication differs from its report"
+        )
+    return report
+
+
+def report_publication_facts(
+    repo: Path, report: ExecutionReport, commit: str, *,
+    apply_conclusion: bool, review_path: str, runner: Runner,
+) -> ReportPublication:
+    """Materialize identities after the exact lifecycle-effect proof.
+
+    The caller has proved this commit's complete changes and exact report and
+    artifact bytes. Reading and parsing those same bytes again adds no proof.
+    """
+    report_blob = path_object(
+        repo, commit, f"executions/{report.ticket_id}/{report.execution_id}.json",
         runner=runner,
     )
-    if shown is None:
-        return False
-    try:
-        recovered = ExecutionReport.from_dict(json.loads(shown))
-    except (ExecutionReportError, json.JSONDecodeError):
-        return False
-    return recovered.as_dict() == report.as_dict()
+    if report_blob is None:
+        raise ExecutionProvenanceError("published execution report is missing")
+    kind = (
+        "review" if apply_conclusion and report.result.conclusion != "failed"
+        else "report-only"
+    )
+    reviewed = None
+    if kind == "review":
+        reviewed = path_object(
+            repo, commit, f"{review_path}/{report.ticket_id}.md", runner=runner,
+        )
+        if reviewed is None:
+            raise ExecutionProvenanceError(
+                "review publication has no reviewed specification"
+            )
+    artifact = None
+    if report.report_artifact is not None:
+        artifact = path_object(repo, commit, report.report_artifact, runner=runner)
+        if artifact is None:
+            raise ExecutionProvenanceError(
+                "published execution report artifact is missing"
+            )
+    return ReportPublication(
+        execution_id=report.execution_id, publication_commit=commit,
+        report_blob=report_blob, report_artifact=report.report_artifact,
+        artifact_blob=artifact, publication_kind=kind, reviewed_spec_blob=reviewed,
+        checkpoint=report.workspace_head, code_base_head=report.code_base_head,
+        control_head=report.control_head, conclusion=report.result.conclusion,
+    )
 
 
 def lifecycle_commit_is_exact(
@@ -105,17 +165,6 @@ def lifecycle_commit_is_exact(
         )
         return original is not None and original == admitted
     return True
-
-
-def _review_change_is_annotation(admitted: str, current: str) -> bool:
-    if current == admitted:
-        return True
-    suffix = current[len(admitted) :] if current.startswith(admitted) else ""
-    if suffix.startswith("\n"):
-        suffix = suffix[1:]
-    return suffix.startswith("<!-- devlegate: curator-note -->\n") or suffix == (
-        "<!-- devlegate: curator-note -->"
-    )
 
 
 def resolve_accepted_execution_report(
@@ -236,8 +285,8 @@ def resolve_accepted_execution_report(
         raise ExecutionProvenanceError(
             "cannot verify the specification covered by accepted review"
         ) from error
-    if original_blob is None or reviewed_blob is None:
-        raise ExecutionProvenanceError("accepted ticket specification is unavailable")
+    feedback = None
+    atomic_feedback = False
     if original_blob != reviewed_blob:
         artifact = f"reviews/{report.ticket_id}/{report.execution_id}.md"
         try:
@@ -250,24 +299,24 @@ def resolve_accepted_execution_report(
             raise ExecutionProvenanceError(
                 "cannot verify current-spec acceptance publication"
             ) from error
-        if (
-            publication != accepted_revision
-            or not isinstance(feedback, str)
-            or not feedback.startswith("# ACCEPT\n")
-            or changes != {
+        atomic_feedback = (
+            publication == accepted_revision
+            and changes == {
                 f"A\t{artifact}",
                 f"D\t{review_path}/{report.ticket_id}.md",
                 f"A\t{accepted_path}/{report.ticket_id}.md",
             }
-        ):
-            raise ExecutionProvenanceError(
-                "amended execution requires a trusted current-spec acceptance binding"
-            )
-    if admitted is None or not _review_change_is_annotation(admitted, accepted):
-        raise ExecutionProvenanceError(
-            "review content changed after admission; specification changes are "
-            "not trusted"
         )
+    try:
+        require_acceptance_binding(
+            original_blob, reviewed_blob,
+            annotation=(
+                admitted is not None and review_change_is_annotation(admitted, accepted)
+            ),
+            feedback=feedback, atomic_feedback=atomic_feedback,
+        )
+    except ReviewProvenanceError as error:
+        raise ExecutionProvenanceError(str(error)) from error
     if not (
         report.execution_branch == expected_branch
         and isinstance(report.workspace_head, str)
