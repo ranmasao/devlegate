@@ -61,7 +61,7 @@ Installation intent, source removal, target materialization, exclusive switch
 and actual execution admission remain distinct cuts. A current installed target
 may finish its pending predecessor-publication receipt before launch. Historical
 unlaunched-install proof reads the retained installed head and released candidate
-claim plus actual absence of a worker-launch attempt; it never consults today's
+claim plus the monotonic worker-admission flag; it never consults today's
 mutable branch as historical evidence.
 
 Release requires current custody and the operation's independent report,
@@ -71,6 +71,12 @@ known upstream observations remain independent requirements. Partial retirement
 retains custody. Reset, DROP and abandonment couple final relation release with
 their local SQLite settlement. A historical closed cycle or report cannot delete
 a successor's reused resources, even at the same SHA.
+An admitted cleanup cohort that lost its acknowledgement after release may only
+observe all resources still absent and no live subject or conflicting registration.
+It cannot reacquire custody, repeat deletion or touch a later occupant. Abandonment
+selects live subjects through the custody index; historical reports only bind the
+exact current subject's immutable publication. Resource absence cannot settle an
+outstanding logical claim by itself.
 
 ## Retained evidence and limitations
 
@@ -95,8 +101,7 @@ this is not absolute historical continuity or arbitrary tamper detection.
 Unknown upstream is not absence. Multiple/different configured fetch/push
 endpoints still refuse.
 
-This worktree remains an implementation in progress: see
-[the substitution inventory](logical-custody-work.md) for the concrete unfinished
-fixture/consumer retirement and validation boundary. It is not deployment or
-migration guidance. Older schema versions refuse; there is no importer,
+See [the substitution inventory](logical-custody-work.md) for the historical BASE
+inventory, measurements and retained operation-journal boundaries. This is not
+deployment or migration guidance. Older schema versions refuse; there is no importer,
 compatibility decoder or authority synthesized from old physical files.

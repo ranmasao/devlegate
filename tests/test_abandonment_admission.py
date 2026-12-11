@@ -226,7 +226,7 @@ def test_dirty_owned_generation_is_observed_without_disposal(admission_case):
     assert source.read_text() == "unfinished dirty work\n"
 
 
-def test_lost_retirement_or_same_sha_replacement_blocks(admission_case):
+def test_lost_retirement_or_contradictory_registration_blocks(admission_case):
     binding = bound_resources(admission_case)
     retirement = next(binding.directory.glob("worker-retired.*.json"))
     saved = retirement.read_bytes()
@@ -235,10 +235,15 @@ def test_lost_retirement_or_same_sha_replacement_blocks(admission_case):
         resources(admission_case)
     retirement.write_bytes(saved)
     manager = binding.manager
-    git(manager.repo, "worktree", "remove", str(manager.path))
-    git(manager.repo, "worktree", "add", str(manager.path), manager.branch)
+    # Native contradictory topology remains detectable independently of the
+    # worker receipt. Same-name/same-SHA administrative replacement is outside
+    # the reserved-namespace contract and is not a continuity requirement.
+    git(manager.path, "checkout", "--detach")
+    source = manager.path / "unfinished"
+    source.write_text("preserve contradictory checkout\n")
     with pytest.raises(EvidenceError, match="ownership unproven"):
         resources(admission_case)
+    assert source.read_text() == "preserve contradictory checkout\n"
 
 
 def test_remote_outage_and_upstream_only_resource_refused(admission_case):
@@ -251,6 +256,50 @@ def test_remote_outage_and_upstream_only_resource_refused(admission_case):
 
     with pytest.raises(GitObservationError, match="cannot observe"):
         resources(admission_case)
+
+
+def test_absence_does_not_settle_current_custody(admission_case):
+    binding = bound_resources(admission_case)
+    manager = binding.manager
+    git(manager.repo, "worktree", "remove", str(manager.path))
+    git(manager.repo, "update-ref", "-d", binding.intent["ref"], binding.intent["base"])
+    before = binding.store(manager).observe()
+    with pytest.raises(EvidenceError, match="absent with unsettled logical custody"):
+        resources(admission_case)
+    assert binding.store(manager).observe() == before
+    assert binding.custody()[0] == "current"
+
+
+def test_historical_same_head_report_does_not_select_live_custody(admission_case):
+    from resource_helpers import commit_resource_plan
+
+    previous = bound_resources(admission_case)
+    binding = ResourceBinding.plan(
+        previous.manager, execution_id="3" * 32, base=previous.intent["base"],
+        control=admission_case[3], ticket_blob=previous.intent["ticket_blob"],
+        remote="origin", remote_head=None,
+    )
+    binding.intent.update(
+        predecessor_execution=previous.intent["execution_id"],
+        predecessor_generation=previous.intent["generation"],
+    )
+    commit_resource_plan(binding)
+    binding.prepare_handoff(previous, remote_head=None)
+    binding.begin_operation("worker", {"start": binding.intent["base"]})
+    binding.finish_operation("worker", {"group_retired": True})
+    binding.record_worker_retirement()
+    reports = ExecutionReportStore(admission_case[1])
+    report = reports.list("A-TARGET")[0]
+    reports.write(dataclasses.replace(
+        report, execution_id=binding.intent["execution_id"],
+        control_head=binding.intent["control"],
+        resource_generation=binding.intent["generation"],
+    ))
+    admission_case[3] = commit(admission_case[1], "successor same-head report")
+    observed = resources(admission_case)
+    assert observed["generation"] == binding.intent["generation"]
+    assert observed["execution_id"] == binding.intent["execution_id"]
+    assert previous.custody()[0] == "released"
 
 
 def test_admission_state_validation_rejects_execution_overlap(admission_case):

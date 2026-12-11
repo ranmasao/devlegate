@@ -175,6 +175,35 @@ def test_interrupted_apply_resumes_only_its_durable_cohort(
     assert git(done.repo, "rev-parse", "refs/heads/devlegate/work/T-99").stdout
 
 
+def test_released_cohort_replay_refuses_reappearing_same_head_resource(
+    done, monkeypatch,
+):
+    retire_refs = done._retire_execution_refs
+    manager = done.recovery_workspace_manager("T-1")
+    head = git(manager.path, "rev-parse", "HEAD").stdout.strip()
+
+    def crash(*args, **kwargs):
+        retire_refs(*args, **kwargs)
+        raise RuntimeError("lost cleanup acknowledgement")
+
+    monkeypatch.setattr(done, "_retire_execution_refs", crash)
+    with pytest.raises(RuntimeError, match="lost cleanup acknowledgement"):
+        admit(done, "cleanup-workspaces", {"apply": True, "limit": 1})
+    # Even exact SHA/path agreement cannot turn the historical cohort back into
+    # destructive authority. The released subject can only observe settlement.
+    git(done.repo, "worktree", "add", "-b", manager.branch, str(manager.path), head)
+    wip = manager.path / "unfinished"
+    wip.write_text("preserve later occupant\n")
+    refs = git(done.repo, "show-ref").stdout
+    restarted = Devlegate(done.env_file)
+    result = admit(restarted, "cleanup-workspaces", {"apply": True, "limit": 1})
+    decision = result["decisions"][0]
+    assert decision["status"] == "blocked"
+    assert "released cleanup subject" in decision["reason"]
+    assert wip.read_text() == "preserve later occupant\n"
+    assert git(done.repo, "show-ref").stdout == refs
+
+
 def test_concurrent_prune_cannot_bypass_owner_admission(done):
     done.begin_hosted_owner()
     results = []

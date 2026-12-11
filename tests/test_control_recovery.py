@@ -3837,7 +3837,7 @@ def test_every_valid_worker_claim_enters_review_with_claim_fields(
     assert payload["remaining"] == list(remaining)
     assert payload["questions"] == list(questions)
 
-def test_branch_exists_worktree_missing_resumes_from_branch(tmp_path):
+def test_missing_worktree_inspection_does_not_rebuild_from_branch(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
@@ -3848,10 +3848,14 @@ def test_branch_exists_worktree_missing_resumes_from_branch(tmp_path):
         working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
     )
 
-    resumed = manager.inspect(checkpoint).workspace
+    registrations = manager._registrations()
+    observed = manager.inspect(checkpoint)
 
-    assert resumed.path == execution
-    assert resumed.head == checkpoint
+    assert observed.classification == "RECOVERABLE"
+    assert observed.workspace is None
+    assert not execution.exists()
+    assert manager._registrations() == registrations
+    assert git(working, "rev-parse", manager.branch).stdout.strip() == checkpoint
 
 def test_legacy_operator_recovery_state_refuses_startup_before_effects(
     tmp_path, monkeypatch
@@ -3944,7 +3948,7 @@ def test_automatic_repair_cannot_transfer_unbound_historical_resources(
         )
     before_state = devlegate._runtime_store.observe()
     before_refs = git(working, "show-ref").stdout
-    with pytest.raises(DevlegateError, match="exact generation receipt required"):
+    with pytest.raises(DevlegateError, match="exclusive fresh claim required"):
         run_test_iteration(devlegate)
     assert calls == []
     # The owner may commit its unchanged observation under a new CAS revision;

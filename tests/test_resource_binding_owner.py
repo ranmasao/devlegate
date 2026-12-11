@@ -6,6 +6,7 @@
 import json
 import shutil
 import sqlite3
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -158,6 +159,56 @@ def test_logical_custody_survives_same_address_coherent_copy(
         assert (path / "untracked").read_bytes() == b"untracked WIP\x00\n"
         assert (path / "ignored").read_bytes() == b"ignored WIP\x00\n"
         shutil.rmtree(saved)
+
+
+def test_owner_workspace_and_git_common_directory_on_independent_storage(
+    tmp_path, monkeypatch,
+):
+    storage = Path("/dev/shm")
+    if not storage.is_dir() or storage.stat().st_dev == tmp_path.stat().st_dev:
+        pytest.skip("no distinct /dev/shm filesystem for independent-storage proof")
+    try:
+        temporary = tempfile.TemporaryDirectory(
+            prefix="devlegate-custody-", dir=storage,
+        )
+    except OSError as error:
+        pytest.skip(f"independent temporary storage unavailable: {error}")
+    with temporary as directory:
+        repo, config, state = control_fixture(tmp_path)
+        config.write_text(config.read_text().replace(
+            f"STATE_DIR={state}", f"STATE_DIR={directory}",
+        ))
+        result = invoke(repo, "control", "init", config=config)
+        assert result.returncode == 0, result.stderr
+        monkeypatch.chdir(repo)
+        owner = Devlegate(config)
+
+        def worker(workspace, _prompt, **_kwargs):
+            (workspace.path / "implementation.txt").write_text("implementation\n")
+            return WorkerRunResult(
+                0, None, WorkerClaim("completed", "implemented", (), ()), None,
+            )
+
+        monkeypatch.setattr(owner._workers, "run", worker)
+        assert run_test_iteration(owner) == 0
+        binding = owner._execution_generation_binding()
+        path = binding.manager.path
+        assert path.stat().st_dev != Path(binding.intent["common"]).stat().st_dev
+        (path / "implementation.txt").write_text("staged WIP\n")
+        git(path, "add", "implementation.txt")
+        (path / "implementation.txt").write_text("unstaged WIP\n")
+        (path / "untracked").write_text("untracked WIP\n")
+        (path / ".gitignore").write_text("ignored\n")
+        (path / "ignored").write_text("ignored WIP\n")
+        restarted = Devlegate(config)
+        restored = restarted._execution_generation_binding()
+        restored.require_worker_retirement()
+        assert restored.require_local(clean=False, read_only=True).dirty
+        assert git(path, "show", ":implementation.txt").stdout == "staged WIP\n"
+        assert (path / "implementation.txt").read_text() == "unstaged WIP\n"
+        assert (path / "untracked").read_text() == "untracked WIP\n"
+        assert (path / "ignored").read_text() == "ignored WIP\n"
+        assert not list(binding.directory.glob("witness-*"))
 
 
 @pytest.fixture

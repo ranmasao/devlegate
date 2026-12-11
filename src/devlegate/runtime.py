@@ -8757,29 +8757,39 @@ class ServiceEngine:
                 )
                 if apply and admitted and generation is not None:
                     resource = ResourceBinding.from_subject(
-                        manager, self._runtime_store.resource_for_generation(generation),
+                        manager,
+                        self._runtime_store.resource_for_generation(generation),
                     )
                     if resource.custody()[0] == "released":
                         resource._validate_intent()
                         if (resource.intent["ticket_id"] != ticket_id
                                 or resource.intent["path"] != target["path"]
-                                or resource.intent["ref"] != f"refs/heads/{target['branch']}"
-                                or self._runtime_store.live_resources_for_ticket(ticket_id)
+                                or resource.intent["ref"] != (
+                                    f"refs/heads/{target['branch']}"
+                                )
+                                or self._runtime_store.live_resources_for_ticket(
+                                    ticket_id,
+                                )
                                 or manager.path.exists()
-                                or any(p == manager.path or r.get("branch") == manager.branch
-                                       for p, r in manager._registrations().items())
+                                or any(
+                                    p == manager.path
+                                    or r.get("branch") == manager.branch
+                                    for p, r in manager._registrations().items()
+                                )
                                 or self._resolve_commit_runtime(
                                     self.repo, resource.intent["ref"],
                                 ) is not None
                                 or self._git_runtime(
-                                    self.repo, "symbolic-ref", "-q", resource.intent["ref"],
+                                    self.repo, "symbolic-ref", "-q",
+                                    resource.intent["ref"],
                                     check=False,
                                 ).returncode != 1
                                 or remote_ref(self.repo, self.remote_name,
                                               resource.intent["remote_ref"],
                                               runner=self._git_runtime) is not None):
                             raise WorkflowBlockedError(
-                                "released cleanup subject has conflicting current resources"
+                                "released cleanup subject has conflicting "
+                                "current resources"
                             )
                         decisions.append({
                             "ticket_id": ticket_id, "status": "retired",

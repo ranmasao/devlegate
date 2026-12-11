@@ -160,12 +160,23 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
                        execution_id=report.execution_id, gap=None)
             break
         result["code_pins"].append(pin)
+    store = ResourceBinding.store(manager)
+    subjects = store.live_resources_for_ticket(target.id) if store.path.exists() else ()
     if registration is None and local is None and upstream is None:
+        if subjects:
+            raise EvidenceError(
+                "abandonment resources are absent with unsettled logical custody; "
+                "settle the exact pending operation before abandonment"
+            )
         return result
     # Ref-only leftovers still require exact current logical custody.
+    current = {
+        subject.authorization.generation for subject in subjects
+        if store.custody(subject.authorization.generation)[0] in {"current", "retiring"}
+    }
     matches = []
     for report in reports:
-        if report.resource_generation is None or report.workspace_head != (
+        if report.resource_generation not in current or report.workspace_head != (
             local if local is not None else upstream
         ):
             continue

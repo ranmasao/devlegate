@@ -1,13 +1,13 @@
 # Logical custody substitution: implementation boundary
 
-Status: implementation in progress. The model/boundary table below preceded the
-implementation. Production preparation, retry, transfer installation and native
+Status: logical custody substitution implemented. The model/boundary table below
+preceded implementation. Production preparation, retry, transfer installation and native
 resource proof now consume schema-8 logical custody; authorization/admission
 alone still grants no currency. The consumer inventory and BASE measurements
 below are historical observations of the substitution's starting point. This
-document neither authorizes conversion nor declares this worktree integrable.
+document does not authorize installed-instance conversion.
 
-## Implemented substitution and remaining boundary
+## Implemented substitution and retained boundary
 
 `resource_custody` stores generation, role, installed head, pending candidate
 head, observed source-retirement status and a monotonic worker-admission flag.
@@ -50,14 +50,23 @@ are retained. The waiting-REWORK reset regression exercises owner restart after
 reset admission, with and without a recorded candidate confirmation, without
 using or deleting candidate edits.
 
-Unfinished work is concrete: retire the test-only manager `prepare`/adoption
-entry point with its dependent fixtures; reconcile the remaining legacy physical
-expectations and all current guidance; complete representative cleanup/ref-only,
-stale generation, retirement replay, historical export, source/target conflict,
-cross-storage and coherent-restore validation; measure replacement route costs
-against the recorded baseline. Full assignment-focused validation has not yet
-passed. The new relation and main vertical routes are implemented, but this is
-not a completed independently integrable G2 delivery.
+The test-only manager `prepare`, `_ensure_branch`, stale-registration repair and
+`create_reserved` entry points are retired. Topology-only fixtures create native
+Git resources explicitly and grant no custody. Cleanup fixtures use real admitted
+and settled generations; chronological report/log fixtures release each prior
+claim rather than manufacturing overlapping current admissions. Native refusal,
+lease/CAS/occupancy, worker retirement, WIP and source-export regressions remain.
+
+Reset cancellation selects only pending subjects whose exact predecessor is the
+reset target, even while another cycle is bound. Cleanup acknowledgement-loss
+replay is observational after release: the admitted cohort must still match its
+exact subject, all native resources must remain absent and no live subject may
+occupy the slot. No new deletion is authorized. Fresh pre-worker classification
+and preparation share the same native classifier; materialized observations are
+reused within preparation instead of repeating the full topology/status proof.
+Abandonment selects live custody before binding report evidence and refuses
+unsettled claims even when resources are absent. An older same-head report cannot
+select a released generation or hide the current one.
 
 ## Supported boundary
 
@@ -137,10 +146,11 @@ classified by rereading the exact subject, never by repeating a marker rewrite.
 | Retirement settled | Released historical subject, exact completed disposition | All effects required by that disposition observed settled | Does not authorize a later same-ticket slot; zero-delta transfer needs its explicitly authorized predecessor-specific reservation |
 | Historical inspection/export | Immutable authorization/admission/publication and independent retained effect evidence | Read only what remains actually available; current checkout only with exact live custody | No directory discovery, marker fallback, report import or authority synthesis; report-only object export remains separate |
 
-## Actual production paths to replace together
+## Historical BASE production inventory
 
 This inventory was obtained by reading production callers, not by treating test
-fixtures as consumers. All paths below are still live at this design checkpoint.
+fixtures as consumers. It describes the pre-implementation design checkpoint;
+the physical dependencies in this table have now been removed.
 
 | Producer / consumer | Current physical dependency | Replacement boundary |
 | --- | --- | --- |
@@ -216,9 +226,9 @@ independent. Atomic hardlink publication of a complete evidence file is a local
 publication algorithm, not a cross-filesystem custody witness; any retained use
 must be described accordingly, rather than blanket-replacing `os.link`.
 
-## Validation and comparison still required
+## Historical validation and comparison plan
 
-No replacement runtime measurements are available at this checkpoint. The prior
+At the design checkpoint no replacement runtime measurements were available. The prior
 authorization comparison is historical and cannot establish G2 savings. Capture
 the actual BASE and replacement ordinary creation, same-head WIP retry, transfer
 prepare/install/replay, and cleanup routes using the same disposable real owner
@@ -240,7 +250,7 @@ containment, locks, WIP and lifecycle regressions remain.
 
 ## Observed BASE effects and costs
 
-Production code is unchanged in this checkpoint, so these are BASE observations,
+Production code was unchanged at the design checkpoint, so these are BASE observations,
 not evidence of an implemented substitution. The strict-xfail owner regressions
 in `tests/test_resource_binding_owner.py` express the desired native-effect and
 restore contract. Remove their local TODO/xfail when the production replacement
@@ -365,5 +375,122 @@ CAS/settlement methods and coupled release gates add code in the store/runtime.
 The witness/marker/physical-receipt/reflog replacement and ABA test families in
 `test_resource_binding.py` are replaced by native custody/WIP/CAS/refusal tests;
 the meaningful filter, lock, topology, submodule and uncertain-operation proofs
-remain. Test-only manager preparation and its fixture families still await
-retirement. No quota or estimated later reduction is counted as a delivered gain.
+remain. Test-only manager preparation and its fixture families were subsequently
+retired. No quota or estimated later reduction is counted as a delivered gain.
+
+### Final route observations and cost tradeoffs
+
+The final native-classification and worker-admission code was measured with the
+same outermost-region hooks described above: `subprocess.run` Git launches,
+Python `os.lstat/stat/open/mkdir/fsync/link/rename`, SQLite trace callbacks attached
+after `_connect`, and `perf_counter` around the method. Nested regions were not
+double-counted. The disposable pytest plugin was removed after measurement.
+Fixture construction, workers and other owner methods outside each region are
+excluded. These are local Linux/Python 3.14 measurements with filesystem bare
+remotes, not WAN measurements or end-to-end performance guarantees.
+
+| Actual region | Git (fetch / ls-remote / push) | Python lstat / stat / open | mkdir / fsync / link / rename | SQL SELECT / BEGIN / COMMIT | Elapsed ms |
+| --- | --- | --- | --- | --- | ---: |
+| Ordinary fresh prepare | 32 (0 / 1 / 0) | 249 / 12 / 0 | 2 / 0 / 0 / 0 | 35 / 4 / 1 | 216.973 |
+| Same-head WIP retry | 24 (0 / 0 / 0) | 358 / 16 / 12 | 1 / 0 / 0 / 0 | 52 / 6 / 1 | 139.775 |
+| Advanced-base transfer install | 340 (5 / 15 / 0) | 5104 / 323 / 225 | 4 / 0 / 0 / 0 | 406 / 44 / 8 | 1397.499 |
+| Same-base transfer install | 264 (4 / 12 / 0) | 3890 / 241 / 236 | 4 / 0 / 0 / 0 | 424 / 50 / 7 | 1152.617 |
+| Eligible cleanup preview | 60 (1 / 3 / 0) | 952 / 37 / 12 | 0 / 0 / 0 / 0 | 39 / 3 / 0 | 203.815 |
+| Eligible cleanup apply | 183 (4 / 12 / 1) | 1692 / 143 / 48 | 6 / 0 / 0 / 0 | 178 / 18 / 4 | 827.369 |
+| Cleanup interrupted after worktree removal | 204 (2 / 8 / 0) | 2024 / 116 / 96 | 1 / 0 / 0 / 0 | 177 / 17 / 3 | 595.352 |
+| That cohort's restarted ref retirement | 268 (4 / 19 / 1) | 2083 / 191 / 156 | 6 / 0 / 0 / 0 | 336 / 35 / 8 | 1025.791 |
+| Cleanup interrupted after final ref release | 343 (4 / 19 / 1) | 3162 / 225 / 184 | 7 / 0 / 0 / 0 | 377 / 39 / 9 | 1308.930 |
+| That released cohort's observation-only replay | 8 (0 / 1 / 0) | 36 / 1 / 0 | 0 / 0 / 0 / 0 | 20 / 3 / 0 | 24.747 |
+
+Creation is now 44→32 Git calls rather than the earlier 44→31: planning and
+preparation share a sufficient native classifier, including a fresh known-upstream
+observation. Retry remains 70→24 and transfer 381→340 / 303→264. Python fsync and
+hardlink counts in these regions remain zero; SQLite and Git durability syscalls
+are outside those Python counters. SQL work increases on several routes. Cleanup
+preview/apply is 35→60 / 115→183 compared with the recorded BASE route. Its
+replacement fixture now admits and settles real custody and proves worker and
+report effects; BASE's fixture was unbound. This is a comparison of actual route
+costs, **not an equivalent-authority microbenchmark or a cleanup speedup claim**.
+No authorized BASE cleanup or BASE interrupted-replay sample was recorded, so
+their equivalent-authority deltas remain unknown. No private history or installed
+instance was used to manufacture a missing sample.
+
+Additional interrupted `install_transfer` samples (interrupted region → resumed
+region) used `test_rework_effect_replay[retire-after]`, `[register-after]` and
+`[custody-after]`: respectively 169→188, 277→77 and 350→21 Git calls;
+260/29/3→260/32/5, 402/47/6→118/14/2 and 490/58/8→40/4/0 SQL
+SELECT/BEGIN/COMMIT; 637.216→577.313, 1685.129→345.764 and
+1414.533→43.466 ms. Each region had zero Python fsync/link/rename. The tests
+verify the actual fault fired and each conditional resource effect occurs only
+once after its successful cut. These are different source fixtures from the
+ordinary transfer measurement, not a claimed replay speedup against BASE.
+
+Fresh materialized-before-settlement replay reuses its native observation instead
+of repeating the full proof: 27 Git calls, including one ls-remote, 35/4/1 SQL
+SELECT/BEGIN/COMMIT and 138.123 ms. A ref-only replay measured 33 Git calls and
+211.093 ms; its interrupted create region measured 8 calls and 44.576 ms. No
+creation/handoff/physical reservation file is written in these regions. The
+remaining file effects are independently owned worker/checkpoint/publication/pin
+journals outside fresh preparation, and candidate effects in the transfer owner.
+
+Measurement commands used `PYTHONPATH=src:. ./dev test -q -s -p custody_cost` with
+the previously named ordinary retry/transfer and eligible-cleanup nodes, both
+`test_interrupted_apply_resumes_only_its_durable_cohort` arms, both
+`test_logical_preparation_recovers_admitted_native_effects` arms, and the three
+rework effect nodes above. The two successful invocations completed 7 and 4
+tests. The plugin simply wraps the named methods with an active Counter, the
+listed Python functions, and a connection trace callback; the instrumentation
+and exclusions above specify its reproduction boundary. Buffered byte-write
+totals and total owner/IPC latency were not measured.
+
+### Storage, consumer and regression closure
+
+The real-owner independent-storage regression creates the configured state and
+workspace on writable `/dev/shm` while the product/common Git directory remains
+on the fixture filesystem. It asserts different devices, completes the ordinary
+checkpoint/publication route, then reopens exact custody with staged, unstaged,
+untracked and ignored WIP intact. This passed without a skip on the measurement
+host. The separate coherent stopped-copy regression rematerializes the complete
+same-address repository/state/WIP without retaining hardlinks, removes the ref
+reflog, and proves exact custody and WIP after reopen. Neither test claims path
+relocation, process-containment restore or mixed-backup detection.
+
+The old physical-ABA matrix and test-only preparation/adoption routes are removed.
+Remaining marker/witness/reservation filename references in tests assert their
+absence. Rework/service fault hooks now interrupt actual installation/custody
+transactions and native Git effects. Native contradictory branch/registration,
+worker identity/retirement, locks, submodules, unknown upstream, CAS/lease and
+WIP-preservation checks remain. Retired rewrite/rollback operation names have no
+production writer and no longer participate in live custody journal selection;
+historical files remain inert. The retained operation-journal table above is the
+precise later cut, not another current authority.
+
+Actual residual physical observations have independent consumers: candidate
+evidence reads compare an open descriptor before/after reading, candidate
+cherry-pick checks its directory within the same operation, reset dirty-discard
+checks mounts/special files/foreign repositories, runtime checks the held owner
+lock/process and prompt-directory operations, and containment retains its exact
+process boundary. None persists workspace inode/device/reflog continuity.
+
+Final cumulative Change Explorer `changes(BASE, WORKTREE)` sizes show 987,013→
+993,481 UTF-8 bytes across the twelve changed production files, net +6,468 bytes
+(not a claim of overall source reduction). ResourceBinding plus the workspace
+manager shrink 103,758→87,977 bytes, while the SQLite relation/constraints and
+exact operation gates add code elsewhere. The binding proof tests plus their real
+owner regressions shrink 53,800→49,674 bytes while adding native interruption,
+same-head stale custody, coherent-copy and independent-storage coverage. These
+are raw source-byte counts, not generated-code, runtime-memory or LOC estimates.
+The removed machinery is the physical reservation/marker/witness/creation/handoff
+protocol and its alternate adoption path; it has not moved into another store.
+
+Final focused validation completed the resource/custody/store/transfer/prune
+group (214 tests), rework/reset/abandonment admission/publication group (206),
+and clean-reset/dependency/submodule/export/log/abandonment/recovery-contract
+group (245). Earlier affected owner workspace, control recovery/cross-layer and
+real-service groups were also exercised; the obsolete repair/receipt assertions
+found there were adapted and their exact regressions rerun. The real-service
+watchdog marker-tampering arm is now a contradictory-registration arm and passed
+with the retired worker's WIP preserved and no second launch. `./dev lint` covers
+`src tests tools`; cumulative `check(BASE, WORKTREE)` is the whitespace/conflict
+boundary. Exact commands/results and run limitations accompany the worker claim;
+this document is not hosted-CI evidence.

@@ -1359,7 +1359,8 @@ def test_real_service_absent_worker_restart_requires_trusted_interruption(
 @pytest.mark.parametrize(
     "restart_at",
     [None, "empty-output", "warning", "post-worker", "stall_classified", "absent",
-     "foreign-root", "foreign-generation", "foreign-containment", "optional-tools",
+     "foreign-root", "contradictory-registration", "foreign-containment",
+     "optional-tools",
      "persistence", "termination", "membership", "changed-owner", "review"],
 )
 def test_real_service_live_watchdog_retires_before_resuming(
@@ -1445,7 +1446,9 @@ def test_real_service_live_watchdog_retires_before_resuming(
         monkeypatch.setenv("WATCHDOG_TEST_REVIEW", "1")
     if restart_at not in live:
         point = "stall_classified" if restart_at == "absent" else (
-            "post-worker" if restart_at in {"foreign-root", "foreign-generation"}
+            "post-worker" if restart_at in {
+                "foreign-root", "contradictory-registration",
+            }
             else "stall_classified" if restart_at == "foreign-containment"
             else restart_at
         )
@@ -1532,19 +1535,15 @@ def test_real_service_live_watchdog_retires_before_resuming(
             elif restart_at == "foreign-root":
                 root = service.registry_home / "containment"
                 root.rename(root.with_name("original-containment"))
-            elif restart_at == "foreign-generation":
+            elif restart_at == "contradictory-registration":
                 workspace = Path(classified["execution_path"])
-                admin = Path(subprocess.check_output(
-                    ["git", "rev-parse", "--absolute-git-dir"],
-                    cwd=workspace, text=True,
-                ).strip())
-                marker = admin / "devlegate-generation.json"
-                generation = json.loads(marker.read_text())
-                generation["generation"] = "f" * 64
-                marker.write_text(json.dumps(generation))
+                # The worker is retired, but native contradictory topology must
+                # still block continuation without erasing its surviving WIP.
+                git(workspace, "checkout", "--detach")
+                assert (workspace / "in-progress.txt").is_file()
             service.restart()
             if restart_at in {
-                "stall_classified", "foreign-root", "foreign-generation",
+                "stall_classified", "foreign-root", "contradictory-registration",
                 "foreign-containment",
             }:
                 service.wait_for(

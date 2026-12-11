@@ -40,10 +40,6 @@ _OPERATIONS = (
     "predecessor-publication",
     "force-checkpoint",
 )
-_HISTORICAL_OPERATIONS = (
-    "rewrite", "rollback", "rewrite-publication",
-)
-_JOURNAL_OPERATIONS = _OPERATIONS + _HISTORICAL_OPERATIONS
 
 
 class UnprovenResource(ExecutionWorkspaceError):
@@ -506,7 +502,7 @@ class ResourceBinding:
             )
         if not self.intent.get("predecessor_generation"):
             return self._classify_preparation()
-        return {}, None
+        return {}, None, None
 
     def _classify_preparation(self):
         """Observe sufficient native fresh cuts, shared by planning and effects."""
@@ -529,18 +525,21 @@ class ResourceBinding:
             raise UnprovenResource("preparing execution ref is not direct")
         if local not in {None, self.intent["base"]}:
             raise UnprovenResource("preparing execution ref differs from admitted base")
+        workspace = None
         if manager.path in registrations:
             if local is None:
                 raise UnprovenResource("creation has conflicting path or registration")
             workspace = self._observe_local(clean=True, preparing=True)
             if workspace.head != self.intent["base"]:
-                raise UnprovenResource("materialized execution differs from admitted base")
+                raise UnprovenResource(
+                    "materialized execution differs from admitted base"
+                )
         elif manager.path.exists():
             raise UnprovenResource(
                 "creation is ambiguous: execution path is not a registered "
                 "execution worktree; preserve surviving files"
             )
-        return registrations, local
+        return registrations, local, workspace
 
     def custody(self) -> tuple[str, str | None]:
         try:
@@ -591,7 +590,7 @@ class ResourceBinding:
         attempts = []
         for path in self.directory.glob("*-intent.json"):
             operation = path.name.removesuffix("-intent.json").split(".")[0]
-            if operation not in _JOURNAL_OPERATIONS:
+            if operation not in _OPERATIONS:
                 continue
             intent = _read(path)
             sequence = intent.get("sequence")
@@ -615,7 +614,7 @@ class ResourceBinding:
             seen.add(operation)
         for path in self.directory.glob("*-receipt.json"):
             operation = path.name.removesuffix("-receipt.json").split(".")[0]
-            if operation in _JOURNAL_OPERATIONS and not path.with_name(
+            if operation in _OPERATIONS and not path.with_name(
                 path.name.replace("-receipt", "-intent")
             ).exists():
                 raise UnprovenResource(
@@ -907,9 +906,7 @@ class ResourceBinding:
     def latest_remote(self, initial: str | None) -> str | None:
         self._require_settled()
         for _sequence, operation, path in reversed(self._attempts()):
-            if operation in {
-                "publication", "predecessor-publication", "rewrite-publication",
-            }:
+            if operation in {"publication", "predecessor-publication"}:
                 value = self._receipt(path).get("after")
                 if not isinstance(value, str):
                     raise ExecutionWorkspaceError(
@@ -964,9 +961,7 @@ class ResourceBinding:
                     f"{operation} outcome is unknown: independent receipt missing",
                     local_proved=True,
                 )
-            if operation in {
-                "publication", "predecessor-publication", "rewrite-publication",
-            }:
+            if operation in {"publication", "predecessor-publication"}:
                 receipt = self._receipt(path)
                 if receipt.get("before") != current or not isinstance(
                     receipt.get("after"), str
@@ -988,7 +983,7 @@ class ResourceBinding:
             raise ExecutionWorkspaceError(
                 "upstream ref changed before resource creation"
             )
-        registrations, local = preparation
+        registrations, local, workspace = preparation
         if local is None:
             created = manager._runner(
                 manager.repo, "update-ref", "--no-deref",
@@ -1004,7 +999,8 @@ class ResourceBinding:
                             manager.branch)
             manager._prepare_submodules(manager.path)
         # A restarted partial checkout is observed, never reset or rematerialized.
-        workspace = self._observe_local(clean=True, preparing=True)
+        if workspace is None:
+            workspace = self._observe_local(clean=True, preparing=True)
         if workspace.head != self.intent["base"]:
             raise UnprovenResource("materialized execution differs from admitted base")
         self._settle_custody(workspace.head, revision)
@@ -1188,7 +1184,7 @@ class ResourceBinding:
         if expected is None:
             raise UnprovenResource("resource materialization has not settled")
         for _sequence, operation, path in self._attempts():
-            if operation in {"checkpoint", "force-checkpoint", "rewrite", "rollback"}:
+            if operation in {"checkpoint", "force-checkpoint"}:
                 expected = self._receipt(path).get("after")
         return expected
 

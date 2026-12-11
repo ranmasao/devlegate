@@ -1043,7 +1043,9 @@ def test_done_published_changed_worktree_retires_without_historical_report(
     engine = Devlegate(config)
     base = git(working, "rev-parse", "HEAD").stdout.strip()
     workspace = _settled_cleanup_workspace(engine, base)
-    manager = ExecutionWorkspaceManager(engine.repo, engine.execution_worktree_root, "T-1")
+    manager = ExecutionWorkspaceManager(
+        engine.repo, engine.execution_worktree_root, "T-1",
+    )
     binding = ResourceBinding.for_execution(manager, "cleanup-fixture")
     binding.begin_operation("checkpoint", {"before": base})
     workspace.path.joinpath("published.txt").write_text("published\n")
@@ -1191,9 +1193,10 @@ def test_retirement_restores_occupied_ref_when_shutdown_follows_delete(
     branch = "devlegate/work/T-1"
     head = git(working, "rev-parse", "HEAD").stdout.strip()
     workspace = _settled_cleanup_workspace(engine, head)
-    ExecutionWorkspaceManager(engine.repo, engine.execution_worktree_root, "T-1").retire(
-        workspace, head,
+    manager = ExecutionWorkspaceManager(
+        engine.repo, engine.execution_worktree_root, "T-1",
     )
+    manager.retire(workspace, head)
     foreign = tmp_path / "foreign"
     assert (
         git(working, "worktree", "add", "--detach", str(foreign), head).returncode == 0
@@ -1239,9 +1242,10 @@ def test_retirement_restart_restores_occupied_ref_after_delete_crash(
     branch = "devlegate/work/T-1"
     head = git(working, "rev-parse", "HEAD").stdout.strip()
     workspace = _settled_cleanup_workspace(engine, head)
-    ExecutionWorkspaceManager(engine.repo, engine.execution_worktree_root, "T-1").retire(
-        workspace, head,
+    manager = ExecutionWorkspaceManager(
+        engine.repo, engine.execution_worktree_root, "T-1",
     )
+    manager.retire(workspace, head)
     foreign = tmp_path / "foreign"
     assert (
         git(working, "worktree", "add", "--detach", str(foreign), head).returncode == 0
@@ -4281,7 +4285,7 @@ def test_worktree_porcelain_parser_rejects_ambiguous_records():
         parse_worktree_porcelain(output)
 
 
-def test_stale_execution_registration_is_repaired_without_global_prune(tmp_path):
+def test_missing_current_checkout_is_not_recreated_or_globally_pruned(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
@@ -4289,16 +4293,18 @@ def test_stale_execution_registration_is_repaired_without_global_prune(tmp_path)
     checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
     shutil.rmtree(execution)
 
-    manager = ExecutionWorkspaceManager(
-        working,
-        state / "worktrees" / next(state.glob("worktrees/*")).name,
-        "T-1",
-    )
-    workspace = materialize_worktree(manager, checkpoint)
+    registrations = git(working, "worktree", "list", "--porcelain").stdout
+    assert str(execution) in registrations
 
-    assert workspace.path == execution
-    assert execution.is_dir()
-    assert git(execution, "rev-parse", "HEAD").stdout.strip() == checkpoint
+    # A settled generation's missing checkout is not an interrupted fresh
+    # preparation. Its surviving registration and ref do not permit rebuilding
+    # potentially lost WIP or pruning administration as a side effect of resume.
+    result = invoke(working, "--once", config=config)
+
+    assert result.returncode == 0
+    assert not execution.exists()
+    assert git(working, "worktree", "list", "--porcelain").stdout == registrations
+    assert git(working, "rev-parse", "devlegate/work/T-1").stdout.strip() == checkpoint
 
 
 def test_product_advance_does_not_rebind_execution_base(tmp_path):

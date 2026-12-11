@@ -888,7 +888,7 @@ def test_unchanged_prepared_generation_is_quiet(tmp_path):
     assert second.returncode == 0
     assert "execution workspace" not in second.stdout
 
-def test_selected_stale_registration_repair_preserves_unrelated_registration(tmp_path):
+def test_missing_checkout_resume_preserves_unrelated_registration(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
@@ -900,10 +900,10 @@ def test_selected_stale_registration_repair_preserves_unrelated_registration(tmp
         working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
     )
 
-    from resource_helpers import materialize_worktree
-
-    materialize_worktree(manager, git(working, "rev-parse", "HEAD").stdout.strip())
     registrations = manager._registrations()
+    assert invoke(working, "--once", config=config).returncode == 0
+    assert not execution.exists()
+    assert manager._registrations() == registrations
     assert unrelated.resolve() in registrations
 
 def test_first_creation_remains_bound_to_planned_product_head_if_product_moves(
