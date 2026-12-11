@@ -4,7 +4,9 @@
 """Admission and effect receipts under the real serialized service owner."""
 
 import json
+import shutil
 import sqlite3
+from pathlib import Path
 
 import pytest
 from _control_support import (
@@ -25,6 +27,144 @@ from devlegate.worker_supervisor import WorkerProcessIdentity
 
 class InjectedCrash(BaseException):
     pass
+
+
+# TODO(G2): remove strict xfail when preparation settles from logical custody and
+# native postconditions; keep the real owner interruption/restore regressions.
+@pytest.mark.xfail(
+    strict=True, raises=(DevlegateError, ExecutionWorkspaceError),
+    reason="G2 pending: creation recovery still requires physical receipts",
+)
+@pytest.mark.parametrize("boundary", ["ref-only", "materialized"])
+def test_logical_preparation_recovers_admitted_native_effects(
+    engine, monkeypatch, boundary,
+):
+    owner, config = engine
+    original = owner._git_runtime
+    interrupted = False
+    subject = None
+
+    def git_effect(repo, *args, **kwargs):
+        nonlocal interrupted, subject
+        selected = (
+            boundary == "ref-only" and args[:1] == ("update-ref",)
+            and "refs/heads/devlegate/work/T-1" in args
+        ) or (
+            boundary == "materialized" and args[:2] == ("worktree", "add")
+            and str(owner.execution_worktree_root / "work/T-1") in args
+        )
+        if selected and not interrupted:
+            # The actual owner committed immutable authorization and admission
+            # before this external effect, not a fixture-manufactured row.
+            subject = owner._runtime_store.resource_for_execution(
+                owner._state["execution_id"],
+            )
+            assert subject.admission == owner._execution_admission()
+        result = original(repo, *args, **kwargs)
+        if selected and not interrupted:
+            interrupted = True
+            assert result.returncode == 0
+            raise InjectedCrash()
+        return result
+
+    monkeypatch.setattr(owner, "_git_runtime", git_effect)
+    with pytest.raises(InjectedCrash):
+        run_test_iteration(owner)
+    assert interrupted and subject is not None
+    path = owner.execution_worktree_root / "work/T-1"
+    ref = subject.authorization.local_ref
+    assert git(owner.repo, "rev-parse", ref).stdout.strip() == (
+        subject.authorization.effective_base
+    )
+    if boundary == "materialized":
+        assert git(path, "rev-parse", "HEAD").stdout.strip() == (
+            subject.authorization.effective_base
+        )
+
+    restarted = Devlegate(config)
+    launches = []
+
+    def worker(_workspace, _prompt, *, execution_id, **_kwargs):
+        launches.append(execution_id)
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "resumed", (), ()), None,
+        )
+
+    monkeypatch.setattr(restarted._workers, "run", worker)
+    assert run_test_iteration(restarted) == 0
+    assert launches == [subject.authorization.execution_id]
+    assert restarted._execution_admission() == subject.admission
+
+
+# TODO(G2): remove strict xfail once live custody no longer consumes physical
+# witnesses; retain same-address coherent copy and exact WIP assertions.
+@pytest.mark.xfail(
+    strict=True, raises=ExecutionWorkspaceError,
+    reason="G2 pending: coherent restore changes durable physical identities",
+)
+def test_logical_custody_survives_same_address_coherent_copy(
+    engine, monkeypatch, tmp_path,
+):
+    owner, config = engine
+    assert run_test_iteration(owner) == 0
+    binding = owner._execution_generation_binding()
+    binding.require_worker_retirement()
+    path = binding.manager.path
+    tracked = path / "implementation.txt"
+    tracked.write_text("staged WIP\n")
+    git(path, "add", "implementation.txt")
+    tracked.write_text("unstaged WIP\n")
+    (path / "untracked").write_bytes(b"untracked WIP\x00\n")
+    (path / ".gitignore").write_text("ignored\n")
+    (path / "ignored").write_bytes(b"ignored WIP\x00\n")
+    index = git(path, "show", ":implementation.txt").stdout
+    admission = owner._execution_admission()
+    generation = binding.intent["generation"]
+    common = Path(binding.intent["common"])
+    old_identity = (common.stat().st_dev, common.stat().st_ino)
+    state = owner._runtime_store.observe()
+
+    # No owner lock/worker is held outside run_test_iteration. Copy the complete
+    # fixture (repo, remote, Git registrations, state and WIP) at stopped paths.
+    # copytree deliberately does not retain hardlink relationships. Move cwd out
+    # first: a process's open cwd would otherwise still name the old repository.
+    monkeypatch.chdir(tmp_path.parent)
+    saved = tmp_path.with_name(tmp_path.name + "-stopped-copy")
+    tmp_path.rename(saved)
+    try:
+        shutil.copytree(saved, tmp_path, symlinks=True)
+        assert (common.stat().st_dev, common.stat().st_ino) != old_identity
+        # Neither restored marker files nor reflog continuity may be required.
+        for marker in common.glob("worktrees/*/devlegate-generation.json"):
+            marker.unlink()
+        log = common / "logs" / binding.intent["ref"]
+        log.unlink(missing_ok=True)
+        for witness in binding.directory.glob("witness-*"):
+            witness.unlink()
+        assert tracked.read_text() == "unstaged WIP\n"
+        assert git(path, "show", ":implementation.txt").stdout == index
+        assert (path / "untracked").read_bytes() == b"untracked WIP\x00\n"
+        assert (path / "ignored").read_bytes() == b"ignored WIP\x00\n"
+        restarted = Devlegate(config)
+        assert restarted._runtime_store.observe() == state
+        restored = restarted._execution_generation_binding()
+        assert restored.intent["generation"] == generation
+        assert restarted._execution_admission() == admission
+        restored.require_worker_retirement()
+        workspace = restored.require_local(clean=False, read_only=True)
+        assert workspace.path == path and workspace.dirty
+        assert git(path, "show", ":implementation.txt").stdout == index
+        assert tracked.read_text() == "unstaged WIP\n"
+        assert (path / "untracked").read_bytes() == b"untracked WIP\x00\n"
+        assert (path / "ignored").read_bytes() == b"ignored WIP\x00\n"
+        assert restarted._runtime_store.observe() == state
+    finally:
+        # A refusal is required to preserve WIP too, before G2 can recover it.
+        assert tracked.read_text() == "unstaged WIP\n"
+        assert git(path, "show", ":implementation.txt").stdout == index
+        assert (path / "untracked").read_bytes() == b"untracked WIP\x00\n"
+        assert (path / "ignored").read_bytes() == b"ignored WIP\x00\n"
+        shutil.rmtree(saved)
 
 
 @pytest.fixture

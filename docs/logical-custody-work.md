@@ -1,0 +1,271 @@
+# Logical custody substitution: implementation boundary
+
+Status: design and production-consumer inventory for the G2 substitution. The
+physical protocol described in `resource-identity.md` is still the implemented
+authority. This document does not grant live custody or authorize conversion of
+an installed database. In particular, authorization/admission rows alone must not
+be used as a temporary replacement for the generation witness.
+
+## Supported boundary
+
+One mutation owner per project and no overlapping workers are assumed. Managed
+ticket refs and administrative workspaces are reserved for owner operations or
+an explicitly authorized operator procedure. Independent administrative
+replacement/reassignment, malicious host owners, and mixed-time restores are
+outside the supported contract. Detected foreign or contradictory resources
+still refuse. Operator product branch/index/worktree independence, published
+product drift, read-only inspection, and permitted execution workspace edits
+remain supported.
+
+A coherent stopped restore may change device, inode, hardlink topology and
+reflogs. It must preserve SQLite/WAL, actual WIP, Git objects/refs, registrations,
+and independent operation/process evidence coherently. This is not a promise of
+cross-path relocation: project keys and configured absolute resource addresses
+remain path-derived. Source export is read-only and cannot repair custody.
+
+## Minimal information model
+
+Keep immutable `resource_intent`, actual `resource_admission`, execution and cycle
+relations. Add one native custody subject per authorization, with an exclusive
+current/preparing/retiring claim and a separately exclusive pending successor.
+Do not add another current pointer to coordinator JSON, cycle latest, or a marker.
+Historical authorization is not a live claim.
+
+Required relational facts, before selecting concrete DDL:
+
+* A subject references its exact authorization generation; execution, ticket,
+  common directory, path, local ref and upstream endpoint come from that
+  authorization. Slot exclusivity must cover both path occupancy and branch
+  identity in the common repository, not merely ticket ID.
+* A fresh exclusive preparation claim commits in the same owner revision-CAS
+  transaction as authorization and ordinary actual admission, before `mkdir`,
+  `update-ref`, `worktree add` or submodule materialization. Frozen admission
+  observations must be absent; matching foreign resources cannot be adopted.
+* A successor claim names its exact resource predecessor (not its chronological
+  predecessor or reviewed origin). Reservation and ordinary successor admission
+  do not displace the predecessor's current claim. At most one pending successor
+  may target the slot; superseding a reservation conditionally retires only that
+  pending claim, not the current source.
+* A completed installation retains its exact initial installed head, including
+  after supersession, for historical unlaunched-install proof. This fact is an
+  observed effect, not another current owner. Ordinary creation uses the admitted
+  base; retry uses the proved surviving predecessor head. Checkpoint/publication
+  results remain their independently journaled effects.
+* Retirement retains an exact pending disposition until its required worktree,
+  local-ref and upstream effects are observed settled. A local-resource removal
+  does not imply upstream release. A historical completed disposition may be
+  inspected, but may not authorize removal after a slot is reused.
+
+Use PK/FK/unique constraints and indexed exact generation/slot lookups. A subject
+transition must condition on its prior claim and exact pending target in one
+`BEGIN IMMEDIATE` transaction against the observed owner revision. Releasing the
+source and installing the target are one SQLite transaction. Git/filesystem
+effects are not part of that transaction. A lost commit acknowledgement is
+classified by rereading the exact subject, never by repeating a marker rewrite.
+
+## Authority and external-effect boundaries
+
+| Cut | Authoritative local fact | Required observation / settlement | Refusal or replay |
+| --- | --- | --- | --- |
+| Fresh authorized, untouched | Exact exclusive preparation claim plus immutable authorization and actual admission | No path (including symlink), no two-way registration for the path, no branch registration anywhere, direct ref absent, exact upstream absent and known | Foreign preauthorization observation refuses even if unchanged or equal to base |
+| Fresh ref-only interruption | Same preparation claim; no materialization settlement yet | Exact direct ref at admitted base; no path or registration anywhere for branch; known expected upstream | Conditional worktree creation may continue; foreign/unknown topology refuses |
+| Fresh partial checkout | Same preparation claim | Full two-way registration, correct common directory/branch/HEAD, no locks, complete submodule materialization | Complete admitted postconditions can settle; incomplete or ambiguous checkout is preserved without launch or replacement |
+| Fresh materialized before settlement | Same preparation claim | Exact admitted base and native materialization postconditions | Settle the same claim; no reflog, inode or directory receipt needed |
+| Ordinary settled/reopen | Current custody subject, actual admission | Current native topology and operation-specific expected head; independent operation WAL | Absence of marker artifacts is immaterial; missing custody is not repaired |
+| Retry before switch | Current predecessor plus exact pending successor | Retired predecessor worker, settled source effects, same surviving checkout/ref, exact successor authorization, expected known upstream | Retain staged, unstaged, untracked and ignored content; no workspace scan merely for identity |
+| Retry after switch / lost acknowledgement | Exact successor current claim | Successor native topology and initial head / independent later checkpoint facts | Replay successor; predecessor cannot launch, checkpoint, mutate, retire or reclaim identical path/SHA |
+| Active transfer reservation | Current source and pending target; target is not actually admitted | Existing source retirement, candidate/conflict/confirmation and pin obligations | Reservation leaves source authority intact; stale/conflicting target CAS rolls back all relational changes |
+| Transfer source removal pending | Current source plus exact pending candidate install intent | Clean exact source, retired worker, candidate validation and pins; observe path and all branch registrations absent after removal | Preserve ambiguous surviving checkout; do not install replacement into it |
+| Transfer conditional ref update | Same pending install with exact source/candidate/expected-old ref | Native direct ref either expected source or exact candidate; path/registration occupancy must fit admitted stage | Expected-old update, then reobserve; unknown or conflicting ref refuses |
+| Transfer materialized before switch | Same pending install | Exact candidate, complete native checkout/submodules, independent source-retirement and candidate proofs | Atomically replace current source with target; do not infer actual execution admission |
+| Transfer installed before actual admission | Target current custody; retained reservation is still unadmitted | Exact installed candidate, required publication/pins and launch absence | Only completion links actual admission/cycle/coordinator; no worker before link |
+| Cleanup/reset/drop/abandonment pending | Exact current subject plus operation-specific admitted disposition | Exact retired worker, independent report/terminal/discard authority, current occupancy, expected direct ref and known upstream; destructive-safety checks | Ref-only leftovers still require current authority; absence alone cannot authorize release |
+| Partial retirement | Same current retiring subject and pending disposition | Per-resource expected/absent postconditions at the admitted stage, no foreign occupancy | Continue observe-first; retain obligation on unavailable upstream or ambiguous removal |
+| Retirement settled | Released historical subject, exact completed disposition | All effects required by that disposition observed settled | Does not authorize a later same-ticket slot; zero-delta transfer needs its explicitly authorized predecessor-specific reservation |
+| Historical inspection/export | Immutable authorization/admission/publication and independent retained effect evidence | Read only what remains actually available; current checkout only with exact live custody | No directory discovery, marker fallback, report import or authority synthesis; report-only object export remains separate |
+
+## Actual production paths to replace together
+
+This inventory was obtained by reading production callers, not by treating test
+fixtures as consumers. All paths below are still live at this design checkpoint.
+
+| Producer / consumer | Current physical dependency | Replacement boundary |
+| --- | --- | --- |
+| `ResourceBinding.plan` | Rejects distinct `st_dev` for workspace root and Git common directory | Remove hardlink feasibility precondition; retain exact endpoint and prior topology observations |
+| `creation_pending`, `prepare`, `_record_creation` | Directory-content scan, `reservation.json`, reflog creation label, hardlink witnesses, admin marker, physical `receipt.json` | Atomic exclusive preparation claim and native conditional effects/postconditions |
+| `require_local`, `_observe_local`, `_validate_local_identity`, `require_ref` | Receipt inode/device comparisons, witness target equality, reflog prefix digest/size, marker | Current logical subject followed by native two-way topology, direct-ref/HEAD/common checks and live locks |
+| `prepare_handoff` | `handoff-intent.json`, open directory identity, marker unlink/rewrite, duplicate creation receipt | Exact pending successor and atomic predecessor-specific custody switch after retirement and source proof |
+| `install_transfer`, `_register_transfer` | `transfer-started.json` source reflog prefix/suffix, physical scratch reservation, witness reflog, generation creation receipt and special lock label | Exact native pending install facts and admitted current postconditions; preserve source WIP protection and candidate/pin policy |
+| `require_unlaunched_install` | Historical transfer-started/reservation/creation receipts and witness marker | Historical installed-head/lineage effect plus actual launch-WAL absence and released candidate claim; never today's mutable ref as historical proof |
+| `_expected_head`, `transfer_source_absent` | Initial head / generation from physical creation receipt | Relational initial materialization effect plus existing checkpoint effects and exact retirement disposition |
+| `_remote_authority`, `prove` | Recursive historical handoff-file chain; exact remote SHA still reported continuity-unknown | Current logical custody and operation-specific expected remote effect; report exact observation under reserved namespace, not absolute ABA continuity |
+| `runtime._prepare_execution_workspace`, `recovery_workspace` | Preparation/handoff classification; recovery blocks lost creation receipt | Use exact claim to classify untouched/ref-only/materialized/ambiguous; never launch ambiguous state |
+| `TransferTransaction._prepare`, `ticket_reset._retire_unlaunched` | `receipt.json` existence chooses install/retirement branches | Read the exact installed/pending logical subject, not a filename |
+| `clean_reset.retire_ticket_generation` | Reads common inode and saved admin path from creation receipt | Current custody plus independently admitted retirement and current native occupancy; retain dirty-discard mount/repository/special-file checks |
+| Runtime cleanup, ref retirement, DROP, abandonment and `abandonment_admission` | `require_ref`, `require_local` and worker/remote authority with retained physical proof | Exact current subject at each mutation gate plus existing operation-specific dispositions, pins, CAS/lease and remote observations; settlement releases only required effects |
+| `tools/ticket_source.resolve` | Scans authorization pages, uses creation receipt/common inode, orders generation candidates by handoff files/history | Select current/pending custody by indexed lookup; pending refuses, historical report-only export remains independent; preserve source availability and stopped-owner guard |
+| `inspection._execution_prompt` | Exact immutable authorization lookup and saved prompt proof, not a current worktree claim | Retain historical subject lookup; do not require live custody for immutable prompt/report/review evidence |
+
+### Obsolete adoption branches are not compatibility requirements
+
+Production `src` callers no longer invoke `ExecutionWorkspaceManager.prepare`:
+the actual ordinary path uses `ResourceBinding.prepare`, the reviewed path uses
+`ReworkTransfer`, and active reconciliation uses `TransferTransaction`. The old
+manager entry point can create/adopt a branch and prune a stale registration
+without an admitted generation. Its test-only use does not justify retaining
+that alternate preparation protocol. Trace tools and all manager helper callers
+before removing helpers shared with bound topology or submodule operations.
+
+`runtime._observe_cleanup_candidate` also has a still-reachable no-generation
+branch. With `completed_only=False`, it conditionally checks bindings only when
+at least one report has `resource_generation`; otherwise a matching done ticket,
+registration and published checkpoint can reach `manager.retire` and ref cleanup
+without an exact custody subject. In G2 that branch must refuse unknown resources,
+not acquire custody from a matching SHA. Tests such as
+`test_done_clean_worktree_retires_without_historical_execution_report` and
+`test_done_published_changed_worktree_retires_without_historical_report` manufacture
+unbound manager workspaces; adapt the valid cleanup regressions to real admitted
+subjects and retire expectations of adoption. Missing reports need not preclude
+an independently authorized current retirement, but missing custody does.
+
+The baseline `test_cleanup_eligible_real_git_trace` measurement below reaches
+this older unbound cleanup policy. It measures actual production code, but is
+not proof that its fixture is an eligible logical-custody subject. Its fixture
+must be changed before using it as replacement acceptance evidence or attributing
+a before/after cost difference to equivalent guarantees.
+
+Mutation gating also extends beyond `require_local`/`require_ref`:
+`begin_operation`, `finish_operation`, worker retirement/stall recording and
+effect-directory allocation currently validate immutable authorization or
+receipts, not exclusive logical currency. Each future mutation needs its exact
+current or narrowly authorized pending-operation role. Historical receipt reads
+must remain possible without granting those mutations. Do not blanket-add a
+current check to historical lookup/inspection helpers.
+
+## Retained effect evidence and its removal condition
+
+Removing all JSON journals is not this substitution. Their actual obligations are:
+
+| Facts / actual readers | Lifetime and independent reason | Later precise cut |
+| --- | --- | --- |
+| Worker intent/receipt, `worker-retired.*`, stall evidence; runtime recovery, lifecycle drain, supervisor and handoff | Through execution retirement and historical worker attribution; proves launch admission, exact process/containment binding and retirement independently of resource custody | Replace with the worker/effect owner, preserving launch-before-process and exact retirement cuts; not a current-pointer table |
+| Checkpoint / force-checkpoint intents/results; `_expected_head`, publication preconditions, report validation | Until exact checkpoint/report/replay obligations settle; protects failed hooks, lost commit observation and post-worker WIP | G5 candidate formation with all checkpoint consumers |
+| Publication/predecessor-publication intents/results; recovery, transfer install, reset/drop/abandonment remote preconditions | Until exact conditional remote effect and dependent lifecycle work settle; distinguishes unavailable observation from absent | G4 immutable candidate publication and release, including remote predecessor consumers; do not retain recursive custody traversal |
+| `abandonment_refs` local/remote pin intents/results; transfer, DROP, reset and abandonment | Reachability and exact conditional pin publication/removal; disposition alone cannot establish a pin | G4 pin/publication lifetime substitution with all evidence consumers |
+| `ImplementationTransfer` intent, segment outcomes/approvals and release claim; conflict confirmation and source digest | Candidate identity, original conflict, authorized staged tree, changed-candidate refusal and release; these are not installed-workspace custody | Remove persisted inode/device and reflog-continuity fields in G2 while retaining native candidate topology, exact inputs/head/tree/parents and source-resolution authorization. Replace remaining segment journal only with the candidate-formation owner, not a generic state machine |
+| Reset retirement stages, DROP disposition, cleanup cohorts and abandonment per-resource receipts | Exact independently admitted destructive scope and partial-effect settlement; some resource effects outlive scheduler exclusivity/cycle closure | Resource-specific operation-owner cut: pending targets, required effects, conditional effects and local settlement together. Diagnostic cleanup churn is separate |
+| Lifecycle outcomes and worker containment evidence | Exact owner/worker retirement; service socket disappearance is insufficient | Lifecycle owner cut, independent of filesystem resource continuity |
+
+Same-operation descriptor/mount checks and safe evidence-file reads remain useful
+without being durable logical identity. Candidate config/alternate checks,
+submodule administration, live Git locks and native two-way registrations remain
+independent. Atomic hardlink publication of a complete evidence file is a local
+publication algorithm, not a cross-filesystem custody witness; any retained use
+must be described accordingly, rather than blanket-replacing `os.link`.
+
+## Validation and comparison still required
+
+No replacement runtime measurements are available at this checkpoint. The prior
+authorization comparison is historical and cannot establish G2 savings. Capture
+the actual BASE and replacement ordinary creation, same-head WIP retry, transfer
+prepare/install/replay, and cleanup routes using the same disposable real owner
+fixtures. Exclude repository/schema setup, instrument the injected Git runner,
+Python metadata/open/write/fsync operations and SQLite trace callback, and time
+the owner orchestration region separately from the worker. Report network calls
+separately, C-level SQLite durability limitations, trigger trace duplication and
+host/cache variability. Compare artifacts and SQL work as well as elapsed time.
+
+Required proofs include pre-effect SQL visibility, duplicate claims/stale CAS
+rollback, real interruption cuts, preserved staged/unstaged/untracked/ignored
+WIP, stale predecessor refusal through actual owner routes, pending versus actual
+transfer admission, exact partial retirement, honest historical reads, and a
+coherent stopped same-path restore without inode/hardlink/reflog preservation.
+Distinct workspace/common-directory storage must be exercised if available.
+Physical-only namespace-interference tests retire only when the corresponding
+production mechanism has been substituted; meaningful foreign topology,
+containment, locks, WIP and lifecycle regressions remain.
+
+## Observed BASE effects and costs
+
+Production code is unchanged in this checkpoint, so these are BASE observations,
+not evidence of an implemented substitution. The strict-xfail owner regressions
+in `tests/test_resource_binding_owner.py` express the desired native-effect and
+restore contract. Remove their local TODO/xfail when the production replacement
+satisfies them; do not make current failure the supported contract.
+
+Running these tests with `./dev test -q --runxfail --tb=short` demonstrates:
+
+* `test_logical_preparation_recovers_admitted_native_effects[ref-only]` and
+  `[materialized]`: the production owner commits authorization/admission before
+  the intercepted real Git effect. On restart it refuses with `creation effect
+  is uncertain: receipt missing`. The materialized arm has the exact registered
+  worktree and expected HEAD; neither arm launches a recovery worker.
+* `test_logical_custody_survives_same_address_coherent_copy`: an actual owner
+  execution supplies admission, Git registration, checkpoint, publication and
+  worker journal. After retirement, the test adds different staged and unstaged
+  tracked bytes, untracked binary content and ignored binary content. A stopped
+  copy of the complete disposable fixture preserves its configured paths and
+  changes filesystem identity without preserving hardlinks. The test removes
+  generation markers, witnesses and the execution-ref reflog. Reopening retains
+  the exact SQLite state/admission and WIP, but current `require_local` raises
+  `resource directory or registration was replaced`. The worker result is a test
+  provider; this does not test actual process-containment restore or a second
+  storage device.
+
+A disposable pytest wrapper measured outermost calls of the actual production
+`ResourceBinding.prepare`, `prepare_handoff`, `install_transfer` and
+`ServiceEngine.cleanup_workspaces` methods, excluding fixture construction. It
+wrapped Python `os.stat/lstat/open/mkdir/fsync/link/rename`, `subprocess.run`, and
+attached a SQLite trace callback to `SQLiteRuntimeStore._connect` results. A
+single-threaded active-region counter ignored nested regions and reported each
+method call separately. The wrapper was removed after measurement; reproduction
+needs only these hooks, the named test nodes and the current source checkout.
+
+The focused command selected these four existing owner-route nodes with `./dev
+test -q -s` (the measurement invocation additionally loaded the temporary plugin):
+
+```text
+tests/test_resource_binding_owner.py::test_owner_admission_proof_and_restart_are_read_only
+tests/test_control_recovery.py::test_explicit_retry_recovers_agent_running_with_fresh_identity
+tests/test_control_workspace.py::test_same_ticket_lineage_reuses_published_branch_for_later_attempt
+tests/test_control_workspace.py::test_cleanup_eligible_real_git_trace
+```
+
+All four passed in 31.19 seconds including fixture/test work. Relevant measured
+method regions (one local sample):
+
+| Actual region | Git | fetch / ls-remote / push | Python lstat / stat / open | mkdir / fsync / link / rename | SQL SELECT / BEGIN / COMMIT | Elapsed ms |
+| --- | ---: | --- | --- | --- | --- | ---: |
+| Fresh `prepare`, admission/restart owner | 44 | 0 / 0 / 0 | 690 / 43 / 17 | 4 / 18 / 5 / 0 | 12 / 2 / 0 | 399.173 |
+| Same-head WIP retry `prepare_handoff` | 70 | 0 / 0 / 0 | 1472 / 96 / 35 | 2 / 17 / 5 / 0 | 54 / 9 / 0 | 463.716 |
+| Advanced-base reviewed first `install_transfer` | 381 | 6 / 16 / 0 | 7484 / 539 / 298 | 8 / 24 / 9 / 1 | 288 / 46 / 6 | 1682.936 |
+| Same-base reviewed second `install_transfer` | 303 | 5 / 13 / 0 | 5815 / 415 / 314 | 8 / 24 / 9 / 1 | 334 / 54 / 5 | 1523.132 |
+| Cleanup eligible preview | 35 | 1 / 3 / 0 | 599 / 30 / 0 | 0 / 0 / 0 / 0 | 1 / 0 / 0 | 131.299 |
+| Cleanup eligible apply | 115 | 4 / 12 / 1 | 732 / 122 / 0 | 4 / 0 / 0 / 0 | 12 / 2 / 2 | 547.880 |
+
+These are method-region costs, not total iteration/IPC/worker costs. Install
+callbacks perform real owner policy and state work inside the measured method;
+its SQL transactions must not be attributed to physical witness writing alone.
+The transfer test performs two distinct installations, not interrupted replay.
+Cleanup preview and apply are distinct calls in its fixture. Additional no-op
+cleanup calls during creation/retry were excluded from this table, not from the
+measurement. Another creation in the retry fixture gave the same counters and
+410.778 ms; creation in the transfer fixture gave the same counters and
+434.158 ms. No speedup is inferred from this timing spread.
+
+Git command counts exclude internal child Git commands. The bare remotes are
+local filesystem repositories: fetch/ls-remote/push counts identify remote
+observations/effects, not network packets or WAN latency. Python fd-open counts
+do not include all `io.open`/buffered-stream opens; fsync counts exclude SQLite's
+C-level durability syscalls and Git children. Trace callbacks attach after
+connection initialization, omit its preceding pragmas, and count trigger
+callback repetition. Read transactions closed by connection disposal need not
+emit a COMMIT callback. The first transfer additionally traced 40 PRAGMA and 6
+ROLLBACK; the second 49 PRAGMA and 5 ROLLBACK. Cleanup apply traced one INSERT and
+one UPDATE. This is measured work in the existing mechanism, not a measurement
+of what the proposed relational mechanism would cost.
+
+Still unmeasured: replacement routes, interrupted transfer replay, independent
+workspace/common-directory devices, production/test size delta, physical file
+write bytes, and orchestration-only end-to-end comparisons against BASE. None
+can be inferred from these baseline regions or the xfailed desired regressions.
