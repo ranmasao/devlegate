@@ -4,6 +4,7 @@
 import subprocess
 
 import pytest
+from resource_helpers import materialize_worktree
 
 from devlegate.execution_workspace import (
     ExecutionWorkspaceError,
@@ -76,19 +77,19 @@ def test_linked_execution_materializes_and_resumes_submodule(
 ):
     manager, base, s1, dependency_path = linked_submodule_fixture
 
-    workspace = manager.prepare(base)
+    workspace = materialize_worktree(manager, base)
     dependency = workspace.path / dependency_path
     assert git(dependency, "rev-parse", "HEAD").stdout.strip() == s1
     manager.verify_submodules(workspace)
 
-    resumed = manager.prepare(base)
+    resumed = manager.inspect(base).workspace
     assert resumed.path == workspace.path
     manager.verify_submodules(resumed)
 
 
 def test_clean_bound_workspace_inspection_is_reusable(linked_submodule_fixture):
     manager, base, _s1, _dependency_path = linked_submodule_fixture
-    workspace = manager.prepare(base)
+    workspace = materialize_worktree(manager, base)
 
     inspection = manager.inspect(base, workspace.head)
 
@@ -98,7 +99,7 @@ def test_clean_bound_workspace_inspection_is_reusable(linked_submodule_fixture):
 
 def test_missing_execution_worktree_is_a_rebuild_candidate(linked_submodule_fixture):
     manager, base, _s1, _dependency_path = linked_submodule_fixture
-    workspace = manager.prepare(base)
+    workspace = materialize_worktree(manager, base)
     manager.retire(workspace, workspace.head)
 
     inspection = manager.inspect(base)
@@ -109,12 +110,12 @@ def test_missing_execution_worktree_is_a_rebuild_candidate(linked_submodule_fixt
 
 def test_dirty_submodule_is_preserved_and_rejected(linked_submodule_fixture):
     manager, base, _s1, dependency_path = linked_submodule_fixture
-    workspace = manager.prepare(base)
+    workspace = materialize_worktree(manager, base)
     dependency = workspace.path / dependency_path
     (dependency / "dependency.txt").write_text("unique evidence\n")
 
     with pytest.raises(ExecutionWorkspaceError, match="dirty"):
-        manager.prepare(base)
+        manager.verify_submodules(workspace)
     assert (dependency / "dependency.txt").read_text() == "unique evidence\n"
 
 
@@ -122,7 +123,7 @@ def test_wrong_submodule_head_is_preserved_and_rejected(
     linked_submodule_fixture,
 ):
     manager, base, _s1, dependency_path = linked_submodule_fixture
-    workspace = manager.prepare(base)
+    workspace = materialize_worktree(manager, base)
     dependency = workspace.path / dependency_path
     (dependency / "second.txt").write_text("S2\n")
     git(dependency, "config", "user.email", "test@example.com")
@@ -132,7 +133,7 @@ def test_wrong_submodule_head_is_preserved_and_rejected(
     s2 = git(dependency, "rev-parse", "HEAD").stdout.strip()
 
     with pytest.raises(ExecutionWorkspaceError, match="unexpected"):
-        manager.prepare(base)
+        manager.verify_submodules(workspace)
     assert git(dependency, "rev-parse", "HEAD").stdout.strip() == s2
 
 
@@ -140,7 +141,7 @@ def test_clean_submodule_execution_worktree_can_be_retired(
     linked_submodule_fixture,
 ):
     manager, base, _s1, _dependency_path = linked_submodule_fixture
-    workspace = manager.prepare(base)
+    workspace = materialize_worktree(manager, base)
 
     manager.retire(workspace, workspace.head)
 
@@ -153,7 +154,7 @@ def test_clean_submodule_execution_worktree_can_be_retired(
 
 def test_dirty_submodule_cannot_be_force_retired(linked_submodule_fixture):
     manager, base, _s1, dependency_path = linked_submodule_fixture
-    workspace = manager.prepare(base)
+    workspace = materialize_worktree(manager, base)
     dependency = workspace.path / dependency_path
     (dependency / "dependency.txt").write_text("uncommitted evidence\n")
 
@@ -168,7 +169,7 @@ def test_dirty_submodule_cannot_be_force_retired(linked_submodule_fixture):
 
 def test_wrong_submodule_head_cannot_be_force_retired(linked_submodule_fixture):
     manager, base, _s1, dependency_path = linked_submodule_fixture
-    workspace = manager.prepare(base)
+    workspace = materialize_worktree(manager, base)
     dependency = workspace.path / dependency_path
     (dependency / "second.txt").write_text("S2\n")
     git(dependency, "config", "user.email", "test@example.com")

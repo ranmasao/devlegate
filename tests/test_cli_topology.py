@@ -3100,11 +3100,11 @@ def test_real_service_crash_during_mutable_response_reports_uncertain_delivery(
     ("descendant", None), ("published", None), ("no-op", None), ("conflict", None),
     ("stale-conflict", None),
     ("reset-conflict", None), ("reset-stale", None), ("reset-foreign", None),
-    ("reset-ineligible", None), ("reset-chain", "transfer_creation"),
+    ("reset-ineligible", None), ("reset-chain", "transfer_custody"),
     ("reset-settled", None),
     ("unrelated", None), ("divergent", None), ("same-parent", None),
     ("published", "transfer_candidate"), ("published", "transfer_install_intent"),
-    ("published", "transfer_creation"), ("published", "transfer_receipt"),
+    ("published", "transfer_custody"), ("published", "transfer_receipt"),
 ])
 def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
     git_fixture, monkeypatch, case, transfer_fault,

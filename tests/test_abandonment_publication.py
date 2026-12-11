@@ -134,8 +134,7 @@ def test_reviewed_terminal_transition_and_guarded_retirement(
     reviewed, review_path = review(engine)
     if resource == "foreign":
         manager = binding.manager
-        git(engine.repo, "worktree", "remove", "--force", str(manager.path))
-        git(engine.repo, "worktree", "add", str(manager.path), manager.branch)
+        git(manager.path, "switch", "--detach")
     elif resource == "remote":
         git(engine.repo, "push", "origin",
             f"{product_head}:refs/heads/{binding.manager.branch}")

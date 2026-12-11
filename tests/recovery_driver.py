@@ -189,14 +189,25 @@ def main() -> int:
                 crash()
 
         implementation_transfer._publish = outcome
-    elif point in {"transfer_install_intent", "transfer_creation", "transfer_receipt"}:
+    elif point in {"transfer_install_intent", "transfer_custody"}:
+        from devlegate.runtime_store import SQLiteRuntimeStore
+
+        method = ("record_installation" if point == "transfer_install_intent"
+                  else "settle_custody")
+        original_settlement = getattr(SQLiteRuntimeStore, method)
+
+        def settle(store, *effect_args, **effect_kwargs):
+            result = original_settlement(store, *effect_args, **effect_kwargs)
+            progress = engine._state.get("transfer_progress") or {}
+            if progress.get("active_generation"):
+                crash()
+            return result
+
+        setattr(SQLiteRuntimeStore, method, settle)
+    elif point == "transfer_receipt":
         from devlegate import resource_binding
 
-        filename = {
-            "transfer_install_intent": "transfer-started.json",
-            "transfer_creation": "receipt.json",
-            "transfer_receipt": "predecessor-publication-receipt.json",
-        }[point]
+        filename = "predecessor-publication-receipt.json"
         original_record = resource_binding._publish_once
 
         def record(path, value):

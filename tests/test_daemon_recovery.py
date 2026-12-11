@@ -399,7 +399,9 @@ def test_actual_unrelated_execution_branch_keeps_hosted_service_available(
     manager = ExecutionWorkspaceManager(
         engine.repo, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
     )
-    workspace = manager.prepare(base)
+    from resource_helpers import materialize_worktree
+
+    workspace = materialize_worktree(manager, base)
     git(engine.repo, "worktree", "remove", workspace.path)
     orphan = tmp_path / "orphan"
     git(engine.repo, "worktree", "add", "--detach", orphan, base)

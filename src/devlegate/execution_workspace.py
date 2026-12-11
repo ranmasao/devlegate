@@ -90,72 +90,6 @@ class ExecutionWorkspaceManager:
         # their owner- and shutdown-aware Git capability.
         self._runner = _default_git_runner if runner is None else runner
 
-    def prepare(self, base_head: str) -> ExecutionWorkspace:
-        # TODO(G2): remove this test-only route when topology fixtures materialize
-        # directly with Git. Production preparation uses ResourceBinding only.
-        self._validate_base(base_head)
-        if self.root.is_symlink() or (self.root / "work").is_symlink():
-            raise self._path_conflict("has a symlinked workspace root")
-        self._ensure_branch(base_head)
-        self._validate_branch(base_head)
-        registrations = self._registrations()
-        branch_path = next(
-            (
-                path
-                for path, item in registrations.items()
-                if item.get("branch") == self.branch
-            ),
-            None,
-        )
-        expected_path = self.path.resolve()
-        if branch_path is not None and branch_path != expected_path:
-            raise ExecutionWorkspaceConflict(
-                f"execution branch {self.branch} is already attached to unexpected "
-                f"worktree {branch_path}"
-            )
-
-        if self.path.is_symlink():
-            raise self._path_conflict("is a symlink")
-        registration = registrations.get(expected_path)
-        if registration is not None:
-            if not self.path.is_dir():
-                self._prune_expected_stale_registration()
-            else:
-                workspace = self._validate_existing(registration, base_head)
-                self._prepare_submodules(workspace.path)
-                return workspace
-        elif self.path.exists():
-            if (self.path / ".git").exists() or (self.path / "HEAD").exists():
-                raise self._path_conflict("belongs to another repository")
-            raise self._path_conflict(
-                "exists but is not a registered execution worktree"
-            )
-
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        created = self._runner(
-            self.repo, "worktree", "add", str(self.path), self.branch, check=False
-        )
-        if created.returncode:
-            registrations = self._registrations()
-            if registrations.get(expected_path) is not None:
-                workspace = self._validate_existing(
-                    registrations[expected_path], base_head
-                )
-                self._prepare_submodules(workspace.path)
-                return workspace
-            raise ExecutionWorkspaceError(
-                f"cannot create execution worktree {self.path}: "
-                f"{created.stderr.strip() or 'unknown git error'}"
-            )
-        registration = self._registrations().get(expected_path)
-        if registration is None:
-            raise ExecutionWorkspaceError(
-                f"created execution worktree {self.path} but Git did not register it"
-            )
-        workspace = self._validate_existing(registration, base_head)
-        self._prepare_submodules(workspace.path)
-        return workspace
-
     def inspect(
         self, base_head: str, expected_head: str | None = None
     ) -> WorkspaceInspection:
@@ -510,17 +444,6 @@ class ExecutionWorkspaceManager:
                 "product repository"
             )
 
-    def _ensure_branch(self, base_head: str) -> None:
-        if self._branch_exists():
-            return
-        created = self._runner(self.repo, "branch", self.branch, base_head, check=False)
-        if created.returncode:
-            if not self._branch_exists():
-                raise ExecutionWorkspaceError(
-                    f"cannot create execution branch {self.branch}: "
-                    f"{created.stderr.strip() or 'unknown git error'}"
-                )
-
     def _branch_exists(self) -> bool:
         try:
             return ref_exists(
@@ -694,17 +617,6 @@ class ExecutionWorkspaceManager:
             base_head,
             bool(status),
         )
-
-    def _prune_expected_stale_registration(self) -> None:
-        # `worktree remove` removes only this missing registration, unlike prune.
-        removed = self._runner(
-            self.repo, "worktree", "remove", str(self.path), check=False
-        )
-        if removed.returncode:
-            raise ExecutionWorkspaceError(
-                f"cannot remove stale execution worktree registration {self.path}: "
-                f"{removed.stderr.strip() or 'unknown git error'}"
-            )
 
     def _path_conflict(self, observed: str) -> ExecutionWorkspaceConflict:
         return ExecutionWorkspaceConflict(

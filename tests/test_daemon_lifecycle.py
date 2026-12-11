@@ -234,7 +234,7 @@ def test_restart_recovers_dropped_submodule_worktree_without_lifecycle(
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
-    workspace = manager.prepare(workspace.base_head)
+    workspace = manager.inspect(workspace.base_head).workspace
     report = runtime.ExecutionReport.from_dict(
         engine._state["pending_execution_report"]
     )

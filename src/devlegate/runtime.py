@@ -2280,8 +2280,12 @@ class ServiceEngine:
                 not isinstance(cohort, list)
                 or any(
                     not isinstance(item, dict)
-                    or set(item) - {"control_head"}
+                    or set(item) - {"control_head", "generation"}
                     != {"ticket_id", "path", "branch", "head"}
+                    or ("generation" in item and (
+                        not isinstance(item["generation"], str)
+                        or re.fullmatch(r"[0-9a-f]{64}", item["generation"]) is None
+                    ))
                     or ("control_head" in item and not _is_git_identity(
                         item["control_head"],
                     ))
@@ -2332,6 +2336,15 @@ class ServiceEngine:
                         {**target, "control_head": head}
                         for target in self._workspace_cleanup_cohort(int(command.onto))
                     ]
+                    for target in receipt["cohort"]:
+                        subjects = self._runtime_store.live_resources_for_ticket(
+                            target["ticket_id"],
+                        )
+                        current = [s for s in subjects if self._runtime_store.custody(
+                            s.authorization.generation,
+                        )[0] in {"current", "retiring"}]
+                        if len(current) == 1:
+                            target["generation"] = current[0].authorization.generation
             if command.method == "retry" and command.force:
                 self._force_retry_transition(
                     command.ticket_id, command.request_id, receipt, updated
@@ -8532,6 +8545,10 @@ class ServiceEngine:
         if len(current) != 1:
             raise WorkflowBlockedError("cleanup requires current logical custody")
         binding = ResourceBinding.from_subject(manager, current[0])
+        if target.get("generation", binding.intent["generation"]) != binding.intent[
+            "generation"
+        ]:
+            raise WorkflowBlockedError("cleanup admission is superseded")
         binding.require_ref(expected_head)
         binding.require_worker_retirement()
         if workspace is not None:
@@ -8728,6 +8745,49 @@ class ServiceEngine:
                 )
                 continue
             try:
+                # An exact admitted cohort can lose its acknowledgement after
+                # release. Observe settlement only: historical custody never
+                # grants permission to repeat deletion or touch a later occupant.
+                generation = target.get("generation")
+                admitted = any(
+                    receipt.get("method") == "cleanup-workspaces"
+                    and "result" not in receipt
+                    and target in receipt.get("cohort", [])
+                    for receipt in self._state.get("mutable_receipts", {}).values()
+                )
+                if apply and admitted and generation is not None:
+                    resource = ResourceBinding.from_subject(
+                        manager, self._runtime_store.resource_for_generation(generation),
+                    )
+                    if resource.custody()[0] == "released":
+                        resource._validate_intent()
+                        if (resource.intent["ticket_id"] != ticket_id
+                                or resource.intent["path"] != target["path"]
+                                or resource.intent["ref"] != f"refs/heads/{target['branch']}"
+                                or self._runtime_store.live_resources_for_ticket(ticket_id)
+                                or manager.path.exists()
+                                or any(p == manager.path or r.get("branch") == manager.branch
+                                       for p, r in manager._registrations().items())
+                                or self._resolve_commit_runtime(
+                                    self.repo, resource.intent["ref"],
+                                ) is not None
+                                or self._git_runtime(
+                                    self.repo, "symbolic-ref", "-q", resource.intent["ref"],
+                                    check=False,
+                                ).returncode != 1
+                                or remote_ref(self.repo, self.remote_name,
+                                              resource.intent["remote_ref"],
+                                              runner=self._git_runtime) is not None):
+                            raise WorkflowBlockedError(
+                                "released cleanup subject has conflicting current resources"
+                            )
+                        decisions.append({
+                            "ticket_id": ticket_id, "status": "retired",
+                            "reason": "admitted cleanup effects already settled",
+                            "resources": {"worktree": "absent", "local_ref": "absent",
+                                          "upstream_ref": "absent"},
+                        })
+                        continue
                 manager, _workspace, _binding = self._observe_cleanup_candidate(
                     target, registrations, completed_only=completed_only,
                     screen_workflow=screen_workflow,

@@ -900,7 +900,9 @@ def test_selected_stale_registration_repair_preserves_unrelated_registration(tmp
         working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
     )
 
-    manager.prepare(git(working, "rev-parse", "HEAD").stdout.strip())
+    from resource_helpers import materialize_worktree
+
+    materialize_worktree(manager, git(working, "rev-parse", "HEAD").stdout.strip())
     registrations = manager._registrations()
     assert unrelated.resolve() in registrations
 
@@ -921,7 +923,9 @@ def test_first_creation_remains_bound_to_planned_product_head_if_product_moves(
         git(working, "commit", "-m", "move product")
 
     monkeypatch.setattr(manager, "_validate_base", move_product)
-    workspace = manager.prepare(base)
+    from resource_helpers import materialize_worktree
+
+    workspace = materialize_worktree(manager, base)
 
     assert workspace.base_head == base
     assert workspace.head == base

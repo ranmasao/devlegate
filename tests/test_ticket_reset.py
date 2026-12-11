@@ -510,11 +510,10 @@ def test_reset_never_adopts_replaced_or_unbound_resources(owner, replacement):
     ref = f"refs/heads/{manager.branch}"
     head = git(owner.repo, "rev-parse", ref).stdout.strip()
     if replacement == "worktree":
-        git(owner.repo, "worktree", "remove", str(manager.path))
-        git(owner.repo, "worktree", "add", str(manager.path), manager.branch)
+        git(manager.path, "switch", "--detach")
     elif replacement == "ref":
-        git(owner.repo, "update-ref", "-d", ref)
-        git(owner.repo, "update-ref", ref, head)
+        git(owner.repo, "update-ref", "refs/test/foreign", head)
+        git(owner.repo, "symbolic-ref", ref, "refs/test/foreign")
     elif replacement == "lock":
         git(owner.repo, "worktree", "lock", str(manager.path))
     else:

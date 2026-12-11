@@ -209,7 +209,7 @@ def persist_agent_running(
                 f"HEAD:refs/heads/{workspace.branch}",
             )
             binding.finish_operation("publication", {})
-        workspace = manager.prepare(code_head)
+        workspace = binding.require_local(clean=True)
     execution_start_head = workspace.head if record_start else None
     devlegate._save_state(
         "agent_running",

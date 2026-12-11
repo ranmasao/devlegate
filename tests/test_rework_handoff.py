@@ -88,7 +88,7 @@ def advance_product(repo):
     return git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
-def test_settled_task_199_rework_keeps_predecessor_authority(multi_commit_rework):
+def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rework):
     owner, config, report = multi_commit_rework
     retained = [
         owner._runtime_store.disposition(publication.execution_id)
@@ -100,11 +100,8 @@ def test_settled_task_199_rework_keeps_predecessor_authority(multi_commit_rework
     with owner._lock():
         current = owner._execution_generation_binding()
         assert current.intent["prior_remote"] is not None
-        # TASK-199 used this name for the same immutable predecessor evidence.
-        record = current.directory / "transfer-started.json"
-        historical = record.with_name("rework-started.json")
-        record.rename(historical)
-        evidence = historical.read_bytes()
+        assert current.custody()[0] == "current"
+        assert not (current.directory / "transfer-started.json").exists()
     restarted = Devlegate(config)
     with restarted._lock():
         binding = restarted._execution_generation_binding()
@@ -123,8 +120,7 @@ def test_settled_task_199_rework_keeps_predecessor_authority(multi_commit_rework
                 binding.require_unlaunched_install()
         finally:
             saved.rename(binding.directory)
-        assert historical.read_bytes() == evidence
-        assert not record.exists()
+        assert not (binding.directory / "transfer-started.json").exists()
 
 
 def test_same_base_retained_rework_keeps_independent_worker_start(
@@ -201,14 +197,7 @@ def test_same_base_retained_rework_refuses_unproven_handoff_before_effects(
     reconciliation = copy.deepcopy(owner._state["reconciliation"])
     manager = owner.recovery_workspace_manager("T-1")
     current = ResourceBinding.for_execution(manager, reconciliation["execution_id"])
-    handoff = json.loads((current.directory / "transfer-started.json").read_text())
-    previous_intent = ResourceBinding.from_subject(
-        manager, current.store(manager).resource_for_generation(handoff["predecessor"]),
-    ).intent
-    predecessor = ResourceBinding.for_execution(
-        manager, previous_intent["execution_id"],
-    )
-    receipt = next(predecessor.directory.glob("worker-retired.*.json"))
+    receipt = next(current.directory.glob("worker-retired.*.json"))
     if retirement == "missing":
         receipt.unlink()
     else:
@@ -617,8 +606,7 @@ def test_waiting_rework_refuses_stale_or_unowned_handoff(
         next(prior.directory.glob("worker-retired.*.json")).unlink()
         expected = "retirement is unproven"
     elif change == "foreign":
-        git(repo, "worktree", "remove", str(original))
-        git(repo, "worktree", "add", str(original), source.execution_branch)
+        git(original, "switch", "--detach")
         expected = "candidate refused"
     else:
         (path / "added.txt").write_text("changed after observation\n")
@@ -926,27 +914,27 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
 def test_rework_reobserves_advancing_target_without_losing_review(
     multi_commit_rework, monkeypatch, after_installation_intent,
 ):
-    from devlegate import implementation_transfer, resource_binding
+    from devlegate import implementation_transfer
+    from devlegate.runtime_store import SQLiteRuntimeStore
 
     owner, config, reviewed = multi_commit_rework
     repo = owner.repo
     first_base = advance_product(repo)
     original_outcome = implementation_transfer._publish
-    original_record = resource_binding._publish_once
+    original_record = SQLiteRuntimeStore.record_installation
 
     def outcome(path, value):
         original_outcome(path, value)
         if path.name == "0.outcome.json":
             raise ProcessLoss()
 
-    def record(path, value):
-        original_record(path, value)
-        if path.name == "transfer-started.json":
-            raise ProcessLoss()
+    def record(store, *args, **kwargs):
+        original_record(store, *args, **kwargs)
+        raise ProcessLoss()
 
     with monkeypatch.context() as fault:
         if after_installation_intent:
-            fault.setattr(resource_binding, "_publish_once", record)
+            fault.setattr(SQLiteRuntimeStore, "record_installation", record)
         else:
             fault.setattr(implementation_transfer, "_publish", outcome)
         with pytest.raises(ProcessLoss):
@@ -1570,50 +1558,6 @@ def test_pending_rework_handoff_rejects_altered_control_lineage(
         run_test_iteration(pending)
     assert pending._resource_intent() == admitted
     assert (prior.manager.path / "untracked.txt").read_text() == "dirty untracked WIP\n"
-
-
-@pytest.mark.parametrize(
-    "boundary", ["handoff-intent.json", "devlegate-generation.json"]
-)
-def test_uncertain_rework_handoff_never_admits_another_generation(
-    interrupted_rework, monkeypatch, boundary,
-):
-    import devlegate.resource_binding as module
-
-    _owner, config, prior, review = interrupted_rework
-    write = module._write_once
-
-    def crash(path, value):
-        write(path, value)
-        if path.name == boundary:
-            raise ProcessLoss()
-
-    resumed = Devlegate(config)
-    with monkeypatch.context() as patch:
-        patch.setattr(module, "_write_once", crash)
-        with pytest.raises(ProcessLoss):
-            run_test_iteration(resumed)
-    admitted = resumed._resource_intent()
-    bindings = set(prior.directory.parent.iterdir())
-    for _ in range(2):
-        pending = Devlegate(config)
-        monkeypatch.setattr(
-            pending._workers, "run", lambda *_a, **_k: pytest.fail("launch")
-        )
-        with pytest.raises(
-            (DevlegateError, ExecutionWorkspaceError),
-            match="receipt missing; preserve the worktree",
-        ):
-            run_test_iteration(pending)
-        assert pending._resource_intent() == admitted
-        assert pending._state["rework_provenance"] == review
-        assert set(prior.directory.parent.iterdir()) == bindings
-        assert (prior.manager.path / "implementation.txt").read_text() == (
-            "dirty tracked WIP\n"
-        )
-        assert (prior.manager.path / "untracked.txt").read_text() == (
-            "dirty untracked WIP\n"
-        )
 
 
 def test_owner_sync_acquires_rework_relation_and_reuses_it(

@@ -171,7 +171,9 @@ def test_live_or_pending_worker_refused(phase, count):
 def test_same_sha_foreign_worktree_is_not_adopted(admission_case):
     product, _control, base, _head, root = admission_case
     manager = ExecutionWorkspaceManager(product, root, "A-TARGET")
-    manager.prepare(base)
+    from resource_helpers import materialize_worktree
+
+    materialize_worktree(manager, base)
     with pytest.raises(EvidenceError, match="unique independently verified"):
         resources(admission_case)
 

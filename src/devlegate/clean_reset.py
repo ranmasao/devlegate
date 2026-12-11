@@ -266,9 +266,9 @@ def retire_ticket_generation(owner, binding):
             for target in targets:
                 subject = binding.store(manager).resource_for_generation(target)
                 if (subject.authorization.predecessor_generation
-                        != binding.intent["generation"]):
-                    raise ValueError("reset pending successor has a different source")
-            cancelled = tuple(sorted(targets))
+                        == binding.intent["generation"]):
+                    cancelled += (target,)
+            cancelled = tuple(sorted(cancelled))
         _save(owner, intent, retirement={**journal, "status": following},
               release_resources=((binding.intent["generation"],)
                                  if following == "completed" else ()),

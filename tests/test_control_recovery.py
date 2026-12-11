@@ -675,7 +675,9 @@ def test_checkpoint_rejects_worker_created_history_and_preserves_it(tmp_path):
     manager = ExecutionWorkspaceManager(
         working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
     )
-    workspace = manager.prepare(base)
+    from resource_helpers import materialize_worktree
+
+    workspace = materialize_worktree(manager, base)
     (workspace.path / "worker-commit.txt").write_text("worker history\n")
     git(workspace.path, "add", "worker-commit.txt")
     git(workspace.path, "commit", "-m", "worker-owned commit")
@@ -3846,7 +3848,7 @@ def test_branch_exists_worktree_missing_resumes_from_branch(tmp_path):
         working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
     )
 
-    resumed = manager.prepare(checkpoint)
+    resumed = manager.inspect(checkpoint).workspace
 
     assert resumed.path == execution
     assert resumed.head == checkpoint
@@ -3891,7 +3893,9 @@ def test_automatic_repair_cannot_transfer_unbound_historical_resources(
     old_base = git(working, "rev-parse", "HEAD").stdout.strip()
     root = state / "worktrees" / next(state.glob("worktrees/*")).name
     manager = ExecutionWorkspaceManager(working, root, "T-1")
-    workspace = manager.prepare(old_base)
+    from resource_helpers import materialize_worktree
+
+    workspace = materialize_worktree(manager, old_base)
     git(workspace.path, "config", "user.email", "test@example.com")
     git(workspace.path, "config", "user.name", "Test User")
     (workspace.path / "old.txt").write_text("old\n")

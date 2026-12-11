@@ -480,10 +480,13 @@ class ResourceBinding:
 
     def creation_pending(self) -> bool:
         """An exact pre-effect claim may settle native preparation effects."""
+        return self._pending_preparation() is not None
+
+    def _pending_preparation(self):
         self._validate_intent()
         role, _head = self.custody()
         if role == "current":
-            return False
+            return None
         if role not in {"preparing", "pending"}:
             raise UnprovenResource(
                 "resource generation is no longer current or preparing"
@@ -498,10 +501,46 @@ class ResourceBinding:
             # adopting it. Fresh preparation requires exclusive creation;
             # predecessor handoff has its own identity and retirement proofs.
             raise ExecutionWorkspaceError(
-                "creation is ambiguous or resources are foreign; exact generation "
-                "receipt required, matching SHA is insufficient"
+                "creation is ambiguous or resources are foreign; "
+                "exclusive fresh claim required, matching SHA is insufficient"
             )
-        return True
+        if not self.intent.get("predecessor_generation"):
+            return self._classify_preparation()
+        return {}, None
+
+    def _classify_preparation(self):
+        """Observe sufficient native fresh cuts, shared by planning and effects."""
+        manager = self.manager
+        _safe_path(manager.path)
+        upstream = remote_ref(
+            manager.repo, str(self.intent["remote"]), str(self.intent["remote_ref"]),
+            runner=manager._runner,
+        )
+        if upstream != self.intent["prior_remote"]:
+            raise UnprovenResource("upstream ref changed before resource creation")
+        registrations = manager._registrations()
+        if any(p != manager.path and r.get("branch") == manager.branch
+               for p, r in registrations.items()):
+            raise UnprovenResource("execution branch is registered elsewhere")
+        local = resolve_ref_commit(manager.repo, str(self.intent["ref"]),
+                                   runner=manager._runner)
+        if manager._runner(manager.repo, "symbolic-ref", "-q", str(self.intent["ref"]),
+                           check=False).returncode != 1:
+            raise UnprovenResource("preparing execution ref is not direct")
+        if local not in {None, self.intent["base"]}:
+            raise UnprovenResource("preparing execution ref differs from admitted base")
+        if manager.path in registrations:
+            if local is None:
+                raise UnprovenResource("creation has conflicting path or registration")
+            workspace = self._observe_local(clean=True, preparing=True)
+            if workspace.head != self.intent["base"]:
+                raise UnprovenResource("materialized execution differs from admitted base")
+        elif manager.path.exists():
+            raise UnprovenResource(
+                "creation is ambiguous: execution path is not a registered "
+                "execution worktree; preserve surviving files"
+            )
+        return registrations, local
 
     def custody(self) -> tuple[str, str | None]:
         try:
@@ -938,7 +977,8 @@ class ResourceBinding:
 
     def prepare(self, *, remote_head: str | None) -> ExecutionWorkspace:
         """Settle only effects covered by the committed exclusive fresh claim."""
-        if not self.creation_pending():
+        preparation = self._pending_preparation()
+        if preparation is None:
             return self.require_local(clean=True)
         if self.custody()[0] != "preparing":
             raise UnprovenResource("fresh preparation requires its exclusive claim")
@@ -948,15 +988,8 @@ class ResourceBinding:
             raise ExecutionWorkspaceError(
                 "upstream ref changed before resource creation"
             )
-        registrations = manager._registrations()
-        if any(p != manager.path and r.get("branch") == manager.branch
-               for p, r in registrations.items()):
-            raise UnprovenResource("execution branch is registered elsewhere")
-        local = resolve_ref_commit(manager.repo, str(self.intent["ref"]),
-                                   runner=manager._runner)
+        registrations, local = preparation
         if local is None:
-            if manager.path.exists() or manager.path in registrations:
-                raise UnprovenResource("creation has conflicting path or registration")
             created = manager._runner(
                 manager.repo, "update-ref", "--no-deref",
                 str(self.intent["ref"]), str(self.intent["base"]), "", check=False,
@@ -965,17 +998,7 @@ class ResourceBinding:
                 raise ExecutionWorkspaceError(
                     "execution branch creation CAS failed; no existing ref is adopted"
                 )
-        elif local != self.intent["base"]:
-            raise UnprovenResource("preparing execution ref differs from admitted base")
-        if manager._runner(manager.repo, "symbolic-ref", "-q", str(self.intent["ref"]),
-                           check=False).returncode != 1:
-            raise UnprovenResource("preparing execution ref is not direct")
         if manager.path not in registrations:
-            if manager.path.exists():
-                raise UnprovenResource(
-                    "creation is ambiguous: execution path is not a registered "
-                    "execution worktree; preserve surviving files"
-                )
             manager.path.parent.mkdir(parents=True, exist_ok=True)
             manager._runner(manager.repo, "worktree", "add", str(manager.path),
                             manager.branch)

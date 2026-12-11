@@ -38,6 +38,10 @@ def _admit_execution(state, execution, ticket="ticket"):
     import hashlib
 
     generation = hashlib.sha256(execution.encode()).hexdigest()
+    current = [s for s in store.live_resources_for_ticket(ticket)
+               if store.custody(s.authorization.generation)[0] == "current"]
+    predecessor = (current[0].authorization.generation if current
+                   and current[0].authorization.generation != generation else None)
     store.admit(
         {"phase": "agent_running", "execution_id": execution,
          "execution_resource_generation": generation},
@@ -48,9 +52,14 @@ def _admit_execution(state, execution, ticket="ticket"):
         resource=ResourceAuthorization(
             generation, execution, ticket, "c" * 40, "/repo/.git", "/work/ticket",
             "refs/heads/work/ticket", "origin", "/remote.git", "refs/heads/work/ticket",
-            None, None, False,
+            None, None, False, predecessor_generation=predecessor,
         ),
     )
+    # Model the completed native effect boundary; logs do not themselves grant
+    # current custody, and chronology is independent of exclusive ownership.
+    if store.custody(generation)[0] != "current":
+        store.settle_custody(generation, "c" * 40, predecessor=predecessor,
+                             expected_revision=store.observe()[1])
 
 
 def _report(control: Path, execution: str, ticket: str = "ticket") -> None:

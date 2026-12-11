@@ -123,7 +123,7 @@ def test_prune_preserves_unsafe_or_unproven_resources(done, change, tmp_path):
             manager,
             done._accepted_execution_report("T-1", historical=True).execution_id,
         )
-        (binding.directory / "receipt.json").rename(
+        next(binding.directory.glob("worker-retired.*.json")).rename(
             binding.directory / "preserved.json",
         )
     else:

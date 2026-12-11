@@ -10,6 +10,17 @@ from pathlib import Path
 from devlegate.runtime_store import AdmissionRequest
 
 
+def materialize_worktree(manager, base):
+    """Create an unbound Git topology fixture; this grants no resource custody."""
+    manager.path.parent.mkdir(parents=True, exist_ok=True)
+    manager._runner(manager.repo, "worktree", "add", "-b", manager.branch,
+                    str(manager.path), base)
+    manager._prepare_submodules(manager.path)
+    return manager._validate_existing(
+        manager._registrations()[manager.path.resolve()], base,
+    )
+
+
 def commit_resource_plan(binding):
     """Use real admission for isolated Git/effect proof fixtures."""
     intent = binding.intent
