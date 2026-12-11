@@ -929,6 +929,28 @@ def test_transition_constraints_reject_rewrite_gap_and_wrong_subject(tmp_path):
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 replace(original, decision_commit="a" * 40).columns(),
             )
+    original = replace(
+        original, transitions=original.transitions + ("a" * 40, "b" * 40),
+        applicability="promoted", verified_through="b" * 40,
+    )
+    store.replace(store.load(), dispositions=(original,))
+    before, rows = store.observe(), transition_rows(store)
+    with store._connect(read_only=False) as connection:
+        assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
+        connection.execute("PRAGMA recursive_triggers = OFF")
+        # REPLACE must not remove position 1 via the unique commit constraint
+        # when inserting at the otherwise legal next position.
+        with pytest.raises(sqlite3.IntegrityError, match="exact decision"):
+            connection.execute(
+                "INSERT OR REPLACE INTO review_transition VALUES ('first', 3, ?)",
+                ("a" * 40,),
+            )
+        connection.commit()
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    assert store.observe() == before
+    assert store.disposition("first") == original
+    assert transition_rows(store) == rows
     # Initial rows require the exact decision and reviewed publication even in SQL.
     admit(store, admission("second", cycle="first"))
     store.replace({"phase": "idle"}, publications=(publication("second"),))

@@ -159,9 +159,13 @@ _ADMISSION_SCHEMA = {
         "PRIMARY KEY (execution_id, position), UNIQUE (execution_id, commit_id))"
     ),
     "review_transition_append": (
+        # Reject retained commits before REPLACE can delete a conflicting row;
+        # SQLite's implicit replacement deletes need not fire DELETE triggers.
         "CREATE TRIGGER review_transition_append BEFORE INSERT ON review_transition "
         "WHEN NEW.position != COALESCE((SELECT position + 1 FROM review_transition "
         "WHERE execution_id = NEW.execution_id ORDER BY position DESC LIMIT 1), 0) "
+        "OR EXISTS (SELECT 1 FROM review_transition "
+        "WHERE execution_id = NEW.execution_id AND commit_id = NEW.commit_id) "
         "OR NOT EXISTS "
         "(SELECT 1 FROM review_disposition d WHERE d.execution_id = NEW.execution_id "
         "AND d.disposition = 'rework' "

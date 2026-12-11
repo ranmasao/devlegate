@@ -71,6 +71,13 @@ Identical disposition replay does no relation writes; unrelated-head observation
 updates the disposition boundary without touching transitions. Reads order rows
 by position under the execution key and reconstruct only a transient tuple.
 
+The append trigger also rejects an already retained commit before SQLite resolves
+unique-key conflicts. This prevents `INSERT OR REPLACE` at the next position from
+implicitly deleting an earlier position when recursive triggers are off. The SQL
+regression commits and reopens after refusing this statement, checking unchanged
+transition identities, disposition and owner revision; it does not depend on
+DELETE triggers firing for implicit replacement deletes.
+
 ## Residual aggregate: explicit deferred cuts
 
 These are operational state, **not opaque-document exceptions**. They predate
