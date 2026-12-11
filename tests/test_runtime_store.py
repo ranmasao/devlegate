@@ -44,7 +44,7 @@ def test_sqlite_store_configures_schema_and_pragmas(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = store._connect(read_only=False)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
     assert connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_state'"
     ).fetchone() == ("runtime_state",)
@@ -156,7 +156,7 @@ def test_sqlite_store_rejects_unsupported_schema_version(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = sqlite3.connect(store.path)
-    connection.execute("PRAGMA user_version = 5")
+    connection.execute("PRAGMA user_version = 6")
     connection.commit()
     connection.close()
 
@@ -599,7 +599,7 @@ def publication(execution_id, *, commit="1" * 40, kind="review", reviewed="2" * 
 def disposition(execution_id, *, applicability="applicable", verified="8" * 40,
                 current="9" * 40):
     return ReviewDisposition(
-        execution_id, "rework", "5" * 40, "2" * 40, current, "6" * 40,
+        execution_id, "rework", "5" * 40, "2" * 40, current, "5" * 40,
         "7" * 40, ("5" * 40,), applicability, verified,
     )
 
@@ -716,26 +716,26 @@ def test_review_disposition_identity_is_immutable_but_applicability_advances(
     )
     store.replace({"phase": "idle"}, dispositions=(original,))
 
-    deferred = disposition(request.execution_id, applicability="deferred",
-                           verified="a" * 40)
+    deferred = replace(original, applicability="deferred", verified_through="a" * 40,
+                       transitions=original.transitions + ("a" * 40,))
     store.replace({"phase": "idle"}, dispositions=(deferred,))
-    promoted = disposition(request.execution_id, applicability="promoted",
-                           verified="b" * 40)
+    promoted = replace(deferred, applicability="promoted", verified_through="b" * 40,
+                       transitions=deferred.transitions + ("b" * 40,))
     store.replace({"phase": "idle"}, dispositions=(promoted,))
     assert store.disposition(request.execution_id) == promoted
-    advanced = disposition(request.execution_id, applicability="promoted",
-                           verified="c" * 40)
+    advanced = replace(promoted, verified_through="c" * 40)
     store.replace({"phase": "idle"}, dispositions=(advanced,))
     assert store.disposition(request.execution_id) == advanced
     with pytest.raises(RuntimeStoreError, match="regressed"):
         store.replace(
-            {"phase": "idle"}, dispositions=(original,),
+            {"phase": "idle"}, dispositions=(
+                replace(advanced, applicability="applicable"),
+            ),
         )
     with pytest.raises(RuntimeStoreError, match="changed its spec"):
         store.replace(
             {"phase": "idle"},
-            dispositions=(disposition(request.execution_id, applicability="promoted",
-                                      verified="b" * 40, current="a" * 40),),
+            dispositions=(replace(advanced, current_spec_blob="a" * 40),),
         )
 
 
@@ -786,3 +786,193 @@ def test_predecision_observation_is_durable_and_uses_owner_cas(tmp_path, monkeyp
         )
     assert restarted.observe() == before
     assert restarted.review_observation(request.execution_id) == progress[1:]
+
+
+def transition_rows(store):
+    with store._connect(read_only=True) as connection:
+        return connection.execute(
+            "SELECT rowid, execution_id, position, commit_id FROM review_transition "
+            "ORDER BY execution_id, position",
+        ).fetchall()
+
+
+def reviewed_store(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    admit(store, admission())
+    original = disposition("first")
+    store.replace({"phase": "idle"}, publications=(publication("first"),),
+                  dispositions=(original,))
+    return store, original
+
+
+def test_transition_suffix_atomic_visibility_replay_and_reopen(tmp_path, monkeypatch):
+    store, original = reviewed_store(tmp_path)
+    old_rows = transition_rows(store)
+    before = store.observe()
+    appended = replace(
+        original, transitions=original.transitions + ("a" * 40, "b" * 40),
+        applicability="promoted", verified_through="b" * 40,
+    )
+    commit = store._commit
+    reader = SQLiteRuntimeStore(tmp_path, "checkout")
+
+    def observe_before_commit(connection):
+        assert connection.execute(
+            "SELECT count(*) FROM review_transition",
+        ).fetchone() == (3,)
+        assert reader.disposition("first") == original
+        assert transition_rows(reader) == old_rows
+        assert reader.observe() == before
+        commit(connection)
+
+    monkeypatch.setattr(store, "_commit", observe_before_commit)
+    store.replace({"phase": "idle", "progress": "new"}, expected_revision=before[1],
+                  dispositions=(appended,))
+    monkeypatch.setattr(store, "_commit", commit)
+    assert reader.disposition("first") == appended
+    rows = transition_rows(reader)
+    assert rows[:1] == old_rows
+    assert [(row[2], row[3]) for row in rows] == list(enumerate(appended.transitions))
+    # Replay and unrelated advancement cannot rewrite any retained row.
+    store.replace(store.load(), dispositions=(appended,))
+    store.replace(store.load(), dispositions=(
+        replace(appended, verified_through="c" * 40),
+    ))
+    assert transition_rows(reader) == rows
+    assert reader.disposition("first").verified_through == "c" * 40
+    with reader._connect(read_only=True) as connection:
+        assert "transitions" not in {
+            row[1] for row in connection.execute(
+                "PRAGMA table_info(review_disposition)",
+            )
+        }
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            connection.execute("INSERT INTO review_transition VALUES ('first', 3, ?)",
+                               ("d" * 40,))
+
+
+@pytest.mark.parametrize("boundary", [
+    "before_append", "within_append", "before_commit",
+])
+def test_transition_interruption_rolls_back_disposition_and_owner(
+    tmp_path, monkeypatch, boundary,
+):
+    store, original = reviewed_store(tmp_path)
+    before, rows = store.observe(), transition_rows(store)
+    appended = replace(
+        original, transitions=original.transitions + ("a" * 40, "b" * 40),
+        applicability="promoted", verified_through="b" * 40,
+    )
+    if boundary == "before_append":
+        monkeypatch.setattr(SQLiteRuntimeStore, "_append_transitions", staticmethod(
+            lambda *_: (_ for _ in ()).throw(RuntimeError("interrupted append")),
+        ))
+    elif boundary == "within_append":
+        # Fail the second suffix insert, after the first has executed.
+        with store._connect(read_only=False) as connection:
+            connection.execute(
+                "CREATE TRIGGER interrupt_append BEFORE INSERT ON review_transition "
+                "WHEN NEW.position = 2 BEGIN "
+                "SELECT RAISE(ABORT, 'interrupted append'); END"
+            )
+    else:
+        monkeypatch.setattr(store, "_commit", lambda *_: (_ for _ in ()).throw(
+            RuntimeError("interrupted append")))
+    with pytest.raises(RuntimeStoreError, match="interrupted append"):
+        store.replace({"phase": "idle", "changed": True}, expected_revision=before[1],
+                      dispositions=(appended,))
+    reopened = SQLiteRuntimeStore(tmp_path, "checkout")
+    assert reopened.observe() == before
+    assert reopened.disposition("first") == original
+    assert transition_rows(reopened) == rows
+
+
+@pytest.mark.parametrize("changes", [
+    {"transitions": ()}, {"transitions": ("a" * 40,)},
+    {"transitions": ("5" * 40, "5" * 40)},
+    {"decision_commit": "a" * 40}, {"reviewed_spec_blob": "a" * 40},
+    {"execution_id": "missing"},
+])
+def test_conflicting_transition_replay_is_atomic(tmp_path, changes):
+    store, original = reviewed_store(tmp_path)
+    before, rows = store.observe(), transition_rows(store)
+    with pytest.raises(RuntimeStoreError):
+        store.replace({"phase": "idle", "changed": True}, expected_revision=before[1],
+                      dispositions=(replace(original, **changes),))
+    assert store.observe() == before
+    assert store.disposition("first") == original
+    assert transition_rows(store) == rows
+
+
+def test_transition_constraints_reject_rewrite_gap_and_wrong_subject(tmp_path):
+    store, original = reviewed_store(tmp_path)
+    before, rows = store.observe(), transition_rows(store)
+    with store._connect(read_only=False) as connection:
+        for sql, parameters in (
+            ("UPDATE review_transition SET commit_id = ?", ("a" * 40,)),
+            ("UPDATE review_transition SET position = 1", ()),
+            ("DELETE FROM review_transition", ()),
+            ("INSERT INTO review_transition VALUES ('first', 2, ?)", ("a" * 40,)),
+            ("INSERT INTO review_transition VALUES ('missing', 0, ?)", ("a" * 40,)),
+            ("INSERT INTO review_transition VALUES ('first', 1, ?)", ("x" * 40,)),
+            ("UPDATE review_disposition SET decision_commit = ?", ("a" * 40,)),
+            ("UPDATE review_disposition SET reviewed_spec_blob = ?", ("a" * 40,)),
+            ("INSERT OR REPLACE INTO review_transition VALUES ('first', 0, ?)",
+             ("a" * 40,)),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(sql, parameters)
+        with pytest.raises(sqlite3.IntegrityError, match="subject differs"):
+            connection.execute(
+                "INSERT OR REPLACE INTO review_disposition "
+                f"({store._DISPOSITION_COLUMNS}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                replace(original, decision_commit="a" * 40).columns(),
+            )
+    # Initial rows require the exact decision and reviewed publication even in SQL.
+    admit(store, admission("second", cycle="first"))
+    store.replace({"phase": "idle"}, publications=(publication("second"),))
+    with store._connect(read_only=False) as connection:
+        wrong = replace(original, execution_id="second", reviewed_spec_blob="a" * 40)
+        with pytest.raises(sqlite3.IntegrityError, match="subject differs"):
+            connection.execute(
+                f"INSERT INTO review_disposition ({store._DISPOSITION_COLUMNS}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", wrong.columns(),
+            )
+        correct = replace(original, execution_id="second")
+        connection.execute(
+            f"INSERT INTO review_disposition ({store._DISPOSITION_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", correct.columns(),
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="exact decision"):
+            connection.execute("INSERT INTO review_transition VALUES ('second', 0, ?)",
+                               ("a" * 40,))
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            connection.commit()
+        connection.rollback()
+    assert store.disposition("second") is None
+    assert store.disposition("first") == original
+    assert transition_rows(store) == rows
+    # A stale owner never appends even a valid suffix.
+    with pytest.raises(RuntimeStoreError, match="generation changed"):
+        store.replace(before[0], expected_revision=before[1], dispositions=(replace(
+            original, transitions=original.transitions + ("a" * 40,),
+        ),))
+    assert transition_rows(store) == rows
+
+
+@pytest.mark.parametrize("transition", [
+    ("5" * 40,), ("5" * 40, "b" * 40, "a" * 40), ("5" * 40, "b" * 40),
+])
+def test_long_transition_prefix_cannot_be_truncated_reordered_or_skipped(
+    tmp_path, transition,
+):
+    store, original = reviewed_store(tmp_path)
+    current = replace(original, transitions=original.transitions + ("a" * 40, "b" * 40))
+    store.replace(store.load(), dispositions=(current,))
+    before, rows = store.observe(), transition_rows(store)
+    with pytest.raises(RuntimeStoreError, match="prefix differs"):
+        store.replace({"phase": "idle", "changed": True}, expected_revision=before[1],
+                      dispositions=(replace(current, transitions=transition),))
+    assert store.observe() == before
+    assert transition_rows(store) == rows

@@ -1,0 +1,143 @@
+# SQLite representation and consumer inventory
+
+This is the current bounded conformance audit, rebaselined on the integrated
+resource-authorization relation. The earlier
+[information architecture audit](information-architecture-audit.md) supplies the
+G2–G5 replacement proposals, not authorization to implement those larger cuts.
+Schema version 7 refuses incompatible databases; there is no migration,
+backfill, compatibility decoder or installed-instance conversion.
+
+## Coverage and sources
+
+Production SQLite connection ownership and operational DDL are in
+`src/devlegate/runtime_store.py`; `workflow_index.py` owns the five derived
+workflow tables in that same project database. `runtime.py` supplies connections
+and transactional inputs, not a separate store. Source inspection of `src` and
+`tools` found no other production SQLite backend, pickle/marshal/shelve store,
+binary collection column or delimiter list in these relational tables. This is
+not a claim that external JSON journals or the residual aggregate are normalized.
+
+The inventory below follows actual writers and readers, not inferred SQL types.
+`SQLiteRuntimeStore._replace` serializes the remaining payload, holds
+`BEGIN IMMEDIATE`, checks the observed owner revision, writes relation changes and
+coordinator progress, then commits once. Rollback includes inserted suffix rows.
+`_validate_schema` compares operational declarations exactly, including triggers;
+foreign keys are enabled on every production connection. Workflow observations
+have their own derived-data transaction and lifetime; they grant no mutation
+authority. Read-only connections use `mode=ro`, never initialize missing stores,
+and bracket multirelation projections in a read transaction.
+
+## Field → consumer / lifetime / authority / disposition
+
+All field names below are columns unless explicitly qualified as payload fields.
+IDs, Git object IDs, paths and arbitrary document text are not encoded relations.
+
+| Relation and stored fields | Actual writer → readers | Lifetime / authority / disposition |
+| --- | --- | --- |
+| `runtime_state`: singleton `id`, JSON `payload`, integer `revision` | `_replace` / `_read`, `observe_operation`; `ServiceEngine._save_state_locked` supplies fields; runtime startup and `runtime_state_validation.validate_state_invariant` validate them | Sole residual owner aggregate; revision is CAS, not evidence of an external effect. **Defer** by responsibility below, never mirror into a generic store. |
+| `supervision_authority`: `id`, `authority`, `unit_name`, `state_key`, `env_file`, `repository` | `establish_systemd_authority`, `clear_systemd_authority` → `_read_authority`, runtime/CLI supervision selection | Retained until explicit authority clear/replacement. **Keep** scalar systemd descriptor, not live process proof. |
+| `cycle`: `cycle_id`, `ticket_id`, `latest_execution_id`, `closed`; `execution`: `execution_id`, `cycle_id`, `admitted_control`, `admitted_spec_blob`, `admitted_base`, `predecessor_id` | `_admit`, `_replace` settlement → `_admission`, `open_cycle`, `_cycle_publications`, runtime admission/recovery/cleanup, packaging | Immutable admission and retained cycle chronology; deferred composite FK, unique open ticket, immutable identity/closed-cycle triggers. **Keep**. Chronological predecessor is not resource source or reviewed origin. |
+| `report_publication`: `execution_id`, `publication_commit`, `report_blob`, `report_artifact`, `artifact_blob`, `publication_kind`, `reviewed_spec_blob`, `checkpoint`, `code_base_head`, `control_head`, `conclusion` | Runtime verified lifecycle publication → `_record_publication`; `publication`, `live_publications`, `live_review_subjects`, exact report/current acceptance/rework selection | Immutable retained exact publication coordinates, admission FK and immutable triggers; optional artifact pair checked. **Keep**. Report/artifact bodies stay canonical Git evidence, not duplicated documents here. |
+| `review_observation`: `execution_id`, `verified_through`, `review_spec_blob` | Runtime predecision interval acquisition → `_replace(review_observation=...)`; `review_observation` feeds next interval | Current verified predecision boundary, separate from a decision. **Keep** scalars and publication FK; caller proves exact review kind and Git interval. |
+| `review_disposition`: `execution_id`, `disposition`, `decision_commit`, `reviewed_spec_blob`, `current_spec_blob`, `artifact_publication`, `artifact_blob`, `applicability`, `verified_through`; generated `first_transition` | `review_provenance.acquire_review_interval` / `advance_review_disposition` → runtime owner save → `_record_disposition`; `disposition`, `live_review_subjects`, `retained_rework_binding`, `require_consumed_review` | Immutable decision identity/evidence with advancing applicability. **Replace** former `transitions TEXT` with child rows. Publication subject trigger binds reviewed spec and review kind; immutable trigger protects decision; generated deferred FK requires rework position zero at commit. |
+| `review_transition`: `execution_id`, integer `position`, `commit_id` | `_append_transitions` in the same disposition/owner transaction → indexed ordered SELECT in `_read_disposition` | Retained operational sequence. **Keep native rows**: PK position, per-execution unique commit, nonnegative integer position, hexadecimal commit, append-without-gap and exact initial decision trigger, no UPDATE/DELETE. No serialized column or decoder. |
+| `resource_intent`: `generation`, `execution_id`, `ticket_id`, `effective_base`, `common_dir`, `worktree_path`, `local_ref`, `remote_name`, `remote_endpoint`, `upstream_ref`, `prior_local`, `prior_upstream`, boolean `prior_path_exists` | `ResourceBinding.plan` → `authorization` → `_record_resource`; `resource_for_generation`, `resource_for_execution`, `resources_for_ticket` → transient `ResourceBinding.from_subject` projections | Immutable authorization, retained even if superseded. **Keep** checked scalars, generation PK, unique reserved execution, indexed ticket pages. One exact endpoint replaces ephemeral remote/push URL lists; those are not persisted lists. Observation is not permission to adopt foreign resources. |
+| Same relation: `registration_path`, `registration_head`, `registration_branch`, `registration_bare`, `registration_detached`, `registration_locked`, `registration_prunable` | Actual `ExecutionWorkspaceManager._registrations` → `ResourceBinding.plan`; `_resource_subject` → `creation_pending`, handoff and transfer preconditions | Frozen finite topology record used operationally, not opaque evidence. **Replace** former `prior_registration` JSON with nullable columns. All NULL = no registration; empty string flags are present. Complete record and flag/branch constraints plus resource immutability; no JSON shape validator/encoder/decoder. |
+| Same relation: `predecessor_generation`, `transfer_origin`, `reserved_control`, `reserved_spec_blob`, `reserved_base`; generated `required_admission`; `resource_admission`: `generation`, `execution_id`, `ticket_id` | Active transfer plans → `reserve_resource` before effects; `ActiveTransfer.complete` → `admit` / `_link_resource`; runtime, reset, DROP, abandonment, cleanup, explicit prompt inspection and `tools/ticket_source.py` | **Keep** source FK and same ticket/path/ref/common constraints. Reservation preconditions are scalar and explicitly not actual admission. Deferred ordinary link FK and admission trigger bind exact execution/cycle/spec/base on completion. Same endpoint/base/checkpoint cannot synthesize admission or physical custody. |
+| `workflow_observation`: `singleton`, `control_head`, `parser_version`, `latest_status`; `workflow_directory`: `state`, `path`, `mode`, `object_id`; `workflow_claim`: `state`, `name`, `mode`, `object_id` | `workflow_index.initialize`, `observe`, `mark_unknown` → `_read`, `observed_graph`, `current_graph`, `current_ticket` | Current-only attributed derived facts, atomically replaced; last known facts retained with unknown marker on failure. **Keep** scalar coordinates and keys; invalid/wrong-kind external claims must remain representable. Not internal custody or mutation authority. |
+| `workflow_blob`: `object_id`, `digest`, `error`, `title`, `body`, `type`, `target`, `start_head`, `abandonment_reason`; `workflow_dependency`: `object_id`, integer `position`, `dependency` | `observe` parses actual Git blobs and writes ordered dependency rows → `specification`, `_read`, `current_ticket`, scheduler/status/prompt specification readers | **Keep** parsed scalar facts and document body/error text, ordered rows; no JSON. Reclaimed with current required blobs. External dependency IDs may be missing/ambiguous, so are not FKs to an admitted execution/ticket. The derived schema relies on its atomic writer for edge cleanup/order, not operational immutability triggers; this audit does not claim stronger SQL constraints than it has. |
+
+## Why the ordered review chain stays
+
+`acquire_review_decision` starts REWORK with its exact decision commit.
+`advance_disposition_change` appends every verified defer, backlog amendment and
+promotion. `review_interval` proves the sole-parent ancestry and exact touched
+paths; invalid relevant edits or merges refuse. Unrelated commits advance only
+`verified_through`. Acceptance annotation applicability remains independently
+verified, with no manufactured rework transition.
+
+`retained_rework_binding` reconstructs the chain for the prompt's exact subject;
+`require_consumed_review` compares the previously consumed prefix plus exact
+current specification, artifact publication and content. Keeping only the last
+commit or a count would lose that prefix proof. The full chain is therefore
+retained, without proposing a smaller substitute. SQL cannot prove Git ancestry,
+legal moves, artifact bytes or current remote ownership.
+
+Compared with the admitted implementation, `ReviewDisposition.columns` no longer
+JSON-encodes transitions, `_decode_disposition` is removed, and the identity
+trigger no longer compares JSON string lengths/substrings. New rows are inserted
+only for `transitions[len(retained):]`; existing positions are never rewritten.
+Identical disposition replay does no relation writes; unrelated-head observation
+updates the disposition boundary without touching transitions. Reads order rows
+by position under the execution key and reconstruct only a transient tuple.
+
+## Residual aggregate: explicit deferred cuts
+
+These are operational state, **not opaque-document exceptions**. They predate
+this correction and are still live at admission. The information-model and
+resource slices removed assignment bodies and full resource dictionaries; they
+did not replace these coherent pending-effect protocols. All are serialized once
+through `_replace` / decoded by `_read`; domain readers perform the validation
+listed below. The following are proposed dependent scopes, not changes here.
+
+| Payload responsibility / fields | Producer and actual consumers / lifetime | Disposition and removal boundary |
+| --- | --- | --- |
+| `phase`, `execution_id`, `execution_stage`, `execution_base_head`, `execution_branch`, `execution_path`, `execution_resource_generation`, `execution_remote_head`, `execution_start_head`, `resume_required`, `worker_identity`, `execution_interruption_kind`, `interrupted_execution_id` | Runtime admission/worker progress, `worker_supervisor`, recovery and lifecycle drain; pending until exact worker/effect settlement | **Defer G2/G5** coherent custody/workspace/progress replacement, with actual process identity and retirement. Generation-only reference retained by resource slice is justified; branch/path/base copies still participate in effect proof, not another resource authorization. |
+| `pending_execution_report`, worker result/exit/error/timing fields, `worker_prompt_sha256`, `worker_prompt_directive`, worker configuration | Runtime launch, post-worker/checkpoint/publication recovery and prompt rendering; pending claim precedes immutable report publication | **Defer G4/G5**, retaining pre-checkpoint claims, failed hooks, lost publication observations and exact saved-prompt evidence until owner replacement. A pending report is not an immutable published report row. |
+| `local_head`, `remote_head`, `control_head`, `changed_paths`, handled/observed synchronization coordinates | Runtime synchronize/merge/admission and retry recovery; changed paths originate in Git diff output and are passed to worker context | **Defer synchronization/progress cut with G3/G5**. `changed_paths` is newline-delimited presentation, not a safe path-identity collection; do not promote it into deletion/authorization checks. Exact Git queries remain authority. |
+| `rework_provenance`: previous execution/checkpoint/control and `review` (`content`, `path`, `publication`, `transition`, `sha256`) | REWORK admission, prompt rendering, `restore_review_binding`, `require_consumed_review`, recovery/continuation | **Defer G5 continuation together with G4 publication**. This is an operational consumed binding copy, not justified merely by being JSON. It freezes the prompt input while retained disposition progresses. Replace origin/prefix references and all continuation consumers together; keep immutable prompt journal and manifest for what was actually sent. No dual disposition-chain column remains. |
+| `reconciliation`, including `installed_source` chain, retained `execution_report`, evidence identity, original/effective bases, displaced checkpoint; `transfer_progress` (`active_generation`, conflict/confirmation/candidate/error/automatic) | `reconciliation.py`, `active_transfer.py`, `rework_transfer.py`, `transfer_transaction.py`, `implementation_transfer.py` and runtime recovery; lives through isolated prepare/install/link | **Defer G2/G4/G5** coupled source/target custody, candidate formation and conditional install. `active_generation` is a justified scalar reference after resource slice. Nested installed-source/report equality chains remain a concrete replacement candidate, not an opaque exception; replacing only serialization would duplicate or sever effect authority. |
+| `ticket_reset`: operation/ticket/control/blob/source/admission digest/revision, prior execution/phase/generation, prior report IDs, binding generation, target cycle, retirement, transaction, blocker and fresh execution/generation/config; `reset_boundaries` ticket → execution lists | `ticket_reset.admit`, advance/requeue/queued completion; `validate`, `covers_execution`, continuation exclusion; retained boundaries outlive reset | **Defer G2/G5 reset operation/target/retirement replacement**, with explicit request/target child relations when that owner moves. Frozen prior phase and independent launch observation classify retirement; generation references are not redundant full intents. Preserve boundary exclusion and interrupted requeue replay. |
+| `accepted_integration`, nested product transition; `execution_ref_retirement` | `_integrate_accepted`, `_recover_accepted_integration`, `_complete_accepted`, exact historical DONE recognition and ref cleanup | **Defer G3** product/control settlement with G2/G4 release. Merge progress is pending effect authority, not a replacement for immutable review/report binding. |
+| `failed_executions`, `automatic_retry`, `last_automatic_retry`, `force_retry_authorization`, `manual_retry_required` | Failure recording, scheduler/retry candidate discovery and operator admission; retry holds/budget can outlive bound execution | **Defer separate retry-grant/request-outcome cut**, coupled only to G5 continuation identity needed for exact at-most-one successor. Do not infer launch permission from failed outcome or drop manual hold. |
+| `mutable_receipts` request → method/fingerprint/frozen acknowledgement/status | `_record_operator_admission`, `_mutable_receipt`, command completion/replay | **Defer request receipt/target relations with their effect owners** (reset/transfer/cleanup). Frozen cohort and result are replay contracts; cannot normalize acknowledgements alone or use request receipt as effect success. Settled removed-method receipts are inert retained evidence. |
+| `workspace_cleanup`, `workspace_cleanup_event`, `workspace_cleanup_cursor` and per-resource decisions/receipts | Cleanup screening/retirement and published diagnostics; cursor/cohort can span passes and retries | **Defer G2/G4 release obligations** separately from transient presentation. Split real pending retirement from diagnostics when replacing that owner, not a new diagnostics blob table. |
+| `abandonment_admission`, `abandonment_target_execution_id`, `abandonment_analysis`, `abandonment_publication`, `abandonment_retirements` (target → admission/analysis/publication/cleanup/receipts) | `abandonment_admission.py`, analysis worker, runtime proposal/terminal publication, per-resource retirement and recovery | **Defer bounded abandonment operation replacement with G2/G4**: targets/worker/effects/settlement together, preserving external review and historical terminal evidence. Embedded reports, manifest identities and transaction digest maps are operative, not opaque exceptions. |
+| Settled `execution_product_transition`, predecessor/validated-product historical fields; obsolete operator recovery/clean reset/full resource/assignment fields | Startup validation refuses unsupported active state; adopted historical product transition and old settled receipts remain inert | **Keep historical evidence / refuse active obsolete contracts**. No compatibility fallback, synthesized proof or opportunistic erasure. |
+
+No additional newly introduced operational blob was found in the resource or
+workflow relations beyond the two corrected representations. Larger aggregate
+copies above are explicit follow-up findings, not a claim that their eventual
+retention or proposed G2–G5 schema is decided. Exact retention policy and the
+coherent replacement design remain decisions for those assignments.
+
+## Opaque exceptions and external formats
+
+Workflow `body`, abandonment reason and parse error are document/diagnostic text;
+parsed dependencies/target/type are separate facts. Canonical report JSON,
+checkpoint artifacts and review Markdown remain in Git with their existing exact
+publication/byte checks. Immutable saved prompt journals/section manifests retain
+the exact sent text and consumed review, not a regenerated current template.
+They are not SQLite operational relation payloads. External JSON binding formats
+remain unchanged; SQL rows do not replace their evidence obligations.
+
+Physical generation witnesses, worker/operation journals, handoff/install/pin
+receipts, lifecycle outcomes and Git DROP disposition blobs are separate file/Git
+stores, **not a separate SQLite store**. Some contain operative intent as well as
+immutable evidence. Their effect/custody protocols belong to G2/G4/G5 or the
+specific lifecycle owner; this audit does not reclassify them all as opaque or
+authorize replacing them. Resource authorization alone cannot establish that an
+effect occurred, or that a worker/resource retired.
+
+## Reproducible row and proof inspection
+
+Run the focused files `test_runtime_store.py`,
+`test_resource_authorization_store.py`, `test_review_provenance.py`,
+`test_resource_binding.py`, `test_resource_binding_owner.py` and
+`test_workflow_consumers.py` through `./dev test -q`, optionally with a disposable
+`--basetemp`. These use real SQLite and Git; store-only fixtures isolate SQL
+constraints, while owner/resource/workflow fixtures exercise production producers.
+The legal-move provenance regression persists actual verifier output and checks
+consumed prefixes, exact current binding, restart and damaged-history refusal.
+
+On those disposable databases inspect `PRAGMA table_info(resource_intent)`,
+`SELECT position, commit_id FROM review_transition WHERE execution_id = ? ORDER BY
+position`, all `sqlite_master` table names, `PRAGMA foreign_key_check`, and the
+runtime payload's keys (avoid exporting prompt/report bodies). Representative
+observations: the legal-move fixture retains positions 0–3 for decision/defer/
+amend/promote, applicable-to-promoted progress and a distinct amended spec; the
+native registration fixture stores path/head/branch as text with absent flags
+NULL; the workflow owner fixture stores dependency `A` at position 0 under its
+parsed blob and separate body `work\n`. Foreign-key checks on both inspected
+provenance and workflow databases returned no violations. These are reproducible
+local observations, not measurements of the installed instance or hosted CI.

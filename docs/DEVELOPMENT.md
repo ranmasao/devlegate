@@ -318,6 +318,32 @@ Runs the CLI from this checkout with the selected interpreter.
 
 ## Committed workflow observations
 
+### Durable representation
+
+For changed persistence, workers and reviewers must identify new stored structured
+values and their actual production writers, readers, authority and retention.
+Use SQLite scalar columns with appropriate types, nullability and checks;
+primary/unique and foreign keys for internal identities and relationships;
+ordered child rows for meaningful sequences; and SQL queries, constraints and
+transactions for local integrity and selection. Python typed projections may be
+reconstructed without becoming another durable authority.
+
+TEXT/BLOB is appropriate for opaque documents, exact external payloads and
+immutable evidence only with a specific retention/consumer justification. Textual
+IDs, hashes, paths and document bodies are ordinary values. JSON at external
+boundaries is legitimate; JSON functions, delimiter lists and binary serializers
+are not substitutes for relational operational facts. Do not normalize the
+remaining coordinator aggregate piecemeal: replace pending data together with its
+coherent owner/effect protocol.
+
+Review evidence must include actual constraints, readers and representative rows
+in disposable databases, atomicity/replay/refusal tests at the relevant effect
+boundary, and removal of superseded writers, readers, constraints and fixtures.
+Name opaque exceptions and bounded follow-up replacements explicitly. See the
+[SQLite field/consumer inventory](sqlite-representation.md) for the current cut.
+
+### Current observation contract
+
 The following cache-era consumer map and measurements are historical; they do not
 describe the current hosted ticket and status contract. The owner now publishes
 current committed workflow facts through `workflow_index.py`, a derived persistent

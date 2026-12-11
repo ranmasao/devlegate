@@ -373,3 +373,64 @@ def test_ticket_inventory_is_bounded_and_not_execution_chronology(tmp_path):
     assert store.resources_for_ticket("TASK-unrelated") == ()
     with pytest.raises(RuntimeStoreError, match="limit"):
         store.resources_for_ticket(first.ticket_id, limit=101)
+
+
+@pytest.mark.parametrize("flags", [
+    {"branch": "work/TASK-1"}, {"detached": ""}, {"bare": ""},
+    {"branch": "work/TASK-1", "locked": ""},
+    {"branch": "work/TASK-1", "locked": "reason\nwith newline", "prunable": "missing"},
+])
+def test_registration_is_native_exact_and_retained(tmp_path, flags):
+    store = SQLiteRuntimeStore(tmp_path, "project")
+    fields = {"path": "/work/TASK-1", "head": "f" * 40, **flags}
+    intent = resource(prior_registration=tuple(fields.items()), prior_path_exists=True)
+    admit(store, intent)
+    reopened = SQLiteRuntimeStore(tmp_path, "project")
+    assert reopened.resource_for_execution(intent.execution_id).authorization == intent
+    with reopened._connect(read_only=True) as connection:
+        columns = [row[1] for row in connection.execute(
+            "PRAGMA table_info(resource_intent)",
+        )]
+        assert "prior_registration" not in columns
+        assert connection.execute(
+            "SELECT registration_path, registration_head, registration_branch, "
+            "registration_bare, registration_detached, registration_locked, "
+            "registration_prunable FROM resource_intent WHERE generation = ?",
+            (intent.generation,),
+        ).fetchone() == tuple(fields.get(key) for key in (
+            "path", "head", "branch", "bare", "detached", "locked", "prunable",
+        ))
+    admit(store, intent)
+    assert reopened.resource_for_generation(intent.generation).authorization == intent
+    before = store.observe()
+    changed = replace(intent, prior_registration=tuple(
+        {**fields, "locked": "changed"}.items(),
+    ))
+    with pytest.raises(RuntimeStoreError, match="identity changed"):
+        admit(store, changed)
+    assert store.observe() == before
+
+
+@pytest.mark.parametrize("registration", [
+    ("/work/TASK-1", None, "work/TASK-1", None, None, None, None),
+    ("/work/TASK-1", "f" * 40, None, None, None, None, None),
+    ("/work/TASK-1", "f" * 40, "work/TASK-1", None, "", None, None),
+    ("/work/TASK-1", "f" * 40, None, "not-a-flag", None, None, None),
+    (None, None, None, None, None, "", None),
+])
+def test_registration_sql_rejects_incomplete_or_conflicting_records(
+    tmp_path, registration,
+):
+    store = SQLiteRuntimeStore(tmp_path, "project")
+    store.probe()
+    intent = resource()
+    columns = intent.columns()
+    with store._connect(read_only=False) as connection:
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            connection.execute(
+                "INSERT INTO resource_intent VALUES ("
+                + ", ".join("?" for _ in columns) + ")",
+                (*columns[:13], *registration, *columns[20:]),
+            )
+    with pytest.raises(RuntimeStoreError, match="missing resource authorization"):
+        store.resource_for_generation(intent.generation)

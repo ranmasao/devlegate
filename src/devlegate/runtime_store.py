@@ -107,11 +107,24 @@ _ADMISSION_SCHEMA = {
         "current_spec_blob TEXT, "
         "artifact_publication TEXT, "
         "artifact_blob TEXT, "
-        "transitions TEXT NOT NULL, "
         "applicability TEXT NOT NULL CHECK (applicability IN "
         "('applicable', 'deferred', 'promoted', 'amended')), "
         "verified_through TEXT NOT NULL CHECK (length(verified_through) = 40), "
+        "first_transition INTEGER GENERATED ALWAYS AS "
+        "(CASE WHEN disposition = 'rework' THEN 0 END) VIRTUAL, "
+        "FOREIGN KEY (execution_id, first_transition) "
+        "REFERENCES review_transition(execution_id, position) "
+        "DEFERRABLE INITIALLY DEFERRED, "
         "CHECK ((artifact_publication IS NULL) = (artifact_blob IS NULL)))"
+    ),
+    "review_disposition_subject": (
+        "CREATE TRIGGER review_disposition_subject BEFORE INSERT ON review_disposition "
+        "WHEN EXISTS (SELECT 1 FROM review_disposition d "
+        "WHERE d.execution_id = NEW.execution_id) "
+        "OR NOT EXISTS (SELECT 1 FROM report_publication p "
+        "WHERE p.execution_id = NEW.execution_id AND p.publication_kind = 'review' "
+        "AND p.reviewed_spec_blob = NEW.reviewed_spec_blob) "
+        "BEGIN SELECT RAISE(ABORT, 'review disposition subject differs'); END"
     ),
     "review_observation": (
         "CREATE TABLE review_observation ("
@@ -128,10 +141,6 @@ _ADMISSION_SCHEMA = {
         "OR NEW.reviewed_spec_blob != OLD.reviewed_spec_blob "
         "OR NEW.artifact_publication IS NOT OLD.artifact_publication "
         "OR NEW.artifact_blob IS NOT OLD.artifact_blob "
-        "OR (NEW.transitions != OLD.transitions AND ("
-        "length(NEW.transitions) <= length(OLD.transitions) "
-        "OR substr(NEW.transitions, 1, length(OLD.transitions) - 1) "
-        "!= substr(OLD.transitions, 1, length(OLD.transitions) - 1))) "
         "BEGIN SELECT RAISE(ABORT, "
         "'review disposition identity is immutable'); END"
     ),
@@ -139,6 +148,34 @@ _ADMISSION_SCHEMA = {
         "CREATE TRIGGER review_disposition_no_delete BEFORE DELETE ON "
         "review_disposition BEGIN SELECT RAISE(ABORT, "
         "'review disposition is retained'); END"
+    ),
+    "review_transition": (
+        "CREATE TABLE review_transition ("
+        "execution_id TEXT NOT NULL REFERENCES review_disposition(execution_id), "
+        "position INTEGER NOT NULL CHECK "
+        "(typeof(position) = 'integer' AND position >= 0), "
+        "commit_id TEXT NOT NULL CHECK (length(commit_id) = 40 "
+        "AND commit_id NOT GLOB '*[^0-9a-f]*'), "
+        "PRIMARY KEY (execution_id, position), UNIQUE (execution_id, commit_id))"
+    ),
+    "review_transition_append": (
+        "CREATE TRIGGER review_transition_append BEFORE INSERT ON review_transition "
+        "WHEN NEW.position != COALESCE((SELECT position + 1 FROM review_transition "
+        "WHERE execution_id = NEW.execution_id ORDER BY position DESC LIMIT 1), 0) "
+        "OR NOT EXISTS "
+        "(SELECT 1 FROM review_disposition d WHERE d.execution_id = NEW.execution_id "
+        "AND d.disposition = 'rework' "
+        "AND (NEW.position > 0 OR NEW.commit_id = d.decision_commit)) "
+        "BEGIN SELECT RAISE(ABORT, "
+        "'review transition must append to exact decision'); END"
+    ),
+    "review_transition_no_update": (
+        "CREATE TRIGGER review_transition_no_update BEFORE UPDATE ON review_transition "
+        "BEGIN SELECT RAISE(ABORT, 'review transition is immutable'); END"
+    ),
+    "review_transition_no_delete": (
+        "CREATE TRIGGER review_transition_no_delete BEFORE DELETE ON review_transition "
+        "BEGIN SELECT RAISE(ABORT, 'review transition is retained'); END"
     ),
 }
 
@@ -165,8 +202,12 @@ _RESOURCE_SCHEMA = {
         "prior_upstream TEXT CHECK (length(prior_upstream) = 40 "
         "AND prior_upstream NOT GLOB '*[^0-9a-f]*'), "
         "prior_path_exists INTEGER NOT NULL CHECK (prior_path_exists IN (0, 1)), "
-        "prior_registration TEXT CHECK (json_valid(prior_registration) "
-        "AND json_type(prior_registration) = 'object'), "
+        "registration_path TEXT, registration_head TEXT, registration_branch TEXT, "
+        "registration_bare TEXT CHECK "
+        "(registration_bare IS NULL OR registration_bare = ''), "
+        "registration_detached TEXT CHECK "
+        "(registration_detached IS NULL OR registration_detached = ''), "
+        "registration_locked TEXT, registration_prunable TEXT, "
         "predecessor_generation TEXT REFERENCES resource_intent(generation), "
         "transfer_origin TEXT CHECK (length(transfer_origin) = 64 "
         "AND transfer_origin NOT GLOB '*[^0-9a-f]*'), "
@@ -180,6 +221,15 @@ _RESOURCE_SCHEMA = {
         "(CASE WHEN reserved_control IS NULL THEN generation END) VIRTUAL "
         "REFERENCES resource_admission(generation) DEFERRABLE INITIALLY DEFERRED, "
         "UNIQUE(generation, execution_id, ticket_id), "
+        "CHECK ((registration_path IS NULL AND registration_head IS NULL "
+        "AND registration_branch IS NULL AND registration_bare IS NULL "
+        "AND registration_detached IS NULL AND registration_locked IS NULL "
+        "AND registration_prunable IS NULL) OR "
+        "(registration_path IS NOT NULL AND length(registration_path) > 0 "
+        "AND registration_head IS NOT NULL AND length(registration_head) > 0 "
+        "AND (registration_branch IS NOT NULL OR registration_bare IS NOT NULL "
+        "OR registration_detached IS NOT NULL) "
+        "AND (registration_branch IS NULL OR registration_detached IS NULL))), "
         "CHECK (predecessor_generation IS NULL "
         "OR predecessor_generation != generation), "
         "CHECK ((reserved_control IS NULL) = (reserved_spec_blob IS NULL) "
@@ -243,6 +293,10 @@ _RESOURCE_SCHEMA = {
         "BEGIN SELECT RAISE(ABORT, 'resource admission link is retained'); END"
     ),
 }
+
+_REGISTRATION_FIELDS = (
+    "path", "head", "branch", "bare", "detached", "locked", "prunable",
+)
 
 
 class RuntimeStoreError(Exception):
@@ -320,7 +374,6 @@ class ReviewDisposition:
             self.execution_id, self.disposition, self.decision_commit,
             self.reviewed_spec_blob, self.current_spec_blob,
             self.artifact_publication, self.artifact_blob,
-            json.dumps(list(self.transitions)),
             self.applicability, self.verified_through,
         )
 
@@ -366,8 +419,9 @@ class ResourceAuthorization:
     prior_local: str | None
     prior_upstream: str | None
     prior_path_exists: bool
-    # Frozen key/value pairs describe only Git's exact registration observation.
-    prior_registration: tuple[tuple[str, str | None], ...] | None = None
+    # Transient projection of the finite Git parser record. Empty flag values
+    # remain distinct from absent (SQL NULL) fields; no document is persisted.
+    prior_registration: tuple[tuple[str, str], ...] | None = None
     predecessor_generation: str | None = None
     transfer_origin: str | None = None
     reservation: ReservedResourceAssignment | None = None
@@ -384,7 +438,7 @@ class ResourceAuthorization:
                         "path", "head", "branch", "bare", "detached", "locked",
                         "prunable",
                     }
-                    or any(not isinstance(value, (str, type(None)))
+                    or any(not isinstance(value, str)
                            for value in fields.values())):
                 raise RuntimeStoreError("invalid resource registration observation")
             object.__setattr__(
@@ -393,13 +447,13 @@ class ResourceAuthorization:
 
     def columns(self) -> tuple[object, ...]:
         reservation = self.reservation
+        registration = dict(self.prior_registration or ())
         return (
             self.generation, self.execution_id, self.ticket_id, self.effective_base,
             self.common_dir, self.worktree_path, self.local_ref, self.remote_name,
             self.remote_endpoint, self.upstream_ref, self.prior_local,
             self.prior_upstream, int(self.prior_path_exists),
-            (None if self.prior_registration is None else
-             json.dumps(dict(self.prior_registration), sort_keys=True)),
+            *(registration.get(field) for field in _REGISTRATION_FIELDS),
             self.predecessor_generation, self.transfer_origin,
             reservation.control if reservation else None,
             reservation.spec_blob if reservation else None,
@@ -502,7 +556,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 6
+    schema_version = 7
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -732,19 +786,14 @@ class SQLiteRuntimeStore:
     def _resource_subject(
         connection: sqlite3.Connection, row: tuple[object, ...],
     ) -> ResourceSubject:
-        registration = json.loads(row[13]) if row[13] is not None else None
-        if registration is not None and (
-            not isinstance(registration, dict)
-            or any(not isinstance(key, str)
-                   or not isinstance(value, (str, type(None)))
-                   for key, value in registration.items())
-        ):
-            raise RuntimeStoreError("invalid resource registration observation")
+        registration = tuple(sorted(
+            (field, value) for field, value in zip(_REGISTRATION_FIELDS, row[13:20])
+            if value is not None
+        )) if row[13] is not None else None
         authorization = ResourceAuthorization(
             *row[:12], bool(row[12]),
-            (tuple(sorted(registration.items())) if registration is not None else None),
-            row[14], row[15],
-            (ReservedResourceAssignment(*row[16:19]) if row[16] is not None else None),
+            registration, row[20], row[21],
+            (ReservedResourceAssignment(*row[22:25]) if row[22] is not None else None),
         )
         link = connection.execute(
             "SELECT execution_id FROM resource_admission WHERE generation = ?",
@@ -955,7 +1004,7 @@ class SQLiteRuntimeStore:
     )
     _DISPOSITION_COLUMNS = (
         "execution_id, disposition, decision_commit, reviewed_spec_blob, "
-        "current_spec_blob, artifact_publication, artifact_blob, transitions, "
+        "current_spec_blob, artifact_publication, artifact_blob, "
         "applicability, verified_through"
     )
 
@@ -1021,13 +1070,18 @@ class SQLiteRuntimeStore:
             connection.execute(
                 "INSERT INTO review_disposition "
                 f"({SQLiteRuntimeStore._DISPOSITION_COLUMNS}) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 disposition.columns(),
             )
+            SQLiteRuntimeStore._append_transitions(connection, disposition, ())
             return
-        stored = SQLiteRuntimeStore._decode_disposition(existing)
+        stored = SQLiteRuntimeStore._read_disposition(connection, existing)
         if stored.identity()[:-1] != disposition.identity()[:-1]:
             raise RuntimeStoreError("conflicting review disposition replay")
+        if disposition.transitions[:len(stored.transitions)] != stored.transitions:
+            raise RuntimeStoreError(
+                "review transition prefix differs from retained decision"
+            )
         if stored.applicability != disposition.applicability:
             allowed = {
                 # One acquisition can include several legal transitions.
@@ -1058,40 +1112,52 @@ class SQLiteRuntimeStore:
         # The caller proves the new boundary descends from the stored one
         # through exact legal moves.  The trigger independently enforces that
         # transition identities are only extended, never rewritten.
+        SQLiteRuntimeStore._append_transitions(
+            connection, disposition, stored.transitions,
+        )
         connection.execute(
             "UPDATE review_disposition SET current_spec_blob = ?, "
-            "applicability = ?, verified_through = ?, transitions = ? "
+            "applicability = ?, verified_through = ? "
             "WHERE execution_id = ?",
             (
                 disposition.current_spec_blob, disposition.applicability,
                 disposition.verified_through,
-                json.dumps(list(disposition.transitions)),
                 disposition.execution_id,
             ),
         )
 
     @staticmethod
-    def _decode_disposition(row: tuple[object, ...]) -> ReviewDisposition:
+    def _append_transitions(
+        connection: sqlite3.Connection, disposition: ReviewDisposition,
+        retained: tuple[str, ...],
+    ) -> None:
+        if disposition.disposition == "rework" and not disposition.transitions:
+            raise RuntimeStoreError("rework requires its decision transition")
+        connection.executemany(
+            "INSERT INTO review_transition (execution_id, position, commit_id) "
+            "VALUES (?, ?, ?)",
+            ((disposition.execution_id, position, commit)
+             for position, commit in enumerate(
+                 disposition.transitions[len(retained):], start=len(retained),
+             )),
+        )
+
+    @staticmethod
+    def _read_disposition(
+        connection: sqlite3.Connection, row: tuple[object, ...],
+    ) -> ReviewDisposition:
         (
             execution_id, disposition, decision_commit, reviewed_spec_blob,
-            current_spec_blob, artifact_publication, artifact_blob, transitions,
+            current_spec_blob, artifact_publication, artifact_blob,
             applicability, verified_through,
         ) = row
-        if not isinstance(transitions, str):
-            raise RuntimeStoreError("review disposition transitions are invalid")
-        try:
-            decoded = tuple(json.loads(transitions))
-        except (TypeError, json.JSONDecodeError) as error:
-            raise RuntimeStoreError(
-                "review disposition transitions are invalid"
-            ) from error
-        if not all(
-            isinstance(item, str) and len(item) == 40 for item in decoded
-        ):
-            raise RuntimeStoreError("review disposition transitions are invalid")
+        transitions = tuple(commit for (commit,) in connection.execute(
+            "SELECT commit_id FROM review_transition WHERE execution_id = ? "
+            "ORDER BY position", (execution_id,),
+        ))
         return ReviewDisposition(
             execution_id, disposition, decision_commit, reviewed_spec_blob,
-            current_spec_blob, artifact_publication, artifact_blob, decoded,
+            current_spec_blob, artifact_publication, artifact_blob, transitions,
             applicability, verified_through,
         )
 
@@ -1174,11 +1240,12 @@ class SQLiteRuntimeStore:
         connection = self._connect(read_only=True)
         try:
             self._validate_schema(connection)
+            connection.execute("BEGIN")
             row = connection.execute(
                 f"SELECT {self._DISPOSITION_COLUMNS} FROM review_disposition "
                 "WHERE execution_id = ?", (execution_id,),
             ).fetchone()
-            return None if row is None else self._decode_disposition(row)
+            return None if row is None else self._read_disposition(connection, row)
         finally:
             connection.close()
 
@@ -1233,7 +1300,7 @@ class SQLiteRuntimeStore:
                 subjects.append((
                     ticket_id,
                     publication,
-                    None if row is None else self._decode_disposition(row),
+                    None if row is None else self._read_disposition(connection, row),
                 ))
             return tuple(subjects)
         except sqlite3.Error as error:
@@ -1401,7 +1468,7 @@ class SQLiteRuntimeStore:
             (resource.generation,),
         ).fetchone()
         if existing is not None:
-            if existing[:19] != columns:
+            if existing[:len(columns)] != columns:
                 raise RuntimeStoreError("resource authorization identity changed")
             if resource.reservation is not None:
                 previous = connection.execute(

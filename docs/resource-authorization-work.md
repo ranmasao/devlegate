@@ -10,8 +10,9 @@ There is no migration, history importer or permission to convert an installed in
 
 ## Store foundation
 
-Fresh schema version 6 adds two operational relations in the existing runtime
-database. Older schema versions are refused, not upgraded.
+The resource foundation introduced two operational relations in the existing
+runtime database. Current fresh schema version 7 stores registration observations
+as scalar columns; older schema versions are refused, not upgraded.
 
 - `resource_intent` is immutable and retained, keyed by generation, with a unique
   reserved execution ID. It contains only the ticket subject, planned effective
@@ -234,16 +235,21 @@ costs still occurred. These are not measurements of the completed production wir
 
 ## Registration representation
 
-`prior_registration` remains a constrained structured Git topology observation,
-not an external document. Python validates the finite parser keys and string/null
-values; SQLite validates JSON shape. Actual consumers compare the entire exact
-observation with `ExecutionWorkspaceManager._registrations()` in untouched creation,
-retry handoff and transfer installation. Key presence distinguishes bare/detached/
-branch and optional locked/prunable observations, including null-valued flags.
-Keeping this one finite observation preserves that exact comparison without
-introducing a second registration interpretation in this substitution. Scalar
-conformance can replace it only while preserving those presence distinctions;
-the residual JSON encode/decode is explicit and is not generic evidence storage.
+The former `prior_registration` JSON column is retired. The fixed Git parser
+record is stored in nullable `registration_path`, `registration_head`,
+`registration_branch`, `registration_bare`, `registration_detached`,
+`registration_locked` and `registration_prunable` columns. An absent observation
+has all seven NULL; a present one requires path, head and branch/bare/detached.
+The actual parser emits strings, including empty strings for flags without a
+reason. NULL means absent, so empty locked/detached/bare flags round-trip exactly.
+The previous description of null-valued parser flags was inaccurate.
+
+Actual consumers still compare the transient projection with
+`ExecutionWorkspaceManager._registrations()` in untouched creation, retry handoff
+and transfer installation. SQL constrains complete observations and disallows
+branch plus detached, and the existing immutable resource trigger covers every
+column. No second registration interpretation or JSON representation remains.
+See [the SQLite audit](sqlite-representation.md).
 
 ## Production-path cost comparison
 

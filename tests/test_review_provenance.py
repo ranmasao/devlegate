@@ -505,7 +505,17 @@ def test_advance_review_disposition_observes_only_clean_linear_interval(tmp_path
 
 
 def test_advance_review_disposition_tracks_legal_moves_and_damage(tmp_path):
-    from devlegate.runtime_store import ReviewDisposition
+    from devlegate.review_provenance import (
+        require_consumed_review,
+        retained_rework_binding,
+    )
+    from devlegate.runtime_store import (
+        AdmissionRequest,
+        ReportPublication,
+        ResourceAuthorization,
+        ReviewDisposition,
+        SQLiteRuntimeStore,
+    )
 
     def git(*args):
         return subprocess.run(
@@ -520,7 +530,7 @@ def test_advance_review_disposition_tracks_legal_moves_and_damage(tmp_path):
         (tmp_path / name).mkdir(parents=True)
     (tmp_path / "todo/TASK-1.md").write_text("spec\n")
     artifact = tmp_path / "reviews/TASK-1/execution.md"
-    artifact.write_text("feedback\n")
+    artifact.write_text("# REWORK\nfeedback\n")
     (tmp_path / "unrelated.txt").write_text("one\n")
     git("add", ".")
     git("commit", "-qm", "admission")
@@ -546,12 +556,12 @@ def test_advance_review_disposition_tracks_legal_moves_and_damage(tmp_path):
     amended_spec = git("rev-parse", f"{promoted}:todo/TASK-1.md")
     artifact.write_text("tampered\n")
     commit("damage artifact")
-    artifact.write_text("feedback\n")
+    artifact.write_text("# REWORK\nfeedback\n")
     restored = commit("restore artifact")
     git("rm", "reviews/TASK-1/execution.md")
     commit("remove artifact")
     artifact.parent.mkdir(parents=True, exist_ok=True)
-    artifact.write_text("feedback\n")
+    artifact.write_text("# REWORK\nfeedback\n")
     readded = commit("readd artifact")
     git("checkout", "-q", "-b", "side", unrelated)
     (tmp_path / "side.txt").write_text("side\n")
@@ -578,7 +588,64 @@ def test_advance_review_disposition_tracks_legal_moves_and_damage(tmp_path):
     assert continued.applicability == "promoted"
     assert continued.current_spec_blob == amended_spec
     assert continued.verified_through == promoted
+    assert continued.transitions == (admission, deferred, amended, promoted)
     assert advance(stored, head=deferred).applicability == "deferred"
     assert advance(stored, head=amended).applicability == "amended"
+    # Persist the actual Git verifier's projections, not manufactured legal steps.
+    store = SQLiteRuntimeStore(tmp_path / "state", "project")
+    store.admit(
+        {"phase": "agent_pending", "execution_id": "execution",
+         "execution_resource_generation": "1" * 64},
+        AdmissionRequest("execution", "TASK-1", admission, spec, "a" * 40),
+        expected_revision="missing",
+        resource=ResourceAuthorization(
+            "1" * 64, "execution", "TASK-1", "a" * 40, "/repo/.git", "/work/TASK-1",
+            "refs/heads/work/TASK-1", "origin", "/remote", "refs/heads/work/TASK-1",
+            None, None, False,
+        ),
+    )
+    store.replace(
+        {"phase": "idle"}, publications=(ReportPublication(
+            "execution", admission, "b" * 40, None, None, "review", spec,
+            "a" * 40, "a" * 40, admission, "completed",
+        ),), dispositions=(stored,),
+    )
+    for head in (unrelated, deferred, promoted, promoted):
+        verified = advance(store.disposition("execution"), head=head)
+        assert verified is not None
+        store.replace(store.load(), expected_revision=store.observe()[1],
+                      dispositions=(verified,))
+    reopened = SQLiteRuntimeStore(tmp_path / "state", "project")
+    assert reopened.disposition("execution") == continued
+    consumed = retained_rework_binding(tmp_path, stored, "TASK-1", runner=run_git)
+    current = retained_rework_binding(tmp_path, continued, "TASK-1", runner=run_git)
+    assert consumed.transition == (admission,)
+    assert current.transition == (admission, deferred, amended, promoted)
+    assert current.content == consumed.content == "# REWORK\nfeedback\n"
+    require_consumed_review(
+        tmp_path, reopened.disposition("execution"), consumed.as_dict(),
+        ticket_id="TASK-1", checkpoint="a" * 40, control_head=admission,
+        current_spec=amended_spec, runner=run_git,
+    )
+    for changed in (
+        {**consumed.as_dict(), "transition": [admission, promoted]},
+        {**current.as_dict(), "transition": [admission, amended, deferred, promoted]},
+    ):
+        with pytest.raises(ReviewProvenanceError, match="differs from retained"):
+            require_consumed_review(
+                tmp_path, continued, changed, ticket_id="TASK-1", checkpoint="a" * 40,
+                control_head=admission, current_spec=amended_spec, runner=run_git,
+            )
+    with pytest.raises(ReviewProvenanceError, match="differs from retained"):
+        require_consumed_review(
+            tmp_path, continued, current.as_dict(), ticket_id="TASK-1",
+            checkpoint="a" * 40, control_head=admission, current_spec=spec,
+            runner=run_git,
+        )
+    with reopened._connect(read_only=True) as connection:
+        assert connection.execute(
+            "SELECT position, commit_id FROM review_transition "
+            "WHERE execution_id = 'execution' ORDER BY position",
+        ).fetchall() == list(enumerate(continued.transitions))
     for damaged in (restored, readded, merged):
         assert advance(stored, head=damaged) is None
