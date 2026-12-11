@@ -1,5 +1,10 @@
 # Logical resource authorization: replacement and evidence
 
+Historical preceding-slice record: schema version 7 and the physical proof
+described below are the measured authorization baseline. The in-progress G2
+implementation uses schema version 8 and logical custody; see
+[resource custody](resource-identity.md) and [implementation status](logical-custody-work.md).
+
 The production owner now writes resource authorization through its existing
 SQLite transaction. ResourceBinding projects that committed subject for physical
 and operation proofs; no full intent is retained in coordinator or reset state.

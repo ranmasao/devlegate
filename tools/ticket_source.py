@@ -26,7 +26,7 @@ from pathlib import Path
 from devlegate.execution_provenance import lifecycle_commit_is_exact
 from devlegate.execution_result import ExecutionReport
 from devlegate.execution_workspace import ExecutionWorkspaceManager
-from devlegate.resource_binding import ResourceBinding, _read, _safe_path
+from devlegate.resource_binding import ResourceBinding, _safe_path
 from devlegate.runtime_locator import RuntimeLocator, read_env
 from devlegate.runtime_store import RuntimeStoreError, SQLiteRuntimeStore
 from devlegate.ticket_cycle import latest_reopening
@@ -139,7 +139,6 @@ def resolve(
     store = SQLiteRuntimeStore(locator.state_dir, locator.state_key)
     subjects = []
     if store.path.exists():
-        after = ""
         try:
             operation = store.observe_operation()
             progress = operation.state.get("transfer_progress") or {}
@@ -156,32 +155,21 @@ def resolve(
                 # Historical superseded reservations below are not live subjects.
                 store.resource_for_generation(progress["active_generation"])
                 raise TicketSourceError("unsettled reserved ticket resource")
-            while page := store.resources_for_ticket(ticket, after=after):
-                subjects.extend(page)
-                after = page[-1].authorization.generation
+            subjects = store.live_resources_for_ticket(ticket)
         except RuntimeStoreError as error:
             raise TicketSourceError(str(error)) from error
     for subject in subjects:
+        if store.custody(subject.authorization.generation)[0] != "current":
+            raise TicketSourceError("unsettled ticket resource custody")
         if subject.admission is None:
-            continue
+            raise TicketSourceError("unadmitted current ticket resource")
         binding = ResourceBinding.from_subject(manager, subject)
         intent = binding.intent
-        if not binding.directory.exists():
-            # Only the report-only path below may export such historical objects.
-            # It independently refuses every remaining live path/registration/ref.
-            continue
         binding._validate_intent()
         if reopening and not reopening.includes(repo, intent["control"], runner=git):
             continue
         binding._require_settled()
         binding.require_worker_retirement()
-        receipt = _read(binding.directory / "receipt.json")
-        common = Path(str(intent["common"]))
-        metadata = common.stat()
-        if (receipt.get("generation") != intent["generation"]
-                or receipt.get("common_identity")
-                != [metadata.st_dev, metadata.st_ino]):
-            raise TicketSourceError("foreign generation creation receipt")
         if not ancestor(repo, str(intent["control"]), control):
             raise TicketSourceError("generation is foreign to control history")
         blob = text(
@@ -252,25 +240,9 @@ def resolve(
         ):
             raise TicketSourceError("latest execution lacks exact admission evidence")
 
-    # A later generation must descend from the publication or explicitly name
-    # its predecessor. Equal control heads alone never order two generations.
-    def later(left: ResourceBinding, right: ResourceBinding) -> bool:
-        if left.intent.get("predecessor_generation") == right.intent["generation"]:
-            return True
-        for name in ("handoff-intent.json", "rework-started.json"):
-            path = left.directory / name
-            if (path.exists()
-                    and _read(path).get("predecessor") == right.intent["generation"]):
-                return True
-        a, b = str(right.intent["control"]), str(left.intent["control"])
-        return a != b and ancestor(repo, a, b)
-
-    newest = [item for item in bindings if not any(
-        later(other, item) for other in bindings if other is not item
-    )]
-    if len(newest) > 1 or (bindings and not newest):
+    if len(bindings) > 1:
         raise TicketSourceError("ambiguous ticket generations")
-    binding = newest[0] if newest else None
+    binding = bindings[0] if bindings else None
     if (latest_report and binding
             and latest_report.execution_id != binding.intent["execution_id"]):
         if publication is None or not ancestor(

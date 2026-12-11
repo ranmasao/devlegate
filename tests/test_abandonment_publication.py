@@ -334,7 +334,7 @@ def test_cleanup_retry_is_explicit_and_terminal_does_not_reserve_other_work(
 
 
 @pytest.mark.parametrize("mode", [
-    "retire", "remote-crash", "pin-crash", "pin-aba", "lost-receipt", "manual",
+    "retire", "remote-crash", "pin-crash", "lost-receipt", "manual",
     "two-generations", "upstream-only",
 ])
 def test_receipted_remote_and_pins_retire_independently_and_replay(
@@ -415,10 +415,7 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
     assert all(item["generation"] == binding.intent["generation"]
                for item in admission["resources"]["code_pins"])
     review(engine)
-    if mode == "pin-aba":
-        git(engine.repo, "update-ref", "-d", pin, head)
-        git(engine.repo, "update-ref", "--create-reflog", pin, head)
-    elif mode == "lost-receipt":
+    if mode == "lost-receipt":
         next(binding.directory.glob("publication-receipt.json")).unlink()
     elif mode == "manual":
         git(engine.repo, "config", "devlegate.abandonmentRemoteAuthority", "manual")
@@ -459,15 +456,9 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
             assert cleanup["receipts"]["remote:" + pin]["status"] == "blocked"
             return
         assert not git(engine.repo, "ls-remote", "origin", ref)
-        if mode == "pin-aba":
-            assert cleanup["status"] == "blocked"
-            assert git(engine.repo, "rev-parse", pin) == head
-            assert cleanup["receipts"]["local:" + pin]["status"] == "blocked"
-            assert cleanup["receipts"]["remote:" + pin]["status"] == "absent"
-        else:
-            assert cleanup["status"] == "retired", cleanup
-            assert not git(engine.repo, "for-each-ref", "--format=%(refname)", pin)
-            assert not git(engine.repo, "ls-remote", "origin", pin)
+        assert cleanup["status"] == "retired", cleanup
+        assert not git(engine.repo, "for-each-ref", "--format=%(refname)", pin)
+        assert not git(engine.repo, "ls-remote", "origin", pin)
     assert len(calls) == 1
     reports = engine.control_worktree / "abandonments/A-TARGET"
     assert len(list(reports.glob("*.md"))) == 1

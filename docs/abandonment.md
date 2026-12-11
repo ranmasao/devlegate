@@ -315,9 +315,11 @@ appeared ref must never be adopted.
 
 Code pins are indexed at admission and bound to individual immutable execution
 reports and independent creation receipts. Newly created generation-bound pins
-carry a local reflog witness and exact content receipt; remote pin publication
-has its own intent/receipt. Local ABA replacement invalidates the witness even
-at the same SHA. Remote pins use the operational assumption above. Only exact
+commit an exact exclusive intent before conditional ref creation; local direct
+ref observations settle that effect. Remote publication has its own intent and
+receipt. Neither depends on hardlinks or reflog continuity. Managed pin names
+are reserved for authorized operations, under the same operational assumption
+above; Git does not prove same-name/same-SHA recreation impossible. Only exact
 admitted, exclusive pins with proven generation and retired workers can be
 removed. Rework, drop, forced-retry and reconciliation pin creation use these
 receipts. Existing pins without independent receipts and pins appearing after

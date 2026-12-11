@@ -166,9 +166,10 @@ Unbound operator workspace recovery has no live authority. The `recover` CLI
 verb, its IPC method, owner admission/receipt/replay, and path/ref/SHA repair
 backend are removed. Current pre-worker preparation is only the generation-bound
 `ResourceBinding.prepare`/`prepare_handoff` and `ReworkTransfer` path in
-`ServiceEngine._prepare_execution_workspace`; an admitted workspace whose
-generation receipt cannot be proved is blocked, not rebuilt. A matching path,
-branch ref, or checkpoint SHA never creates generation identity. Unsupported
+`ServiceEngine._prepare_execution_workspace`; current logical custody and native
+materialization postconditions are required. Ambiguous surviving files are
+preserved, not rebuilt. A matching path, branch ref or checkpoint SHA alone never
+creates custody. Unsupported
 `operator_recovery` state is refused at startup before effects; there is no
 synthetic repair, state conversion, or accepted receipt. Upgrade only after the
 owner is quiescent by the boundary below and the active state has no
@@ -180,8 +181,8 @@ exist. Historical refs and reports may remain as immutable evidence. After
 installation, require the fresh `ping` instance, a ready status with no recovery
 blocker, and unchanged receipt/ref/report evidence.
 
-Active drop requires the current indexed SQLite resource authorization, matching
-generation witnesses and worker-retirement receipt, and an exact checkpoint report.
+Active drop requires exact current SQLite logical custody, matching immutable
+authorization, worker-retirement receipt and an exact checkpoint report.
 The drop IPC request names the exact ticket and execution; an absent worker field
 alone is not retirement proof. The disposition and execution pin are retained
 evidence, including their independent pin receipt. Before upgrading, settle every
@@ -453,7 +454,8 @@ and historical isolated measurements are recorded in
 admission commits its authorization atomically; ActiveTransfer reserves before
 actual admission and links only at completion. Coordinator and reset state keep
 exact generation references. Generation intent files and directory discovery are
-retired; independent physical, process and operation receipts remain necessary.
+retired. Current logical custody and the retained independent process/operation
+effect journals are described in [resource custody](resource-identity.md).
 
 Fresh project databases retain immutable `execution` rows and small `cycle` rows
 alongside the coordinator JSON. A cycle starts only at actual implementation

@@ -370,7 +370,7 @@ class ImplementationTransfer:
             raise _Unsafe("transfer storage overlaps a canonical repository path")
         objects = common / "objects"
         binding = {"identity": asdict(self.identity), "source": str(self.source),
-                   "objects": str(objects), "store": _identity(objects)}
+                   "objects": str(objects)}
         if intent is not None and intent.get("binding") != binding:
             raise _Unsafe("transfer attempt identity or source object store changed")
         commits, start, effect = self._inputs()
@@ -384,8 +384,7 @@ class ImplementationTransfer:
                 ))
                 self._create_pool(directory, objects)
                 _sync_directory(self.root)
-                storage = [directory.name, _identity(directory),
-                           _identity(directory / "objects")]
+                storage = directory.name
             intent = {"binding": binding, "storage": storage}
             _publish(self.intent, intent)
         if not commits:
@@ -399,18 +398,19 @@ class ImplementationTransfer:
 
     def _directory(self, intent: dict, *, released: bool = False) -> Path:
         storage = intent.get("storage")
-        if not isinstance(storage, list) or len(storage) != 3:
-            raise _Unsafe("invalid transfer storage evidence")
-        name, witness, pool = storage
+        name = storage
         if not isinstance(name, str) or not re.fullmatch(
             rf"{self.identity.attempt}-[a-z0-9_]+", name,
         ):
             raise _Unsafe("invalid transfer storage name")
         directory = self.root / (f"{name}.released" if released else name)
-        if _identity(directory) != witness or not directory.is_dir():
-            raise _Unsafe("transfer storage has been replaced")
-        if not released and _identity(directory / "objects") != pool:
-            raise _Unsafe("transfer object pool has been replaced")
+        _safe_path(directory)
+        if not directory.is_dir():
+            raise _Unsafe("transfer storage is unavailable")
+        if not released:
+            _safe_path(directory / "objects")
+            if not (directory / "objects").is_dir():
+                raise _Unsafe("transfer object pool is unavailable")
         return directory
 
     def _create_pool(self, directory: Path, objects: Path) -> None:
@@ -453,9 +453,7 @@ class ImplementationTransfer:
         for name in ("HEAD", "index", "logs/HEAD", "refs", "packed-refs",
                      "CHERRY_PICK_HEAD"):
             _safe_path(admin / name)
-        return {"path": _identity(path), "admin": _identity(admin),
-                "objects": _identity(pool),
-                "config": hashlib.sha256(config.read_bytes()).hexdigest()}
+        return {"config": hashlib.sha256(config.read_bytes()).hexdigest()}
 
     def _prove_checkout(self, path: Path, objects: Path, registration: object) -> None:
         if registration != self._registration(path, objects):
@@ -464,9 +462,6 @@ class ImplementationTransfer:
             raise _Unsafe("unexpected candidate refs")
         if self._git(path, "symbolic-ref", "-q", "HEAD").returncode != 1:
             raise _Unsafe("candidate HEAD is not detached")
-
-    def _log(self, path: Path) -> bytes:
-        return (path / ".git/logs/HEAD").read_bytes()
 
     def _marker(self, path: Path) -> str | None:
         marker = path / ".git/CHERRY_PICK_HEAD"
@@ -509,40 +504,34 @@ class ImplementationTransfer:
         unmerged = []
         self._prove_checkout(path, objects, registration)
         self._require_clean(path)
-        log = self._log(path)
-        initial = f"{'0' * 40} {start} ".encode()
-        if (resolve_commit(path, "HEAD", runner=self._git) != start
-                or len(log.splitlines()) != 1 or not log.startswith(initial)):
+        if resolve_commit(path, "HEAD", runner=self._git) != start:
             raise _Interrupted("candidate materialization is not attributable")
         for applied, commit in enumerate(commits):
             pick = self._git(
-                path, "cherry-pick", "--strategy=ort", "--no-edit",
+                path, "-c", "core.abbrev=40", "cherry-pick", "--strategy=ort",
+                "--no-edit",
                 "--allow-empty", "--keep-redundant-commits", commit,
             )
             self._prove_checkout(path, objects, registration)
             after = resolve_commit(path, "HEAD", runner=self._git)
-            updated = self._log(path)
             if pick.returncode:
                 unmerged = self._command(path, "ls-files", "--unmerged", "-z")
                 unmerged = unmerged.split("\0")[:-1]
-                if (after == head and updated == log and self._marker(path) == commit
+                if (after == head and self._marker(path) == commit
                         and unmerged):
                     stopped = applied
                     break
                 raise _Interrupted(f"unproved cherry-pick: {pick.stderr.strip()}")
-            effect = updated.removeprefix(log)
             if (
-                after is None or not updated.startswith(log)
-                or len(effect.splitlines()) != 1
-                or not effect.startswith(f"{head} {after} ".encode())
-                or not effect.partition(b"\t")[2].startswith(b"cherry-pick:")
+                after is None
+                or not pick.stdout.startswith(f"[detached HEAD {after}] ")
                 or commit_parents(path, after, runner=self._git) != (head,)
             ):
                 raise _Interrupted("mechanical checkpoint is not attributable")
             self._require_clean(path)
-            head, log = after, updated
+            head = after
         return {"path": path.name, "registration": registration, "start": start,
-                "head": head, "log": hashlib.sha256(log).hexdigest(), "stop": stopped,
+                "head": head, "stop": stopped,
                 "unmerged": unmerged}
 
     def _advance(
@@ -572,9 +561,7 @@ class ImplementationTransfer:
             path = directory / name
             expected.update((outcome.name, name))
             self._prove_checkout(path, objects, result.get("registration"))
-            log_digest = hashlib.sha256(self._log(path)).hexdigest()
-            if (resolve_commit(path, "HEAD", runner=self._git) != head
-                    or log_digest != result.get("log")):
+            if resolve_commit(path, "HEAD", runner=self._git) != head:
                 raise _Unsafe("candidate no longer matches its recorded HEAD")
             stop = result["stop"]
             if stop is None:
@@ -689,7 +676,7 @@ class ImplementationTransfer:
         if evidence.get("claim") != claim or ready.identity != self.identity:
             raise _Unsafe("release targets a different checkpoint")
         if evidence["storage"] is not None:
-            name = evidence["storage"][0]
+            name = evidence["storage"]
             directory, grave = self.root / name, self.root / f"{name}.released"
             _safe_path(directory)
             _safe_path(grave)

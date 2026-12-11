@@ -296,6 +296,88 @@ _RESOURCE_SCHEMA = {
         "BEFORE DELETE ON resource_admission "
         "BEGIN SELECT RAISE(ABORT, 'resource admission link is retained'); END"
     ),
+    "resource_slot_path": (
+        "CREATE INDEX resource_slot_path ON resource_intent(worktree_path)"
+    ),
+    "resource_slot_ref": (
+        "CREATE INDEX resource_slot_ref ON resource_intent(common_dir, local_ref)"
+    ),
+    "resource_custody": (
+        "CREATE TABLE resource_custody ("
+        "generation TEXT PRIMARY KEY NOT NULL REFERENCES resource_intent(generation), "
+        "role TEXT NOT NULL CHECK (role IN "
+        "('preparing', 'pending', 'current', 'retiring', 'released')), "
+        "installed_head TEXT CHECK (length(installed_head) = 40 "
+        "AND installed_head NOT GLOB '*[^0-9a-f]*'), "
+        "install_head TEXT CHECK (length(install_head) = 40 "
+        "AND install_head NOT GLOB '*[^0-9a-f]*'), "
+        "source_retired INTEGER NOT NULL DEFAULT 0 CHECK (source_retired IN (0, 1)), "
+        "worker_admitted INTEGER NOT NULL DEFAULT 0 CHECK (worker_admitted IN (0, 1)), "
+        "CHECK (install_head IS NOT NULL OR source_retired = 0), "
+        "CHECK (role != 'current' OR (installed_head IS NOT NULL AND "
+        "(install_head IS NULL OR "
+        "(install_head = installed_head AND source_retired = 1)))))"
+    ),
+    "resource_custody_insert": (
+        "CREATE TRIGGER resource_custody_insert BEFORE INSERT ON resource_custody "
+        "WHEN NEW.role NOT IN ('preparing', 'pending') OR "
+        "NEW.installed_head IS NOT NULL OR NEW.install_head IS NOT NULL OR "
+        "NEW.source_retired != 0 OR NEW.worker_admitted != 0 OR EXISTS ("
+        "SELECT 1 FROM resource_intent n JOIN resource_intent r ON "
+        "(r.worktree_path = n.worktree_path OR "
+        "(r.common_dir = n.common_dir AND r.local_ref = n.local_ref)) "
+        "JOIN resource_custody c ON c.generation = r.generation "
+        "WHERE n.generation = NEW.generation AND "
+        "((NEW.role = 'preparing' AND c.role != 'released') OR "
+        "(NEW.role = 'pending' AND (c.role = 'pending' OR "
+        "(c.role != 'released' AND r.generation != n.predecessor_generation))))) "
+        "OR (NEW.role = 'pending' AND NOT EXISTS ("
+        "SELECT 1 FROM resource_intent n JOIN resource_custody c "
+        "ON c.generation = n.predecessor_generation "
+        "WHERE n.generation = NEW.generation AND c.installed_head IS NOT NULL "
+        "AND c.role IN ('current', 'released'))) "
+        "BEGIN SELECT RAISE(ABORT, 'resource slot custody conflict'); END"
+    ),
+    "resource_custody_update": (
+        "CREATE TRIGGER resource_custody_update BEFORE UPDATE ON resource_custody "
+        "WHEN NEW.generation != OLD.generation OR OLD.role = 'released' OR "
+        "(OLD.installed_head IS NOT NULL AND "
+        "NEW.installed_head IS NOT OLD.installed_head) OR "
+        "(OLD.install_head IS NOT NULL AND "
+        "NEW.install_head IS NOT OLD.install_head) OR "
+        "NEW.source_retired < OLD.source_retired OR "
+        "NEW.worker_admitted < OLD.worker_admitted OR "
+        "(NEW.worker_admitted != OLD.worker_admitted AND "
+        "(OLD.role != 'current' OR NEW.role != 'current' OR NOT EXISTS "
+        "(SELECT 1 FROM resource_admission WHERE generation = NEW.generation))) OR "
+        "((NEW.install_head IS NOT OLD.install_head OR "
+        "NEW.source_retired != OLD.source_retired) AND "
+        "(OLD.role != 'pending' OR NEW.role != 'pending')) OR "
+        "(NEW.source_retired > OLD.source_retired AND OLD.install_head IS NULL) OR "
+        "NOT ((OLD.role IN ('pending', 'preparing') AND NEW.role = 'current') OR "
+        "(OLD.role = 'current' AND NEW.role = 'current' AND "
+        "OLD.worker_admitted = 0 AND NEW.worker_admitted = 1) OR "
+        "(OLD.role = 'pending' AND NEW.role = 'pending') OR "
+        "(OLD.role IN ('current', 'pending') AND NEW.role = 'released') OR "
+        "(OLD.role = 'current' AND NEW.role = 'retiring') OR "
+        "(OLD.role = 'retiring' AND NEW.role = 'released')) OR "
+        "(NEW.role = 'current' AND EXISTS ("
+        "SELECT 1 FROM resource_intent n JOIN resource_intent r ON "
+        "(r.worktree_path = n.worktree_path OR "
+        "(r.common_dir = n.common_dir AND r.local_ref = n.local_ref)) "
+        "JOIN resource_custody c ON c.generation = r.generation "
+        "WHERE n.generation = NEW.generation AND r.generation != NEW.generation "
+        "AND c.role IN ('preparing', 'current', 'retiring'))) "
+        "BEGIN SELECT RAISE(ABORT, 'invalid resource custody transition'); END"
+    ),
+    "resource_custody_no_delete": (
+        "CREATE TRIGGER resource_custody_no_delete BEFORE DELETE ON resource_custody "
+        "BEGIN SELECT RAISE(ABORT, 'resource custody effects are retained'); END"
+    ),
+    "resource_custody_live": (
+        "CREATE INDEX resource_custody_live ON resource_custody(generation) "
+        "WHERE role != 'released'"
+    ),
 }
 
 _REGISTRATION_FIELDS = (
@@ -549,6 +631,8 @@ class RuntimeStore(Protocol):
         expected_revision: str,
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
+        release_resources: tuple[str, ...] = (),
+        cancel_resources: tuple[str, ...] = (),
     ) -> None: ...
 
 
@@ -560,7 +644,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 7
+    schema_version = 8
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -871,6 +955,8 @@ class SQLiteRuntimeStore:
         expected_revision: str,
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
+        release_resources: tuple[str, ...] = (),
+        cancel_resources: tuple[str, ...] = (),
     ) -> None:
         """Close exactly the operation's implementation cycles with settlement."""
         if not isinstance(expected_revision, str) or not expected_revision:
@@ -880,6 +966,8 @@ class SQLiteRuntimeStore:
         self._replace(
             state, expected_revision=expected_revision, close=execution_ids,
             publications=publications, dispositions=dispositions,
+            release_resources=release_resources,
+            cancel_resources=cancel_resources,
         )
 
     @staticmethod
@@ -1321,6 +1409,8 @@ class SQLiteRuntimeStore:
         dispositions: tuple[ReviewDisposition, ...] = (),
         review_observation: tuple[str, str, str] | None = None,
         resource: ResourceAuthorization | None = None,
+        release_resources: tuple[str, ...] = (),
+        cancel_resources: tuple[str, ...] = (),
     ) -> None:
         payload = json.dumps(state, sort_keys=True)
         connection = None
@@ -1394,6 +1484,29 @@ class SQLiteRuntimeStore:
                     "UPDATE cycle SET closed = 1 WHERE cycle_id = ?",
                     (admitted.cycle_id,),
                 )
+            for generation in release_resources:
+                updated = connection.execute(
+                    "UPDATE resource_custody SET role = 'released' "
+                    "WHERE generation = ? AND role = 'retiring'", (generation,),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeStoreError("release requires exact pending retirement")
+            for generation in cancel_resources:
+                source = connection.execute(
+                    "SELECT predecessor_generation FROM resource_intent "
+                    "WHERE generation = ?", (generation,),
+                ).fetchone()
+                if source is None or source[0] not in release_resources:
+                    raise RuntimeStoreError(
+                        "cancellation requires exact retiring source"
+                    )
+                updated = connection.execute(
+                    "UPDATE resource_custody SET role = 'released' "
+                    "WHERE generation = ? AND role = 'pending' "
+                    "AND install_head IS NULL", (generation,),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeStoreError("pending installation cannot be cancelled")
             for publication in publications:
                 self._record_publication(connection, publication)
             for disposition in dispositions:
@@ -1490,6 +1603,259 @@ class SQLiteRuntimeStore:
             + ", ".join("?" for _ in columns) + ")",
             columns,
         )
+        if resource.predecessor_generation is not None:
+            previous = connection.execute(
+                "SELECT payload FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            prior = json.loads(previous[0]) if previous else {}
+            prior_target = (prior.get("transfer_progress") or {}).get(
+                "active_generation",
+            ) or prior.get("execution_resource_generation")
+            if prior_target not in {None, resource.predecessor_generation}:
+                # The owner has proved an untouched supersedable candidate. Only
+                # its exact pre-install reservation may be retired in this CAS;
+                # never displace a source or a started installation.
+                connection.execute(
+                    "UPDATE resource_custody SET role = 'released' "
+                    "WHERE generation = ? AND role = 'pending' "
+                    "AND install_head IS NULL AND generation IN "
+                    "(SELECT generation FROM resource_intent "
+                    "WHERE predecessor_generation = ?)",
+                    (prior_target, resource.predecessor_generation),
+                )
+        connection.execute(
+            "INSERT INTO resource_custody (generation, role) VALUES (?, ?)",
+            (resource.generation,
+             'pending' if resource.predecessor_generation else 'preparing'),
+        )
+
+    def custody(self, generation: str) -> tuple[str, str | None]:
+        """Exact current/pending/historical fact; never infer it from admission."""
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                "SELECT role, installed_head FROM resource_custody "
+                "WHERE generation = ?",
+                (generation,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeStoreError("resource has no logical custody subject")
+            return row
+        finally:
+            connection.close()
+
+    def live_resources_for_ticket(self, ticket_id: str) -> tuple[ResourceSubject, ...]:
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN")
+            rows = connection.execute(
+                "SELECT r.* FROM resource_custody c INDEXED BY resource_custody_live "
+                "CROSS JOIN resource_intent r ON r.generation = c.generation "
+                "WHERE c.role != 'released' AND r.ticket_id = ?",
+                (ticket_id,),
+            ).fetchall()
+            return tuple(self._resource_subject(connection, row) for row in rows)
+        finally:
+            connection.close()
+
+    def installation(self, generation: str) -> tuple[str | None, bool]:
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                "SELECT install_head, source_retired FROM resource_custody "
+                "WHERE generation = ?", (generation,),
+            ).fetchone()
+            if row is None:
+                # Read-only planning also asks whether an uncommitted proposal
+                # has started. Absence grants no mutation authority.
+                return None, False
+            return row[0], bool(row[1])
+        finally:
+            connection.close()
+
+    def worker_admitted(self, generation: str) -> bool:
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                "SELECT worker_admitted FROM resource_custody WHERE generation = ?",
+                (generation,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeStoreError("worker admission has no custody subject")
+            return bool(row[0])
+        finally:
+            connection.close()
+
+    def admit_worker_operation(
+        self, generation: str, *, expected_revision: str,
+    ) -> None:
+        """Retain launch admission even if its independent process WAL is lost."""
+        connection = self._connect(read_only=False)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            revision = connection.execute(
+                "SELECT revision FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            if revision is None or expected_revision != f"sqlite:{revision[0]}":
+                raise RuntimeStoreError(
+                    "owner revision changed before worker admission"
+                )
+            row = connection.execute(
+                "SELECT role, worker_admitted FROM resource_custody "
+                "WHERE generation = ?", (generation,),
+            ).fetchone()
+            if row not in {('current', 0), ('current', 1)}:
+                raise RuntimeStoreError("worker operation requires current custody")
+            if row[1] == 0:
+                connection.execute(
+                    "UPDATE resource_custody SET worker_admitted = 1 "
+                    "WHERE generation = ?", (generation,),
+                )
+                self._commit(connection)
+        except sqlite3.Error as error:
+            connection.rollback()
+            raise RuntimeStoreError(
+                f"cannot admit worker operation: {error}"
+            ) from error
+        finally:
+            connection.close()
+
+    def record_installation(
+        self, generation: str, candidate: str, *, retired: bool,
+        expected_revision: str,
+    ) -> None:
+        connection = self._connect(read_only=False)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            revision = connection.execute(
+                "SELECT revision FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            if revision is None or expected_revision != f"sqlite:{revision[0]}":
+                raise RuntimeStoreError("owner revision changed before transfer effect")
+            updated = connection.execute(
+                "UPDATE resource_custody SET install_head = ?, source_retired = ? "
+                "WHERE generation = ? AND role = 'pending' "
+                "AND (install_head IS NULL OR install_head = ?) "
+                "AND source_retired <= ?",
+                (candidate, int(retired), generation, candidate, int(retired)),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeStoreError("transfer installation claim differs")
+            self._commit(connection)
+        except sqlite3.Error as error:
+            connection.rollback()
+            raise RuntimeStoreError(
+                f"cannot record transfer effect: {error}"
+            ) from error
+        finally:
+            connection.close()
+
+    def retire_custody(
+        self, generation: str, *, settled: bool, expected_revision: str,
+    ) -> None:
+        """Retain retirement authority until independently admitted effects settle."""
+        connection = self._connect(read_only=False)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            revision = connection.execute(
+                "SELECT revision FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            if revision is None or expected_revision != f"sqlite:{revision[0]}":
+                raise RuntimeStoreError(
+                    "runtime state generation changed before retirement"
+                )
+            role = connection.execute(
+                "SELECT role FROM resource_custody WHERE generation = ?", (generation,),
+            ).fetchone()
+            if role == ('current',):
+                connection.execute(
+                    "UPDATE resource_custody SET role = 'retiring' "
+                    "WHERE generation = ?",
+                    (generation,),
+                )
+            elif role != ('retiring',):
+                raise RuntimeStoreError(
+                    "resource retirement requires exact current custody"
+                )
+            if settled:
+                connection.execute(
+                    "UPDATE resource_custody SET role = 'released' "
+                    "WHERE generation = ?",
+                    (generation,),
+                )
+            self._commit(connection)
+        except sqlite3.Error as error:
+            connection.rollback()
+            raise RuntimeStoreError(
+                f"cannot retire resource custody: {error}"
+            ) from error
+        finally:
+            connection.close()
+
+    def settle_custody(
+        self, generation: str, head: str, *, predecessor: str | None,
+        expected_revision: str,
+    ) -> None:
+        """Commit native materialization or an exact predecessor handoff.
+
+        Git effects precede this transaction. A lost acknowledgement is replayed
+        by reading this exact subject, not by repeating filesystem effects.
+        """
+        connection = self._connect(read_only=False)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            revision = connection.execute(
+                "SELECT revision FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            if revision is None or expected_revision != f"sqlite:{revision[0]}":
+                raise RuntimeStoreError(
+                    "runtime state generation changed before custody commit"
+                )
+            row = connection.execute(
+                "SELECT c.role, c.installed_head, r.predecessor_generation "
+                "FROM resource_custody c JOIN resource_intent r USING (generation) "
+                "WHERE generation = ?", (generation,),
+            ).fetchone()
+            if row == ('current', head, predecessor):
+                return
+            if row != ('pending' if predecessor else 'preparing', None, predecessor):
+                raise RuntimeStoreError(
+                    "resource custody settlement precondition differs"
+                )
+            if predecessor is not None:
+                source = connection.execute(
+                    "SELECT role FROM resource_custody WHERE generation = ?",
+                    (predecessor,),
+                ).fetchone()
+                if source == ('current',):
+                    connection.execute(
+                        "UPDATE resource_custody SET role = 'released' "
+                        "WHERE generation = ? AND role = 'current'", (predecessor,),
+                    )
+                elif source != ('released',):
+                    raise RuntimeStoreError(
+                        "resource predecessor is not current or retired"
+                    )
+            connection.execute(
+                "UPDATE resource_custody SET role = 'current', installed_head = ? "
+                "WHERE generation = ?", (head, generation),
+            )
+            self._commit(connection)
+        except sqlite3.Error as error:
+            connection.rollback()
+            raise RuntimeStoreError(
+                f"cannot settle resource custody: {error}"
+            ) from error
+        finally:
+            connection.close()
 
     @staticmethod
     def _link_resource(
@@ -1516,6 +1882,13 @@ class SQLiteRuntimeStore:
         if existing is not None:
             return
         if reserved_control is not None:
+            if connection.execute(
+                "SELECT role FROM resource_custody WHERE generation = ?",
+                (generation,),
+            ).fetchone() != ('current',):
+                raise RuntimeStoreError(
+                    "reserved execution admission requires settled current installation"
+                )
             previous = connection.execute(
                 "SELECT payload FROM runtime_state WHERE id = 1",
             ).fetchone()

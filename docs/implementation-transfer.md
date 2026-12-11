@@ -82,9 +82,9 @@ could wedge every replay. The replacement's durable inventory is:
 | Record | Evidence and replay boundary |
 | --- | --- |
 | Attempt intent | Binds exact A/B/H and caller identity to the source object store and, only for a real transfer, the filesystem identity of the private volume and pool. Reservation publishes atomically; an unpublished random directory is never opened by replay. |
-| One outcome per segment | Binds an owned private checkout, start, exact HEAD/reflog and ready/conflict position (including the original unmerged paths) to the attempt. In a clean N-commit transfer this is one checkout, N native picks and one outcome, with no per-pick writes, fetches or pins. In-memory Git effects and cleanliness are checked before publication. If publication was lost, replay creates a fresh scratch from the admitted start and never adopts, resets or overwrites the previous scratch. |
+| One outcome per segment | Binds an owned private checkout, start, exact HEAD and ready/conflict position (including the original unmerged paths) to the attempt. In a clean N-commit transfer this is one checkout, N native picks and one outcome, with no per-pick writes, fetches or pins. Immediate native Git results, parents and cleanliness are checked before publication, without durable physical identities or reflog continuity. If publication was lost, replay creates a fresh scratch from the admitted start and never adopts, resets or overwrites the previous scratch. |
 | One authorization per exposed conflict | Records the exact resolution tree and justification before writing its deterministic commit object. Repeating that write is safe; HEAD and conflict files stay in place. Revalidate the staged tree before continuing. The next outcome seals progress beyond that conflict. |
-| Release tombstone | Records downstream custody of exact C before removing fully attributed, unchanged storage. An inode-bound rename allows interrupted removal to resume. If there is unpublished scratch, retain the whole volume, including its object pool; the scratch may contain foreign edits and is never an adoption or automatic deletion target. |
+| Release tombstone | Records downstream custody of exact C before removing attributed, unchanged storage. Native candidate checks and the exact reserved storage name permit interrupted rename/removal settlement. If there is unpublished scratch, retain the whole volume, including its object pool; it may contain edits and is never an adoption or automatic deletion target. |
 
 Candidate directories are outside ordinary execution checkout/ref discovery;
 ordinary Git worktree prune cannot remove them. Unsettled and exposed conflict
@@ -135,9 +135,10 @@ The source report is not published as a successful report on B. Change Explorer
 can show the displaced H against A and the installed contribution against B.
 
 Before local installation, the owner pins H locally and publishes immutable
-evidence. The handoff journal binds C to the old generation and ref witness;
-the new registration uses an inode-bound reservation and a generation-specific
-Git registration lock until its creation receipt is durable. A remote
+evidence. The exact pending logical custody subject binds C to the source before
+effects; observed source retirement, conditional ref update and native target
+materialization precede the transactional custody switch. Actual execution
+admission remains separate. No inode reservation or generation lock is used. A remote
 predecessor replacement is lease guarded. Replay can settle an exact observed
 remote outcome only with the corresponding independent publication intent.
 

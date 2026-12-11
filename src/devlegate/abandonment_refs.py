@@ -10,7 +10,6 @@ Remote authority assumes cooperating writers; a Git lease cannot detect ABA.
 from __future__ import annotations
 
 import hashlib
-import os
 from pathlib import Path
 
 from devlegate.abandonment_evidence import EvidenceError
@@ -23,7 +22,6 @@ from devlegate.git import (
 )
 from devlegate.resource_binding import (
     ResourceBinding,
-    _identity,
     _publish_once,
     _read,
     _safe_path,
@@ -70,17 +68,8 @@ def _directory(binding: ResourceBinding, ref: str) -> Path:
     return binding.directory / "pins" / hashlib.sha256(ref.encode()).hexdigest()
 
 
-def _log_digest(path: Path) -> str:
-    _safe_path(path)
-    with path.open("rb") as stream:
-        content = stream.read(256 * 1024 + 1)
-    if len(content) > 256 * 1024:
-        raise EvidenceError("immutable pin reflog exceeds ownership proof limit")
-    return hashlib.sha256(content).hexdigest()
-
-
 def create_pin(binding: ResourceBinding, ref: str, head: str, *, replay=False) -> None:
-    """Create once with a reflog witness. Never receipt an existing foreign pin."""
+    """Create once under an exact pin intent; never adopt a pre-intent pin."""
     binding._validate_intent()
     directory = _directory(binding, ref)
     _safe_path(directory)
@@ -98,17 +87,12 @@ def create_pin(binding: ResourceBinding, ref: str, head: str, *, replay=False) -
     _write_once(directory / "intent.json", {
         "generation": binding.intent["generation"], "ref": ref, "head": head,
     })
-    created = runner(repo, "update-ref", "--create-reflog", ref, head, "0" * len(head),
+    created = runner(repo, "update-ref", "--no-deref", ref, head, "0" * len(head),
                      check=False)
     if created.returncode or resolve_ref_commit(repo, ref, runner=runner) != head:
         raise EvidenceError("pin creation did not complete exactly")
-    log = Path(str(binding.intent["common"])) / "logs" / ref
-    _safe_path(log)
-    os.link(log, directory / "witness", follow_symlinks=False)
-    _sync_directory(directory)
     _write_once(directory / "local.json", {
         "generation": binding.intent["generation"], "ref": ref, "head": head,
-        "log_sha256": _log_digest(log),
     })
 
 
@@ -116,35 +100,23 @@ def _create_replayable_pin(binding, ref, head, directory):
     runner, repo = binding.manager._runner, binding.manager.repo
     path = directory / "intent.json"
     intent = {"generation": binding.intent["generation"], "ref": ref, "head": head}
-    log = Path(str(binding.intent["common"])) / "logs" / ref
-    _safe_path(log)
     current = resolve_ref_commit(repo, ref, runner=runner)
     if not path.exists():
-        if current is not None or log.exists():
+        if current is not None:
             raise EvidenceError("existing pin has no independent creation intent")
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         _sync_directory(directory.parent)
         _publish_once(path, intent)
     if _read(path) != intent:
         raise EvidenceError("pin creation intent differs")
-    label = f"devlegate pin {binding.intent['generation']}"
-    if current is None and not log.exists():
-        runner(repo, "update-ref", "--no-deref", "--create-reflog", "-m", label,
+    if current is None:
+        runner(repo, "update-ref", "--no-deref",
                ref, head, "0" * len(head), check=False)
-    if resolve_ref_commit(repo, ref, runner=runner) != head or not log.is_file():
+    if resolve_ref_commit(repo, ref, runner=runner) != head:
         raise EvidenceError("pin creation is unproved")
-    content = log.read_bytes()
-    if (len(content.splitlines()) != 1
-            or not content.startswith(f"{'0' * len(head)} {head} ".encode())
-            or not content.endswith(f"\t{label}\n".encode())
-            or runner(repo, "symbolic-ref", "-q", ref, check=False).returncode != 1):
-        raise EvidenceError("pin creation reflog differs")
-    witness = directory / "witness"
-    if not witness.exists():
-        os.link(log, witness, follow_symlinks=False)
-    if _identity(log) != _identity(witness):
-        raise EvidenceError("pin creation witness differs")
-    _publish_once(directory / "local.json", {**intent, "log_sha256": _log_digest(log)})
+    if runner(repo, "symbolic-ref", "-q", ref, check=False).returncode != 1:
+        raise EvidenceError("pin is not a direct ref")
+    _publish_once(directory / "local.json", intent)
 
 
 def publish_pin(binding: ResourceBinding, ref: str, head: str, *, replay=False) -> None:
@@ -195,12 +167,11 @@ def require_pin(binding: ResourceBinding, pin: dict) -> dict:
             directory / "remote.json"
         ) != expected:
             raise EvidenceError("remote pin has no independent publication receipt")
-    else:
-        log = Path(str(binding.intent["common"])) / "logs" / pin["ref"]
-        if _identity(log) != _identity(directory / "witness") or (
-            _log_digest(log) != receipt["log_sha256"]
-        ):
-            raise EvidenceError("pin local generation witness changed")
+    elif (resolve_ref_commit(binding.manager.repo, pin["ref"],
+                             runner=binding.manager._runner) != pin["head"]
+          or binding.manager._runner(binding.manager.repo, "symbolic-ref", "-q",
+                                     pin["ref"], check=False).returncode != 1):
+        raise EvidenceError("pin local direct ref differs")
     return receipt
 
 

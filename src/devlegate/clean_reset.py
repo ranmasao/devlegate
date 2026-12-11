@@ -9,7 +9,7 @@ from pathlib import Path
 
 from devlegate.clean_preview import observe_git
 from devlegate.git import remote_ref, resolve_ref_commit
-from devlegate.resource_binding import _identity, _read, _safe_path
+from devlegate.resource_binding import _safe_path
 
 
 def _submodule_names(repo, paths):
@@ -159,6 +159,10 @@ def retire_ticket_generation(owner, binding):
         intent = owner._state["ticket_reset"]
         journal = intent["retirement"]
         binding._validate_intent()
+        if journal.get("status") == "completed" and binding.custody()[0] == "released":
+            return
+        binding.require_current(retiring=True)
+        binding.retire_custody()
         binding._require_settled()
         if binding.is_unlaunched_transfer():
             reconciliation = owner._state.get("reconciliation") or {}
@@ -168,9 +172,6 @@ def retire_ticket_generation(owner, binding):
         else:
             binding.require_worker_retirement()
         manager = binding.manager
-        receipt = _read(binding.directory / "receipt.json")
-        if _identity(Path(str(binding.intent["common"]))) != receipt["common_identity"]:
-            raise ValueError("reset Git common directory identity changed")
         if not journal:
             workspace = _require_discardable_generation(binding)
             binding.require_ref(workspace.head)
@@ -197,12 +198,11 @@ def retire_ticket_generation(owner, binding):
             _save(owner, intent, retirement=journal)
             continue
         if journal["status"] == "completed":
+            binding.retire_custody(settled=True)
             return
         registrations = manager._registrations()
-        admin = Path(str(receipt["admin"]))
         _safe_path(manager.path)
-        _safe_path(admin)
-        absent = not manager.path.exists() and not admin.exists() and not any(
+        absent = not manager.path.exists() and not any(
             p == manager.path.resolve() or r.get("branch") == manager.branch
             for p, r in registrations.items()
         )
@@ -257,4 +257,19 @@ def retire_ticket_generation(owner, binding):
             following = "completed"
         else:
             raise ValueError("invalid reset retirement journal")
-        _save(owner, intent, retirement={**journal, "status": following})
+        cancelled = ()
+        if following == "completed":
+            targets = {
+                owner._state.get("execution_resource_generation"),
+                (owner._state.get("transfer_progress") or {}).get("active_generation"),
+            } - {None, binding.intent["generation"]}
+            for target in targets:
+                subject = binding.store(manager).resource_for_generation(target)
+                if (subject.authorization.predecessor_generation
+                        != binding.intent["generation"]):
+                    raise ValueError("reset pending successor has a different source")
+            cancelled = tuple(sorted(targets))
+        _save(owner, intent, retirement={**journal, "status": following},
+              release_resources=((binding.intent["generation"],)
+                                 if following == "completed" else ()),
+              cancel_resources=cancelled)

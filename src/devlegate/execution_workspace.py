@@ -91,6 +91,8 @@ class ExecutionWorkspaceManager:
         self._runner = _default_git_runner if runner is None else runner
 
     def prepare(self, base_head: str) -> ExecutionWorkspace:
+        # TODO(G2): remove this test-only route when topology fixtures materialize
+        # directly with Git. Production preparation uses ResourceBinding only.
         self._validate_base(base_head)
         if self.root.is_symlink() or (self.root / "work").is_symlink():
             raise self._path_conflict("has a symlinked workspace root")
@@ -151,41 +153,6 @@ class ExecutionWorkspaceManager:
                 f"created execution worktree {self.path} but Git did not register it"
             )
         workspace = self._validate_existing(registration, base_head)
-        self._prepare_submodules(workspace.path)
-        return workspace
-
-    def create_reserved(self, base_head: str) -> ExecutionWorkspace:
-        """Create in an owner-pinned empty directory; never adopt an add failure.
-
-        The binding owner has already created the branch with a create-only CAS
-        and holds the reserved directory open through its independent receipt.
-        """
-        self._validate_base(base_head)
-        if (
-            self.path.is_symlink()
-            or not self.path.is_dir()
-            or any(self.path.iterdir())
-            or resolve_commit(
-                self.repo, f"refs/heads/{self.branch}", runner=self._runner
-            ) != base_head
-        ):
-            raise self._path_conflict("reserved creation precondition changed")
-        registrations = self._registrations()
-        if self.path.resolve() in registrations or any(
-            item.get("branch") == self.branch for item in registrations.values()
-        ):
-            raise self._path_conflict("already has a foreign Git registration")
-        created = self._runner(
-            self.repo, "worktree", "add", str(self.path), self.branch, check=False
-        )
-        if created.returncode:
-            raise ExecutionWorkspaceError(
-                "execution worktree creation failed or is ambiguous; "
-                "an existing registration is not a creation receipt"
-            )
-        workspace = self._validate_existing(
-            self._registrations().get(self.path.resolve()), base_head
-        )
         self._prepare_submodules(workspace.path)
         return workspace
 

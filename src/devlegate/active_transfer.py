@@ -335,7 +335,8 @@ def advance_pending(owner):
     if intent and intent.effective_base != target:
         # Keep the old attempt and H on disk. A new generation cannot consume its
         # confirmation, even if a client submits the old candidate path again.
-        owner._save_state("idle", transfer_progress=None)
+        # Retire the exact old pending claim with the replacement reservation in
+        # one owner CAS. Clearing progress first would strand its exclusive slot.
         intent = None
     if not intent:
         transaction = plan_transfer(owner, value, target, automatic=True)

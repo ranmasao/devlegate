@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -178,7 +179,7 @@ def test_missing_relation_never_adopts_live_resources_or_imports_reports(
     assert not database.exists()
 
 
-def test_packaging_refuses_pending_but_not_superseded_reservation(ticket):
+def test_packaging_cannot_release_pending_custody_by_clearing_progress(ticket):
     binding = ticket[-1]
     store = binding.store(binding.manager)
     target = ResourceBinding.plan(
@@ -199,7 +200,10 @@ def test_packaging_refuses_pending_but_not_superseded_reservation(ticket):
         select(ticket)
     store.replace({**state, "transfer_progress": None},
                   expected_revision=store.observe()[1])
-    assert select(ticket).generation == binding.intent["generation"]
+    with pytest.raises(ValueError, match="unsettled ticket resource custody"):
+        select(ticket)
+    assert binding.custody()[0] == "current"
+    assert target.custody()[0] == "pending"
     assert store.resource_for_execution("reserved-target").admission is None
 
 
@@ -362,9 +366,9 @@ def test_resolution_rejects_unproved_resources_without_mutation(ticket, fault):
     elif fault == "uncertain":
         binding.begin_operation("publication", {"before": None})
     elif fault == "foreign":
-        (binding._admin() / "devlegate-generation.json").write_text("{}")
+        run_git(binding.manager.path, "switch", "-c", "foreign")
     else:
-        (binding.directory / "receipt.json").unlink()
+        (binding.directory / "worker-receipt.json").unlink()
     before = unchanged(binding)
     with pytest.raises((ExecutionWorkspaceError, FileNotFoundError, ValueError)):
         select(ticket)
@@ -525,8 +529,10 @@ def publish_report(ticket, *, generation: bool | str = True):
 
 def retire(ticket):
     binding = ticket[-1]
+    binding.retire_custody()
     run_git(binding.manager.repo, "worktree", "remove", str(binding.manager.path))
     run_git(binding.manager.repo, "branch", "-D", binding.manager.branch)
+    binding.retire_custody(settled=True)
 
 
 def test_immutable_history_fallback_after_integration_and_retirement(ticket, tmp_path):
@@ -637,7 +643,9 @@ def test_cli_ticket_refusal_is_visible_on_stderr(tty):
 
 
 @pytest.mark.parametrize("older", [False, True])
-def test_legacy_latest_without_witness_refuses_even_with_forged_trailer(ticket, older):
+def test_legacy_latest_without_generation_refuses_even_with_forged_trailer(
+    ticket, older,
+):
     report, control = publish_report(ticket, generation=older)
     binding = ticket[-1]
     if older:
@@ -664,19 +672,27 @@ def test_legacy_latest_without_witness_refuses_even_with_forged_trailer(ticket, 
         ticket[0], "show", "-s", "--format=%B", legacy.workspace_head
     )
     before = source.git(ticket[0], "show-ref").stdout
-    files = {p: p.read_bytes() for p in ticket[2].state_dir.rglob("*") if p.is_file()}
+    store = binding.store(binding.manager)
+    with closing(store._connect(read_only=True)) as connection:
+        rows = tuple(connection.iterdump())
+    # SQLite read-only WAL connections may create coordination sidecars; these
+    # are not new operational facts. Assert all SQL facts and other files instead.
+    sidecars = {Path(f"{store.path}-wal"), Path(f"{store.path}-shm")}
+    files = {p: p.read_bytes() for p in ticket[2].state_dir.rglob("*")
+             if p.is_file() and p not in sidecars}
     with pytest.raises(source.TicketSourceError, match=(
         f"latest execution {legacy.execution_id}.*resource_generation.*--repo"
     )):
         select(ticket)
     assert source.git(ticket[0], "show-ref").stdout == before
     assert {p: p.read_bytes() for p in ticket[2].state_dir.rglob("*")
-            if p.is_file()} == files
+            if p.is_file() and p not in sidecars} == files
+    with closing(store._connect(read_only=True)) as connection:
+        assert tuple(connection.iterdump()) == rows
 
 
 def test_mismatched_report_generation_is_refused(ticket):
-    # The independent creation receipt, rather than a plausible report token,
-    # must be authoritative.
+    # The exact current logical subject, not a plausible report token, binds code.
     publish_report(ticket, generation="f" * 64)
     before = unchanged(ticket[-1])
     with pytest.raises(source.TicketSourceError, match="checkpoint disagree"):
@@ -749,13 +765,13 @@ def test_real_owner_publication_and_normal_retirement(
     binding = owner._execution_generation_binding()
     intent = binding.intent
     assert not (binding.directory / "intent.json").exists()
-    receipt = json.loads((binding.directory / "receipt.json").read_text())
+    assert not (binding.directory / "receipt.json").exists()
     execution = intent["execution_id"]
     committed = json.loads(source.git(
         repo, "show", f"devlegate/control:executions/T-1/{execution}.json"
     ).stdout)
     assert committed["resource_generation"] == intent["generation"]
-    assert receipt["generation"] == intent["generation"]
+    assert binding.custody()[0] == "current"
     assert len(intent["generation"]) == 64
     config = read_env(config_path)
     locator = RuntimeLocator.from_config(config_path, repo, config)

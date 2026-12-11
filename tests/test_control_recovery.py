@@ -2883,6 +2883,12 @@ def test_explicit_retry_recovers_agent_running_with_fresh_identity(
     devlegate = Devlegate(config)
     workspace, _control = persist_stranded_worker(devlegate, state)
     (workspace.path / "useful-change.txt").write_text("keep this\n")
+    git(workspace.path, "add", "useful-change.txt")
+    (workspace.path / "useful-change.txt").write_text("unstaged surviving WIP\n")
+    (workspace.path / ".gitignore").write_text("ignored-wip\n")
+    (workspace.path / "ignored-wip").write_bytes(b"ignored\x00content")
+    (workspace.path / "untracked-wip").write_bytes(b"untracked\x00content")
+    predecessor = devlegate._execution_generation_binding()
     old_id = devlegate._state["execution_id"]
     seen = []
 
@@ -2890,7 +2896,24 @@ def test_explicit_retry_recovers_agent_running_with_fresh_identity(
         seen.append(devlegate._state["execution_id"])
         assert (
             current_workspace.path / "useful-change.txt"
-        ).read_text() == "keep this\n"
+        ).read_text() == "unstaged surviving WIP\n"
+        assert git(current_workspace.path, "show", ":useful-change.txt").stdout == (
+            "keep this\n"
+        )
+        assert (current_workspace.path / "ignored-wip").read_bytes() == (
+            b"ignored\x00content"
+        )
+        assert (current_workspace.path / "untracked-wip").read_bytes() == (
+            b"untracked\x00content"
+        )
+        assert current_workspace.head == workspace.head
+        assert predecessor.custody()[0] == "released"
+        with pytest.raises(ExecutionWorkspaceError, match="current logical custodian"):
+            predecessor.require_ref(workspace.head)
+        with pytest.raises(ExecutionWorkspaceError, match="current logical custodian"):
+            predecessor.begin_operation("worker", {})
+        with pytest.raises(ExecutionWorkspaceError, match="current logical custodian"):
+            predecessor.record_worker_retirement()
         return WorkerRunResult(1, None, None, None)
 
     monkeypatch.setattr(devlegate._workers, "run", worker)

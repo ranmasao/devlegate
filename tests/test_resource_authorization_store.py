@@ -50,6 +50,19 @@ def pending(source, target):
     }
 
 
+def materialize(store, intent):
+    """Store-level effect input; owner tests supply the real Git observation."""
+    revision = store.observe()[1]
+    if intent.transfer_origin is not None:
+        store.record_installation(intent.generation, intent.effective_base,
+                                  retired=False, expected_revision=revision)
+        store.record_installation(intent.generation, intent.effective_base,
+                                  retired=True, expected_revision=revision)
+    store.settle_custody(intent.generation, intent.effective_base,
+                         predecessor=intent.predecessor_generation,
+                         expected_revision=revision)
+
+
 def reservation(source, *, execution="target", generation="2" * 64):
     return resource(
         execution, generation, effective_base="d" * 40,
@@ -111,9 +124,11 @@ def test_commit_failure_rolls_back_all_resource_and_admission_facts(
     target = reservation(first)
     if boundary != "admission":
         admit(store, first)
+        materialize(store, first)
     if boundary == "link":
         store.reserve_resource(pending(first, target), target,
                                expected_revision=store.observe()[1])
+        materialize(store, target)
     before = store.observe()
 
     def fail(_connection):
@@ -148,6 +163,7 @@ def test_transfer_reservation_links_only_at_exact_actual_admission(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "project")
     first = resource()
     admit(store, first)
+    materialize(store, first)
     target = reservation(first)
     state = pending(first, target)
     store.reserve_resource(state, target, expected_revision=store.observe()[1])
@@ -158,6 +174,12 @@ def test_transfer_reservation_links_only_at_exact_actual_admission(tmp_path):
     assert store.open_cycle(first.ticket_id).execution_id == first.execution_id
     store.reserve_resource(state, target, expected_revision=store.observe()[1])
     assert store.resource_for_execution(target.execution_id) == reserved
+    assert store.custody(first.generation)[0] == "current"
+    assert store.custody(target.generation) == ("pending", None)
+    with pytest.raises(RuntimeStoreError, match="settled current installation"):
+        admit(store, target, cycle=first.execution_id)
+    materialize(store, target)
+    assert store.custody(first.generation)[0] == "released"
 
     # Reservation records original admission separately from the effective target.
     for changed in ({"admitted_control": "f" * 40},
@@ -184,6 +206,7 @@ def test_resource_owner_cas_and_immutable_identity_refuse_retargeting(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "project")
     first = resource()
     admit(store, first)
+    materialize(store, first)
     stale = store.observe()[1]
     target = reservation(first)
     state = pending(first, target)
@@ -210,12 +233,13 @@ def test_superseded_reservation_is_retained_and_cannot_be_linked(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "project")
     first = resource()
     admit(store, first)
+    materialize(store, first)
     old = reservation(first)
     new = reservation(first, execution="new-target", generation="3" * 64)
     for target in (old, new):
         store.reserve_resource(pending(first, target), target,
                                expected_revision=store.observe()[1])
-    with pytest.raises(RuntimeStoreError, match="not the pending transfer target"):
+    with pytest.raises(RuntimeStoreError, match="settled current installation"):
         admit(store, old, cycle=first.execution_id)
     assert store.find_execution(old.execution_id) is None
     assert store.resource_for_execution(old.execution_id).admission is None
@@ -225,6 +249,7 @@ def test_superseded_reservation_is_retained_and_cannot_be_linked(tmp_path):
     with pytest.raises(RuntimeStoreError, match="cannot be reused"):
         store.reserve_resource(pending(first, old), old, expected_revision=before[1])
     assert store.observe() == before
+    materialize(store, new)
     admit(store, new, cycle=first.execution_id)
     assert store.execution(new.execution_id).predecessor_id == first.execution_id
 
@@ -233,9 +258,11 @@ def test_transfer_reservation_cannot_cross_a_closed_and_reopened_cycle(tmp_path)
     store = SQLiteRuntimeStore(tmp_path, "project")
     first = resource()
     admit(store, first)
+    materialize(store, first)
     target = reservation(first)
     state = pending(first, target)
     store.reserve_resource(state, target, expected_revision=store.observe()[1])
+    materialize(store, target)
     store.settle(state, (first.execution_id,), expected_revision=store.observe()[1])
     before = store.observe()
     with pytest.raises(RuntimeStoreError, match="identity differs"):
@@ -317,6 +344,7 @@ def test_foreign_predecessor_and_stale_link_are_refused(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "project")
     first = resource()
     admit(store, first)
+    materialize(store, first)
     target = reservation(first)
     before = store.observe()
     foreign = replace(target, ticket_id="TASK-2")
@@ -361,6 +389,7 @@ def test_ticket_inventory_is_bounded_and_not_execution_chronology(tmp_path):
     first = resource(generation="3" * 64)
     second = resource("second", "1" * 64, predecessor_generation=first.generation)
     admit(store, first)
+    materialize(store, first)
     admit(store, second, cycle=first.execution_id)
     assert second.effective_base == first.effective_base
     assert store.resource_for_execution(first.execution_id).authorization == first

@@ -159,6 +159,8 @@ class TransferTransaction:
         if self.owner._stop_before_admission():
             raise ExecutionWorkspaceError("transfer paused for service shutdown")
         self.binding._validate_intent()
+        if self.binding.custody()[0] not in {"pending", "current"}:
+            raise ExecutionWorkspaceError("transfer target custody is superseded")
         self.source._validate_intent()
         self.require_source_retirement()
 
@@ -217,7 +219,7 @@ class TransferTransaction:
 
     @property
     def installation_started(self):
-        return (self.binding.directory / "transfer-started.json").exists()
+        return self.binding.installation()[0] is not None
 
     def _prepare(self):
         owner, binding, identity = self.owner, self.binding, self.identity
@@ -263,8 +265,7 @@ class TransferTransaction:
                 f"{self.origin} candidate refused: {result.reason}"
             )
         self.require_eligible_result(result)
-        receipt = binding.directory / "receipt.json"
-        if not receipt.exists():
+        if binding.custody()[0] != "current":
             self.require_before_install()
             create_pin(self.source, self.evidence, identity.checkpoint, replay=True)
             publish_pin(self.source, self.evidence, identity.checkpoint, replay=True)
@@ -282,7 +283,7 @@ class TransferTransaction:
                 raise ExecutionWorkspaceError("imported transfer tree differs")
 
         def require_current(*, publishing=False):
-            if publishing or not receipt.exists():
+            if publishing or binding.custody()[0] != "current":
                 self.require_before_install()
             else:
                 self.require_assignment()

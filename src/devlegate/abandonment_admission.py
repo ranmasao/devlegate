@@ -162,7 +162,7 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
         result["code_pins"].append(pin)
     if registration is None and local is None and upstream is None:
         return result
-    # Ref-only leftovers still require the independent ref-generation witness.
+    # Ref-only leftovers still require exact current logical custody.
     matches = []
     for report in reports:
         if report.resource_generation is None or report.workspace_head != (

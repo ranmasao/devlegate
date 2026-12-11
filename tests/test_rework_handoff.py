@@ -111,6 +111,18 @@ def test_settled_task_199_rework_keeps_predecessor_authority(multi_commit_rework
         workspace = binding.require_local(clean=True, read_only=True)
         assert workspace.head == report.workspace_head
         assert binding.abandonment_remote_authority() == report.workspace_head
+        assert binding.intent.get("transfer_origin")
+        assert binding.store(binding.manager).worker_admitted(
+            binding.intent["generation"],
+        )
+        saved = binding.directory.with_name(binding.directory.name + "-preserved")
+        binding.directory.rename(saved)
+        try:
+            assert not binding.is_unlaunched_transfer()
+            with pytest.raises(ExecutionWorkspaceError, match="launch absence"):
+                binding.require_unlaunched_install()
+        finally:
+            saved.rename(binding.directory)
         assert historical.read_bytes() == evidence
         assert not record.exists()
 
@@ -437,7 +449,9 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         )
         release.unlink()
         with pytest.raises(ExecutionWorkspaceError, match="transfer evidence missing"):
-            binding.abandonment_remote_authority()
+            intermediate.require_unlaunched_install()
+        # Current remote authority is not recursive historical custody proof.
+        assert binding.abandonment_remote_authority() == report.workspace_head
 
 
 @pytest.mark.parametrize("boundary", ["reservation", "link"])
@@ -797,13 +811,14 @@ def test_reset_discards_waiting_rework_without_using_candidate(
     ("retire", "before"), ("retire", "after"),
     ("cas", "before"), ("cas", "after"),
     ("register", "before"), ("register", "after"),
-    ("creation", "before"), ("creation", "after"),
+    ("custody", "before"), ("custody", "after"),
     ("predecessor", "before"), ("predecessor", "after"), ("predecessor", "lost-ack"),
     ("publication", "before"), ("publication", "after"),
 ])
 def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
     import devlegate.resource_binding as resources
     import devlegate.runtime as runtime
+    from devlegate.runtime_store import SQLiteRuntimeStore
 
     owner, config, source = multi_commit_rework
     target = advance_product(owner.repo)
@@ -812,6 +827,7 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
     calls = []
     original_git = runtime._git
     original_publish = resources._publish_once
+    original_settle = SQLiteRuntimeStore.settle_custody
     fired = False
     state_at_fault = None
 
@@ -839,7 +855,7 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
                 name = "cas"
         elif args[:2] == ("worktree", "remove"):
             name = "retire"
-        elif args[2:4] == ("worktree", "add"):
+        elif args[:2] == ("worktree", "add"):
             name = "register"
         elif args[0] == "push":
             if any(arg.endswith(f":{pin}") for arg in args):
@@ -853,12 +869,14 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
 
     def interrupt_record(path, value):
         name = {
-            "receipt.json": "creation",
             "predecessor-publication-receipt.json": "publication",
         }.get(path.name)
         if name:
             return boundary(name, lambda: original_publish(path, value))
         return original_publish(path, value)
+
+    def interrupt_settle(store, *args, **kwargs):
+        return boundary("custody", lambda: original_settle(store, *args, **kwargs))
 
     launches = []
 
@@ -876,6 +894,7 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
 
     monkeypatch.setattr(runtime, "_git", interrupt_git)
     monkeypatch.setattr(resources, "_publish_once", interrupt_record)
+    monkeypatch.setattr(SQLiteRuntimeStore, "settle_custody", interrupt_settle)
     monkeypatch.setattr(owner._workers, "run", worker)
     if timing == "lost-ack":
         assert run_test_iteration(owner) == 0

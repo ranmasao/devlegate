@@ -1,10 +1,63 @@
 # Logical custody substitution: implementation boundary
 
-Status: design and production-consumer inventory for the G2 substitution. The
-physical protocol described in `resource-identity.md` is still the implemented
-authority. This document does not grant live custody or authorize conversion of
-an installed database. In particular, authorization/admission rows alone must not
-be used as a temporary replacement for the generation witness.
+Status: implementation in progress. The model/boundary table below preceded the
+implementation. Production preparation, retry, transfer installation and native
+resource proof now consume schema-8 logical custody; authorization/admission
+alone still grants no currency. The consumer inventory and BASE measurements
+below are historical observations of the substitution's starting point. This
+document neither authorizes conversion nor declares this worktree integrable.
+
+## Implemented substitution and remaining boundary
+
+`resource_custody` stores generation, role, installed head, pending candidate
+head, observed source-retirement status and a monotonic worker-admission flag.
+That independent flag commits before worker-operation WAL publication, so losing
+the journal cannot turn a launched transfer into historical launch-absence proof.
+It does not replace process identity/outcome/retirement receipts. Addresses/assignment remain
+in the existing immutable authorization/admission relations. Fresh claims commit
+with owner admission; pending successor claims retain the exact source's current
+authority. Source release and successor installation are one conditional SQLite
+transaction. Active reservation supersession no longer clears owner progress in
+a separate transaction before recording its replacement. Reserved execution
+admission requires a settled current installation.
+
+Fresh preparation recognizes untouched, ref-only and exact complete native
+materialization cuts. Retry switches logically without any filesystem write.
+ResourceBinding no longer writes or reads physical reservations, creation or
+handoff receipts, generation markers, witnesses or reflog anchors. Live topology,
+safe paths, locks, submodules and independent operation WALs remain. Mutation WAL
+entry/settlement and worker retirement/stall recording reject superseded custody.
+Historical operation and installed-head reads remain independent of live currency.
+
+Transfer installation uses native pending candidate/source-retired facts, not
+scratch inode reservations, special worktree locks or reflog suffixes. Candidate
+storage retains exact path/config/alternate/input/head/tree/parent and conflict
+observations without persisted physical identities or reflog digests. Native
+cherry-pick result identity is checked against its immediate HEAD observation.
+Pin intents/results remain for independent reachability/publication obligations;
+their hardlink/reflog proof is removed. Reset control binding no longer persists
+filesystem identities. Cleanup's unbound matching-path/SHA route now refuses;
+source export uses indexed live subjects rather than ordering authorization pages.
+
+Reset, DROP and abandonment have current retirement gates and final relational
+release with local settlement. Ordinary ref cleanup retains retiring authority
+until remote absence is actually known. Independent historical pins can still
+be inspected/disposed under their own admitted exact scope.
+Reset also conditionally cancels the exact uninstalled pending successor named
+by its bound execution/active transfer in the source's release transaction. A
+started installation cannot be cancelled by that path, and candidate files/WIP
+are retained. The waiting-REWORK reset regression exercises owner restart after
+reset admission, with and without a recorded candidate confirmation, without
+using or deleting candidate edits.
+
+Unfinished work is concrete: retire the test-only manager `prepare`/adoption
+entry point with its dependent fixtures; reconcile the remaining legacy physical
+expectations and all current guidance; complete representative cleanup/ref-only,
+stale generation, retirement replay, historical export, source/target conflict,
+cross-storage and coherent-restore validation; measure replacement route costs
+against the recorded baseline. Full assignment-focused validation has not yet
+passed. The new relation and main vertical routes are implemented, but this is
+not a completed independently integrable G2 delivery.
 
 ## Supported boundary
 
@@ -265,7 +318,52 @@ ROLLBACK; the second 49 PRAGMA and 5 ROLLBACK. Cleanup apply traced one INSERT a
 one UPDATE. This is measured work in the existing mechanism, not a measurement
 of what the proposed relational mechanism would cost.
 
-Still unmeasured: replacement routes, interrupted transfer replay, independent
-workspace/common-directory devices, production/test size delta, physical file
-write bytes, and orchestration-only end-to-end comparisons against BASE. None
-can be inferred from these baseline regions or the xfailed desired regressions.
+### Observed replacement method regions (before worker-admission safeguard)
+
+The same method-region instrumentation was applied to the three comparable
+creation/retry/transfer nodes above after substitution. The retry node now also
+asserts staged/unstaged/untracked/ignored WIP at launch and stale-predecessor
+refusal; those assertions run outside the measured handoff region. One local
+sample, excluding fixture construction and workers:
+
+| Actual region | Git BASE / replacement | fetch / ls-remote / push replacement | Python lstat / stat / open replacement | mkdir / fsync / link / rename replacement | SQL SELECT / BEGIN / COMMIT BASE → replacement | Elapsed ms BASE → replacement |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fresh `prepare`, admission/restart owner | 44 / 31 | 0 / 0 / 0 | 239 / 13 / 0 | 2 / 0 / 0 / 0 | 12 / 2 / 0 → 35 / 4 / 1 | 399.173 → 192.916 |
+| Same-head WIP retry `prepare_handoff` | 70 / 24 | 0 / 0 / 0 | 358 / 16 / 12 | 1 / 0 / 0 / 0 | 54 / 9 / 0 → 52 / 6 / 1 | 463.716 → 145.790 |
+| Advanced-base reviewed first `install_transfer` | 381 / 340 | 5 / 15 / 0 | 5104 / 323 / 225 | 4 / 0 / 0 / 0 | 288 / 46 / 6 → 406 / 44 / 8 | 1682.936 → 1042.380 |
+| Same-base reviewed second `install_transfer` | 303 / 264 | 4 / 12 / 0 | 3890 / 241 / 236 | 4 / 0 / 0 / 0 | 334 / 54 / 5 → 424 / 50 / 7 | 1523.132 → 1093.683 |
+
+Reproduction used `./dev test -q -s -p task253_cost` selecting the first three
+baseline nodes plus
+`tests/test_resource_binding_owner.py::test_done_ack_failure_recovers_exact_cycle_and_reopen_is_fresh[False]`.
+All four passed in 35.44 s. The disposable plugin was removed: it installed an
+autouse fixture that counted the same Python `os`/Git subprocess operations and
+attached a SQLite trace callback after `_connect`; outermost method wrappers
+enabled a Counter and timed `perf_counter()` around the three ResourceBinding
+methods and `ServiceEngine.cleanup_workspaces`. Nested method regions did not
+double count. Missing counter keys were zero. First/second transfer additionally
+traced 73/76 PRAGMA and 5/4 ROLLBACK callbacks. Trigger repetitions are counted,
+not distinct row updates. C-level SQLite/Git fsyncs and buffered stream opens are
+not counted. These are measurements, not estimated savings or latency guarantees.
+
+The owner DONE/reopen node performs real authorized immediate retirement, but
+that path is outside `cleanup_workspaces`: its measured calls were no-op inventory
+calls (one Git each), not an eligible cleanup cost. The previous unbound cleanup
+fixture is not equivalent to current custody eligibility. No before/after cleanup
+cost comparison is claimed. Interrupted replay costs, independent workspace/common
+storage, byte-write totals and end-to-end orchestration costs remain unmeasured.
+The baseline timing spread and the changed SQL/schema/proof obligations preclude
+attributing all time differences to physical witness removal alone.
+
+Before the worker-admission safeguard, `git diff --numstat -- src tools` reported 675
+added and 644 removed production lines (net +31); retained preparatory changes
+contained no production edits, so this is also the cumulative production delta.
+This is not yet a smaller total source implementation; the later independent
+launch-admission fact adds further relational checks. ResourceBinding removed
+237 net lines and the reserved-directory creator is retired, while native schema,
+CAS/settlement methods and coupled release gates add code in the store/runtime.
+The witness/marker/physical-receipt/reflog replacement and ABA test families in
+`test_resource_binding.py` are replaced by native custody/WIP/CAS/refusal tests;
+the meaningful filter, lock, topology, submodule and uncertain-operation proofs
+remain. Test-only manager preparation and its fixture families still await
+retirement. No quota or estimated later reduction is counted as a delivered gain.

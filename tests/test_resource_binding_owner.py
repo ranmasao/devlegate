@@ -29,12 +29,6 @@ class InjectedCrash(BaseException):
     pass
 
 
-# TODO(G2): remove strict xfail when preparation settles from logical custody and
-# native postconditions; keep the real owner interruption/restore regressions.
-@pytest.mark.xfail(
-    strict=True, raises=(DevlegateError, ExecutionWorkspaceError),
-    reason="G2 pending: creation recovery still requires physical receipts",
-)
 @pytest.mark.parametrize("boundary", ["ref-only", "materialized"])
 def test_logical_preparation_recovers_admitted_native_effects(
     engine, monkeypatch, boundary,
@@ -60,6 +54,9 @@ def test_logical_preparation_recovers_admitted_native_effects(
                 owner._state["execution_id"],
             )
             assert subject.admission == owner._execution_admission()
+            assert owner._runtime_store.custody(subject.authorization.generation) == (
+                "preparing", None,
+            )
         result = original(repo, *args, **kwargs)
         if selected and not interrupted:
             interrupted = True
@@ -80,6 +77,8 @@ def test_logical_preparation_recovers_admitted_native_effects(
         assert git(path, "rev-parse", "HEAD").stdout.strip() == (
             subject.authorization.effective_base
         )
+    else:
+        assert not path.exists()
 
     restarted = Devlegate(config)
     launches = []
@@ -96,12 +95,6 @@ def test_logical_preparation_recovers_admitted_native_effects(
     assert restarted._execution_admission() == subject.admission
 
 
-# TODO(G2): remove strict xfail once live custody no longer consumes physical
-# witnesses; retain same-address coherent copy and exact WIP assertions.
-@pytest.mark.xfail(
-    strict=True, raises=ExecutionWorkspaceError,
-    reason="G2 pending: coherent restore changes durable physical identities",
-)
 def test_logical_custody_survives_same_address_coherent_copy(
     engine, monkeypatch, tmp_path,
 ):
@@ -121,6 +114,10 @@ def test_logical_custody_survives_same_address_coherent_copy(
     admission = owner._execution_admission()
     generation = binding.intent["generation"]
     common = Path(binding.intent["common"])
+    assert not list(common.glob("worktrees/*/devlegate-generation.json"))
+    assert not list(binding.directory.glob("witness-*"))
+    assert not (binding.directory / "reservation.json").exists()
+    assert not (binding.directory / "receipt.json").exists()
     old_identity = (common.stat().st_dev, common.stat().st_ino)
     state = owner._runtime_store.observe()
 
@@ -135,12 +132,8 @@ def test_logical_custody_survives_same_address_coherent_copy(
         shutil.copytree(saved, tmp_path, symlinks=True)
         assert (common.stat().st_dev, common.stat().st_ino) != old_identity
         # Neither restored marker files nor reflog continuity may be required.
-        for marker in common.glob("worktrees/*/devlegate-generation.json"):
-            marker.unlink()
         log = common / "logs" / binding.intent["ref"]
         log.unlink(missing_ok=True)
-        for witness in binding.directory.glob("witness-*"):
-            witness.unlink()
         assert tracked.read_text() == "unstaged WIP\n"
         assert git(path, "show", ":implementation.txt").stdout == index
         assert (path / "untracked").read_bytes() == b"untracked WIP\x00\n"
@@ -235,7 +228,7 @@ def test_owner_admission_proof_and_restart_are_read_only(engine, monkeypatch):
     before = owner._runtime_store.observe()
     proof = owner.execution_resource_proof()
     assert proof.local_state == "proved"
-    assert proof.upstream_exact and proof.state == "unproven"
+    assert proof.upstream_exact and proof.state == "proved"
     assert owner._runtime_store.observe() == before
     restarted = Devlegate(config)
     assert restarted.execution_resource_proof() == proof
@@ -504,7 +497,7 @@ def test_admission_crash_before_first_effect_resumes_same_authorization(
     assert not git(owner.repo, "for-each-ref", intent["ref"]).stdout
     restarted = Devlegate(config)
     proof = restarted.execution_resource_proof()
-    assert proof.state == "unproven" and "missing evidence" in proof.reason
+    assert proof.state == "unproven" and "current logical custodian" in proof.reason
     def worker(_workspace, _prompt, **_kwargs):
         return WorkerRunResult(
             0, None, WorkerClaim("completed", "implemented", (), ()), None,

@@ -1,17 +1,16 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-"""Generation evidence; observations are information, never mutation authority.
+"""Exclusive logical custody plus operation-specific native/effect observations.
 
-See docs/resource-identity.md for the trusted-filesystem boundary and the
-deliberately unproved remote continuity claim. All Git IO uses the supplied
-capability. This module never owns an owner lock or writes runtime state.
+See docs/resource-identity.md for the reserved-namespace contract. All Git IO
+uses the supplied owner capability. SQLite custody effects are separate from
+coordinator transitions and never pretend to be atomic with Git.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import os
 import re
@@ -390,14 +389,6 @@ class ResourceBinding:
         common = manager._runner(
             manager.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
         ).stdout.strip()
-        ancestor = manager.root
-        while not ancestor.exists():
-            ancestor = ancestor.parent
-        if ancestor.stat().st_dev != Path(common).stat().st_dev:
-            raise ExecutionWorkspaceError(
-                "generation witnesses require the workspace and Git common "
-                "directory on the same hard-link-capable filesystem"
-            )
         local = resolve_ref_commit(
             manager.repo, f"refs/heads/{manager.branch}", runner=manager._runner
         )
@@ -438,6 +429,8 @@ class ResourceBinding:
     def _effect_directory(self) -> None:
         """Allocate receipt storage only; directory existence grants no authority."""
         self._validate_intent()
+        if self.custody()[0] == "released":
+            raise UnprovenResource("released generation cannot allocate effect storage")
         _safe_path(self.directory)
         if self.directory.is_dir():
             return
@@ -486,36 +479,20 @@ class ResourceBinding:
                 )
 
     def creation_pending(self) -> bool:
-        """An untouched admission may prepare; an interrupted effect may not."""
+        """An exact pre-effect claim may settle native preparation effects."""
         self._validate_intent()
-        if (self.directory / "receipt.json").exists():
+        role, _head = self.custody()
+        if role == "current":
             return False
-        if self.directory.exists() and any(self.directory.iterdir()):
+        if role not in {"preparing", "pending"}:
             raise UnprovenResource(
-                "creation effect is uncertain: receipt missing; preserve the "
-                "worktree and independent evidence; do not infer a generation "
-                "or admit another one"
-            )
-        if (
-            self.manager.path.exists() != self.intent["prior_path_exists"]
-            or resolve_ref_commit(
-                self.manager.repo, str(self.intent["ref"]), runner=self.manager._runner
-            ) != self.intent["prior_local"]
-            or self.manager._registrations().get(self.manager.path.resolve())
-            != self.intent["prior_registration"]
-        ):
-            raise ExecutionWorkspaceError(
-                "creation preconditions changed since admission"
+                "resource generation is no longer current or preparing"
             )
         if not self.intent.get("predecessor_generation") and (
             self.intent["prior_local"] is not None
             or self.intent["prior_remote"] is not None
             or self.intent["prior_path_exists"]
             or self.intent["prior_registration"] is not None
-            or any(
-                item.get("branch") == self.manager.branch
-                for item in self.manager._registrations().values()
-            )
         ):
             # Observing an existing resource at admission does not authorize
             # adopting it. Fresh preparation requires exclusive creation;
@@ -525,6 +502,50 @@ class ResourceBinding:
                 "receipt required, matching SHA is insufficient"
             )
         return True
+
+    def custody(self) -> tuple[str, str | None]:
+        try:
+            return self.store(self.manager).custody(str(self.intent["generation"]))
+        except RuntimeStoreError as error:
+            raise UnprovenResource(str(error)) from error
+
+    def require_current(self, *, retiring: bool = False) -> None:
+        allowed = {"current", "retiring"} if retiring else {"current"}
+        if self.custody()[0] not in allowed:
+            raise UnprovenResource(
+                "resource generation is not the current logical custodian"
+            )
+
+    def retire_custody(self, *, settled: bool = False) -> None:
+        store = self.store(self.manager)
+        try:
+            store.retire_custody(str(self.intent["generation"]), settled=settled,
+                                 expected_revision=store.observe()[1])
+        except RuntimeStoreError as error:
+            raise UnprovenResource(str(error)) from error
+
+    def _settle_custody(self, head: str, revision: str) -> None:
+        try:
+            self.store(self.manager).settle_custody(
+                str(self.intent["generation"]), head,
+                predecessor=self.intent.get("predecessor_generation"),
+                expected_revision=revision,
+            )
+        except RuntimeStoreError as error:
+            raise UnprovenResource(str(error)) from error
+
+    def installation(self) -> tuple[str | None, bool]:
+        return self.store(self.manager).installation(str(self.intent["generation"]))
+
+    def _record_installation(self, candidate: str, *, retired: bool) -> None:
+        store = self.store(self.manager)
+        try:
+            store.record_installation(
+                str(self.intent["generation"]), candidate, retired=retired,
+                expected_revision=store.observe()[1],
+            )
+        except RuntimeStoreError as error:
+            raise UnprovenResource(str(error)) from error
 
     def _attempts(self) -> list[tuple[int, str, Path]]:
         """Read the immutable, globally ordered operation journal."""
@@ -585,6 +606,7 @@ class ResourceBinding:
 
     def begin_operation(self, operation: str, details: dict[str, object]) -> None:
         """Reserve a unique stage; never reuse or overwrite an uncertain attempt."""
+        self.require_current()
         if operation not in _OPERATIONS:
             raise ValueError("invalid resource operation")
         if operation != "predecessor-publication":
@@ -605,6 +627,15 @@ class ResourceBinding:
         name = operation if not any(item[1] == operation for item in attempts) else (
             f"{operation}.{sequence:08d}"
         )
+        if operation == "worker":
+            store = self.store(self.manager)
+            try:
+                store.admit_worker_operation(
+                    str(self.intent["generation"]),
+                    expected_revision=store.observe()[1],
+                )
+            except RuntimeStoreError as error:
+                raise UnprovenResource(str(error)) from error
         writer = (_publish_once if operation == "predecessor-publication"
                   else _write_once)
         writer(self.directory / f"{name}-intent.json", {
@@ -613,6 +644,7 @@ class ResourceBinding:
         })
 
     def finish_operation(self, operation: str, details: dict[str, object]) -> None:
+        self.require_current()
         if operation not in _OPERATIONS:
             raise ValueError("invalid resource operation")
         try:
@@ -660,6 +692,7 @@ class ResourceBinding:
         ).exists()
 
     def require_pending_operation(self, operation, details):
+        self.require_current()
         if not self.operation_pending(operation):
             raise ExecutionWorkspaceError(f"{operation} has no pending intent")
         attempts = self._attempts()
@@ -674,6 +707,7 @@ class ResourceBinding:
 
     def require_checkpoint_for_publication(self, head):
         """A pending upstream effect does not relax the independent local proof."""
+        self.require_current()
         if self.operation_pending("publication"):
             workspace = self._observe_local(clean=True)
             if workspace.head != head or self._expected_head() != head:
@@ -686,6 +720,7 @@ class ResourceBinding:
 
     def record_worker_retirement(self) -> None:
         """Record the supervisor's observed group retirement before post-worker."""
+        self.require_current()
         receipt = self.operation_receipt("worker")
         _write_once(
             self.directory / f"worker-retired.{receipt['sequence']:08d}.json",
@@ -693,6 +728,7 @@ class ResourceBinding:
         )
 
     def record_worker_stall(self, evidence: dict) -> None:
+        self.require_current()
         receipt = self.operation_receipt("worker")
         _write_once(
             self.directory / f"worker-stall.{receipt['sequence']:08d}.json",
@@ -735,6 +771,9 @@ class ResourceBinding:
         # Classification only. Callers must also prove the completed install.
         return (
             bool(self.intent.get("transfer_origin"))
+            and not self.store(self.manager).worker_admitted(
+                str(self.intent["generation"]),
+            )
             and not any(operation == "worker" for _, operation, _ in self._attempts())
         )
 
@@ -758,11 +797,9 @@ class ResourceBinding:
                     f"installed transfer evidence missing: {path.name}"
                 ) from error
 
-        started = evidence(self.directory / "transfer-started.json")
-        receipt = evidence(self.directory / "receipt.json")
-        reserved = evidence(self.directory / "transfer-reservation.json")
-        head = started.get("candidate")
-        predecessor = started.get("predecessor")
+        role, installed = self.custody()
+        head, retired = self.installation()
+        predecessor = self.intent.get("predecessor_generation")
         if not isinstance(predecessor, str) or not re.fullmatch(
             r"[0-9a-f]{64}", predecessor,
         ) or predecessor != self.intent.get("predecessor_generation"):
@@ -779,26 +816,22 @@ class ResourceBinding:
         if (
             not isinstance(identity, dict)
             or prior.intent["generation"] != predecessor
-            or started.get("checkpoint") != prior._expected_head()
-            or self.intent["prior_local"] not in {None, started.get("checkpoint")}
+            or not retired
+            or self.intent["prior_local"] not in {None, prior._expected_head()}
             or (self.intent["prior_local"] is None
-                and started.get("checkpoint") != prior.intent["base"])
+                and prior._expected_head() != prior.intent["base"])
             or self.intent["prior_remote"] != prior_remote
             or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
             or (checkpoint is not None and head != checkpoint)
             or self._expected_head() != head
-            or receipt.get("head") != head
-            or receipt.get("generation") != self.intent["generation"]
-            or receipt.get("path_identity") != reserved.get("identity")
-            or receipt.get("common_identity")
-            != _identity(Path(str(self.intent["common"])))
-            or evidence(self.directory / "witness-marker") != self.marker_identity
+            or role not in {"current", "retiring", "released"}
+            or installed != head
             or claim.get("head") != head
             or any(identity.get(key) != value for key, value in {
                 "ticket": self.intent["ticket_id"],
                 "attempt": self.intent["generation"],
                 "source_generation": predecessor, "original_base": prior.intent["base"],
-                "checkpoint": started.get("checkpoint"), "target": self.intent["base"],
+                "checkpoint": prior._expected_head(), "target": self.intent["base"],
             }.items())
         ):
             raise UnprovenResource("installed transfer custody or lineage differs")
@@ -846,25 +879,22 @@ class ResourceBinding:
                 return value
         return initial
 
-    def abandonment_remote_authority(self, seen: set[str] | None = None) -> str | None:
-        """Prove operational authority, not impossible remote ABA continuity.
-
-        Walk independent generation handoffs back to a receipted create. A
-        matching initial remote observation alone is never creation authority.
-        This deliberately does not change normal integration cleanup policy.
-        """
-        return self._remote_authority(seen, allow_pending_publication=False)
+    def abandonment_remote_authority(self) -> str | None:
+        """Current operational authority, not absolute historical ABA continuity."""
+        return self._remote_authority(allow_pending_publication=False)
 
     def require_publication_predecessor(self, predecessor: str | None) -> None:
         """Prove the admitted remote position before any publication effect."""
+        self.require_current()
         self.require_worker_retirement()
-        if self._remote_authority(None, allow_pending_publication=True) != predecessor:
+        if self._remote_authority(allow_pending_publication=True) != predecessor:
             raise ExecutionWorkspaceError("publication predecessor is unproven")
 
     def _remote_authority(
-        self, seen: set[str] | None, *, allow_pending_publication: bool
+        self, *, allow_pending_publication: bool
     ) -> str | None:
         self._validate_intent()
+        self.require_current(retiring=True)
         attempts = self._attempts()
         if self.is_unlaunched_transfer():
             self.require_unlaunched_install()
@@ -875,37 +905,7 @@ class ResourceBinding:
                     self._receipt(path)
             else:
                 self._require_settled()
-        seen = set() if seen is None else set(seen)
-        token = str(self.intent["generation"])
-        if token in seen:
-            raise ExecutionWorkspaceError("remote generation handoff cycle")
-        if len(seen) >= 128:
-            raise ExecutionWorkspaceError(
-                "remote generation handoff exceeds 128 links; manual authority required"
-            )
-        seen.add(token)
         current = self.intent["prior_remote"]
-        if current is not None:
-            predecessor = None
-            for name in ("transfer-started.json", "rework-started.json",
-                         "handoff-intent.json"):
-                path = self.directory / name
-                if path.exists():
-                    predecessor = _read(path).get("predecessor")
-            if not isinstance(predecessor, str) or not re.fullmatch(
-                r"[0-9a-f]{64}", predecessor
-            ) or predecessor != self.intent.get("predecessor_generation"):
-                raise ExecutionWorkspaceError(
-                    "remote creation has no independent generation handoff receipt"
-                )
-            prior = self.from_subject(
-                self.manager,
-                self.store(self.manager).resource_for_generation(predecessor),
-            )
-            if prior.intent["generation"] != predecessor:
-                raise ExecutionWorkspaceError("remote predecessor generation differs")
-            if prior.abandonment_remote_authority(seen) != current:
-                raise ExecutionWorkspaceError("remote predecessor receipt differs")
         attempts = self._attempts()
         for index, (_sequence, operation, path) in enumerate(attempts):
             receipt_path = path.with_name(path.name.replace("-intent", "-receipt"))
@@ -937,142 +937,55 @@ class ResourceBinding:
         return current
 
     def prepare(self, *, remote_head: str | None) -> ExecutionWorkspace:
-        """Fresh creation or exact receipt replay; never SHA-based adoption."""
-        self._effect_directory()
-        manager = self.manager
-        if (self.directory / "receipt.json").exists():
+        """Settle only effects covered by the committed exclusive fresh claim."""
+        if not self.creation_pending():
             return self.require_local(clean=True)
+        if self.custody()[0] != "preparing":
+            raise UnprovenResource("fresh preparation requires its exclusive claim")
+        revision = self.store(self.manager).observe()[1]
+        manager = self.manager
         if remote_head != self.intent.get("prior_remote"):
             raise ExecutionWorkspaceError(
                 "upstream ref changed before resource creation"
             )
-        if (
-            manager.path.exists()
-            and manager.path.resolve() not in manager._registrations()
-        ):
-            raise ExecutionWorkspaceError(
-                "creation is ambiguous: execution path is not a registered "
-                "execution worktree; "
-                "preserving the unowned path without a generation receipt"
-            )
-        if (
-            self.intent.get("prior_local") is not None
-            or self.intent.get("prior_remote") is not None
-            or self.intent.get("prior_path_exists")
-            or self.intent.get("prior_registration") is not None
-            or manager._branch_exists()
-            or manager.path.exists()
-            or manager.path.resolve() in manager._registrations()
-            or any(
-                item.get("branch") == manager.branch
-                for item in manager._registrations().values()
-            )
-            or any(self.directory.iterdir())
-        ):
-            raise ExecutionWorkspaceError(
-                "creation is ambiguous or resources are foreign; exact generation "
-                "receipt required, matching SHA is insufficient"
-            )
-        manager.path.parent.mkdir(parents=True, exist_ok=True)
-        manager.path.mkdir(mode=0o700)
-        _sync_directory(manager.path.parent)
-        descriptor = os.open(
-            manager.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        )
-        try:
-            reserved = os.fstat(descriptor)
-            identity = [reserved.st_dev, reserved.st_ino]
-            _write_once(self.directory / "reservation.json", {"identity": identity})
+        registrations = manager._registrations()
+        if any(p != manager.path and r.get("branch") == manager.branch
+               for p, r in registrations.items()):
+            raise UnprovenResource("execution branch is registered elsewhere")
+        local = resolve_ref_commit(manager.repo, str(self.intent["ref"]),
+                                   runner=manager._runner)
+        if local is None:
+            if manager.path.exists() or manager.path in registrations:
+                raise UnprovenResource("creation has conflicting path or registration")
             created = manager._runner(
-                manager.repo, "update-ref", "--create-reflog", "-m",
-                f"devlegate generation {self.intent['generation']}",
+                manager.repo, "update-ref", "--no-deref",
                 str(self.intent["ref"]), str(self.intent["base"]), "", check=False,
             )
             if created.returncode:
                 raise ExecutionWorkspaceError(
                     "execution branch creation CAS failed; no existing ref is adopted"
                 )
-            reflog = Path(str(self.intent["common"])) / "logs" / str(self.intent["ref"])
-            _safe_path(reflog)
-            creation_log = reflog.read_text()
-            if (
-                len(creation_log.splitlines()) != 1
-                or not creation_log.endswith(
-                    f"\tdevlegate generation {self.intent['generation']}\n"
+        elif local != self.intent["base"]:
+            raise UnprovenResource("preparing execution ref differs from admitted base")
+        if manager._runner(manager.repo, "symbolic-ref", "-q", str(self.intent["ref"]),
+                           check=False).returncode != 1:
+            raise UnprovenResource("preparing execution ref is not direct")
+        if manager.path not in registrations:
+            if manager.path.exists():
+                raise UnprovenResource(
+                    "creation is ambiguous: execution path is not a registered "
+                    "execution worktree; preserve surviving files"
                 )
-            ):
-                raise ExecutionWorkspaceError(
-                    "branch creation generation anchor differs"
-                )
-            os.link(reflog, self.directory / "witness-reflog", follow_symlinks=False)
-            _sync_directory(self.directory)
-            workspace = manager.create_reserved(str(self.intent["base"]))
-            if _identity(manager.path) != identity:
-                raise ExecutionWorkspaceError(
-                    "reserved worktree directory was replaced"
-                )
-            self._record_creation(workspace, expected_identity=identity)
-            if _identity(manager.path) != identity:
-                raise ExecutionWorkspaceError(
-                    "worktree replaced before creation receipt"
-                )
-            return workspace
-        finally:
-            os.close(descriptor)
-
-    def _record_creation(
-        self, workspace: ExecutionWorkspace, *,
-        expected_identity: list[int] | None = None,
-        clean: bool = True, replay: bool = False,
-    ) -> None:
-        manager = self.manager
-        if expected_identity is None:
-            expected_identity = _identity(manager.path)
-        if _identity(manager.path) != expected_identity:
-            raise ExecutionWorkspaceError("reserved worktree directory was replaced")
-        admin = self._admin()
-        marker = admin / "devlegate-generation.json"
-        writer = _publish_once if replay else _write_once
-        if replay and marker.exists():
-            if _read(marker) != self.marker_identity:
-                raise ExecutionWorkspaceError("creation generation marker differs")
-        else:
-            writer(marker, self.marker_identity)
-        targets = self._targets(admin)
-        for name, target in targets.items():
-            _safe_path(target)
-            witness = self.directory / f"witness-{name}"
-            if witness.exists():
-                if (not replay and name != "reflog") or (
-                    _identity(target) != _identity(witness)
-                ):
-                    raise ExecutionWorkspaceError(
-                        "branch generation witness was replaced"
-                    )
-            else:
-                os.link(target, witness, follow_symlinks=False)
-            with target.open("rb") as stream:
-                os.fsync(stream.fileno())
-        _sync_directory(admin)
-        _sync_directory(manager.path)
-        _sync_directory(self.directory)
-        reflog = targets["reflog"].read_bytes()
-        writer(self.directory / "receipt.json", {
-            "generation": self.intent["generation"],
-            "head": workspace.head,
-            "path_identity": expected_identity,
-            "admin": str(admin),
-            "admin_identity": _identity(admin),
-            "common_identity": _identity(Path(str(self.intent["common"]))),
-            "reflog_size": len(reflog),
-            "reflog_prefix_sha256": hashlib.sha256(reflog).hexdigest(),
-        })
-        if not replay:
-            self.require_local(clean=clean)
-
-    @property
-    def marker_identity(self) -> dict[str, object]:
-        return {"generation": self.intent["generation"]}
+            manager.path.parent.mkdir(parents=True, exist_ok=True)
+            manager._runner(manager.repo, "worktree", "add", str(manager.path),
+                            manager.branch)
+            manager._prepare_submodules(manager.path)
+        # A restarted partial checkout is observed, never reset or rematerialized.
+        workspace = self._observe_local(clean=True, preparing=True)
+        if workspace.head != self.intent["base"]:
+            raise UnprovenResource("materialized execution differs from admitted base")
+        self._settle_custody(workspace.head, revision)
+        return workspace
 
     def install_transfer(
         self, predecessor: ResourceBinding, previous_base: str, checkpoint: str,
@@ -1083,155 +996,82 @@ class ResourceBinding:
             predecessor.intent["generation"]
         ):
             raise ExecutionWorkspaceError("transfer resource predecessor differs")
-        self._effect_directory()
+        self._validate_intent()
         (require_source_retirement or predecessor.require_worker_retirement)()
         manager = self.manager
         ref = str(self.intent["ref"])
-        common = Path(str(self.intent["common"]))
-        log = common / "logs" / ref
-        _safe_path(log)
         before = self.intent["prior_local"]
-        record = self.directory / "transfer-started.json"
-        details = {"predecessor": predecessor.intent["generation"],
-                   "checkpoint": checkpoint, "candidate": candidate}
-        if not record.exists():
+        if self.custody()[0] == "current":
+            workspace = self._observe_local(clean=True)
+            if (self.custody()[1] != candidate or workspace.head != candidate
+                    or self._expected_head() != candidate):
+                raise UnprovenResource("installed transfer candidate differs")
+            return workspace
+        if self.custody()[0] != "pending":
+            raise UnprovenResource("transfer has no exact pending custody claim")
+        revision = self.store(manager).observe()[1]
+        admitted_candidate, retired = self.installation()
+        if admitted_candidate is None:
             absent = predecessor.transfer_source_absent(previous_base, checkpoint)
             if before != (None if absent else checkpoint) or (
                 self.intent["prior_registration"]
                 != manager._registrations().get(manager.path)
             ):
                 raise ExecutionWorkspaceError("reviewed source changed before install")
-            if absent and log.exists():
-                raise ExecutionWorkspaceError("unexpected reflog for retired source")
-            original = b"" if absent else log.read_bytes()
             require_current()
-            _publish_once(record, {**details, "log_size": len(original),
-                                   "log_digest": hashlib.sha256(original).hexdigest()})
-        evidence = _read(record)
-        if any(evidence.get(key) != value for key, value in details.items()):
+            self._record_installation(candidate, retired=False)
+        elif admitted_candidate != candidate:
             raise ExecutionWorkspaceError("candidate installation identity differs")
-        reservation = self.directory / "transfer-reservation.json"
-        receipt = self.directory / "receipt.json"
-        label = f"devlegate transfer {self.intent['generation']}"
-        if not receipt.exists():
-            registrations = manager._registrations()
-            if any(p != manager.path and item.get("branch") == manager.branch
-                   for p, item in registrations.items()):
-                raise ExecutionWorkspaceError("rework branch registered elsewhere")
-            if not reservation.exists() and manager.path in registrations:
+        registrations = manager._registrations()
+        if any(p != manager.path and item.get("branch") == manager.branch
+               for p, item in registrations.items()):
+            raise ExecutionWorkspaceError("rework branch registered elsewhere")
+        current = resolve_ref_commit(manager.repo, ref, runner=manager._runner)
+        if manager._runner(manager.repo, "symbolic-ref", "-q", ref,
+                           check=False).returncode != 1:
+            raise ExecutionWorkspaceError("rework branch is not a direct ref")
+        # An explicit source-removal observation disambiguates same-head installs.
+        if not retired:
+            if manager.path in registrations:
                 source = predecessor.require_local(clean=True)
-                digest = hashlib.sha256(log.read_bytes()).hexdigest()
-                if source.head != checkpoint or digest != evidence["log_digest"]:
+                if source.head != checkpoint:
                     raise ExecutionWorkspaceError("reviewed source changed")
                 require_current()
                 manager.retire(source, checkpoint)
-            if not reservation.exists() and (
-                manager.path.exists() or manager.path in manager._registrations()
-            ):
-                raise ExecutionWorkspaceError("rework source retirement is ambiguous")
-            if before is not None:
-                witness = predecessor.directory / "witness-reflog"
-                if _identity(log) != _identity(witness):
-                    raise ExecutionWorkspaceError("rework source ref witness changed")
-            content = log.read_bytes() if log.exists() else b""
-            size = evidence["log_size"]
-            if hashlib.sha256(content[:size]).hexdigest() != evidence["log_digest"]:
-                raise ExecutionWorkspaceError("rework source reflog changed")
-            suffix = content[size:]
+            if manager.path.exists() or manager.path in manager._registrations():
+                raise UnprovenResource("transfer source retirement is ambiguous")
+            if current != before:
+                raise UnprovenResource("transfer source ref changed before retirement")
+            self._record_installation(candidate, retired=True)
+        if current == before and current != candidate:
+            require_current()
+            manager._runner(manager.repo, "update-ref", "--no-deref", ref,
+                            candidate, before or "")
             current = resolve_ref_commit(manager.repo, ref, runner=manager._runner)
-            if current is not None and manager._runner(
-                manager.repo, "symbolic-ref", "-q", ref, check=False,
-            ).returncode != 1:
-                raise ExecutionWorkspaceError("rework branch is not a direct ref")
-            if current == before and before != candidate and not suffix:
-                require_current()
-                manager._runner(
-                    manager.repo, "update-ref", "--no-deref", "--create-reflog", "-m",
-                    label, ref, candidate, before or "", check=False,
-                )
-                current = resolve_ref_commit(manager.repo, ref, runner=manager._runner)
-                suffix = log.read_bytes()[size:] if log.exists() else b""
-            prefix = f"{before or '0' * 40} {candidate} ".encode()
-            if current != candidate or (before == candidate and suffix) or (
-                before != candidate and (len(suffix.splitlines()) != 1
-                    or not suffix.startswith(prefix)
-                    or not suffix.endswith(f"\t{label}\n".encode()))
-            ):
-                raise ExecutionWorkspaceError("rework branch CAS is unproved")
-            if manager._runner(manager.repo, "symbolic-ref", "-q", ref,
-                               check=False).returncode != 1:
-                raise ExecutionWorkspaceError("rework branch is not a direct ref")
-            require_current()
-            workspace, identity = self._register_transfer(candidate, label, reservation)
-            require_current()
-            self._record_creation(workspace, expected_identity=identity, replay=True)
-        locked = self._validate_local_identity() / "locked"
-        _safe_path(locked)
-        if locked.exists():
-            if locked.read_text().strip() != label:
-                raise ExecutionWorkspaceError("installed rework lock differs")
-            require_current()
-            manager._runner(manager.repo, "worktree", "unlock", str(manager.path))
-        workspace = self._observe_local(clean=True)
-        if workspace.head != candidate or self._expected_head() != candidate:
-            raise ExecutionWorkspaceError("installed rework checkpoint differs")
-        return workspace
-
-    def _register_transfer(self, candidate, label, reservation):
-        manager = self.manager
-        if not reservation.exists():
-            manager.path.parent.mkdir(parents=True, exist_ok=True)
-            scratch = Path(tempfile.mkdtemp(
-                dir=manager.path.parent, prefix=".transfer-",
-            ))
-            _sync_directory(scratch.parent)
-            _publish_once(reservation, {
-                "name": scratch.name, "identity": _identity(scratch),
-            })
-        reserved = _read(reservation)
-        identity = reserved["identity"]
-        name = reserved["name"]
-        if not isinstance(name, str) or not re.fullmatch(
-            r"\.transfer-[a-z0-9_]+", name,
-        ):
-            raise ExecutionWorkspaceError("invalid rework reservation")
-        scratch = manager.path.parent / name
-        _safe_path(manager.path)
-        if not manager.path.exists():
-            if _identity(scratch) != identity or any(scratch.iterdir()):
-                raise ExecutionWorkspaceError("rework reservation changed")
-            scratch.rename(manager.path)
-            _sync_directory(scratch.parent)
-        if _identity(manager.path) != identity or scratch.exists():
-            raise ExecutionWorkspaceError("rework reserved checkout was replaced")
+        if current != candidate:
+            raise UnprovenResource("transfer conditional ref effect differs")
         if manager.path not in manager._registrations():
-            if any(manager.path.iterdir()):
-                raise ExecutionWorkspaceError("foreign files in rework reservation")
-            manager._runner(
-                manager.repo, "-c", "core.hooksPath=/dev/null", "worktree", "add",
-                "--lock", "--reason", label, str(manager.path), manager.branch,
-                check=False,
-            )
-        if _identity(manager.path) != identity or (
-            self._admin() / "locked"
-        ).read_text().strip() != label:
-            raise ExecutionWorkspaceError("rework registration witness differs")
-        workspace = manager._validate_existing(
-            manager._registrations().get(manager.path), str(self.intent["base"]),
-        )
-        if workspace.head != candidate or workspace.dirty:
-            raise ExecutionWorkspaceError("rework checkout differs from candidate")
-        manager._prepare_submodules(manager.path)
-        return workspace, identity
+            if manager.path.exists():
+                raise UnprovenResource("transfer checkout is ambiguous; preserve files")
+            require_current()
+            manager.path.parent.mkdir(parents=True, exist_ok=True)
+            manager._runner(manager.repo, "worktree", "add", str(manager.path),
+                            manager.branch)
+            manager._prepare_submodules(manager.path)
+        workspace = self._observe_local(clean=True, preparing=True)
+        if workspace.head != candidate:
+            raise UnprovenResource("installed transfer checkpoint differs")
+        require_current()
+        self._settle_custody(candidate, revision)
+        return workspace
 
     def transfer_source_absent(self, previous_base: str, checkpoint: str) -> bool:
         """Recognize only a proven, ordinarily retired zero-delta predecessor."""
         self._validate_intent()
         self._require_settled()
-        if _read(self.directory / "receipt.json").get("generation") != (
-            self.intent["generation"]
-        ):
-            raise ExecutionWorkspaceError("predecessor creation receipt differs")
+        role, installed = self.custody()
+        if role not in {"current", "released"} or installed is None:
+            raise UnprovenResource("transfer predecessor has no settled custody effect")
         if checkpoint != self._expected_head():
             raise ExecutionWorkspaceError("predecessor checkpoint receipt differs")
         absent = (
@@ -1252,57 +1092,24 @@ class ResourceBinding:
         self, predecessor: ResourceBinding, *, remote_head: str | None
     ) -> ExecutionWorkspace:
         """Rebind proven resources only after the owner admits an explicit retry."""
-        self._effect_directory()
+        self._validate_intent()
         self._validate_handoff_predecessor(predecessor)
         if remote_head != self.latest_remote(self.intent["prior_remote"]):
             raise ExecutionWorkspaceError("retry upstream differs from admission")
-        if (self.directory / "receipt.json").exists():
-            if _read(self.directory / "handoff-intent.json") != {
-                "generation": self.intent["generation"],
-                "predecessor": predecessor.intent["generation"],
-            }:
-                raise ExecutionWorkspaceError("retry handoff evidence differs")
+        if self.custody()[0] == "current":
             return self.require_local(clean=False)
-        if (self.directory / "handoff-intent.json").exists():
-            raise UnprovenResource(
-                "interrupted retry handoff has no receipt; preserve the worktree "
-                "and independent evidence; do not retry with another generation"
+        if self.custody()[0] != "pending":
+            raise UnprovenResource("retry has no exact pending custody claim")
+        revision = self.store(self.manager).observe()[1]
+        predecessor.require_worker_retirement()
+        workspace = predecessor.require_local(clean=False)
+        if (workspace.head != self.intent["prior_local"]
+                or remote_head != self.intent["prior_remote"]):
+            raise ExecutionWorkspaceError(
+                "explicit retry generation precondition differs"
             )
-        if not self.creation_pending():
-            raise ExecutionWorkspaceError("retry creation is not pending")
-        descriptor = os.open(
-            self.manager.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        )
-        try:
-            workspace = predecessor.require_local(clean=False)
-            if (
-                self.intent.get("predecessor_generation")
-                != predecessor.intent["generation"]
-                or self.intent.get("predecessor_execution")
-                != predecessor.intent["execution_id"]
-                or workspace.head != self.intent["prior_local"]
-                or remote_head != self.intent["prior_remote"]
-                or predecessor.manager.path != self.manager.path
-            ):
-                raise ExecutionWorkspaceError(
-                    "explicit retry generation precondition differs"
-                )
-            receipt = _read(predecessor.directory / "receipt.json")
-            reserved = os.fstat(descriptor)
-            identity = [reserved.st_dev, reserved.st_ino]
-            if receipt.get("path_identity") != identity:
-                raise ExecutionWorkspaceError("predecessor directory was replaced")
-            _write_once(self.directory / "handoff-intent.json", {
-                "generation": self.intent["generation"],
-                "predecessor": predecessor.intent["generation"],
-            })
-            predecessor.require_local(clean=False)
-            (self._admin() / "devlegate-generation.json").unlink()
-            _sync_directory(self._admin())
-            self._record_creation(workspace, expected_identity=identity, clean=False)
-            return dataclasses.replace(workspace, base_head=str(self.intent["base"]))
-        finally:
-            os.close(descriptor)
+        self._settle_custody(workspace.head, revision)
+        return dataclasses.replace(workspace, base_head=str(self.intent["base"]))
 
     def _validate_handoff_predecessor(self, predecessor: ResourceBinding) -> None:
         predecessor._validate_intent()
@@ -1339,17 +1146,6 @@ class ResourceBinding:
         _safe_path(admin)
         return admin
 
-    def _targets(self, admin: Path) -> dict[str, Path]:
-        return {
-            "checkout": self.manager.path / ".git",
-            "registration": admin / "gitdir",
-            "common": admin / "commondir",
-            "marker": admin / "devlegate-generation.json",
-            "reflog": (
-                Path(str(self.intent["common"])) / "logs" / str(self.intent["ref"])
-            ),
-        }
-
     def require_local(
         self, *, clean: bool, read_only: bool = False, dirty_submodules: bool = False
     ) -> ExecutionWorkspace:
@@ -1365,7 +1161,9 @@ class ResourceBinding:
         return workspace
 
     def _expected_head(self) -> object:
-        expected = _read(self.directory / "receipt.json").get("head")
+        expected = self.custody()[1]
+        if expected is None:
+            raise UnprovenResource("resource materialization has not settled")
         for _sequence, operation, path in self._attempts():
             if operation in {"checkpoint", "force-checkpoint", "rewrite", "rollback"}:
                 expected = self._receipt(path).get("after")
@@ -1374,13 +1172,18 @@ class ResourceBinding:
     def require_ref(self, expected: str) -> None:
         """Reobserve the local ref independently when ordinary cleanup lost a path."""
         self._validate_intent()
+        self.require_current(retiring=True)
         self._require_settled()
+        if expected != self._expected_head():
+            raise ExecutionWorkspaceError(
+                "retirement checkpoint differs from custody effect"
+            )
         current = resolve_ref_commit(
             self.manager.repo, str(self.intent["ref"]), runner=self.manager._runner
         )
         if current is None:
             return
-        if current != expected or expected != self._expected_head():
+        if current != expected:
             raise ExecutionWorkspaceError(
                 "local execution ref differs from independent generation receipt"
             )
@@ -1392,51 +1195,21 @@ class ResourceBinding:
             raise ExecutionWorkspaceError(
                 "bound local execution ref is not a direct ref"
             )
-        reflog = Path(str(self.intent["common"])) / "logs" / str(self.intent["ref"])
-        if _identity(reflog) != _identity(self.directory / "witness-reflog"):
-            raise ExecutionWorkspaceError(
-                "local execution ref generation witness was lost or replaced"
-            )
-        receipt = _read(self.directory / "receipt.json")
-        size = receipt.get("reflog_size")
-        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
-            raise ExecutionWorkspaceError("invalid creation reflog receipt")
-        with reflog.open("rb") as stream:
-            digest = hashlib.sha256(stream.read(size)).hexdigest()
-        if digest != receipt.get("reflog_prefix_sha256"):
-            raise ExecutionWorkspaceError("local ref generation reflog prefix changed")
 
-    def _validate_local_identity(self) -> Path:
-        """Validate pinned filesystem evidence even during a detached rebase."""
+    def _validate_local_identity(self, *, preparing: bool = False) -> Path:
+        """Validate current logical custody and native administration/locks."""
         self._validate_intent()
-        receipt = _read(self.directory / "receipt.json")
-        admin = self._admin()
-        if (
-            receipt.get("generation") != self.intent["generation"]
-            or receipt.get("path_identity") != _identity(self.manager.path)
-            or receipt.get("admin") != str(admin)
-            or receipt.get("admin_identity") != _identity(admin)
-            or receipt.get("common_identity")
-            != _identity(Path(str(self.intent["common"])))
-        ):
-            raise ExecutionWorkspaceError(
-                "resource directory or registration was replaced"
-            )
-        for name, target in self._targets(admin).items():
-            witness = self.directory / f"witness-{name}"
-            if _identity(target) != _identity(witness) or not target.is_file():
-                raise ExecutionWorkspaceError(
-                    f"lost or replaced generation witness: {name}"
+        if preparing:
+            if self.custody()[0] not in {"preparing", "pending"}:
+                raise UnprovenResource(
+                    "resource preparation claim is no longer pending"
                 )
-        size = receipt.get("reflog_size")
-        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
-            raise ExecutionWorkspaceError("invalid creation reflog receipt")
-        with self._targets(admin)["reflog"].open("rb") as stream:
-            digest = hashlib.sha256(stream.read(size)).hexdigest()
-        if digest != receipt.get("reflog_prefix_sha256"):
-            raise ExecutionWorkspaceError("local ref generation reflog prefix changed")
-        if _read(admin / "devlegate-generation.json") != self.marker_identity:
-            raise ExecutionWorkspaceError("changed resource generation marker")
+        else:
+            self.require_current(retiring=True)
+        admin = self._admin()
+        _safe_path(admin / "gitdir")
+        if Path((admin / "gitdir").read_text().strip()) != self.manager.path / ".git":
+            raise UnprovenResource("worktree reverse registration differs")
         common_target = Path((admin / "commondir").read_text().strip())
         if not common_target.is_absolute():
             common_target = admin / common_target
@@ -1456,10 +1229,11 @@ class ResourceBinding:
         return admin
 
     def _observe_local(
-        self, *, clean: bool, read_only: bool = False, dirty_submodules: bool = False
+        self, *, clean: bool, read_only: bool = False, dirty_submodules: bool = False,
+        preparing: bool = False,
     ) -> ExecutionWorkspace:
         """Identity gate in addition to existing operation-specific authority."""
-        self._validate_local_identity()
+        self._validate_local_identity(preparing=preparing)
 
         def observe(repo: Path, *args: str, **kwargs):
             result = self.manager._runner(
@@ -1481,7 +1255,11 @@ class ResourceBinding:
             runner=observe,
         )
         _safe_path(manager.path)
-        registration = manager._registrations().get(manager.path.resolve())
+        registrations = manager._registrations()
+        if any(p != manager.path and r.get("branch") == manager.branch
+               for p, r in registrations.items()):
+            raise UnprovenResource("execution branch is registered elsewhere")
+        registration = registrations.get(manager.path.resolve())
         if (
             registration is None
             or "locked" in registration
@@ -1562,10 +1340,7 @@ class ResourceBinding:
                 ),
             )
         return ResourceProof(
-            **values, state="unproven", local_state="proved",
+            **values, state="proved", local_state="proved", upstream_state="proved",
             upstream_observed=observed, upstream_exact=True,
-            reason=(
-                "local generation proved; upstream continuity unknown: plain Git "
-                "cannot detect same-name, same-SHA recreation"
-            ),
+            reason="current logical custody and exact upstream effect observed",
         )

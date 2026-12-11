@@ -11,7 +11,6 @@ import copy
 import re
 import secrets
 import subprocess
-from pathlib import Path
 
 from devlegate.abandonment_publication import encoded, make_transaction
 from devlegate.clean_preview import _blob, _control_identity, _tree, canonical_digest
@@ -22,7 +21,7 @@ from devlegate.execution_workspace import (
 )
 from devlegate.git import is_ancestor, path_object, remote_ref, resolve_ref_commit
 from devlegate.operational_log import service_log
-from devlegate.resource_binding import ResourceBinding, UnprovenResource, _identity
+from devlegate.resource_binding import ResourceBinding, UnprovenResource
 from devlegate.tickets import (
     is_canonical_ticket_name,
     parse_ticket_text,
@@ -162,13 +161,7 @@ def _immutable(intent):
 
 
 def _control(owner, head):
-    control = _control_identity(owner, owner.control_worktree, head)
-    control["filesystem"] = {
-        "worktree": _identity(owner.control_worktree),
-        "admin": _identity(Path(control["admin"])),
-        "common": _identity(Path(control["common"])),
-    }
-    return control
+    return _control_identity(owner, owner.control_worktree, head)
 
 
 def response(intent):
@@ -276,13 +269,15 @@ def bind_fresh(owner, intent, binding, *, pending):
     }
 
 
-def _save(owner, intent, **fields):
+def _save(owner, intent, *, release_resources=(), cancel_resources=(), **fields):
     persisted, revision = owner._runtime_store.observe()
     if persisted != owner._state or persisted.get("ticket_reset") != intent:
         raise ValueError("reset runtime authority changed; restart required")
     owner._save_state(
         str(owner._state["phase"]), ticket_reset={**intent, **fields},
         expected_store_revision=revision,
+        release_resources=release_resources,
+        cancel_resources=cancel_resources,
     )
 
 
@@ -372,9 +367,8 @@ def admit(owner, ticket_id):
 
         predecessor = owner._execution_generation_binding()
         transaction = ActiveTransfer.admitted(owner, predecessor, reconciliation)
-        if transaction.installation_started or (
-            transaction.binding.directory / "receipt.json"
-        ).exists():
+        if (transaction.installation_started
+                or transaction.binding.custody()[0] == "current"):
             raise ValueError(
                 "reset blocked while active transfer installation is settling"
             )

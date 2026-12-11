@@ -3445,6 +3445,8 @@ class ServiceEngine:
         resource: ResourceBinding | None = None,
         reserve_resource: ResourceBinding | None = None,
         close_cycles: tuple[str, ...] = (),
+        release_resources: tuple[str, ...] = (),
+        cancel_resources: tuple[str, ...] = (),
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
         **fields: object,
@@ -3468,6 +3470,8 @@ class ServiceEngine:
                     resource=resource,
                     reserve_resource=reserve_resource,
                     close_cycles=close_cycles,
+                    release_resources=release_resources,
+                    cancel_resources=cancel_resources,
                     publications=publications,
                     dispositions=dispositions,
                     **fields,
@@ -3499,6 +3503,8 @@ class ServiceEngine:
         resource: ResourceBinding | None = None,
         reserve_resource: ResourceBinding | None = None,
         close_cycles: tuple[str, ...] = (),
+        release_resources: tuple[str, ...] = (),
+        cancel_resources: tuple[str, ...] = (),
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
         **fields: object,
@@ -3581,7 +3587,8 @@ class ServiceEngine:
                 raise DevlegateError("cannot reactivate a closed implementation cycle")
         try:
             if (admission is not None or reserve_resource is not None
-                    or close_cycles or publications or dispositions):
+                    or close_cycles or release_resources or cancel_resources
+                    or publications or dispositions):
                 persisted, revision = self._runtime_store.observe()
                 if persisted != self._state:
                     raise RuntimeStoreError(
@@ -3593,7 +3600,7 @@ class ServiceEngine:
                         "runtime state generation changed before operational commit"
                     )
                 if admission is not None:
-                    if close_cycles:
+                    if close_cycles or release_resources or cancel_resources:
                         raise RuntimeStoreError("admission cannot also settle a cycle")
                     if publications:
                         raise RuntimeStoreError(
@@ -3605,7 +3612,8 @@ class ServiceEngine:
                         resource=(resource.authorization() if resource else None),
                     )
                 elif reserve_resource is not None:
-                    if close_cycles or publications or dispositions:
+                    if (close_cycles or release_resources or cancel_resources
+                            or publications or dispositions):
                         raise RuntimeStoreError("reservation cannot settle relations")
                     self._runtime_store.reserve_resource(
                         state, reserve_resource.authorization(reserved=True),
@@ -3615,6 +3623,8 @@ class ServiceEngine:
                     self._runtime_store.settle(
                         state, close_cycles, expected_revision=revision,
                         publications=publications, dispositions=dispositions,
+                        release_resources=release_resources,
+                        cancel_resources=cancel_resources,
                     )
             elif expected_store_revision is None:
                 self._runtime_store.replace(
@@ -6399,6 +6409,7 @@ class ServiceEngine:
                         "retry predecessor worker absence is unproven; "
                         "preserve the worktree and resolve worker ownership"
                     ) from None
+                predecessor.record_worker_retirement()
         if predecessor is not None:
             # Review origin is immutable context, not this generation's progress.
             # An admitted resource predecessor names the last worker generation,
@@ -7936,6 +7947,26 @@ class ServiceEngine:
             branch.removeprefix("devlegate/work/"),
             runner=self._git_runtime,
         )
+        if report is not None:
+            custody = ResourceBinding.for_execution(manager, report.execution_id)
+            if custody.intent["generation"] != report.resource_generation:
+                raise WorkflowBlockedError("retirement generation differs from report")
+        else:
+            subjects = self._runtime_store.live_resources_for_ticket(manager.ticket_id)
+            current = [s for s in subjects if self._runtime_store.custody(
+                s.authorization.generation,
+            )[0] in {"current", "retiring"}]
+            if len(current) != 1:
+                raise WorkflowBlockedError(
+                    "retirement requires exact current logical custody"
+                )
+            custody = ResourceBinding.from_subject(manager, current[0])
+        custody.require_ref(expected_head)
+        if custody.is_unlaunched_transfer():
+            custody.require_unlaunched_install(expected_head)
+        else:
+            custody.require_worker_retirement()
+        custody.retire_custody()
         try:
             registrations = manager._registrations()
         except (OSError, subprocess.SubprocessError) as error:
@@ -8058,6 +8089,7 @@ class ServiceEngine:
             runner=self._git_runtime,
         )
         if remote_head is None:
+            custody.retire_custody(settled=True)
             return
         if remote_head != expected_head:
             raise WorkflowBlockedError("remote execution ref changed before removal")
@@ -8118,6 +8150,7 @@ class ServiceEngine:
             is not None
         ):
             raise WorkflowBlockedError("remote execution ref remains after removal")
+        custody.retire_custody(settled=True)
 
     def _validate_execution_ref_heads(self, branch: str, expected_head: str) -> None:
         """Require every observed disposable ref to name the proven checkpoint."""
@@ -8492,23 +8525,21 @@ class ServiceEngine:
             if workspace.head != expected_head or workspace.dirty:
                 raise WorkflowBlockedError("execution worktree is dirty or changed")
             manager.verify_submodules(workspace)
-        reports = ExecutionReportStore(self.control_worktree).list(ticket_id)
-        if any(report.resource_generation is not None for report in reports):
-            report = self._accepted_execution_report(
-                ticket_id, cleanup_head=expected_head, historical=True,
-            )
-            binding = ResourceBinding.for_execution(manager, report.execution_id)
-            if binding.intent["generation"] != report.resource_generation:
-                raise WorkflowBlockedError(
-                    "cleanup resource generation differs from report"
-                )
-            binding.require_ref(expected_head)
-            if workspace is not None:
-                self._require_report_generation(report, manager)
+        subjects = self._runtime_store.live_resources_for_ticket(ticket_id)
+        current = [s for s in subjects if self._runtime_store.custody(
+            s.authorization.generation,
+        )[0] in {"current", "retiring"}]
+        if len(current) != 1:
+            raise WorkflowBlockedError("cleanup requires current logical custody")
+        binding = ResourceBinding.from_subject(manager, current[0])
+        binding.require_ref(expected_head)
+        binding.require_worker_retirement()
+        if workspace is not None:
+            binding.require_local(clean=True)
         self._validate_execution_ref_heads(manager.branch, expected_head)
         binding = SimpleNamespace(
             ticket_id=ticket_id,
-            execution_id=None,
+            execution_id=binding.intent["execution_id"],
             execution_branch=manager.branch,
             execution_path=str(manager.path),
             workspace_head=expected_head,
@@ -9644,6 +9675,11 @@ class ServiceEngine:
         expected = report.workspace_head
         if expected is None:
             raise DevlegateError("drop execution checkpoint identity is missing")
+        binding = self._execution_generation_binding()
+        self._require_report_generation_identity(report, binding)
+        binding.require_ref(expected)
+        binding.require_worker_retirement()
+        binding.retire_custody()
         remote = self._execution_remote_head(report.execution_branch)
         if remote is not None and remote != expected:
             raise DevlegateError("execution remote changed before drop")
@@ -9689,6 +9725,8 @@ class ServiceEngine:
                 raise DevlegateError(
                     removed.stderr.strip() or "cannot retire local execution branch"
                 )
+        if self._execution_remote_head(report.execution_branch) is not None:
+            raise DevlegateError("drop remote retirement is not settled")
 
     def _drop_owned(self, ticket_id: str, execution_id: str | None) -> None:
         if not isinstance(execution_id, str) or not execution_id:
@@ -9704,6 +9742,7 @@ class ServiceEngine:
         self._owned_execution_id = None
         self._save_state(
             "idle", clear_execution=True, close_cycles=(report.execution_id,),
+            release_resources=(report.resource_generation,),
         )
 
     def _observe_product_generation(
@@ -12012,12 +12051,13 @@ class ServiceEngine:
             self.repo, self.execution_worktree_root, admission["target_id"],
             runner=self._git_runtime,
         )
-        def persist(**changes):
-            nonlocal cleanup
+        def persist(*, release_resources=(), **changes):
+            nonlocal cleanup, retirements
             cleanup = {**cleanup, **changes}
-            retirements[target_id] = {**record, "cleanup": cleanup}
+            retirements = {**retirements, target_id: {**record, "cleanup": cleanup}}
             self._save_state("idle", abandonment_retirements=retirements,
-                             abandonment_cleanup={"ticket_id": target_id, **cleanup})
+                             abandonment_cleanup={"ticket_id": target_id, **cleanup},
+                             release_resources=release_resources)
 
         def terminal_authority():
             self._assert_repository_owner()
@@ -12080,7 +12120,8 @@ class ServiceEngine:
             if binding.intent["generation"] != resources["generation"]:
                 raise EvidenceError("abandoned resource generation changed")
             binding.require_worker_retirement()
-            binding.require_ref(resources["local_head"])
+            binding.require_ref(resources["local_head"] or resources["upstream_head"])
+            binding.retire_custody()
             if registration is not None:
                 if registration != resources["registration"]:
                     raise EvidenceError("abandoned worktree registration changed")
@@ -12290,6 +12331,8 @@ class ServiceEngine:
         if cleanup["code_pins"] != "absent":
             blocked.append(cleanup["reason"])
         persist(status="blocked" if blocked else "retired", reason="; ".join(blocked),
+                release_resources=((resources["generation"],)
+                                   if not blocked and resources["generation"] else ()),
                 **{key: receipts[key]["status"] for key in
                    ("worktree", "local_ref", "upstream_ref")})
 
