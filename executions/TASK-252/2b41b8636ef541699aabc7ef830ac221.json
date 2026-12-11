@@ -1,0 +1,30 @@
+{
+  "code_base_head": "b0c58c4286fd7c994fdfc9a5a6a35576273503e2",
+  "conclusion": "completed",
+  "control_head": "435236a9f2610cab4b5a652145b46526149191d6",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-252",
+  "execution_id": "2b41b8636ef541699aabc7ef830ac221",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-252",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-252/2b41b8636ef541699aabc7ef830ac221.md",
+  "report_sha256": "3988b49b9c7a54732334d972196c08b9971821a6300ada55291946d5347852c5",
+  "resource_generation": "4848acfa62feaebbb950893b57b12917d8a8fe32eec8f76373e4ab6ed7871c3c",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-252",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Rework scope: inspected cumulative BASE-to-WORKTREE paths, the complete runtime_store.py replacement diff, current development guidance and docs/sqlite-representation.md inventory. HEAD-to-WORKTREE was initially empty. Retained both original serialization removals: review transitions remain ordered child rows appended by suffix inside the owner transaction; resource registration remains seven finite nullable scalar columns. No migration or compatibility mechanism was introduced.\n\nCorrection: review_transition_append now performs an indexed EXISTS lookup on (execution_id, commit_id) before insertion. An already retained commit is rejected even at the next contiguous position, before INSERT OR REPLACE could implicitly delete its earlier row with recursive_triggers OFF. This addresses the supported SQL mutation route without relying on implicit DELETE triggers, adding history scans, or changing the production plain-INSERT writer.\n\nRegression evidence: extended tests/test_runtime_store.py::test_transition_constraints_reject_rewrite_gap_and_wrong_subject to retain positions 0\u20132, explicitly use foreign_keys ON and recursive_triggers OFF, and attempt INSERT OR REPLACE at position 3 using position 1's commit. The assertion failed before the production correction (DID NOT RAISE IntegrityError). After correction the node passed: 1 passed in 2.06s. The case commits after refusal, checks foreign_key_check is empty, reopens the store, and compares exact rows including rowids, disposition and owner payload/revision. Existing SQL refusal, stale-owner, suffix/replay, rollback, read-only and provenance tests remain intact.\n\nFinal focused command: ./dev test -q tests/test_runtime_store.py tests/test_resource_authorization_store.py tests/test_review_provenance.py tests/test_resource_binding.py tests/test_resource_binding_owner.py tests/test_workflow_consumers.py \u2014 222 passed in 307.79s. An initial invocation of this same command was terminated at the tool's 120-second timeout with no reported failure; it was rerun to completion with a longer timeout. These focused files cover store/provenance and actual resource/workflow consumers, including the retained finite-registration replacement.\n\n./dev lint \u2014 All checks passed! (src, tests, tools).\nChange Explorer check(BASE, WORKTREE) \u2014 status clean, complete true, has_more false, diagnostics empty. This covers retained changes and current edits cumulatively.\n\nDurable audit deliverable remains docs/sqlite-representation.md: field-to-consumer/lifetime/authority dispositions, full-chain justification, removed serializers/validators, opaque evidence exceptions, explicit residual aggregate responsibilities and bounded G2\u2013G5/dependent cuts. Updated it with the replacement-conflict semantics and regression boundary. Git ancestry/legal transitions remain the provenance caller's responsibility; SQL does not prove external Git facts. No hosted CI or installed-instance manipulation was performed.",
+    "summary": "Closed the review-transition replacement loophole by rejecting retained commit identities in the append trigger before SQLite conflict resolution. Extended the real SQL regression to verify refusal and unchanged durable state across commit/reopen, and documented the constraint semantics. Preserved the native review sequence, finite resource-registration projection and persistence inventory."
+  },
+  "workspace_head": "c91adc960f631f5ddcbcf8e9f3257e181dba7bfa"
+}
