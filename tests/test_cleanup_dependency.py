@@ -53,7 +53,7 @@ BOUND = "accepted execution has a pending integration dependency"
           "execution_id": "exec-1", "control_predecessor": None}, INVALID),
         ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
           "execution_id": "exec-1", "control_predecessor": OTHER,
-          "product_transition": []}, BOUND),
+          "product_transition": []}, INVALID),
     ],
 )
 def test_integration_gate_preserves_original_decisions(pending, reason):
@@ -75,10 +75,10 @@ def test_integration_gate_preserves_original_decisions(pending, reason):
 
 def test_snapshot_does_not_follow_mutable_state():
     pending = {"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
-               "execution_id": "exec-1", "product_transition": {"nested": []}}
+               "execution_id": "exec-1", "control_predecessor": OTHER}
     snapshot = snapshot_integration(pending)
     pending["ticket_id"] = "T-2"
-    pending["product_transition"]["nested"].append("changed")
+    pending.clear()
     assert accepted_integration_dependency_reason("T-1", SHA, snapshot) == BOUND
     with pytest.raises(FrozenInstanceError):
         snapshot.ticket_id = "T-2"

@@ -552,11 +552,6 @@ def validate_state_invariant(state: dict[str, object]) -> None:
             raise DevlegateError(
                 "accepted integration state is only valid while idle"
             )
-        product_transition = (
-            accepted_integration.get("product_transition")
-            if isinstance(accepted_integration, dict)
-            else None
-        )
         integration_keys = (
             set(accepted_integration)
             if isinstance(accepted_integration, dict)
@@ -572,7 +567,6 @@ def validate_state_invariant(state: dict[str, object]) -> None:
                 "checkpoint",
                 "control_head",
                 "control_predecessor",
-                "product_transition",
                 "execution_id",
             }
             or not (
@@ -588,32 +582,6 @@ def validate_state_invariant(state: dict[str, object]) -> None:
                 )
                 and isinstance(accepted_integration.get("execution_id"), str)
                 and bool(accepted_integration["execution_id"])
-            )
-            or (
-                product_transition is not None
-                and (
-                    not isinstance(product_transition, dict)
-                    or set(product_transition)
-                    not in (
-                        {"status", "admitted_base", "predecessor"},
-                        {
-                            "status",
-                            "admitted_base",
-                            "predecessor",
-                            "integration",
-                        },
-                    )
-                    or product_transition.get("status")
-                    not in {"merging", "merged", "published"}
-                    or not _is_git_identity(product_transition.get("admitted_base"))
-                    or not _is_git_identity(product_transition.get("predecessor"))
-                    or (
-                        product_transition.get("status") in {"merged", "published"}
-                        and not _is_git_identity(
-                            product_transition.get("integration")
-                        )
-                    )
-                )
             )
         ):
             raise DevlegateError("invalid accepted integration state")

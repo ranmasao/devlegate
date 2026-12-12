@@ -7525,6 +7525,8 @@ class ServiceEngine:
         code: GitObservation | None,
         control: GitObservation | None,
     ) -> str:
+        # TODO: replace this aggregate and its recovery/control consumers together
+        # with the owner-CAS delivery relation in docs/exact-delivery-work.md.
         if code is None or control is None:
             raise WorkflowBlockedError("accepted integration lacks Git observations")
         self._validate_control_worktree()
@@ -7588,7 +7590,23 @@ class ServiceEngine:
             ticket is None or ticket.state != "done"
         ):
             manager = self.recovery_workspace_manager(report.ticket_id)
-            self._require_report_generation(report, manager)
+            binding = ResourceBinding.for_execution(manager, report.execution_id)
+            binding._validate_intent()
+            if (
+                binding.intent["generation"] != report.resource_generation
+                or binding.intent["base"] != report.code_base_head
+                or binding.intent["control"] != report.control_head
+                or binding.intent["path"] != report.execution_path
+                or binding.intent["ref"] != f"refs/heads/{report.execution_branch}"
+            ):
+                raise WorkflowBlockedError(
+                    "accepted report differs from independently admitted generation"
+                )
+            binding.require_checkpoint_result(report.workspace_head)
+            if binding.latest_remote(None) != report.workspace_head:
+                raise WorkflowBlockedError(
+                    "accepted checkpoint has no exact independent publication receipt"
+                )
         checkpoint = report.workspace_head
         assert checkpoint is not None
         product_ref = f"refs/heads/{self.remote_branch}"
@@ -7598,30 +7616,32 @@ class ServiceEngine:
         if product_head is None:
             raise WorkflowBlockedError("configured product branch is unavailable")
 
-        if checkpoint == report.code_base_head:
-            if product_head != report.code_base_head:
-                raise WorkflowBlockedError(
-                    "zero-delta accepted result is stale or product history changed"
+        try:
+            # A and H are exact identities. Even a direct FF must not restore a
+            # product ref that was rewound before the accepted effective base.
+            base = report.code_base_head
+            if (
+                base != checkpoint
+                and not is_ancestor(
+                    self.repo, base, checkpoint, runner=self._git_runtime
                 )
-            pending = self._state.get("accepted_integration")
-            expected_head = (
-                pending.get("control_predecessor", pending.get("control_head"))
-                if isinstance(pending, dict)
-                else control.local_head
-            )
-            if not isinstance(expected_head, str) or not _is_git_identity(
-                expected_head
+            ) or (
+                base != product_head
+                and not is_ancestor(
+                    self.repo, base, product_head, runner=self._git_runtime
+                )
             ):
                 raise WorkflowBlockedError(
-                    "accepted integration control identity is invalid"
+                    "product history is before or diverged from the accepted base; "
+                    "preserve the accepted execution for authorized reconciliation"
                 )
-            control_head = self._complete_accepted(ticket_id, expected_head)
-            self._acknowledge_done(report, control_head)
-            self._pending_integrated_cleanup = (report, control_head)
-            return control_head
-
-        try:
             if product_head == checkpoint:
+                checkpoint_is_ancestor = True
+                product_is_ancestor = False
+            elif product_head == base:
+                checkpoint_is_ancestor = False
+                product_is_ancestor = True
+            elif checkpoint == base:
                 checkpoint_is_ancestor = True
                 product_is_ancestor = False
             else:
@@ -7645,26 +7665,32 @@ class ServiceEngine:
         if checkpoint_is_ancestor:
             pass
         elif product_is_ancestor:
+            # Availability at a coincidental local ref cannot replace the
+            # independently admitted checkpoint publication contract.
+            candidate = remote_ref(
+                self.repo, self.remote_name, f"refs/heads/{report.execution_branch}",
+                runner=self._git_runtime,
+            )
+            if candidate != checkpoint:
+                raise WorkflowBlockedError(
+                    "exact published accepted checkpoint is unavailable upstream"
+                )
             # The remote observation is the exact predecessor for this direct
             # publication. Do not let a competing publisher be overwritten.
-            pushed = push_refs(
+            push_refs(
                 self.repo,
                 self.remote_name,
                 f"{checkpoint}:{product_ref}",
                 options=(f"--force-with-lease={product_ref}:{product_head}",),
                 runner=self._git_runtime,
             )
-            if pushed.returncode:
-                observed = remote_ref(
-                    self.repo, self.remote_name, product_ref, runner=self._git_runtime
-                )
-                if observed != checkpoint:
-                    raise WorkflowBlockedError(
-                        "product branch changed during accepted publication"
-                    )
+            # A failed reply can follow an applied push and a subsequent forward
+            # advance. The independent canonical postcondition below, rather
+            # than the reply or equality with H alone, decides settlement.
         else:
-            self._merge_accepted_product_descendant(
-                checkpoint, report.code_base_head, product_head, product_ref
+            raise WorkflowBlockedError(
+                "product history is incompatible with the exact accepted checkpoint; "
+                "preserve the accepted execution for authorized reconciliation"
             )
         try:
             reobserved_head = remote_ref(
@@ -7676,19 +7702,30 @@ class ServiceEngine:
                     self.repo, checkpoint, reobserved_head, runner=self._git_runtime
                 )
             )
+            observed_product_is_ancestor = reobserved_head is not None and (
+                reobserved_head == product_head
+                or is_ancestor(
+                    self.repo, product_head, reobserved_head, runner=self._git_runtime
+                )
+            )
         except (GitAncestryError, GitObservationError) as error:
             raise WorkflowBlockedError(
                 "published product history could not be observed"
             ) from error
-        if reobserved_head is None or not published_checkpoint_is_ancestor:
+        if (
+            reobserved_head is None
+            or not published_checkpoint_is_ancestor
+            or not observed_product_is_ancestor
+        ):
             raise WorkflowBlockedError(
-                "published product checkpoint could not be proven"
+                "product branch changed or published product checkpoint "
+                "could not be proven"
             )
         current = self._resolve_commit_runtime(self.repo, "HEAD")
         status = self._status_runtime(self.repo)
         if status:
             raise WorkflowBlockedError("product checkout is not safely synchronized")
-        if current != checkpoint:
+        if current != reobserved_head:
             fetch = fetch_ref(
                 self.repo,
                 self.remote_name,
@@ -9436,7 +9473,7 @@ class ServiceEngine:
         parents = commit_parents(
             self.control_worktree, commit, runner=self._git_runtime
         )
-        if parents is None or not parents or parents[0] != expected_parent:
+        if parents != (expected_parent,):
             return False
         expected = {
             f"D\t{self.accepted_path}/{ticket_id}.md",
@@ -9878,145 +9915,6 @@ class ServiceEngine:
             "target_eligible": target_eligible,
             "reason": "; ".join(observation) if observation else "stable",
         }
-
-    def _merge_accepted_product_descendant(
-        self,
-        checkpoint: str,
-        admitted_base: str,
-        product_head: str,
-        product_ref: str,
-    ) -> None:
-        """Merge a proven post-admission product descendant at integration.
-
-        This deliberately operates only after worker completion and checkpoint
-        publication.  It never rebases, resets, or otherwise changes the worker
-        branch, and a conflict is aborted before the per-execution refusal.
-        """
-        try:
-            descendant = is_ancestor(
-                self.repo, admitted_base, product_head, runner=self._git_runtime
-            )
-        except GitAncestryError as error:
-            raise WorkflowBlockedError(
-                "product descendant ancestry cannot be proven during integration"
-            ) from error
-        if not descendant:
-            raise WorkflowBlockedError(
-                "product history diverged from accepted checkpoint; "
-                "per-execution reconciliation is required"
-            )
-        pending = self._state.get("accepted_integration")
-        if not isinstance(pending, dict):
-            raise WorkflowBlockedError("accepted integration state is unavailable")
-        transition = pending.get("product_transition")
-        if transition is None:
-            transition = {
-                "status": "merging",
-                "admitted_base": admitted_base,
-                "predecessor": product_head,
-            }
-            # Persist intent before mutating the shared product checkout. A
-            # restart can then distinguish our exact local merge from foreign work.
-            self._save_state(
-                "idle",
-                accepted_integration={**pending, "product_transition": transition},
-            )
-        if not isinstance(transition, dict) or (
-            transition.get("admitted_base") != admitted_base
-            or not isinstance(transition.get("predecessor"), str)
-        ):
-            raise WorkflowBlockedError("accepted product transition is inconsistent")
-        predecessor = transition["predecessor"]
-        if product_head != predecessor:
-            raise WorkflowBlockedError(
-                "product branch changed during descendant integration"
-            )
-        current = self._resolve_commit_runtime(self.repo, "HEAD")
-        branch_matches = self._branch_runtime(self.repo) == self.current_branch
-        if not branch_matches or self._status_runtime(self.repo):
-            raise WorkflowBlockedError("product checkout is not safely synchronized")
-        integrated: str | None = None
-        if current != predecessor:
-            parents = (
-                commit_parents(self.repo, current, runner=self._git_runtime)
-                if isinstance(current, str)
-                else None
-            )
-            if parents == (predecessor, checkpoint):
-                integrated = current
-            elif current != admitted_base:
-                raise WorkflowBlockedError(
-                    "product checkout changed before descendant integration"
-                )
-            else:
-                merged = self._merge_fast_forward_runtime(
-                    self.repo,
-                    f"{self.remote_name}/{self.remote_branch}",
-                    admitted_base,
-                    predecessor,
-                )
-                if merged.returncode:
-                    raise WorkflowBlockedError(
-                        "product checkout cannot be synchronized"
-                    )
-        if integrated is None:
-            merge = self._git_runtime(
-                self.repo, "merge", "--no-ff", "--no-edit", checkpoint, check=False
-            )
-            if merge.returncode:
-                self._git_runtime(self.repo, "merge", "--abort", check=False)
-                raise WorkflowBlockedError(
-                    "product descendant conflicts with accepted checkpoint; "
-                    "per-execution reconciliation is required"
-                )
-            integrated = self._resolve_commit_runtime(self.repo, "HEAD")
-        if integrated is None or not is_ancestor(
-            self.repo, checkpoint, integrated, runner=self._git_runtime
-        ):
-            raise WorkflowBlockedError("accepted checkpoint merge could not be proven")
-        if (
-            transition.get("status") in {"merged", "published"}
-            and transition.get("integration") != integrated
-        ):
-            raise WorkflowBlockedError("accepted product publication is inconsistent")
-        if transition.get("status") != "published":
-            transition = {
-                "status": "merged",
-                "admitted_base": admitted_base,
-                "predecessor": predecessor,
-                "integration": integrated,
-            }
-            self._save_state(
-                "idle",
-                accepted_integration={**pending, "product_transition": transition},
-            )
-        pushed = push_refs(
-            self.repo,
-            self.remote_name,
-            f"{integrated}:{product_ref}",
-            options=(f"--force-with-lease={product_ref}:{predecessor}",),
-            runner=self._git_runtime,
-        )
-        if pushed.returncode:
-            observed = remote_ref(
-                self.repo, self.remote_name, product_ref, runner=self._git_runtime
-            )
-            if observed != integrated:
-                raise WorkflowBlockedError(
-                    "product branch changed during descendant integration"
-                )
-        self._save_state(
-            "idle",
-            accepted_integration={
-                **pending,
-                "product_transition": {
-                    "status": "published",
-                    "admitted_base": admitted_base,
-                    "predecessor": predecessor,
-                    "integration": integrated,
-                },
-            },
-        )
 
     def _persist_product_reconciliation(
         self,

@@ -218,6 +218,19 @@ quiescent upgrade boundary below;
 any repair requires separate authorization, established settlement, backup,
 dry run and validation. Require a fresh ready ping and status before scheduling.
 
+Accepted product delivery never creates a post-review merge commit. It publishes
+only the exact reviewed checkpoint by eligible leased fast-forward, or observes
+that checkpoint already included in admissible forward canonical history. A
+zero-delta result may settle on a forward descendant of its exact base. Diverged,
+rewound or unavailable history holds the accepted execution and preserves WIP.
+Independent exact generation/checkpoint/publication receipts, rather than a clean
+disposable execution checkout, prove candidate provenance; cleanup still needs
+its independent resource proofs. Before upgrading, settle any old
+`accepted_integration.product_transition` with the admitting runtime. Such state
+is refused, never decoded or replayed by the exact-checkpoint path. The remaining
+G3 owner replacement and its explicit relation/effect table are tracked in
+[exact delivery work](exact-delivery-work.md).
+
 Local branch deletion uses an expected-old ref transaction, while remote deletion
 uses an exact lease. Git does not atomically combine the local worktree occupancy
 check with ref deletion: a foreign worktree can register between that check and

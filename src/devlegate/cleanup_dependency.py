@@ -52,7 +52,7 @@ def accepted_integration_dependency_reason(
         not pending.is_record
         or not required.issubset(pending.keys)
         or not pending.keys.issubset(
-            required | {"control_predecessor", "product_transition"}
+            required | {"control_predecessor"}
         )
         or not pending.ticket_id
         or not pending.execution_id

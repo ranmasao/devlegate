@@ -1,0 +1,337 @@
+# Copyright (c) 2026 Daniil Romanov
+# Licensed under the EUPL-1.2.
+# SPDX-License-Identifier: EUPL-1.2
+"""Exact post-ACCEPT product identities against a real bare remote."""
+
+import json
+
+import pytest
+from _control_support import (
+    Devlegate,
+    DevlegateError,
+    WorkerClaim,
+    WorkerRunResult,
+    control_fixture,
+    git,
+    invoke,
+    run_test_iteration,
+    state_payload,
+)
+from test_rework_handoff import publish_rework
+
+import devlegate.runtime as runtime
+from devlegate.execution_result import ExecutionReportStore
+from devlegate.git import GitAncestryError
+from devlegate.resource_binding import ResourceBinding
+
+
+def accepted_execution(
+    tmp_path, monkeypatch, *, zero=False, multiple=False, advance_base=False,
+):
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    if advance_base:
+        (working / "admitted-base.txt").write_text("base\n")
+        git(working, "add", "admitted-base.txt")
+        git(working, "commit", "-m", "advance before implementation admission")
+        git(working, "push", "origin", "main")
+    engine = Devlegate(config)
+    intermediate = []
+
+    def worker(workspace, _prompt, **_kwargs):
+        if not zero:
+            name = "last.txt" if intermediate or not multiple else "first.txt"
+            (workspace.path / name).write_text(name + "\n")
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "exact candidate", (), ()), None
+        )
+
+    monkeypatch.setattr(engine._workers, "run", worker)
+    assert run_test_iteration(engine) == 0
+    control = engine.control_worktree
+    if multiple:
+        prior = ExecutionReportStore(control).read("T-1", engine._state["execution_id"])
+        intermediate.append(prior.workspace_head)
+        publish_rework(engine, prior)
+        assert run_test_iteration(engine) == 0
+    report_path = control / "executions/T-1" / f"{engine._state['execution_id']}.json"
+    report_bytes = report_path.read_bytes()
+    report = json.loads(report_bytes)
+    git(control, "mv", "kanban/review/T-1.md", "kanban/accepted/T-1.md")
+    git(control, "commit", "-m", "accept exact execution")
+    git(control, "push", "origin", "devlegate/control")
+    return engine, working, state, report_path, report_bytes, report, intermediate
+
+
+@pytest.mark.parametrize(
+    "position", ["base", "between", "equal", "forward", "zero", "zero-forward"],
+)
+def test_exact_product_positions(tmp_path, monkeypatch, position):
+    engine, working, state, path, original, report, between = accepted_execution(
+        tmp_path, monkeypatch, zero=position.startswith("zero"),
+        multiple=position == "between",
+    )
+    base, head = report["code_base_head"], report["workspace_head"]
+    product = base
+    if position == "between":
+        product = between[0]
+    elif position in {"equal", "forward", "zero-forward"}:
+        product = head
+    if position in {"forward", "zero-forward"}:
+        product = git(
+            working, "commit-tree", f"{head}^{{tree}}", "-p", head,
+            "-m", "independent forward advance",
+        ).stdout.strip()
+    if product != base:
+        git(working, "push", "origin", f"{product}:refs/heads/main")
+
+    pushes = []
+    original_push = runtime.push_refs
+
+    def count_push(repo, remote, refspec, **kwargs):
+        if repo == working and refspec.endswith(":refs/heads/main"):
+            pushes.append((refspec, kwargs["options"]))
+        return original_push(repo, remote, refspec, **kwargs)
+
+    monkeypatch.setattr(runtime, "push_refs", count_push)
+    assert run_test_iteration(engine) == 0
+    expected = head if position in {"base", "between"} else product
+    observed = git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
+    assert observed == expected
+    assert pushes == (
+        [(f"{head}:refs/heads/main", (
+            f"--force-with-lease=refs/heads/main:{product}",
+        ))]
+        if position in {"base", "between"} else []
+    )
+    assert path.read_bytes() == original
+    assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
+    assert engine._runtime_store.open_cycle("T-1") is None
+    assert state_payload(state).get("accepted_integration") is None
+    assert git(working, "rev-list", "--merges", "--all").stdout == ""
+
+
+def test_control_done_proof_rejects_an_additional_parent(tmp_path, monkeypatch):
+    engine, working, _state, _path, _original, report, _between = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    parent = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    assert run_test_iteration(engine) == 0
+    control = engine.control_worktree
+    done = git(control, "rev-parse", "HEAD").stdout.strip()
+    assert engine._accepted_integration_commit_is_exact(done, "T-1", parent)
+    forged = git(
+        control, "commit-tree", f"{done}^{{tree}}", "-p", parent,
+        "-p", report["code_base_head"], "-m", "extra-parent DONE",
+    ).stdout.strip()
+    assert not engine._accepted_integration_commit_is_exact(forged, "T-1", parent)
+    canonical = git(
+        control, "ls-remote", "origin", "refs/heads/devlegate/control",
+    ).stdout.split()[0]
+    assert canonical == done
+
+
+def test_unknown_product_ancestry_preserves_exact_pending_subject(
+    tmp_path, monkeypatch,
+):
+    engine, working, state, _path, _original, report, _between = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    integrate = engine._integrate_accepted
+
+    def interrupt(*_args, **_kwargs):
+        raise SystemExit("before product observation")
+
+    monkeypatch.setattr(engine, "_integrate_accepted", interrupt)
+    with pytest.raises(SystemExit, match="before product observation"):
+        run_test_iteration(engine)
+    pending = state_payload(state)["accepted_integration"]
+    monkeypatch.setattr(engine, "_integrate_accepted", integrate)
+    ancestry = runtime.is_ancestor
+
+    def unavailable(repo, ancestor, descendant, **kwargs):
+        if repo == working and (ancestor, descendant) == (
+            report["code_base_head"], report["workspace_head"],
+        ):
+            raise GitAncestryError("object observation unavailable")
+        return ancestry(repo, ancestor, descendant, **kwargs)
+
+    monkeypatch.setattr(runtime, "is_ancestor", unavailable)
+    monkeypatch.setattr(
+        runtime, "push_refs",
+        lambda *_a, **_k: pytest.fail("unknown ancestry published"),
+    )
+    with pytest.raises(DevlegateError, match="product history could not be observed"):
+        run_test_iteration(engine)
+    assert state_payload(state)["accepted_integration"] == pending
+    assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
+    observed = git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
+    assert observed == report["code_base_head"]
+
+
+def test_same_tree_is_not_exact_accepted_checkpoint(tmp_path, monkeypatch):
+    engine, working, state, _path, _original, report, _between = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    base, head = report["code_base_head"], report["workspace_head"]
+    other = git(
+        working, "commit-tree", f"{head}^{{tree}}", "-p", base,
+        "-m", "same tree but not reviewed H",
+    ).stdout.strip()
+    assert other != head
+    assert git(working, "rev-parse", f"{other}^{{tree}}").stdout == git(
+        working, "rev-parse", f"{head}^{{tree}}",
+    ).stdout
+    git(working, "push", "origin", f"{other}:refs/heads/main")
+    with pytest.raises(DevlegateError, match="incompatible with the exact accepted"):
+        run_test_iteration(engine)
+    observed = git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
+    assert observed == other
+    assert state_payload(state)["accepted_integration"]["execution_id"] == (
+        report["execution_id"]
+    )
+    assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
+    assert git(working, "rev-list", "--merges", "--all").stdout == ""
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    ["intact", "checkpoint-missing", "publication-missing", "wrong-generation"],
+)
+def test_disposable_checkout_is_not_delivery_authority(tmp_path, monkeypatch, evidence):
+    engine, working, state, _path, _original, report, _between = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    binding = ResourceBinding.for_execution(
+        engine.recovery_workspace_manager("T-1"), report["execution_id"],
+    )
+    # Remove the disposable original through Git. Independent SQLite admission,
+    # operation receipts, candidate publication and control evidence remain.
+    git(working, "worktree", "remove", binding.manager.path)
+    if evidence != "intact":
+        operation = "checkpoint" if evidence == "checkpoint-missing" else "publication"
+        receipt_path = next(binding.directory.glob(f"{operation}*-receipt.json"))
+        if evidence == "wrong-generation":
+            receipt = json.loads(receipt_path.read_text())
+            receipt["generation"] = "0" * 64
+            receipt_path.write_text(json.dumps(receipt))
+        else:
+            receipt_path.unlink()
+        with pytest.raises(DevlegateError, match="receipt missing|mismatched identity"):
+            run_test_iteration(engine)
+        observed = git(
+            working, "ls-remote", "origin", "refs/heads/main",
+        ).stdout.split()[0]
+        assert observed == report["code_base_head"]
+        assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
+        assert state_payload(state)["accepted_integration"]["execution_id"] == (
+            report["execution_id"]
+        )
+    else:
+        assert run_test_iteration(engine) == 0
+        observed = git(
+            working, "ls-remote", "origin", "refs/heads/main",
+        ).stdout.split()[0]
+        assert observed == report["workspace_head"]
+        assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
+        assert engine._runtime_store.open_cycle("T-1") is None
+
+
+def test_observed_rewind_cannot_republish_accepted_checkpoint(tmp_path, monkeypatch):
+    engine, working, state, _path, _original, report, _between = accepted_execution(
+        tmp_path, monkeypatch, advance_base=True,
+    )
+    # Cut after actual acceptance admission so replay owns the original subject.
+    integrate = engine._integrate_accepted
+
+    def interrupt(*_args, **_kwargs):
+        raise SystemExit("before product observation")
+
+    monkeypatch.setattr(engine, "_integrate_accepted", interrupt)
+    with pytest.raises(SystemExit, match="before product observation"):
+        run_test_iteration(engine)
+    pending = state_payload(state)["accepted_integration"]
+    monkeypatch.setattr(engine, "_integrate_accepted", integrate)
+    base = report["code_base_head"]
+    rewind = git(working, "rev-parse", f"{base}^").stdout.strip()
+    git(
+        working, "push", "origin", f"{rewind}:refs/heads/main",
+        f"--force-with-lease=refs/heads/main:{base}",
+    )
+    with pytest.raises(
+        DevlegateError, match="before or diverged from the accepted base",
+    ):
+        run_test_iteration(engine)
+    observed = git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
+    assert observed == rewind
+    assert state_payload(state)["accepted_integration"] == pending
+    assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
+    assert not (engine.control_worktree / "kanban/done/T-1.md").exists()
+
+
+def test_cleanup_refusal_preserves_wip_after_exact_done(tmp_path, monkeypatch):
+    engine, working, state, _path, _original, report, _between = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    binding = ResourceBinding.for_execution(
+        engine.recovery_workspace_manager("T-1"), report["execution_id"],
+    )
+    wip = binding.manager.path / "last.txt"
+    wip.write_text("post-review WIP to preserve\n")
+    assert run_test_iteration(engine) == 0
+    assert wip.read_text() == "post-review WIP to preserve\n"
+    assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
+    assert engine._runtime_store.open_cycle("T-1") is None
+    assert state_payload(state).get("accepted_integration") is None
+    product = git(working, "ls-remote", "origin", "refs/heads/main").stdout
+    done = git(engine.control_worktree, "rev-parse", "HEAD").stdout
+    monkeypatch.setattr(
+        runtime, "push_refs",
+        lambda *_args, **_kwargs: pytest.fail("completed delivery replayed"),
+    )
+    assert run_test_iteration(engine) == 0
+    assert git(working, "ls-remote", "origin", "refs/heads/main").stdout == product
+    assert git(engine.control_worktree, "rev-parse", "HEAD").stdout == done
+    assert wip.read_text() == "post-review WIP to preserve\n"
+
+
+@pytest.mark.parametrize("already_in_product", [False, True])
+def test_local_ref_cannot_substitute_for_candidate_publication(
+    tmp_path, monkeypatch, already_in_product,
+):
+    engine, working, state, _path, _original, report, _between = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    head = report["workspace_head"]
+    if already_in_product:
+        git(working, "push", "origin", f"{head}:refs/heads/main")
+    candidate_ref = f"refs/heads/{report['execution_branch']}"
+    git(
+        working, "push", "origin", f":{candidate_ref}",
+        f"--force-with-lease={candidate_ref}:{head}",
+    )
+    assert git(working, "rev-parse", candidate_ref).stdout.strip() == head
+    original_push = runtime.push_refs
+
+    def control_only(repo, remote, refspec, **kwargs):
+        if refspec.endswith(":refs/heads/main"):
+            pytest.fail("missing candidate publication pushed product")
+        return original_push(repo, remote, refspec, **kwargs)
+
+    monkeypatch.setattr(runtime, "push_refs", control_only)
+    if already_in_product:
+        # Only the control publication remains; no candidate republish is needed.
+        assert run_test_iteration(engine) == 0
+        assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
+    else:
+        with pytest.raises(DevlegateError, match="unavailable upstream"):
+            run_test_iteration(engine)
+        assert state_payload(state)["accepted_integration"]["execution_id"] == (
+            report["execution_id"]
+        )
+        assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
+        observed = git(
+            working, "ls-remote", "origin", "refs/heads/main",
+        ).stdout.split()[0]
+        assert observed == report["code_base_head"]

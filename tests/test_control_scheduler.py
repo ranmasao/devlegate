@@ -1100,21 +1100,14 @@ def test_interleaved_generations_keep_distinct_admission_provenance(
     assert json.loads(second_report.read_text())["code_base_head"] == advanced_product
 
 
-@pytest.mark.parametrize("crash_after_push", [False, True])
-def test_descendant_integration_replays_interrupted_product_merge(
-    tmp_path, monkeypatch, crash_after_push
+@pytest.mark.parametrize("cut", ["before", "after", "after-forward"])
+def test_exact_integration_replays_interrupted_product_push(
+    tmp_path, monkeypatch, cut
 ):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    publisher = tmp_path / "product-publisher"
-    origin = git(working, "remote", "get-url", "origin").stdout.strip()
-    git(working, "clone", origin, publisher)
-    git(publisher, "checkout", "main")
-    git(publisher, "config", "user.email", "test@example.com")
-    git(publisher, "config", "user.name", "Test User")
-
     def worker(workspace, _prompt, **_kwargs):
         (workspace.path / "implementation.txt").write_text("worker\n")
         return WorkerRunResult(
@@ -1123,50 +1116,68 @@ def test_descendant_integration_replays_interrupted_product_merge(
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
     assert run_test_iteration(devlegate) == 0
-    (publisher / "parallel.txt").write_text("parallel\n")
-    git(publisher, "add", "parallel.txt")
-    git(publisher, "commit", "-m", "parallel product advance after review admission")
-    git(publisher, "push", "origin", "main")
+    execution = next((state / "worktrees").glob("*/work/T-1"))
+    checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
     control = next((state / "worktrees").glob("*/control"))
     (control / "kanban/review/T-1.md").rename(control / "kanban/accepted/T-1.md")
     git(control, "add", "-A")
     git(control, "commit", "-m", "accept T-1")
     git(control, "push", "origin", "devlegate/control")
     original_push = runtime.push_refs
+    successful_pushes = []
 
     def interrupting_push(repo, remote, refspec, **kwargs):
         if repo == devlegate.repo and "refs/heads/main" in refspec:
-            if crash_after_push:
+            assert refspec == f"{checkpoint}:refs/heads/main"
+            if cut != "before":
                 result = original_push(repo, remote, refspec, **kwargs)
                 assert result.returncode == 0
-            raise SystemExit("interrupted descendant integration")
+                successful_pushes.append(refspec)
+            raise SystemExit("interrupted exact integration")
         return original_push(repo, remote, refspec, **kwargs)
 
     monkeypatch.setattr(runtime, "push_refs", interrupting_push)
-    with pytest.raises(SystemExit, match="interrupted descendant integration"):
+    with pytest.raises(SystemExit, match="interrupted exact integration"):
         run_test_iteration(devlegate)
     payload = state_payload(state)
-    assert payload["accepted_integration"]["product_transition"]["status"] == "merged"
-    monkeypatch.setattr(runtime, "push_refs", original_push)
+    pending = payload["accepted_integration"]
+    assert pending["checkpoint"] == checkpoint
+    assert "product_transition" not in pending
+    expected_product = checkpoint
+    if cut == "after-forward":
+        expected_product = git(
+            working, "commit-tree", f"{checkpoint}^{{tree}}", "-p", checkpoint,
+            "-m", "ordinary advance after lost product response",
+        ).stdout.strip()
+        git(working, "push", "origin", f"{expected_product}:refs/heads/main")
+
+    def replay_push(repo, remote, refspec, **kwargs):
+        result = original_push(repo, remote, refspec, **kwargs)
+        if repo == devlegate.repo and "refs/heads/main" in refspec:
+            assert result.returncode == 0
+            successful_pushes.append(refspec)
+        return result
+
+    monkeypatch.setattr(runtime, "push_refs", replay_push)
     restarted = Devlegate(config)
     assert run_test_iteration(restarted) == 0
     product_head = git(
         working, "ls-remote", "origin", "refs/heads/main"
     ).stdout.split()[0]
-    assert (
-        git(working, "merge-base", "--is-ancestor", "HEAD", product_head).returncode
-        == 0
-    )
+    assert product_head == expected_product
+    assert successful_pushes == [f"{checkpoint}:refs/heads/main"]
     assert (
         git(working, "show", f"{product_head}:implementation.txt").stdout
         == "worker\n"
     )
-    assert git(working, "show", f"{product_head}:parallel.txt").stdout == "parallel\n"
     assert (control / "kanban/done/T-1.md").is_file()
+    assert state_payload(state).get("accepted_integration") is None
+    assert restarted._runtime_store.open_cycle("T-1") is None
 
 
-def test_descendant_integration_conflict_preserves_checkpoint_evidence(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_incompatible_product_holds_exact_checkpoint_without_transformation(
+    tmp_path, monkeypatch, conflicting
 ):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
@@ -1189,8 +1200,9 @@ def test_descendant_integration_conflict_preserves_checkpoint_evidence(
     assert run_test_iteration(devlegate) == 0
     execution = next((state / "worktrees").glob("*/work/T-1"))
     checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
-    (publisher / "implementation.txt").write_text("publisher\n")
-    git(publisher, "add", "implementation.txt")
+    filename = "implementation.txt" if conflicting else "parallel.txt"
+    (publisher / filename).write_text("publisher\n")
+    git(publisher, "add", filename)
     git(publisher, "commit", "-m", "conflicting product advance")
     git(publisher, "push", "origin", "main")
     product_head = git(publisher, "rev-parse", "HEAD").stdout.strip()
@@ -1200,14 +1212,14 @@ def test_descendant_integration_conflict_preserves_checkpoint_evidence(
     git(control, "commit", "-m", "accept T-1")
     git(control, "push", "origin", "devlegate/control")
 
-    with pytest.raises(DevlegateError, match="conflicts with accepted checkpoint"):
+    with pytest.raises(DevlegateError, match="incompatible with the exact accepted"):
         run_test_iteration(devlegate)
 
     payload = state_payload(state)
-    transition = payload["accepted_integration"]["product_transition"]
-    assert transition["status"] == "merging"
-    assert transition["predecessor"] == product_head
-    assert git(working, "rev-parse", "HEAD").stdout.strip() == product_head
+    pending = payload["accepted_integration"]
+    assert pending["checkpoint"] == checkpoint
+    assert "product_transition" not in pending
+    local_head = git(working, "rev-parse", "HEAD").stdout.strip()
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == checkpoint
     assert (
         git(working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1")
@@ -1221,20 +1233,23 @@ def test_descendant_integration_conflict_preserves_checkpoint_evidence(
     assert (control / "kanban/accepted/T-1.md").is_file()
     assert not (control / "kanban/done/T-1.md").exists()
 
-    # A restart must retain the durable merge intent rather than treating the
-    # aborted local merge as a completed product publication.
+    # Even disjoint, clean divergence must not produce an unreviewed merge.
+    assert git(working, "rev-list", "--merges", "--all").stdout == ""
     restarted = Devlegate(config)
-    with pytest.raises(DevlegateError, match="conflicts with accepted checkpoint"):
+    with pytest.raises(DevlegateError, match="incompatible with the exact accepted"):
         run_test_iteration(restarted)
-    replay = state_payload(state)["accepted_integration"]["product_transition"]
-    assert replay == transition
-    assert git(working, "rev-parse", "HEAD").stdout.strip() == product_head
+    replay = state_payload(state)["accepted_integration"]
+    assert replay == pending
+    assert git(working, "rev-parse", "HEAD").stdout.strip() == local_head
+    assert restarted._runtime_store.open_cycle("T-1").execution_id == (
+        pending["execution_id"]
+    )
     assert (control / "kanban/accepted/T-1.md").is_file()
     assert not (control / "kanban/done/T-1.md").exists()
 
 
 @pytest.mark.parametrize("outcome", ["lease-lost", "ambiguous-success"])
-def test_descendant_integration_push_outcomes_preserve_exact_publication_proof(
+def test_exact_integration_push_outcomes_preserve_exact_publication_proof(
     tmp_path, monkeypatch, outcome
 ):
     working, config, state = control_fixture(tmp_path)
@@ -1287,7 +1302,11 @@ def test_descendant_integration_push_outcomes_preserve_exact_publication_proof(
 
     monkeypatch.setattr(runtime, "push_refs", push_with_outcome)
     if outcome == "lease-lost":
-        with pytest.raises(DevlegateError, match="product branch changed"):
+        # The competing tip is not locally available at the lost-lease cut.
+        # Missing ancestry must be uncertainty, not inferred non-inclusion.
+        with pytest.raises(
+            DevlegateError, match="product history could not be observed",
+        ):
             run_test_iteration(devlegate)
         assert contender is not None
         assert (
@@ -1299,17 +1318,16 @@ def test_descendant_integration_push_outcomes_preserve_exact_publication_proof(
         assert pending.get("product_transition") is None
 
         restarted = Devlegate(config)
-        assert run_test_iteration(restarted) == 0
+        with pytest.raises(
+            DevlegateError, match="incompatible with the exact accepted",
+        ):
+            run_test_iteration(restarted)
         product_head = git(
             working, "ls-remote", "origin", "refs/heads/main"
         ).stdout.split()[0]
-        assert (
-            git(
-                working, "merge-base", "--is-ancestor", checkpoint, product_head
-            ).returncode
-            == 0
-        )
-        assert (control / "kanban/done/T-1.md").is_file()
+        assert product_head == contender
+        assert (control / "kanban/accepted/T-1.md").is_file()
+        assert not (control / "kanban/done/T-1.md").exists()
     else:
         assert run_test_iteration(devlegate) == 0
         product_head = git(

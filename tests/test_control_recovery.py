@@ -337,6 +337,19 @@ def test_accepted_integration_state_requires_idle_and_exact_identity():
             },
         }
     )
+    # Retired post-ACCEPT merge effects have no replay or compatibility decoder.
+    for status in ("merging", "merged", "published"):
+        with pytest.raises(DevlegateError, match="invalid accepted integration state"):
+            runtime.ServiceEngine._validate_state_invariant({
+                "phase": "idle",
+                "accepted_integration": {
+                    **complete,
+                    "product_transition": {
+                        "status": status, "admitted_base": "e" * 40,
+                        "predecessor": "f" * 40, "integration": "a" * 40,
+                    },
+                },
+            })
 
 def test_product_authorization_requires_full_commit_id(tmp_path, monkeypatch):
     working, config, _state = control_fixture(tmp_path)

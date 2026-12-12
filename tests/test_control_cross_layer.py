@@ -4,8 +4,6 @@
 # ruff: noqa: F403, F405, I001
 """Cross-layer control probes; stronger service companions remain authoritative."""
 
-from dataclasses import replace
-
 from _control_support import *  # noqa: F403,F405
 from devlegate.git import resolve_commit
 
@@ -321,69 +319,22 @@ def test_accepted_ticket_uses_newest_review_generation_at_same_checkpoint(
     review = control / "kanban/review/T-1.md"
     first = ExecutionReportStore(control).list("T-1")[0]
 
-    review.rename(control / "kanban/todo/T-1.md")
-    git(control, "add", "-A")
-    git(control, "commit", "-m", "retry review generation")
-    retry_parent = git(control, "rev-parse", "HEAD").stdout.strip()
+    from test_rework_handoff import publish_rework
 
-    from devlegate.resource_binding import ResourceBinding
+    publish_rework(devlegate, first)
 
-    with devlegate._lock():
-        prior = devlegate._execution_generation_binding()
-        current = ResourceBinding.plan(
-            prior.manager, execution_id="retry-generation", base=first.code_base_head,
-            control=retry_parent,
-            ticket_blob=git(
-                control, "rev-parse", "HEAD:kanban/todo/T-1.md"
-            ).stdout.strip(),
-            remote="origin", remote_head=first.workspace_head,
+    def unchanged_worker(_workspace, _prompt, **_kwargs):
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "revalidated exact checkpoint", (), ()),
+            None,
         )
-        current.intent.update({
-            "predecessor_execution": first.execution_id,
-            "predecessor_generation": prior.intent["generation"],
-        })
-        admit_binding(devlegate, current, preceding_execution=first.execution_id)
-        current.prepare_handoff(prior, remote_head=first.workspace_head)
-        devlegate._save_state("idle")
-    second = replace(
-        first, execution_id="retry-generation", control_head=retry_parent,
-        resource_generation=current.intent["generation"],
-    )
-    ExecutionReportStore(control).write(second)
-    (control / "kanban/todo/T-1.md").rename(review)
-    git(control, "add", "-A")
-    git(control, "commit", "-m", "publish retry generation")
-    publication = git(control, "rev-parse", "HEAD").stdout.strip()
-    from devlegate.runtime_store import ReportPublication
 
-    with devlegate._lock():
-        devlegate._save_state(
-            "idle",
-            publications=(ReportPublication(
-                execution_id=second.execution_id,
-                publication_commit=publication,
-                report_blob=git(
-                    control, "rev-parse",
-                    f"{publication}:executions/T-1/{second.execution_id}.json",
-                ).stdout.strip(),
-                report_artifact=second.report_artifact,
-                artifact_blob=(
-                    git(
-                        control, "rev-parse",
-                        f"{publication}:{second.report_artifact}",
-                    ).stdout.strip()
-                    if second.report_artifact is not None else None
-                ),
-                publication_kind="review",
-                reviewed_spec_blob=git(
-                    control, "rev-parse", f"{publication}:kanban/review/T-1.md"
-                ).stdout.strip(),
-                checkpoint=second.workspace_head,
-                code_base_head=second.code_base_head,
-                control_head=second.control_head,
-                conclusion="completed",
-            ),),
-        )
+    monkeypatch.setattr(devlegate._workers, "run", unchanged_worker)
+    assert run_test_iteration(devlegate) == 0
+    second = ExecutionReportStore(control).read("T-1", devlegate._state["execution_id"])
+    assert second.execution_id != first.execution_id
+    assert second.resource_generation != first.resource_generation
+    assert second.workspace_head == first.workspace_head
 
     review.rename(control / "kanban/accepted/T-1.md")
     git(control, "add", "-A")
@@ -392,7 +343,8 @@ def test_accepted_ticket_uses_newest_review_generation_at_same_checkpoint(
 
     assert run_test_iteration(devlegate) == 0
     message = git(control, "log", "-1", "--format=%B").stdout
-    assert "Devlegate-Execution: retry-generation" in message
+    assert f"Devlegate-Execution: {second.execution_id}" in message
+    assert f"Devlegate-Execution: {first.execution_id}" not in message
 
 def test_integrated_ticket_does_not_suppress_next_runnable_ticket(
     tmp_path, monkeypatch
