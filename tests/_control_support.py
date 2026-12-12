@@ -89,13 +89,10 @@ def git(cwd, *args):
     )
 
 def state_payload(state_dir):
+    from devlegate.runtime_store import SQLiteRuntimeStore
+
     database = next(state_dir.glob("*.sqlite3"))
-    connection = sqlite3.connect(database)
-    payload = connection.execute(
-        "SELECT payload FROM runtime_state WHERE id = 1"
-    ).fetchone()[0]
-    connection.close()
-    return json.loads(payload)
+    return SQLiteRuntimeStore(state_dir, database.stem).load()
 
 def state_admission(state_dir, execution_id=None):
     from devlegate.runtime_store import SQLiteRuntimeStore

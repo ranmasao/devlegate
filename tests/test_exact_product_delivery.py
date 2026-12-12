@@ -4,6 +4,7 @@
 """Exact post-ACCEPT product identities against a real bare remote."""
 
 import json
+import sqlite3
 
 import pytest
 from _control_support import (
@@ -108,7 +109,7 @@ def test_exact_product_positions(tmp_path, monkeypatch, position):
     assert path.read_bytes() == original
     assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
     assert engine._runtime_store.open_cycle("T-1") is None
-    assert state_payload(state).get("accepted_integration") is None
+    assert state_payload(state).get("delivery") is None
     assert git(working, "rev-list", "--merges", "--all").stdout == ""
 
 
@@ -146,7 +147,7 @@ def test_unknown_product_ancestry_preserves_exact_pending_subject(
     monkeypatch.setattr(engine, "_integrate_accepted", interrupt)
     with pytest.raises(SystemExit, match="before product observation"):
         run_test_iteration(engine)
-    pending = state_payload(state)["accepted_integration"]
+    pending = state_payload(state)["delivery"]
     monkeypatch.setattr(engine, "_integrate_accepted", integrate)
     ancestry = runtime.is_ancestor
 
@@ -164,7 +165,7 @@ def test_unknown_product_ancestry_preserves_exact_pending_subject(
     )
     with pytest.raises(DevlegateError, match="product history could not be observed"):
         run_test_iteration(engine)
-    assert state_payload(state)["accepted_integration"] == pending
+    assert state_payload(state)["delivery"] == pending
     assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
     observed = git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
     assert observed == report["code_base_head"]
@@ -188,7 +189,7 @@ def test_same_tree_is_not_exact_accepted_checkpoint(tmp_path, monkeypatch):
         run_test_iteration(engine)
     observed = git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
     assert observed == other
-    assert state_payload(state)["accepted_integration"]["execution_id"] == (
+    assert state_payload(state)["delivery"]["execution_id"] == (
         report["execution_id"]
     )
     assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
@@ -225,7 +226,7 @@ def test_disposable_checkout_is_not_delivery_authority(tmp_path, monkeypatch, ev
         ).stdout.split()[0]
         assert observed == report["code_base_head"]
         assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
-        assert state_payload(state)["accepted_integration"]["execution_id"] == (
+        assert state_payload(state)["delivery"]["execution_id"] == (
             report["execution_id"]
         )
     else:
@@ -251,7 +252,7 @@ def test_observed_rewind_cannot_republish_accepted_checkpoint(tmp_path, monkeypa
     monkeypatch.setattr(engine, "_integrate_accepted", interrupt)
     with pytest.raises(SystemExit, match="before product observation"):
         run_test_iteration(engine)
-    pending = state_payload(state)["accepted_integration"]
+    pending = state_payload(state)["delivery"]
     monkeypatch.setattr(engine, "_integrate_accepted", integrate)
     base = report["code_base_head"]
     rewind = git(working, "rev-parse", f"{base}^").stdout.strip()
@@ -265,7 +266,7 @@ def test_observed_rewind_cannot_republish_accepted_checkpoint(tmp_path, monkeypa
         run_test_iteration(engine)
     observed = git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
     assert observed == rewind
-    assert state_payload(state)["accepted_integration"] == pending
+    assert state_payload(state)["delivery"] == pending
     assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
     assert not (engine.control_worktree / "kanban/done/T-1.md").exists()
 
@@ -283,7 +284,7 @@ def test_cleanup_refusal_preserves_wip_after_exact_done(tmp_path, monkeypatch):
     assert wip.read_text() == "post-review WIP to preserve\n"
     assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
     assert engine._runtime_store.open_cycle("T-1") is None
-    assert state_payload(state).get("accepted_integration") is None
+    assert state_payload(state).get("delivery") is None
     product = git(working, "ls-remote", "origin", "refs/heads/main").stdout
     done = git(engine.control_worktree, "rev-parse", "HEAD").stdout
     monkeypatch.setattr(
@@ -297,8 +298,9 @@ def test_cleanup_refusal_preserves_wip_after_exact_done(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("already_in_product", [False, True])
+@pytest.mark.parametrize("disposable_resources", ["local-ref", "absent"])
 def test_local_ref_cannot_substitute_for_candidate_publication(
-    tmp_path, monkeypatch, already_in_product,
+    tmp_path, monkeypatch, already_in_product, disposable_resources,
 ):
     engine, working, state, _path, _original, report, _between = accepted_execution(
         tmp_path, monkeypatch,
@@ -312,6 +314,12 @@ def test_local_ref_cannot_substitute_for_candidate_publication(
         f"--force-with-lease={candidate_ref}:{head}",
     )
     assert git(working, "rev-parse", candidate_ref).stdout.strip() == head
+    if disposable_resources == "absent":
+        binding = ResourceBinding.for_execution(
+            engine.recovery_workspace_manager("T-1"), report["execution_id"],
+        )
+        git(working, "worktree", "remove", binding.manager.path)
+        git(working, "update-ref", "-d", candidate_ref, head)
     original_push = runtime.push_refs
 
     def control_only(repo, remote, refspec, **kwargs):
@@ -327,7 +335,7 @@ def test_local_ref_cannot_substitute_for_candidate_publication(
     else:
         with pytest.raises(DevlegateError, match="unavailable upstream"):
             run_test_iteration(engine)
-        assert state_payload(state)["accepted_integration"]["execution_id"] == (
+        assert state_payload(state)["delivery"]["execution_id"] == (
             report["execution_id"]
         )
         assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
@@ -335,3 +343,145 @@ def test_local_ref_cannot_substitute_for_candidate_publication(
             working, "ls-remote", "origin", "refs/heads/main",
         ).stdout.split()[0]
         assert observed == report["code_base_head"]
+
+
+@pytest.mark.parametrize("cut", [
+    "intent", "product-reply", "settlement", "local-done", "done-reply",
+])
+def test_native_delivery_real_effect_cuts_converge(tmp_path, monkeypatch, cut):
+    engine, working, state, path, original, report, _ = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    counts = {"product": 0, "done": 0, "commit": 0}
+    push = runtime.push_refs
+    commit = runtime.git_commit
+    save = engine._save_state
+    interrupted = False
+
+    def counted_push(repo, remote, refspec, **kwargs):
+        nonlocal interrupted
+        result = push(repo, remote, refspec, **kwargs)
+        if not refspec.endswith((":refs/heads/main", ":refs/heads/devlegate/control")):
+            return result
+        effect = "product" if refspec.endswith(":refs/heads/main") else "done"
+        counts[effect] += result.returncode == 0
+        if not interrupted and cut == {
+            "product": "product-reply", "done": "done-reply",
+        }[effect]:
+            interrupted = True
+            raise SystemExit(cut)
+        return result
+
+    def counted_commit(repo, message, **kwargs):
+        nonlocal interrupted
+        result = commit(repo, message, **kwargs)
+        counts["commit"] += result.returncode == 0
+        if not interrupted and cut == "local-done":
+            interrupted = True
+            raise SystemExit(cut)
+        return result
+
+    def cut_save(phase, **fields):
+        nonlocal interrupted
+        save(phase, **fields)
+        update = fields.get("delivery_update")
+        if update is not None and not interrupted and (
+            (cut == "intent" and update.product_expected_old is not None)
+            or (cut == "settlement" and update.product_settled_tip is not None)
+        ):
+            interrupted = True
+            raise SystemExit(cut)
+
+    monkeypatch.setattr(runtime, "push_refs", counted_push)
+    monkeypatch.setattr(runtime, "git_commit", counted_commit)
+    monkeypatch.setattr(engine, "_save_state", cut_save)
+    with pytest.raises(SystemExit, match=cut):
+        run_test_iteration(engine)
+    pending = state_payload(state)["delivery"]
+    assert pending["execution_id"] == report["execution_id"]
+    assert pending["product_expected_old"] == report["code_base_head"]
+    if cut in {"settlement", "local-done", "done-reply"}:
+        assert pending["product_settled_tip"] == report["workspace_head"]
+    restarted = Devlegate(engine.env_file)
+    assert run_test_iteration(restarted) == 0
+    assert counts == {"product": 1, "done": 1, "commit": 1}
+    assert state_payload(state).get("delivery") is None
+    assert restarted._runtime_store.open_cycle("T-1") is None
+    assert path.read_bytes() == original
+    with sqlite3.connect(restarted._runtime_store.path) as connection:
+        row = connection.execute(
+            "SELECT d.completed, p.code_base_head, p.checkpoint, d.done_commit "
+            "FROM delivery d JOIN report_publication p USING (execution_id)",
+        ).fetchone()
+        assert row[:3] == (1, report["code_base_head"], report["workspace_head"])
+        assert row[3] == git(
+            restarted.control_worktree, "rev-parse", "HEAD",
+        ).stdout.strip()
+
+
+@pytest.mark.parametrize("zero_forward", [False, True])
+def test_native_settled_product_rewind_refuses_republication(
+    tmp_path, monkeypatch, zero_forward,
+):
+    engine, working, state, _path, _original, report, _ = accepted_execution(
+        tmp_path, monkeypatch, zero=zero_forward,
+    )
+    product_tip = report["workspace_head"]
+    if zero_forward:
+        product_tip = git(
+            working, "commit-tree", f"{product_tip}^{{tree}}", "-p", product_tip,
+            "-m", "forward zero-delta settlement",
+        ).stdout.strip()
+        git(working, "push", "origin", f"{product_tip}:refs/heads/main")
+    complete = engine._complete_accepted
+
+    def cut(*_args):
+        raise SystemExit("before DONE")
+
+    monkeypatch.setattr(engine, "_complete_accepted", cut)
+    with pytest.raises(SystemExit, match="before DONE"):
+        run_test_iteration(engine)
+    pending = state_payload(state)["delivery"]
+    assert pending["product_settled_tip"] == product_tip
+    git(working, "push", "origin", f"{report['code_base_head']}:refs/heads/main",
+        f"--force-with-lease=refs/heads/main:{product_tip}")
+    monkeypatch.setattr(engine, "_complete_accepted", complete)
+    monkeypatch.setattr(runtime, "push_refs", lambda *_a, **_k: (
+        pytest.fail("republication")
+    ))
+    restarted = Devlegate(engine.env_file)
+    with pytest.raises(DevlegateError, match="rewritten or rewound"):
+        run_test_iteration(restarted)
+    assert state_payload(state)["delivery"] == pending
+    assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
+
+
+def test_native_product_intent_refuses_stale_owner_revision(tmp_path, monkeypatch):
+    engine, working, state, _path, _original, report, _ = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    observe = runtime.remote_ref
+    stale = False
+
+    def competing_revision(repo, remote, ref, **kwargs):
+        nonlocal stale
+        result = observe(repo, remote, ref, **kwargs)
+        if (repo == working and ref == "refs/heads/main"
+                and engine._state.get("delivery") is not None and not stale):
+            engine._runtime_store.replace(engine._state)
+            stale = True
+        return result
+
+    monkeypatch.setattr(runtime, "remote_ref", competing_revision)
+    monkeypatch.setattr(runtime, "push_refs", lambda *_a, **_k: (
+        pytest.fail("stale owner published an effect")
+    ))
+    with pytest.raises(
+        DevlegateError, match="generation changed before operational commit",
+    ):
+        run_test_iteration(engine)
+    assert stale
+    pending = state_payload(state)["delivery"]
+    assert pending["execution_id"] == report["execution_id"]
+    assert pending["product_expected_old"] is None
+    assert pending["product_settled_tip"] is None

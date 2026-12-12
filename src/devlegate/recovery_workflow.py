@@ -269,7 +269,7 @@ def recover_lifecycle_report(owner: WorkflowRecoveryCapabilities) -> ExecutionRe
 
 def recover_accepted_integration(owner: WorkflowRecoveryCapabilities) -> int:
     """Replay the accepted-integration transaction after a process crash."""
-    pending = owner.recovery_state().get("accepted_integration")
+    pending = owner.recovery_state().get("delivery")
     if not isinstance(pending, dict) or not isinstance(pending.get("ticket_id"), str):
         raise WorkflowRecoveryError("invalid accepted integration state")
     ticket_id = pending["ticket_id"]
@@ -286,7 +286,6 @@ def recover_accepted_integration(owner: WorkflowRecoveryCapabilities) -> int:
         handled_remote_head=code.remote_head or "",
         handled_control_head=control_head,
         handled_todo_fingerprint=owner.recovery_todo_fingerprint(),
-        accepted_integration=None,
     )
     owner.recovery_publish_ready()
     owner.recovery_log(f"accepted ticket {ticket_id} integrated")

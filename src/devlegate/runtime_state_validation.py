@@ -546,7 +546,9 @@ def validate_state_invariant(state: dict[str, object]) -> None:
         raise DevlegateError("invalid manual retry marker")
     if phase == "idle" and identity is not None:
         raise DevlegateError("invalid idle state: worker identity is still active")
-    accepted_integration = state.get("accepted_integration")
+    if "accepted_integration" in state:
+        raise DevlegateError("obsolete accepted integration aggregate")
+    accepted_integration = state.get("delivery")
     if accepted_integration is not None:
         if phase != "idle":
             raise DevlegateError(
@@ -568,6 +570,9 @@ def validate_state_invariant(state: dict[str, object]) -> None:
                 "control_head",
                 "control_predecessor",
                 "execution_id",
+                "product_expected_old",
+                "product_settled_tip",
+                "done_commit",
             }
             or not (
                 isinstance(accepted_integration.get("ticket_id"), str)

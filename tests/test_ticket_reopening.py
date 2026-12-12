@@ -12,6 +12,7 @@ from devlegate.blackboard_store import BlackboardStore
 from devlegate.execution_result import ExecutionReportStore
 from devlegate.inspection import inspect_object
 from devlegate.runtime import WorkflowBlockedError
+from devlegate.runtime_store import DeliveryUpdate, RuntimeStoreError
 from devlegate.ticket_cycle import latest_reopening
 from devlegate.ticket_reset import admit, advance
 from devlegate.tickets import TicketError
@@ -98,21 +99,20 @@ def test_integrate_reopen_and_repeat(tmp_path, monkeypatch, retained):
     accepted = publish("review", "accepted", review=first)
     if retained:
         monkeypatch.setattr(owner, "_finish_integrated_workspace_cleanup", lambda: None)
-    assert run_test_iteration(owner) == 0
+        acknowledge = owner._acknowledge_done
+        monkeypatch.setattr(owner, "_acknowledge_done", lambda *_a: (
+            _ for _ in ()
+        ).throw(SystemExit("lost ACK")))
+        with pytest.raises(SystemExit, match="lost ACK"):
+            run_test_iteration(owner)
+        monkeypatch.setattr(owner, "_acknowledge_done", acknowledge)
+    else:
+        assert run_test_iteration(owner) == 0
     assert (control / "kanban/done/T-1.md").is_file()
     accepted_disposition = owner._runtime_store.disposition(first.execution_id)
     assert accepted_disposition is not None
     assert accepted_disposition.execution_id == first.execution_id
     assert Path(first.execution_path).exists() == retained
-    if retained:
-        # The done publication survived, but model loss of the acknowledgement.
-        with owner._lock():
-            owner._save_state("idle", accepted_integration={
-                "ticket_id": "T-1", "execution_id": first.execution_id,
-                "checkpoint": first.workspace_head,
-                "control_head": accepted, "control_predecessor": accepted,
-            })
-
     (repo / "other-product-change.txt").write_text("unrelated\n")
     git(repo, "add", "other-product-change.txt")
     git(repo, "commit", "-m", "unrelated product advancement")
@@ -122,7 +122,7 @@ def test_integrate_reopen_and_repeat(tmp_path, monkeypatch, retained):
     owner = Devlegate(config)
     if retained:
         assert run_test_iteration(owner) == 0
-        assert owner._state.get("accepted_integration") is None
+        assert owner._state.get("delivery") is None
         assert Path(first.execution_path).exists()
     else:
         foreign = tmp_path / "foreign"
@@ -207,14 +207,14 @@ def test_integrate_reopen_and_repeat(tmp_path, monkeypatch, retained):
         # A historical acknowledgement from two cycles ago cannot act on the
         # newly admitted workspace, even while the same ticket is accepted.
         with owner._lock():
-            owner._save_state("idle", accepted_integration={
-                "ticket_id": "T-1", "execution_id": first.execution_id,
-                "checkpoint": first.workspace_head,
-                "control_head": accepted, "control_predecessor": accepted,
-            })
-        owner = Devlegate(config)
-        assert run_test_iteration(owner) == 0
-        assert owner._state.get("accepted_integration") is None
+            owner._sync_control()
+        state, revision = owner._runtime_store.observe()
+        with pytest.raises(RuntimeStoreError, match="exact current ACCEPT"):
+            owner._runtime_store.advance_delivery(
+                state, DeliveryUpdate(first.execution_id, accepted_control=accepted),
+                expected_revision=revision,
+            )
+        assert owner._state.get("delivery") is None
         assert (control / "kanban/accepted/T-1.md").is_file()
         assert Path(third.execution_path).is_dir()
     monkeypatch.setattr(owner, "_finish_integrated_workspace_cleanup", lambda: None)

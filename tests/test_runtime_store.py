@@ -10,6 +10,7 @@ import pytest
 
 from devlegate.runtime_store import (
     AdmissionRequest,
+    DeliveryUpdate,
     ReportPublication,
     ResourceAuthorization,
     ReviewDisposition,
@@ -44,7 +45,7 @@ def test_sqlite_store_configures_schema_and_pragmas(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = store._connect(read_only=False)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
     assert connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_state'"
     ).fetchone() == ("runtime_state",)
@@ -618,6 +619,116 @@ def disposition(execution_id, *, applicability="applicable", verified="8" * 40,
         execution_id, "rework", "5" * 40, "2" * 40, current, "5" * 40,
         "7" * 40, ("5" * 40,), applicability, verified,
     )
+
+
+def delivery_store(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "delivery")
+    request = admission("accepted-execution")
+    admit(store, request)
+    state, revision = store.observe()
+    store.replace(
+        {**state, "phase": "idle"}, expected_revision=revision,
+        publications=(publication(request.execution_id),),
+        dispositions=(replace(disposition(request.execution_id),
+                              disposition="accept", transitions=()),),
+    )
+    return store, request.execution_id
+
+
+def advance_delivery(store, execution, **fields):
+    state, revision = store.observe()
+    store.advance_delivery(state, DeliveryUpdate(execution, **fields),
+                           expected_revision=revision)
+
+
+def test_delivery_exact_subject_cas_and_unique_admission(tmp_path):
+    store, execution = delivery_store(tmp_path)
+    original, revision = store.observe()
+    for subject, control in (("missing", "8" * 40), (execution, "7" * 40)):
+        with pytest.raises(RuntimeStoreError):
+            store.advance_delivery(
+                original, DeliveryUpdate(subject, accepted_control=control),
+                expected_revision=revision,
+            )
+        assert store.observe() == (original, revision)
+    advance_delivery(store, execution, accepted_control="8" * 40)
+    with pytest.raises(RuntimeStoreError, match="generation changed"):
+        store.advance_delivery(
+            original, DeliveryUpdate(execution, product_expected_old="c" * 40),
+            expected_revision=revision,
+        )
+    with pytest.raises(RuntimeStoreError, match="exact current ACCEPT"):
+        advance_delivery(store, execution, accepted_control="8" * 40)
+    with sqlite3.connect(store.path) as connection:
+        assert "delivery" not in connection.execute(
+            "SELECT payload FROM runtime_state",
+        ).fetchone()[0]
+    assert store.load()["delivery"]["execution_id"] == execution
+
+
+def test_delivery_monotonic_settlement_and_atomic_cycle_closure(tmp_path, monkeypatch):
+    store, execution = delivery_store(tmp_path)
+    advance_delivery(store, execution, accepted_control="8" * 40)
+    with pytest.raises(RuntimeStoreError):
+        advance_delivery(store, execution, control_parent="8" * 40)
+    advance_delivery(store, execution, product_expected_old="c" * 40)
+    advance_delivery(store, execution, product_settled_tip="3" * 40)
+    for fields in (
+        {"product_settled_tip": "4" * 40}, {"product_expected_old": "4" * 40},
+    ):
+        with pytest.raises(RuntimeStoreError, match="monotonic"):
+            advance_delivery(store, execution, **fields)
+    advance_delivery(store, execution, control_parent="8" * 40)
+    advance_delivery(store, execution, done_commit="6" * 40)
+    before = store.observe()
+    commit = store._commit
+    monkeypatch.setattr(store, "_commit", lambda _c: (
+        _ for _ in ()
+    ).throw(OSError("cut")))
+    with pytest.raises(RuntimeStoreError, match="cut"):
+        advance_delivery(store, execution, completed=True)
+    assert store.observe() == before
+    assert store.open_cycle("TASK-1") is not None
+    monkeypatch.setattr(store, "_commit", commit)
+    advance_delivery(store, execution, completed=True)
+    assert store.open_cycle("TASK-1") is None
+    assert store.load().get("delivery") is None
+    with sqlite3.connect(store.path) as connection:
+        assert connection.execute(
+            "SELECT product_expected_old, product_settled_tip, control_parent, "
+            "done_commit, "
+            "completed FROM delivery WHERE execution_id = ?", (execution,),
+        ).fetchone() == ("c" * 40, "3" * 40, "8" * 40, "6" * 40, 1)
+    with pytest.raises(RuntimeStoreError):
+        advance_delivery(store, execution, completed=True)
+
+
+def test_delivery_serial_owner_and_exact_cycle_constraints(tmp_path):
+    store, first = delivery_store(tmp_path)
+    second = admission("other-ticket-execution", ticket="TASK-2")
+    admit(store, second)
+    state, revision = store.observe()
+    store.replace(
+        {**state, "phase": "idle"}, expected_revision=revision,
+        publications=(publication(second.execution_id),),
+        dispositions=(replace(disposition(second.execution_id),
+                              disposition="accept", transitions=()),),
+    )
+    advance_delivery(store, first, accepted_control="8" * 40)
+    before = store.observe()
+    with pytest.raises(RuntimeStoreError, match="UNIQUE"):
+        advance_delivery(store, second.execution_id, accepted_control="8" * 40)
+    with pytest.raises(RuntimeStoreError, match="pending delivery"):
+        store.settle(before[0], (first,), expected_revision=before[1])
+    assert store.observe() == before
+    with store._connect(read_only=False) as connection:
+        with pytest.raises(sqlite3.IntegrityError, match="exact current ACCEPT"):
+            connection.execute(
+                "INSERT INTO delivery (execution_id, cycle_id, accepted_control) "
+                "VALUES (?, ?, ?)", (second.execution_id, first, "8" * 40),
+            )
+    assert store.open_cycle("TASK-1").execution_id == first
+    assert store.open_cycle("TASK-2").execution_id == second.execution_id
 
 
 def test_report_publication_settles_with_state_and_selects_by_admission(tmp_path):

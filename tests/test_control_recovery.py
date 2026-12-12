@@ -312,13 +312,13 @@ def test_accepted_integration_state_requires_idle_and_exact_identity():
     }
     with pytest.raises(DevlegateError, match="invalid accepted integration state"):
         runtime.ServiceEngine._validate_state_invariant(
-            {"phase": "idle", "accepted_integration": {"ticket_id": "T-1"}}
+            {"phase": "idle", "delivery": {"ticket_id": "T-1"}}
         )
     with pytest.raises(DevlegateError, match="invalid accepted integration state"):
         runtime.ServiceEngine._validate_state_invariant(
             {
                 "phase": "idle",
-                "accepted_integration": {
+                "delivery": {
                     key: value for key, value in complete.items()
                     if key != "execution_id"
                 },
@@ -326,12 +326,12 @@ def test_accepted_integration_state_requires_idle_and_exact_identity():
         )
     with pytest.raises(DevlegateError, match="only valid while idle"):
         runtime.ServiceEngine._validate_state_invariant(
-            {"phase": "agent_running", "accepted_integration": complete}
+            {"phase": "agent_running", "delivery": complete}
         )
     runtime.ServiceEngine._validate_state_invariant(
         {
             "phase": "idle",
-            "accepted_integration": {
+            "delivery": {
                 **complete,
                 "control_predecessor": "c" * 40,
             },
@@ -342,7 +342,7 @@ def test_accepted_integration_state_requires_idle_and_exact_identity():
         with pytest.raises(DevlegateError, match="invalid accepted integration state"):
             runtime.ServiceEngine._validate_state_invariant({
                 "phase": "idle",
-                "accepted_integration": {
+                "delivery": {
                     **complete,
                     "product_transition": {
                         "status": status, "admitted_base": "e" * 40,

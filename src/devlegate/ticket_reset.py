@@ -324,7 +324,7 @@ def admit(owner, ticket_id):
         owner._bound_ticket_id() != ticket_id
     ):
         raise ValueError("reset blocked: another ticket's worker owns the service")
-    for key in ("accepted_integration", "abandonment_admission",
+    for key in ("delivery", "abandonment_admission",
                 "abandonment_publication"):
         if owner._state.get(key) is not None:
             raise ValueError(f"reset blocked by pending owner transaction: {key}")

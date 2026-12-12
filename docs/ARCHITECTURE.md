@@ -242,7 +242,7 @@ worker, or persistent state.
 | Interrupted, stale, or stranded execution | `recovery` stage and interruption classifiers | `recovery_transactions` through owner capabilities |
 | Pre-worker workspace binding and old-generation attribution | `recovery` binding contract and `recovery_workspace` topology/provenance proof | `recovery_workspace` through `ServiceEngine` workspace/Git capabilities |
 | Checkpoint, publication, report, and lifecycle replay | persisted stage identifiers and `recovery_workflow` | `ServiceEngine` capabilities supplied to `recovery_workflow` |
-| Accepted integration replay | accepted-integration WAL state and fresh control/product observations | `recovery_workflow` through `ServiceEngine` integration capabilities |
+| Accepted delivery replay | Native exact delivery subject, scalar effect progress and fresh control/product observations | `recovery_workflow` through the same `ServiceEngine` delivery advancement as normal execution |
 | Same-base resume and product-base eligibility | `reconciliation` lineage proofs plus fresh Git observations | `ServiceEngine` with CAS/lease checks |
 | Implementation transfer and displaced evidence | Exact A/H/B, source generation, and origin-specific authority | `TransferTransaction` and `ResourceBinding.install_transfer` |
 

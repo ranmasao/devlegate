@@ -2419,7 +2419,7 @@ def test_workspace_cleanup_retains_candidate_owned_runtime_dependencies(
         engine._assert_cleanup_has_no_execution_dependency(report)
 
     engine._state["automatic_retry"] = None
-    engine._state["accepted_integration"] = {
+    engine._state["delivery"] = {
         "ticket_id": report.ticket_id,
         "execution_id": report.execution_id,
         "checkpoint": report.workspace_head,
@@ -2456,7 +2456,7 @@ def test_workspace_cleanup_retains_published_pending_candidate_integration(tmp_p
         == 0
     )
     report = engine._accepted_execution_report("T-1", historical=True)
-    engine._state["accepted_integration"] = {
+    engine._state["delivery"] = {
         "ticket_id": report.ticket_id,
         "execution_id": report.execution_id,
         "checkpoint": report.workspace_head,
@@ -2526,7 +2526,7 @@ def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
         if not admitted:
             admitted = True
             if dependency == "accepted_integration":
-                engine._state["accepted_integration"] = {
+                engine._state["delivery"] = {
                     "ticket_id": report.ticket_id,
                     "execution_id": report.execution_id,
                     "checkpoint": report.workspace_head,

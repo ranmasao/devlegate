@@ -1722,14 +1722,17 @@ def test_pending_acceptance_replays_exact_real_generation(
         patch.setattr(owner, "_integrate_accepted", lose_process)
         with pytest.raises(ProcessLoss):
             run_test_iteration(owner)
-    pending = owner._state["accepted_integration"]
+    pending = owner._state["delivery"]
     assert pending["execution_id"] == second.execution_id
     assert owner._runtime_store.disposition(second.execution_id).disposition == "accept"
     if subject == "equal-checkpoint-rework":
-        with owner._lock():
-            owner._save_state("idle", accepted_integration={
-                **pending, "execution_id": first.execution_id,
-            })
+        import sqlite3
+
+        with sqlite3.connect(owner._runtime_store.path) as connection:
+            with pytest.raises(sqlite3.IntegrityError, match="monotonic"):
+                connection.execute("UPDATE delivery SET execution_id = ?",
+                                   (first.execution_id,))
+        assert owner._runtime_store.load()["delivery"] == pending
     restarted = Devlegate(config)
     if subject == "missing":
         original = restarted._runtime_store.disposition
@@ -1742,10 +1745,10 @@ def test_pending_acceptance_replays_exact_real_generation(
         restarted._workers, "run", lambda *_a, **_k: pytest.fail("duplicate worker"),
     )
     before_product = git(repo, "ls-remote", "origin", "refs/heads/main").stdout
-    if subject == "exact":
+    if subject != "missing":
         assert run_test_iteration(restarted) == 0
         assert (control / "kanban/done/T-1.md").is_file()
-        assert restarted._state.get("accepted_integration") is None
+        assert restarted._state.get("delivery") is None
     else:
         with pytest.raises(WorkflowBlockedError, match="exact ACCEPT relation"):
             run_test_iteration(restarted)

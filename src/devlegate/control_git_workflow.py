@@ -85,11 +85,11 @@ def sync_control(
     if local_head != remote_head:
         previous_head = local_head
         if not ancestor(control_worktree, local_head, remote_head):
-            pending = state.get("accepted_integration")
+            pending = state.get("delivery")
             if isinstance(pending, dict):
                 classification, _commit = accepted_integration(
                     str(pending["ticket_id"]),
-                    str(pending["control_head"]),
+                    str(pending["control_predecessor"]),
                     local_head,
                     remote_head,
                 )

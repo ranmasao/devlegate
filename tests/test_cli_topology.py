@@ -2035,7 +2035,9 @@ def test_real_service_post_worker_loss_requires_resume(git_fixture, monkeypatch)
     "point",
     [
         "integration_before_effect",
+        "integration_intent_after_save",
         "integration_product_after_effect",
+        "integration_published_after_save",
         "integration_control_commit_after_effect",
         "integration_control_push_after_effect",
     ],
@@ -2056,8 +2058,8 @@ def test_real_service_accepted_integration_restart_is_idempotent(
     try:
         _wait_process_death(service)
         crashed = _disk_state(config)
-        assert crashed["accepted_integration"]["ticket_id"] == "T-1"
-        assert crashed["accepted_integration"]["control_head"] == control_head
+        assert crashed["delivery"]["ticket_id"] == "T-1"
+        assert crashed["delivery"]["control_head"] == control_head
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         service.restart()
 
@@ -2082,134 +2084,7 @@ def test_real_service_accepted_integration_restart_is_idempotent(
     finally:
         service.stop()
 
-@pytest.mark.parametrize(
-    "point",
-    [
-        "integration_merging_after_save",
-        "integration_product_fast_forward_after_effect",
-        "integration_merge_after_effect",
-        "integration_published_after_save",
-    ],
-)
-def test_real_service_descendant_integration_replays_every_product_effect_boundary(
-    git_fixture, monkeypatch, point
-):
-    monkeypatch.chdir(git_fixture["working"])
-    config, engine, attempts, _control_head = _prepare_accepted_integration(
-        git_fixture, monkeypatch
-    )
-    monkeypatch.setenv("DEVLEGATE_TEST_CRASH_POINT", "integration_before_effect")
-    service = LiveService(
-        git_fixture["working"], config, command=_recovery_driver(config, point)
-    )
-    service.start()
-    service.wait_ready()
-    try:
-        _wait_process_death(service)
-        before_advance, descendant = _advance_product(git_fixture)
-        pending = _disk_state(config)["accepted_integration"]
-        checkpoint = pending["checkpoint"]
-        assert pending.get("product_transition") is None
-        monkeypatch.setenv("DEVLEGATE_TEST_CRASH_POINT", point)
-        service.restart()
-        service.wait_ready()
-        _wait_process_death(service)
-        crashed = _disk_state(config)
-        transition = crashed["accepted_integration"].get("product_transition")
-        assert isinstance(transition, dict)
-        assert transition["admitted_base"] == before_advance
-        assert transition["predecessor"] == descendant
-        expected_status = (
-            "published" if point == "integration_published_after_save" else "merging"
-        )
-        assert transition["status"] == expected_status
-        if point == "integration_merge_after_effect":
-            local_merge = git(
-                git_fixture["working"], "rev-parse", "HEAD"
-            ).stdout.strip()
-            assert git(
-                git_fixture["working"], "rev-list", "--parents", "-n", "1", local_merge
-            ).stdout.split()[1:] == [descendant, checkpoint]
-        if point == "integration_published_after_save":
-            assert transition["integration"] == git(
-                git_fixture["working"], "ls-remote", "origin", "refs/heads/main"
-            ).stdout.split()[0]
-        monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
-        service.restart()
-        service.wait_for(
-            lambda: _disk_state(config)["phase"] == "idle"
-            and (engine.control_worktree / "kanban/done/T-1.md").is_file()
-        )
-        merges = git(
-            git_fixture["working"], "rev-list", "--merges", "origin/main"
-        ).stdout.splitlines()
-        assert len(merges) == 1
-        product_head = git(
-            git_fixture["working"], "rev-parse", "origin/main"
-        ).stdout.strip()
-        assert git(
-            git_fixture["working"], "rev-list", "--parents", "-n", "1", product_head
-        ).stdout.split()[1:] == [descendant, checkpoint]
-        assert (
-            git(git_fixture["working"], "show", f"{product_head}:downtime.txt").stdout
-            == "advanced\n"
-        )
-        assert (
-            git(
-                git_fixture["working"], "show", f"{product_head}:process-worker.txt"
-            ).stdout
-            == "completed\n"
-        )
-        assert attempts.read_text().splitlines() == ["attempt"]
-    finally:
-        service.stop()
-
-def test_real_service_replays_legacy_accepted_state_after_product_descendant(
-    git_fixture, monkeypatch
-):
-    monkeypatch.chdir(git_fixture["working"])
-    config, engine, attempts, _control_head = _prepare_accepted_integration(
-        git_fixture, monkeypatch
-    )
-    point = "integration_before_effect"
-    monkeypatch.setenv("DEVLEGATE_TEST_CRASH_POINT", point)
-    service = LiveService(
-        git_fixture["working"], config, command=_recovery_driver(config, point)
-    )
-    service.start()
-    service.wait_ready()
-    try:
-        _wait_process_death(service)
-        database = next(engine.state_dir.glob("*.sqlite3"))
-        connection = sqlite3.connect(database)
-        payload = json.loads(
-            connection.execute(
-                "SELECT payload FROM runtime_state WHERE id = 1"
-            ).fetchone()[0]
-        )
-        payload["accepted_integration"].pop("product_transition", None)
-        connection.execute(
-            "UPDATE runtime_state SET payload = ? WHERE id = 1", (json.dumps(payload),)
-        )
-        connection.commit()
-        connection.close()
-        _advance_product(git_fixture)
-        monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
-        service.restart()
-        service.wait_for(
-            lambda: _disk_state(config)["phase"] == "idle"
-            and (engine.control_worktree / "kanban/done/T-1.md").is_file()
-        )
-        assert attempts.read_text().splitlines() == ["attempt"]
-        merges = git(
-            git_fixture["working"], "rev-list", "--merges", "origin/main"
-        ).stdout.splitlines()
-        assert len(merges) == 1
-    finally:
-        service.stop()
-
-
-def test_real_service_recovers_legacy_published_integration_after_control_advance(
+def test_real_service_recovers_settled_delivery_after_control_advance(
     git_fixture, monkeypatch
 ):
     monkeypatch.chdir(git_fixture["working"])
@@ -2226,7 +2101,6 @@ def test_real_service_recovers_legacy_published_integration_after_control_advanc
     service.wait_ready()
     try:
         _wait_process_death(service)
-        _advance_product(git_fixture)
         monkeypatch.setenv(
             "DEVLEGATE_TEST_CRASH_POINT", "integration_published_after_save"
         )
@@ -2234,22 +2108,9 @@ def test_real_service_recovers_legacy_published_integration_after_control_advanc
         service.wait_ready()
         _wait_process_death(service)
 
-        database = next(engine.state_dir.glob("*.sqlite3"))
-        connection = sqlite3.connect(database)
-        payload = json.loads(
-            connection.execute(
-                "SELECT payload FROM runtime_state WHERE id = 1"
-            ).fetchone()[0]
-        )
-        pending = payload["accepted_integration"]
+        pending = _disk_state(config)["delivery"]
         assert pending["control_head"] == control_head
-        assert pending["product_transition"]["status"] == "published"
-        pending.pop("control_predecessor", None)
-        connection.execute(
-            "UPDATE runtime_state SET payload = ? WHERE id = 1", (json.dumps(payload),)
-        )
-        connection.commit()
-        connection.close()
+        assert pending["product_settled_tip"] == pending["checkpoint"]
 
         publisher_control = _ensure_publisher_control(git_fixture)
         git(publisher_control, "fetch", "origin", "devlegate/control")
@@ -2267,12 +2128,12 @@ def test_real_service_recovers_legacy_published_integration_after_control_advanc
         )
         service.restart()
         _wait_process_death(service)
-        adopted = _disk_state(config)["accepted_integration"]
+        adopted = _disk_state(config)["delivery"]
         assert adopted["control_head"] == control_head
         assert adopted["control_predecessor"] == git(
             publisher_control, "rev-parse", "HEAD"
         ).stdout.strip()
-        product_merge = adopted["product_transition"]["integration"]
+        settled_product = adopted["product_settled_tip"]
 
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         service.restart()
@@ -2324,7 +2185,7 @@ def test_real_service_recovers_legacy_published_integration_after_control_advanc
         published_product = git(
             git_fixture["working"], "rev-parse", "origin/main"
         ).stdout.strip()
-        assert published_product == product_merge
+        assert published_product == settled_product
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
         service.stop()
@@ -2412,7 +2273,7 @@ def test_real_service_rejects_changed_accepted_integration_descendant(
             ).stdout.split()[0]
             == remote_before
         )
-        assert isinstance(_disk_state(config).get("accepted_integration"), dict)
+        assert isinstance(_disk_state(config).get("delivery"), dict)
         if mutation == "ticket":
             # Applicability refuses before even the product effect; the other
             # variants exercise the independent control-publication guards.
@@ -2608,7 +2469,7 @@ def test_real_service_foreign_local_control_descendant_stays_blocked(
             == remote_before
         )
         assert foreign.is_file()
-        assert isinstance(_disk_state(config).get("accepted_integration"), dict)
+        assert isinstance(_disk_state(config).get("delivery"), dict)
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
         service.stop()
@@ -2683,7 +2544,7 @@ def test_real_service_exact_local_integration_with_foreign_descendant_stays_bloc
             ).stdout.split()[0]
             == control_head
         )
-        assert isinstance(_disk_state(config).get("accepted_integration"), dict)
+        assert isinstance(_disk_state(config).get("delivery"), dict)
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
         service.stop()
@@ -2780,7 +2641,7 @@ def test_real_service_remote_interleaving_before_control_commit_blocks(
             ).stdout.split()[0]
             == remote_before
         )
-        assert isinstance(_disk_state(config).get("accepted_integration"), dict)
+        assert isinstance(_disk_state(config).get("delivery"), dict)
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
         service.stop()
@@ -2835,7 +2696,7 @@ def test_real_service_divergent_control_histories_stay_blocked(
             ).stdout.split()[0]
             == remote_before
         )
-        assert isinstance(_disk_state(config).get("accepted_integration"), dict)
+        assert isinstance(_disk_state(config).get("delivery"), dict)
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
         service.stop()

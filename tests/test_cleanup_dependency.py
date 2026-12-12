@@ -26,7 +26,15 @@ BOUND = "accepted execution has a pending integration dependency"
         ({"ticket_id": "T-2", "checkpoint": OTHER, "control_head": SHA,
           "execution_id": "exec-2"}, None),
         ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
-          "execution_id": "exec-1"}, BOUND),
+           "execution_id": "exec-1"}, BOUND),
+        ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA,
+          "execution_id": "exec-1", "control_predecessor": SHA,
+          "product_expected_old": OTHER, "product_settled_tip": SHA,
+          "done_commit": None}, BOUND),
+        ({"ticket_id": "T-2", "checkpoint": SHA, "control_head": SHA,
+          "execution_id": "exec-2", "control_predecessor": SHA,
+          "product_expected_old": None, "product_settled_tip": None,
+          "done_commit": None}, None),
         ({"ticket_id": "T-1", "checkpoint": OTHER, "control_head": SHA,
           "execution_id": "exec-1"}, CONTRADICTS),
         ({"ticket_id": "T-1", "checkpoint": SHA, "control_head": SHA}, INVALID),
@@ -62,7 +70,7 @@ def test_integration_gate_preserves_original_decisions(pending, reason):
         execution_branch="devlegate/work/T-1", execution_path="/work/T-1",
     )
     # The gate has only state available: any added state or Git I/O fails here.
-    owner = SimpleNamespace(_state={"accepted_integration": pending})
+    owner = SimpleNamespace(_state={"delivery": pending})
     snapshot = snapshot_integration(pending)
     assert accepted_integration_dependency_reason("T-1", SHA, snapshot) == reason
     if reason is None:
@@ -94,7 +102,7 @@ def test_snapshot_does_not_follow_mutable_state():
     ],
 )
 def test_gate_checks_earlier_dependencies_before_integration(state, reason):
-    state["accepted_integration"] = []
+    state["delivery"] = []
     owner = SimpleNamespace(_state=state)
     owner._bound_ticket_id = lambda state=None: ServiceEngine._bound_ticket_id(
         owner, state

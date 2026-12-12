@@ -423,7 +423,7 @@ def test_done_ack_failure_recovers_exact_cycle_and_reopen_is_fresh(
     assert (control / "kanban/done/T-1.md").is_file()
     observation = owner._runtime_store.observe_operation()
     assert observation.cycle_closed is committed
-    assert (observation.state["accepted_integration"] is None) is committed
+    assert (observation.state.get("delivery") is None) is committed
     assert observation.admission == admitted
     restarted = Devlegate(config)
     monkeypatch.setattr(
@@ -432,7 +432,7 @@ def test_done_ack_failure_recovers_exact_cycle_and_reopen_is_fresh(
     assert run_test_iteration(restarted) == 0
     observation = restarted._runtime_store.observe_operation()
     assert observation.cycle_closed is True
-    assert observation.state["accepted_integration"] is None
+    assert observation.state.get("delivery") is None
     assert observation.admission == admitted
     before = restarted._runtime_store.observe()
     with pytest.raises(DevlegateError, match="closed implementation cycle"):

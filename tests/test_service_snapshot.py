@@ -814,30 +814,24 @@ def test_worker_evidence_still_requires_matching_live_identity(tmp_path, monkeyp
     assert engine.live_execution_evidence() is None
 
 
+def pending_delivery_engine(tmp_path, monkeypatch):
+    from test_exact_product_delivery import accepted_execution
+
+    engine, *_ = accepted_execution(tmp_path, monkeypatch)
+    integrate = engine._integrate_accepted
+
+    def interrupt(*_args):
+        raise SystemExit("admitted delivery")
+
+    monkeypatch.setattr(engine, "_integrate_accepted", interrupt)
+    with pytest.raises(SystemExit, match="admitted delivery"):
+        run_test_iteration(engine)
+    monkeypatch.setattr(engine, "_integrate_accepted", integrate)
+    return ServiceEngine(engine.env_file)
+
+
 def test_accepted_integration_takes_plan_and_status_precedence(tmp_path, monkeypatch):
-    engine, _state = make_engine(tmp_path, monkeypatch)
-    control = next((engine.state_dir / "worktrees").glob("*/control"))
-    accepted = control / "kanban/todo/T-1.md"
-    accepted.rename(control / "kanban/accepted/T-1.md")
-    git(control, "add", "-A")
-    git(control, "commit", "-m", "accept ticket")
-    git(
-        control,
-        "push",
-        "origin",
-        "HEAD:refs/heads/devlegate/control",
-    )
-    control_head = git(control, "rev-parse", "HEAD").stdout.strip()
-    checkpoint = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
-    engine._save_state(
-        "idle",
-        accepted_integration={
-            "ticket_id": "T-1",
-            "execution_id": "e" * 32,
-            "checkpoint": checkpoint,
-            "control_head": control_head,
-        },
-    )
+    engine = pending_delivery_engine(tmp_path, monkeypatch)
 
     assert engine.published_status_payload()["integration"] == {
         "ticket_id": "T-1", "state": "in-progress",
@@ -854,20 +848,14 @@ def test_accepted_integration_takes_plan_and_status_precedence(tmp_path, monkeyp
     assert payload["integration"]["ticket_id"] == "T-1"
     assert payload["plan"]["action"] == "blocked"
     assert payload["plan"]["reason"] == "recovery refused"
-    engine._save_state("idle", accepted_integration=None)
+    assert run_test_iteration(engine) == 0
     assert engine.published_status_payload()["integration"] is None
 
 
 def test_status_integration_uses_durable_state_after_failed_save(tmp_path, monkeypatch):
-    engine, _state = make_engine(tmp_path, monkeypatch)
-    head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
-    checkpoint = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
-    engine._save_state("idle", accepted_integration={
-        "ticket_id": "T-1", "execution_id": "e" * 32,
-        "checkpoint": checkpoint, "control_head": head,
-    })
+    engine = pending_delivery_engine(tmp_path, monkeypatch)
     # An owner operation may mutate nested state before a save is attempted.
-    engine._state["accepted_integration"]["ticket_id"] = "T-2"
+    engine._state["delivery"]["ticket_id"] = "T-2"
 
     def fail(*_args, **_kwargs):
         raise RuntimeStoreError("injected failure")
@@ -883,14 +871,9 @@ def test_status_integration_uses_durable_state_after_failed_save(tmp_path, monke
 def test_status_reads_integration_and_workflow_in_one_snapshot(tmp_path, monkeypatch):
     from devlegate import workflow_index
 
-    engine, _state = make_engine(tmp_path, monkeypatch)
+    engine = pending_delivery_engine(tmp_path, monkeypatch)
     head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
-    checkpoint = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
     engine._observe_workflow_index(head)
-    engine._save_state("idle", accepted_integration={
-        "ticket_id": "T-1", "execution_id": "e" * 32,
-        "checkpoint": checkpoint, "control_head": head,
-    })
     original = workflow_index.observed_graph
 
     def interleaved(connection, *args, **kwargs):

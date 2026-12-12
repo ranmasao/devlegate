@@ -181,7 +181,91 @@ _ADMISSION_SCHEMA = {
         "CREATE TRIGGER review_transition_no_delete BEFORE DELETE ON review_transition "
         "BEGIN SELECT RAISE(ABORT, 'review transition is retained'); END"
     ),
+    "delivery": (
+        "CREATE TABLE delivery ("
+        "execution_id TEXT PRIMARY KEY NOT NULL "
+        "REFERENCES review_disposition(execution_id), "
+        "cycle_id TEXT UNIQUE NOT NULL, "
+        "accepted_control TEXT NOT NULL CHECK (length(accepted_control) = 40), "
+        "product_expected_old TEXT CHECK (length(product_expected_old) = 40), "
+        "product_settled_tip TEXT CHECK (length(product_settled_tip) = 40), "
+        "control_parent TEXT CHECK (length(control_parent) = 40), "
+        "done_commit TEXT CHECK (length(done_commit) = 40), "
+        "completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)), "
+        "FOREIGN KEY (cycle_id, execution_id) "
+        "REFERENCES execution(cycle_id, execution_id), "
+        "CHECK (control_parent IS NULL OR product_settled_tip IS NOT NULL), "
+        "CHECK (done_commit IS NULL OR control_parent IS NOT NULL), "
+        "CHECK (completed = 0 OR done_commit IS NOT NULL))"
+    ),
+    "one_pending_delivery": (
+        "CREATE UNIQUE INDEX one_pending_delivery ON delivery(completed) "
+        "WHERE completed = 0"
+    ),
+    "delivery_admission": (
+        "CREATE TRIGGER delivery_admission BEFORE INSERT ON delivery WHEN "
+        "EXISTS (SELECT 1 FROM delivery WHERE execution_id = NEW.execution_id "
+        "OR cycle_id = NEW.cycle_id) OR NEW.product_expected_old IS NOT NULL "
+        "OR NEW.product_settled_tip IS NOT NULL OR NEW.control_parent IS NOT NULL "
+        "OR NEW.done_commit IS NOT NULL OR NEW.completed != 0 OR NOT EXISTS ("
+        "SELECT 1 FROM cycle c JOIN review_disposition d "
+        "ON d.execution_id = c.latest_execution_id "
+        "WHERE c.cycle_id = NEW.cycle_id AND c.closed = 0 "
+        "AND c.latest_execution_id = NEW.execution_id AND d.disposition = 'accept' "
+        "AND d.applicability IN ('applicable', 'amended') "
+        "AND d.verified_through = NEW.accepted_control) "
+        "BEGIN SELECT RAISE(ABORT, 'delivery requires exact current ACCEPT'); END"
+    ),
+    "delivery_monotonic": (
+        "CREATE TRIGGER delivery_monotonic BEFORE UPDATE ON delivery WHEN "
+        "NEW.execution_id != OLD.execution_id OR NEW.cycle_id != OLD.cycle_id "
+        "OR NEW.accepted_control != OLD.accepted_control "
+        "OR (OLD.product_expected_old IS NOT NULL "
+        "AND NEW.product_expected_old IS NULL) "
+        "OR (OLD.control_parent IS NOT NULL AND NEW.control_parent IS NULL) "
+        "OR (OLD.completed = 1 AND NEW.completed != 1) "
+        "OR (OLD.product_settled_tip IS NOT NULL AND "
+        "(NEW.product_settled_tip IS NOT OLD.product_settled_tip "
+        "OR NEW.product_expected_old IS NOT OLD.product_expected_old)) "
+        "OR (OLD.done_commit IS NOT NULL AND "
+        "(NEW.done_commit IS NOT OLD.done_commit "
+        "OR NEW.control_parent IS NOT OLD.control_parent)) "
+        "BEGIN SELECT RAISE(ABORT, 'delivery settlement is monotonic'); END"
+    ),
+    "delivery_no_delete": (
+        "CREATE TRIGGER delivery_no_delete BEFORE DELETE ON delivery "
+        "BEGIN SELECT RAISE(ABORT, 'delivery attribution is retained'); END"
+    ),
+    "delivery_close_cycle": (
+        "CREATE TRIGGER delivery_close_cycle AFTER UPDATE OF completed ON delivery "
+        "WHEN NEW.completed = 1 AND OLD.completed = 0 BEGIN "
+        "SELECT CASE WHEN NOT EXISTS "
+        "(SELECT 1 FROM cycle WHERE cycle_id = NEW.cycle_id "
+        "AND latest_execution_id = NEW.execution_id AND closed = 0) "
+        "THEN RAISE(ABORT, 'delivery cannot close another execution cycle') END; "
+        "UPDATE cycle SET closed = 1 WHERE cycle_id = NEW.cycle_id; END"
+    ),
+    "pending_delivery_retains_cycle": (
+        "CREATE TRIGGER pending_delivery_retains_cycle BEFORE UPDATE ON cycle "
+        "WHEN EXISTS (SELECT 1 FROM delivery WHERE cycle_id = OLD.cycle_id "
+        "AND completed = 0) AND (NEW.closed != OLD.closed "
+        "OR NEW.latest_execution_id != OLD.latest_execution_id) "
+        "BEGIN SELECT RAISE(ABORT, 'pending delivery retains exact cycle'); END"
+    ),
 }
+
+
+@dataclass(frozen=True)
+class DeliveryUpdate:
+    """One exact owner-CAS delivery admission or effect boundary."""
+
+    execution_id: str
+    accepted_control: str | None = None
+    product_expected_old: str | None = None
+    product_settled_tip: str | None = None
+    control_parent: str | None = None
+    done_commit: str | None = None
+    completed: bool = False
 
 
 # Resource authorization and actual execution admission are different facts.
@@ -593,6 +677,11 @@ class RuntimeStore(Protocol):
 
     def disposition(self, execution_id: str) -> ReviewDisposition | None: ...
 
+    def advance_delivery(
+        self, state: dict[str, object], update: DeliveryUpdate, *,
+        expected_revision: str,
+    ) -> dict[str, object]: ...
+
     def review_observation(self, execution_id: str) -> tuple[str, str] | None: ...
 
     def live_review_subjects(
@@ -644,7 +733,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 8
+    schema_version = 9
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -790,6 +879,13 @@ class SQLiteRuntimeStore:
                 ) from error
             if not isinstance(state, dict):
                 raise RuntimeStoreError("runtime state payload is not an object")
+            if "delivery" in state or "accepted_integration" in state:
+                raise RuntimeStoreError(
+                    "runtime payload contains obsolete delivery authority"
+                )
+            pending = self.pending_delivery(connection)
+            if pending is not None:
+                state["delivery"] = pending
             execution_id = state.get("execution_id")
             admission = closed = None
             if execution_id is not None:
@@ -821,6 +917,73 @@ class SQLiteRuntimeStore:
 
     def observe_operation(self) -> OperationalObservation:
         return self._read()
+
+    @staticmethod
+    def pending_delivery(connection: sqlite3.Connection) -> dict[str, object] | None:
+        """Read-only pending projection, never stored in runtime_state.payload."""
+        row = connection.execute(
+            "SELECT d.execution_id, c.ticket_id, p.checkpoint, d.accepted_control, "
+            "COALESCE(d.control_parent, d.accepted_control), d.product_expected_old, "
+            "d.product_settled_tip, d.done_commit FROM delivery d "
+            "JOIN cycle c USING (cycle_id) "
+            "JOIN report_publication p USING (execution_id) "
+            "WHERE d.completed = 0",
+        ).fetchone()
+        return None if row is None else dict(zip((
+            "execution_id", "ticket_id", "checkpoint", "control_head",
+            "control_predecessor", "product_expected_old", "product_settled_tip",
+            "done_commit",
+        ), row, strict=True))
+
+    def advance_delivery(
+        self, state: dict[str, object], update: DeliveryUpdate, *,
+        expected_revision: str,
+    ) -> dict[str, object]:
+        projected = self._replace(
+            state, delivery=update, expected_revision=expected_revision,
+        )
+        assert projected is not None
+        return projected
+
+    @staticmethod
+    def _record_delivery(
+        connection: sqlite3.Connection, update: DeliveryUpdate,
+    ) -> None:
+        if update.accepted_control is not None:
+            if (update.product_expected_old is not None
+                    or update.product_settled_tip is not None
+                    or update.control_parent is not None
+                    or update.done_commit is not None
+                    or update.completed):
+                raise RuntimeStoreError("delivery admission cannot settle effects")
+            inserted = connection.execute(
+                "INSERT INTO delivery (execution_id, cycle_id, accepted_control) "
+                "SELECT execution_id, cycle_id, ? FROM execution "
+                "WHERE execution_id = ?",
+                (update.accepted_control, update.execution_id),
+            )
+            if inserted.rowcount != 1:
+                raise RuntimeStoreError("delivery admission has no exact execution")
+        else:
+            fields = {
+                name: getattr(update, name) for name in (
+                    "product_expected_old", "product_settled_tip", "control_parent",
+                    "done_commit",
+                ) if getattr(update, name) is not None
+            }
+            if update.completed:
+                fields["completed"] = 1
+            if not fields:
+                raise RuntimeStoreError("delivery update has no effect fact")
+            changed = connection.execute(
+                "UPDATE delivery SET " + ", ".join(f"{name} = ?" for name in fields)
+                + " WHERE execution_id = ? AND completed = 0",
+                (*fields.values(), update.execution_id),
+            )
+            if changed.rowcount != 1:
+                raise RuntimeStoreError(
+                    "delivery update requires exact pending subject"
+                )
 
     def _commit(self, connection: sqlite3.Connection) -> None:
         connection.commit()
@@ -1411,8 +1574,12 @@ class SQLiteRuntimeStore:
         resource: ResourceAuthorization | None = None,
         release_resources: tuple[str, ...] = (),
         cancel_resources: tuple[str, ...] = (),
-    ) -> None:
-        payload = json.dumps(state, sort_keys=True)
+        delivery: DeliveryUpdate | None = None,
+    ) -> dict[str, object] | None:
+        if "accepted_integration" in state:
+            raise RuntimeStoreError("obsolete accepted integration aggregate")
+        payload = json.dumps({key: value for key, value in state.items()
+                              if key != "delivery"}, sort_keys=True)
         connection = None
         try:
             connection = self._connect(read_only=False)
@@ -1427,6 +1594,10 @@ class SQLiteRuntimeStore:
                     "runtime state generation changed before intent commit"
                 )
             revision = 1 if row is None else row[0] + 1
+            if delivery is not None:
+                if expected_revision is None:
+                    raise RuntimeStoreError("delivery requires owner revision CAS")
+                self._record_delivery(connection, delivery)
             if review_observation is not None:
                 execution_id = review_observation[0]
                 publication = connection.execute(
@@ -1529,7 +1700,15 @@ class SQLiteRuntimeStore:
                     "UPDATE runtime_state SET payload = ?, revision = ? WHERE id = 1",
                     (payload, revision),
                 )
+            projected = None
+            if delivery is not None:
+                projected = {key: value for key, value in state.items()
+                             if key != "delivery"}
+                pending = self.pending_delivery(connection)
+                if pending is not None:
+                    projected["delivery"] = pending
             self._commit(connection)
+            return projected
         except Exception as error:
             if connection is not None:
                 connection.rollback()

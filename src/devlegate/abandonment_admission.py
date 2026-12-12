@@ -41,7 +41,7 @@ def require_quiescence(state: dict[str, object], active_count: int) -> None:
     # A retained recovery record can pin resources for a later replay. It has no
     # live clearing route; quiescent upgrade must reject such active state.
     for field in (
-        "accepted_integration", "reconciliation", "operator_recovery",
+        "delivery", "reconciliation", "operator_recovery",
         "automatic_retry", "force_retry_authorization", "resume_required",
         "execution_ref_retirement", "workspace_cleanup_pending",
     ):

@@ -152,7 +152,7 @@ def test_admission_refuses_new_target_history(admission_case, reverted):
 
 
 @pytest.mark.parametrize("field", [
-    "accepted_integration", "reconciliation", "operator_recovery", "automatic_retry",
+    "delivery", "reconciliation", "operator_recovery", "automatic_retry",
     "force_retry_authorization", "resume_required", "execution_ref_retirement",
     "workspace_cleanup_pending", "worker_identity",
 ])

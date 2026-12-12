@@ -275,29 +275,21 @@ def test_idle_diagnostic_reports_unfinished_dependencies(tmp_path, monkeypatch):
 def test_accepted_boundary_diagnostic_is_not_reported_as_dependencies(
     tmp_path, monkeypatch
 ):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    control = next((state / "worktrees").glob("*/control"))
-    (control / "kanban/todo/T-1.md").rename(control / "kanban/accepted/T-1.md")
+    from test_exact_product_delivery import accepted_execution
+
+    engine, *_ = accepted_execution(tmp_path, monkeypatch)
+    control = engine.control_worktree
     (control / "kanban/todo/T-2.md").write_text(
         '---\n"type": "devlegate.ticket"\n"title": "Independent"\n---\nwork\n'
     )
     git(control, "add", "-A")
     git(control, "commit", "-m", "add accepted boundary")
     git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
-    checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
-    control_head = git(control, "rev-parse", "HEAD").stdout.strip()
-    engine = Devlegate(config)
-    engine._save_state(
-        "idle",
-        accepted_integration={
-            "ticket_id": "T-1",
-            "execution_id": "e" * 32,
-            "checkpoint": checkpoint,
-            "control_head": control_head,
-        },
-    )
+    monkeypatch.setattr(engine, "_integrate_accepted", lambda *_a: (
+        _ for _ in ()
+    ).throw(SystemExit()))
+    with pytest.raises(SystemExit):
+        run_test_iteration(engine)
     messages = []
     monkeypatch.setattr(runtime, "service_log", messages.append)
     monkeypatch.setattr(Devlegate, "_recover_accepted_integration", lambda _self: 0)
@@ -1140,7 +1132,7 @@ def test_exact_integration_replays_interrupted_product_push(
     with pytest.raises(SystemExit, match="interrupted exact integration"):
         run_test_iteration(devlegate)
     payload = state_payload(state)
-    pending = payload["accepted_integration"]
+    pending = payload["delivery"]
     assert pending["checkpoint"] == checkpoint
     assert "product_transition" not in pending
     expected_product = checkpoint
@@ -1171,7 +1163,7 @@ def test_exact_integration_replays_interrupted_product_push(
         == "worker\n"
     )
     assert (control / "kanban/done/T-1.md").is_file()
-    assert state_payload(state).get("accepted_integration") is None
+    assert state_payload(state).get("delivery") is None
     assert restarted._runtime_store.open_cycle("T-1") is None
 
 
@@ -1216,7 +1208,7 @@ def test_incompatible_product_holds_exact_checkpoint_without_transformation(
         run_test_iteration(devlegate)
 
     payload = state_payload(state)
-    pending = payload["accepted_integration"]
+    pending = payload["delivery"]
     assert pending["checkpoint"] == checkpoint
     assert "product_transition" not in pending
     local_head = git(working, "rev-parse", "HEAD").stdout.strip()
@@ -1238,7 +1230,7 @@ def test_incompatible_product_holds_exact_checkpoint_without_transformation(
     restarted = Devlegate(config)
     with pytest.raises(DevlegateError, match="incompatible with the exact accepted"):
         run_test_iteration(restarted)
-    replay = state_payload(state)["accepted_integration"]
+    replay = state_payload(state)["delivery"]
     assert replay == pending
     assert git(working, "rev-parse", "HEAD").stdout.strip() == local_head
     assert restarted._runtime_store.open_cycle("T-1").execution_id == (
@@ -1313,7 +1305,7 @@ def test_exact_integration_push_outcomes_preserve_exact_publication_proof(
             git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
             == contender
         )
-        pending = state_payload(state)["accepted_integration"]
+        pending = state_payload(state)["delivery"]
         assert pending["checkpoint"] == checkpoint
         assert pending.get("product_transition") is None
 

@@ -1,10 +1,8 @@
 # Exact accepted delivery — implementation boundary
 
-This is the G3 implementation design and consumer audit. The relation below is
-the replacement target, **not an assertion that it is installed**. Until the
-coherent owner replacement is complete, the existing accepted-integration owner
-remains the only operational authority. Do not introduce a second journal or
-populate delivery rows by scanning historical reports.
+This is the G3 relation/effect design and consumer audit. Fresh schema 9 installs
+the native delivery relation. It refuses incompatible databases; there is no
+migration, JSON mirror or admission reconstructed by scanning historical reports.
 
 ## Small relation
 
@@ -50,19 +48,20 @@ are uncertainty, never a negative ancestry proof or a permission to replay.
 | Complete locally | Exact canonical DONE and product settlement | Both settled facts | Atomically complete delivery and close only its cycle |
 | Retire resources | Independent G2 custody, worker retirement, actual occupancy, exact generation and conditional release | Existing resource retirement obligation | Optional cleanup; refusal cannot reopen delivery or replay effects |
 
-## Production paths requiring coherent replacement
+## Production consumers
 
-- `runtime._run_iteration_body`: admission currently writes
-  `accepted_integration`; pending work takes precedence even in idle phase.
+- `runtime._run_iteration_body`: admission writes `delivery` through owner CAS;
+  pending work takes precedence even in idle phase.
   `_integrate_accepted`, `_complete_accepted`, `_acknowledge_done` and
   `_recover_accepted_control_predecessor` own effect advancement and closure.
-- `recovery_workflow.recover_accepted_integration` independently synchronizes and
-  calls the owner; `control_git_workflow.sync_control` classifies exact local and
-  canonical control effects. These must use the same delivery advancement rule.
-- `_published_accepted_execution_report`, `_find_accepted_integration_commit`
-  and their callers mix historical inspection, cleanup proof and live recovery.
-  Preserve explicit read-only historical evidence outside relation coverage;
-  never use it to create a live obligation.
+- `recovery_workflow.recover_accepted_integration` synchronizes observations and
+  calls the same owner advancement; `control_git_workflow.sync_control` recognizes
+  an exact unpublished local DONE against the retained control parent.
+- `_published_accepted_execution_report` is removed. Live replay reads the exact
+  delivery execution and target, rather than selecting a report or historical
+  DONE by ticket/SHA. `_find_accepted_integration_commit` remains read-only
+  historical/cleanup inspection, including evidence outside relation coverage;
+  it never creates a live obligation.
 - Scheduler/status planning, service drain, startup validation, reset, DROP,
   abandonment and cleanup dependency checks consume pending integration,
   directly or through state snapshots. All must query the single relation;
@@ -71,14 +70,16 @@ are uncertainty, never a negative ancestry proof or a permission to replay.
   inside its read transaction, rather than going through the owner's state
   accessors. `_admission_barrier` and `_make_status_snapshot` read snapshots;
   failure supersession/pruning scans pending markers to withhold retry authority.
-  Updating only `_has_pending_accepted_integration` would miss these readers.
+  Hosted status now reads `delivery` in that same read transaction. Other snapshot
+  consumers use its joined read-only projection; the projection is excluded from
+  `runtime_state.payload` and cannot admit or update delivery.
 - Immediate integrated cleanup and later cleanup cohorts retain exact report,
   generation and DONE identity. `execution_ref_retirement` remains independent:
   delivery history cannot prove current ref ownership, worker retirement or
   occupancy. Its replacement belongs to a later resource-effect boundary, not
   to delivery completion.
 
-## Transitional safety work
+## Exact effects and retained boundaries
 
 The descendant-merge producer and its nested progress decoder are removed: they
 created and published a new product commit after ACCEPT. Incompatible product
@@ -94,8 +95,41 @@ additional synchronization. Missing/contradictory checkpoint or publication
 receipts refuse even when the original checkout is absent. A fresh exact
 candidate upstream observation is required before a new product push.
 
-The coherent relation/owner replacement must still remove the old aggregate,
-duplicate control recovery/selection and product-transition progress together.
-Installing a new relation while retaining that aggregate as operational authority
-would violate this design. No production migration or synthetic historical
-admission is authorized.
+`DeliveryUpdate` supplies only the exact execution and a native effect boundary.
+SQLite enforces immutable admission, one execution per cycle, one outstanding
+delivery, ordered effect facts and monotonic settlement. Completion closes that
+exact latest cycle in the same transaction. Both product intent and settled
+lineage survive restart; subsequent observations must be descendants of the
+retained tip, even if a rewind would otherwise permit a fresh FF to H.
+
+Checkpoint formation, candidate-publication operation receipts and immutable
+report/review publication retain their existing formats. Missing disposable
+refs and checkout cannot veto an independently included H, but missing or
+contradictory checkpoint/publication receipts still refuse. An unpublished H
+requires current exact upstream candidate availability before product intent.
+G2 retirement still proves worker retirement, actual custody/occupancy and
+conditional release independently. These publication/retirement effects are the
+later replacement boundaries, not extra delivery statuses.
+
+## Validation and measurement limits
+
+The focused real-Git regressions cover exact A/H/P positions, unpublished
+candidate availability, absent disposable resources, incompatible/unknown
+history, stale owner revision, product intent and settlement, local DONE and
+canonical DONE cuts. The service crash driver now cuts native scalar boundaries;
+the descendant-merge replay and synthetic legacy-aggregate fixtures are retired.
+SQL regressions exercise exact admission, duplicate and competing admissions,
+cycle association, monotonic settlement and rollback of atomic cycle closure.
+The reopening fixture loses the actual ACK rather than recreating an obligation
+after a completed cycle. Existing status/domain rendering is preserved; hosted
+SQL and snapshot parity checks use the native pending projection.
+
+The [bounded BASE-to-replacement cost comparison](exact-delivery-costs.md)
+records actual Git/remote-class, SQLite, binding-file and time observations for
+normal FF, H=A, already-forward H, incompatible history and interrupted effects.
+The admitted BASE source was reconstructed with complete reverse admitted diffs
+after a workspace-local archive; it is not the first retained safety checkpoint.
+Git observations fall on common successful paths, but SQL work increases for
+native effect-boundary CAS and retained attribution. No overall speedup, SQL
+reduction or global metadata-file reduction is claimed. Residual time is an
+upper bound on orchestration-only work; the comparison documents its limits.

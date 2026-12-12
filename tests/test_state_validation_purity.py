@@ -25,7 +25,7 @@ from devlegate.runtime_state_validation import validate_state_invariant
         (
             {
                 "phase": "idle",
-                "accepted_integration": {
+                "delivery": {
                     "ticket_id": "T",
                     "execution_id": "E",
                     "checkpoint": "a" * 40,
@@ -37,7 +37,7 @@ from devlegate.runtime_state_validation import validate_state_invariant
         (
             {
                 "phase": "idle",
-                "accepted_integration": {
+                "delivery": {
                     "ticket_id": "T",
                     "checkpoint": "a" * 40,
                     "control_head": "b" * 40,

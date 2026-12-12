@@ -211,6 +211,7 @@ from devlegate.runtime_state_validation import (
 )
 from devlegate.runtime_store import (
     AdmissionRequest,
+    DeliveryUpdate,
     ExecutionAdmission,
     ReportPublication,
     ReviewDisposition,
@@ -1116,7 +1117,7 @@ class ServiceEngine:
                     state = json.loads(row[0])
                     if isinstance(state.get("reconciliation"), dict):
                         reconciliation = state["reconciliation"]
-                    intent = state.get("accepted_integration")
+                    intent = self._runtime_store.pending_delivery(connection)
                     if isinstance(intent, dict):
                         integration = intent.get("ticket_id")
                 if "workflow_observation" in tables:
@@ -2036,7 +2037,7 @@ class ServiceEngine:
             raise DevlegateError(
                 "control reconciliation requires an idle service with no live execution"
             )
-        if self._state.get("accepted_integration") is not None:
+        if self._state.get("delivery") is not None:
             raise DevlegateError(
                 "control reconciliation is unsafe while accepted integration is pending"
             )
@@ -3462,6 +3463,7 @@ class ServiceEngine:
         cancel_resources: tuple[str, ...] = (),
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
+        delivery_update: DeliveryUpdate | None = None,
         **fields: object,
     ) -> None:
         if getattr(self._state_write_active, "saving", False):
@@ -3487,6 +3489,7 @@ class ServiceEngine:
                     cancel_resources=cancel_resources,
                     publications=publications,
                     dispositions=dispositions,
+                    delivery_update=delivery_update,
                     **fields,
                 )
                 if self._state.get("failed_executions") != previous_failures:
@@ -3520,6 +3523,7 @@ class ServiceEngine:
         cancel_resources: tuple[str, ...] = (),
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
+        delivery_update: DeliveryUpdate | None = None,
         **fields: object,
     ) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -3601,7 +3605,7 @@ class ServiceEngine:
         try:
             if (admission is not None or reserve_resource is not None
                     or close_cycles or release_resources or cancel_resources
-                    or publications or dispositions):
+                    or publications or dispositions or delivery_update is not None):
                 persisted, revision = self._runtime_store.observe()
                 if persisted != self._state:
                     raise RuntimeStoreError(
@@ -3612,7 +3616,17 @@ class ServiceEngine:
                     raise RuntimeStoreError(
                         "runtime state generation changed before operational commit"
                     )
-                if admission is not None:
+                if delivery_update is not None:
+                    if (admission is not None or reserve_resource is not None
+                            or close_cycles or release_resources or cancel_resources
+                            or publications or dispositions):
+                        raise RuntimeStoreError(
+                            "delivery is a separate owner transaction"
+                        )
+                    state = self._runtime_store.advance_delivery(
+                        state, delivery_update, expected_revision=revision,
+                    )
+                elif admission is not None:
                     if close_cycles or release_resources or cancel_resources:
                         raise RuntimeStoreError("admission cannot also settle a cycle")
                     if publications:
@@ -3898,11 +3912,11 @@ class ServiceEngine:
             )
         if (
             self._state.get("phase") == "idle"
-            and self._state.get("accepted_integration") is not None
+            and self._state.get("delivery") is not None
         ):
             # This pending operation is already durable owner progress. Reporting
             # it needs no working-workflow reconstruction or fresh Git proof.
-            ticket_id = self._state["accepted_integration"]["ticket_id"]
+            ticket_id = self._state["delivery"]["ticket_id"]
             reason = f"accepted integration recovery in progress: {ticket_id}"
             with self._snapshot_lock:
                 self._published_plan = ExecutionPlan("none", reason)
@@ -4350,7 +4364,7 @@ class ServiceEngine:
             and state_phase == "idle"
             and execution_plan.action == "none"
             and not bound_execution
-            and self._state.get("accepted_integration") is None
+            and self._state.get("delivery") is None
         ):
             self._refresh_published_status()
         automatic_authorization = self._automatic_zero_delta_authorization(
@@ -4403,66 +4417,6 @@ class ServiceEngine:
             ):
                 raise WorkspacePreparationBlockedError(execution_plan.reason)
             raise DevlegateError(execution_plan.reason)
-        accepted_integration = self._state.get("accepted_integration")
-        if accepted_integration is not None:
-            if not isinstance(accepted_integration, dict):
-                raise DevlegateError("invalid accepted integration state")
-            pending_ticket = accepted_integration.get("ticket_id")
-            pending_state = ticket_store.by_id.get(pending_ticket)
-            if pending_state is None:
-                raise WorkflowBlockedError(
-                    "accepted integration ticket is no longer observable"
-                )
-            pending_control_head = accepted_integration.get("control_head")
-            if not isinstance(pending_control_head, str):
-                raise DevlegateError("invalid accepted integration control identity")
-            if pending_state.state == "done":
-                checkpoint = accepted_integration.get("checkpoint")
-            else:
-                bound = accepted_integration.get("execution_id")
-                if not isinstance(bound, str) or not bound:
-                    raise WorkflowBlockedError(
-                        "accepted integration is not bound to an execution"
-                    )
-                _publication, bound_report = self._published_report(bound)
-                checkpoint = bound_report.workspace_head
-                stored = self._runtime_store.disposition(bound)
-                if stored is None or stored.disposition != "accept":
-                    raise WorkflowBlockedError(
-                        "accepted integration has no exact ACCEPT relation"
-                    )
-                self._applicable_disposition(
-                    stored, ticket_id=str(pending_ticket), control_head=control_head,
-                    allowed=frozenset({"applicable", "amended"}),
-                )
-            if checkpoint != accepted_integration.get("checkpoint"):
-                raise WorkflowBlockedError(
-                    "accepted integration checkpoint changed during recovery"
-                )
-            if execution_plan.code is None or execution_plan.control is None:
-                raise WorkflowBlockedError(
-                    "accepted integration lacks fresh Git observations"
-                )
-            control_head = self._integrate_accepted(
-                str(pending_ticket), execution_plan.code, execution_plan.control
-            )
-            todo_fingerprint, _todo_count = _todo_fingerprint(
-                self.control_worktree, self.todo_path
-            )
-            self._save_state(
-                "idle",
-                handled_remote_head=remote_head,
-                handled_control_head=control_head,
-                handled_todo_fingerprint=todo_fingerprint,
-                accepted_integration=None,
-            )
-            self._finish_integrated_workspace_cleanup()
-            with self._snapshot_lock:
-                self._published_plan = None
-            self._publish_service_snapshot(lifecycle="ready", worker_running=False)
-            self._refresh_published_status()
-            _log(f"accepted ticket {pending_ticket} integrated")
-            return 0
         if execution_plan.action == "integrate":
             assert execution_plan.ticket_id is not None
             assert execution_plan.control is not None
@@ -4472,16 +4426,10 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     "accepted execution has no published checkpoint"
                 )
-            self._save_state(
-                "idle",
-                accepted_integration={
-                    "ticket_id": execution_plan.ticket_id,
-                    "execution_id": accepted.execution_id,
-                    "checkpoint": checkpoint,
-                    "control_head": execution_plan.control.local_head,
-                    "control_predecessor": execution_plan.control.local_head,
-                },
-            )
+            self._save_state("idle", delivery_update=DeliveryUpdate(
+                accepted.execution_id,
+                accepted_control=execution_plan.control.local_head,
+            ))
             try:
                 control_head = self._integrate_accepted(
                     execution_plan.ticket_id,
@@ -4498,7 +4446,6 @@ class ServiceEngine:
                 handled_remote_head=remote_head,
                 handled_control_head=control_head,
                 handled_todo_fingerprint=todo_fingerprint,
-                accepted_integration=None,
             )
             self._finish_integrated_workspace_cleanup()
             with self._snapshot_lock:
@@ -7411,7 +7358,10 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "accepted specification differs from verified disposition"
             )
-        self._require_accepted_report_ref(report, cleanup_head=cleanup_head)
+        # Current candidate availability is an effect precondition when H still
+        # needs publishing, not a way to select the accepted execution.
+        if cleanup_head is not None:
+            self._require_accepted_report_ref(report, cleanup_head=cleanup_head)
         return report
 
     def _require_accepted_report_ref(
@@ -7443,152 +7393,61 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "accepted execution has ambiguous or missing completed evidence"
             )
-    def _published_accepted_execution_report(
-        self, ticket_id: str, pending: dict[str, object], *,
-        historical_head: str | None = None,
-    ) -> ExecutionReport:
-        """Resolve a completed integration without disposable refs.
-
-        Cleanup can remove both worker refs before the owner records that the
-        accepted-integration transaction is complete. In that replay window,
-        the canonical done commit, its exact parent, and the immutable report
-        are the durable identity; temporary refs must not be required.
-        """
-        checkpoint = pending.get("checkpoint")
-        bound_execution = pending.get("execution_id")
-        control_head = pending.get("control_head")
-        control_predecessor = pending.get("control_predecessor", control_head)
-        if not isinstance(checkpoint, str) or not _is_git_identity(checkpoint):
-            raise WorkflowBlockedError("accepted integration checkpoint is invalid")
-        if not isinstance(bound_execution, str) or not bound_execution:
-            raise WorkflowBlockedError(
-                "accepted integration is not bound to an execution"
-            )
-        if not isinstance(control_head, str) or not _is_git_identity(control_head):
-            raise WorkflowBlockedError(
-                "accepted integration control identity is invalid"
-            )
-        if not isinstance(control_predecessor, str) or not _is_git_identity(
-            control_predecessor
-        ):
-            raise WorkflowBlockedError(
-                "accepted integration control predecessor is invalid"
-            )
-        integration = self._find_accepted_integration_commit(
-            ticket_id, historical_head=historical_head,
-            historical_predecessor=control_predecessor if historical_head else None,
-        )
-        if integration is None:
-            raise WorkflowBlockedError("published accepted integration is not proven")
-        parents = commit_parents(
-            self.control_worktree, integration, runner=self._git_runtime
-        )
-        if parents is None or not parents or parents[0] != control_predecessor:
-            raise WorkflowBlockedError(
-                "published accepted integration control lineage is not exact"
-            )
-        self._prove_published_product_checkpoint(checkpoint, integration=integration)
-        _publication, report = self._published_report(bound_execution)
-        if (
-            report.ticket_id != ticket_id
-            or report.result.conclusion == "failed"
-            or report.workspace_head != checkpoint
-        ):
-            raise WorkflowBlockedError(
-                "published accepted integration evidence is missing or ambiguous"
-            )
-        if not self._accepted_integration_commit_matches_report(
-            integration, ticket_id, report
-        ):
-            raise WorkflowBlockedError(
-                "published accepted integration evidence is missing or ambiguous"
-            )
-        stored = self._runtime_store.disposition(bound_execution)
-        if stored is None or stored.disposition != "accept":
-            raise WorkflowBlockedError(
-                "published accepted integration has no exact ACCEPT relation"
-            )
-        # The pending obligation is bounded by its own integration commit.
-        # Later control (including a reopening) cannot revoke or extend it.
-        if not self._is_ancestor_runtime(
-            self.control_worktree, integration, stored.verified_through,
-        ):
-            self._applicable_disposition(
-                stored, ticket_id=ticket_id, control_head=integration,
-                allowed=frozenset({"applicable", "amended"}),
-            )
-        return report
-
     def _integrate_accepted(
         self,
         ticket_id: str,
         code: GitObservation | None,
         control: GitObservation | None,
     ) -> str:
-        # TODO: replace this aggregate and its recovery/control consumers together
-        # with the owner-CAS delivery relation in docs/exact-delivery-work.md.
         if code is None or control is None:
             raise WorkflowBlockedError("accepted integration lacks Git observations")
         self._validate_control_worktree()
         if not code.working_tree_clean or not control.working_tree_clean:
             raise WorkflowBlockedError("product or control working tree is dirty")
-        pending = self._state.get("accepted_integration")
+        pending = self._state.get("delivery")
         store = self._ticket_store(head=control.local_head, require_clean=True)
         ticket = store.by_id.get(ticket_id)
-        reopening = self._ticket_reopening(control.local_head, ticket_id)
-        if isinstance(pending, dict) and reopening and not reopening.includes(
-            self.control_worktree, str(pending.get("control_head")),
-            runner=self._git_runtime,
-        ):
-            # The curator may have observed the published done commit before
-            # the owner's SQLite acknowledgement. Prove that exact historical
-            # publication, then acknowledge it without replaying either effect.
-            report = self._published_accepted_execution_report(
-                ticket_id, pending, historical_head=reopening.previous,
+        if not isinstance(pending, dict) or pending["ticket_id"] != ticket_id:
+            raise WorkflowBlockedError("delivery has no exact admitted subject")
+        bound = str(pending["execution_id"])
+        _publication, report = self._published_report(bound)
+        if (report.ticket_id != ticket_id
+                or report.workspace_head != pending["checkpoint"]):
+            raise WorkflowBlockedError("delivery publication differs from its subject")
+        stored = self._runtime_store.disposition(bound)
+        if stored is None or stored.disposition != "accept":
+            raise WorkflowBlockedError("delivery has no exact ACCEPT relation")
+        target = pending.get("done_commit")
+        if target is None and (ticket is None or ticket.state != "accepted"):
+            classification, target = self._observe_accepted_control_integration(
+                ticket_id, str(pending["control_predecessor"]),
+                control.local_head, None,
             )
-            self._acknowledge_done(report, control.local_head)
-            return control.local_head
-        if isinstance(pending, dict) and ticket is not None and ticket.state == "done":
-            report = self._published_accepted_execution_report(ticket_id, pending)
-        else:
-            if not isinstance(pending, dict):
-                raise WorkflowBlockedError(
-                    "accepted integration is not bound to an execution"
-                )
-            bound = pending.get("execution_id")
-            if not isinstance(bound, str) or not bound:
-                raise WorkflowBlockedError(
-                    "accepted integration is not bound to an execution"
-                )
-            if ticket is None or ticket.state != "accepted":
-                raise WorkflowBlockedError("ticket is not durably accepted")
-            _publication, report = self._published_report(bound)
-            if report.ticket_id != ticket_id:
-                raise WorkflowBlockedError(
-                    "accepted integration subject names another ticket"
-                )
-            if report.workspace_head != pending.get("checkpoint"):
-                raise WorkflowBlockedError(
-                    "accepted integration subject changed during recovery"
-                )
-            stored = self._runtime_store.disposition(bound)
-            if stored is None or stored.disposition != "accept":
-                raise WorkflowBlockedError(
-                    "accepted integration has no exact ACCEPT relation"
-                )
+            if classification not in {
+                "local_exact_unpublished", "remote_exact_published",
+            }:
+                raise WorkflowBlockedError("delivery control effect is unknown")
+        if target is None:
             self._applicable_disposition(
                 stored, ticket_id=ticket_id, control_head=control.local_head,
                 allowed=frozenset({"applicable", "amended"}),
             )
+        if target is not None:
+            if not self._accepted_integration_commit_matches_report(
+                str(target), ticket_id, report,
+            ):
+                raise WorkflowBlockedError("delivery DONE names another execution")
+            if pending.get("done_commit") is None:
+                self._save_state("idle", delivery_update=DeliveryUpdate(
+                    bound, done_commit=str(target),
+                ))
         admission = self._execution_admission(report.execution_id)
         if (admission.ticket_id != report.ticket_id
                 or admission.admitted_control != report.control_head):
             raise WorkflowBlockedError(
                 "accepted report differs from execution admission"
             )
-        if report.resource_generation is not None and (
-            ticket is None or ticket.state != "done"
-        ):
+        if report.resource_generation is not None:
             manager = self.recovery_workspace_manager(report.ticket_id)
             binding = ResourceBinding.for_execution(manager, report.execution_id)
             binding._validate_intent()
@@ -7609,12 +7468,33 @@ class ServiceEngine:
                 )
         checkpoint = report.workspace_head
         assert checkpoint is not None
+        persisted, product_revision = self._runtime_store.observe()
+        if persisted != self._state:
+            raise WorkflowBlockedError(
+                "delivery owner state changed before product proof"
+            )
         product_ref = f"refs/heads/{self.remote_branch}"
         product_head = remote_ref(
             self.repo, self.remote_name, product_ref, runner=self._git_runtime
         )
         if product_head is None:
             raise WorkflowBlockedError("configured product branch is unavailable")
+        prior_product = (pending.get("product_settled_tip")
+                         or pending.get("product_expected_old"))
+        if prior_product is not None:
+            try:
+                forward = prior_product == product_head or is_ancestor(
+                    self.repo, str(prior_product), product_head,
+                    runner=self._git_runtime,
+                )
+            except GitAncestryError as error:
+                raise WorkflowBlockedError(
+                    "delivery product lineage is unknown"
+                ) from error
+            if not forward:
+                raise WorkflowBlockedError(
+                    "delivery product lineage was rewritten or rewound"
+                )
 
         try:
             # A and H are exact identities. Even a direct FF must not restore a
@@ -7665,6 +7545,10 @@ class ServiceEngine:
         if checkpoint_is_ancestor:
             pass
         elif product_is_ancestor:
+            if pending.get("product_settled_tip") is not None:
+                raise WorkflowBlockedError(
+                    "settled product checkpoint disappeared; refuse republication"
+                )
             # Availability at a coincidental local ref cannot replace the
             # independently admitted checkpoint publication contract.
             candidate = remote_ref(
@@ -7675,6 +7559,10 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     "exact published accepted checkpoint is unavailable upstream"
                 )
+            self._save_state("idle", delivery_update=DeliveryUpdate(
+                report.execution_id, product_expected_old=product_head,
+            ), expected_store_revision=product_revision)
+            _persisted, product_revision = self._runtime_store.observe()
             # The remote observation is the exact predecessor for this direct
             # publication. Do not let a competing publisher be overwritten.
             push_refs(
@@ -7693,8 +7581,8 @@ class ServiceEngine:
                 "preserve the accepted execution for authorized reconciliation"
             )
         try:
-            reobserved_head = remote_ref(
-                self.repo, self.remote_name, product_ref, runner=self._git_runtime
+            reobserved_head = product_head if checkpoint_is_ancestor else remote_ref(
+                self.repo, self.remote_name, product_ref, runner=self._git_runtime,
             )
             published_checkpoint_is_ancestor = reobserved_head is not None and (
                 reobserved_head == checkpoint
@@ -7721,6 +7609,24 @@ class ServiceEngine:
                 "product branch changed or published product checkpoint "
                 "could not be proven"
             )
+        settled = pending.get("product_settled_tip")
+        if settled is not None:
+            try:
+                forward = settled == reobserved_head or is_ancestor(
+                    self.repo, str(settled), reobserved_head, runner=self._git_runtime,
+                )
+            except GitAncestryError as error:
+                raise WorkflowBlockedError(
+                    "settled product lineage is unknown"
+                ) from error
+            if not forward:
+                raise WorkflowBlockedError(
+                    "settled product lineage was rewritten or rewound"
+                )
+        else:
+            self._save_state("idle", delivery_update=DeliveryUpdate(
+                report.execution_id, product_settled_tip=reobserved_head,
+            ), expected_store_revision=product_revision)
         current = self._resolve_commit_runtime(self.repo, "HEAD")
         status = self._status_runtime(self.repo)
         if status:
@@ -7743,7 +7649,7 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     "product checkout cannot be fast-forwarded safely"
                 )
-        pending = self._state.get("accepted_integration")
+        pending = self._state.get("delivery")
         expected_head = (
             pending.get("control_predecessor", pending.get("control_head"))
             if isinstance(pending, dict)
@@ -7761,9 +7667,8 @@ class ServiceEngine:
     def _acknowledge_done(self, report: ExecutionReport, control_head: str) -> None:
         """Settle only the independently proved integration's implementation cycle."""
         self._save_state(
-            "idle", accepted_integration=None,
+            "idle", delivery_update=DeliveryUpdate(report.execution_id, completed=True),
             handled_control_head=control_head,
-            close_cycles=(report.execution_id,),
         )
 
     def _finish_integrated_workspace_cleanup(self) -> None:
@@ -8418,7 +8323,7 @@ class ServiceEngine:
                     "accepted execution has an automatic retry dependency"
                 )
 
-        pending = snapshot_integration(state.get("accepted_integration"))
+        pending = snapshot_integration(state.get("delivery"))
         reason = accepted_integration_dependency_reason(ticket_id, checkpoint, pending)
         if reason is not None:
             raise WorkflowBlockedError(reason)
@@ -9153,11 +9058,26 @@ class ServiceEngine:
             ) from None
 
     def _complete_accepted(self, ticket_id: str, expected_head: str) -> str:
+        persisted, control_revision = self._runtime_store.observe()
+        if persisted != self._state:
+            raise WorkflowBlockedError("delivery owner changed before control proof")
         current = self._resolve_commit_runtime(self.control_worktree, "HEAD")
         if not _is_git_identity(expected_head):
             raise WorkflowBlockedError(
                 "accepted integration control identity is invalid"
             )
+        delivery = self._state.get("delivery")
+        if not isinstance(delivery, dict) or delivery["ticket_id"] != ticket_id:
+            raise WorkflowBlockedError("control completion has no exact delivery")
+        target = delivery.get("done_commit")
+        if target is not None:
+            classification, observed = self._observe_accepted_control_integration(
+                ticket_id, expected_head, current, None,
+            )
+            if classification == "remote_exact_published" and observed == target:
+                return str(target)
+            if classification != "local_exact_unpublished" or observed != target:
+                raise WorkflowBlockedError("exact delivery DONE publication is unknown")
         store = self._ticket_store(head=current, require_clean=True)
         ticket = store.by_id.get(ticket_id)
         if ticket is None:
@@ -9167,6 +9087,10 @@ class ServiceEngine:
                 ticket_id, expected_head, current, None
             )
             if classification == "local_exact_unpublished" and commit is not None:
+                if target is None:
+                    self._save_state("idle", delivery_update=DeliveryUpdate(
+                        str(delivery["execution_id"]), done_commit=commit,
+                    ))
                 push = push_refs(
                     self.control_worktree,
                     self.remote_name,
@@ -9203,7 +9127,7 @@ class ServiceEngine:
             return commit
         if ticket.state != "accepted":
             raise WorkflowBlockedError("accepted ticket changed during integration")
-        pending = self._state.get("accepted_integration")
+        pending = self._state.get("delivery")
         bound = pending.get("execution_id") if isinstance(pending, dict) else None
         if not isinstance(bound, str) or not bound:
             raise WorkflowBlockedError(
@@ -9218,6 +9142,7 @@ class ServiceEngine:
             expected_head = self._recover_accepted_control_predecessor(
                 ticket_id, report, expected_head, current
             )
+            _persisted, control_revision = self._runtime_store.observe()
         try:
             remote_head = remote_ref(
                 self.control_worktree,
@@ -9233,6 +9158,10 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "control branch changed during accepted integration"
             )
+        self._save_state("idle", delivery_update=DeliveryUpdate(
+            report.execution_id, control_parent=expected_head,
+        ), expected_store_revision=control_revision)
+        _persisted, control_revision = self._runtime_store.observe()
         target = self.control_worktree / self.done_path / f"{ticket_id}.md"
         validate_workflow_transition(ticket, "done")
         ticket.path.rename(target)
@@ -9265,6 +9194,9 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "created accepted integration commit is not exact"
             )
+        self._save_state("idle", delivery_update=DeliveryUpdate(
+            report.execution_id, done_commit=commit_head,
+        ), expected_store_revision=control_revision)
         push = push_refs(
             self.control_worktree,
             self.remote_name,
@@ -9274,15 +9206,14 @@ class ServiceEngine:
             ),
             runner=self._git_runtime,
         )
-        if push.returncode:
-            classification, published = self._observe_accepted_control_integration(
-                ticket_id, expected_head, commit_head, None
+        classification, published = self._observe_accepted_control_integration(
+            ticket_id, expected_head, commit_head, None
+        )
+        if classification != "remote_exact_published" or published != commit_head:
+            raise WorkflowBlockedError(
+                push.stderr.strip()
+                or "control branch changed during accepted publication"
             )
-            if classification != "remote_exact_published" or published != commit_head:
-                raise WorkflowBlockedError(
-                    push.stderr.strip()
-                    or "control branch changed during accepted publication"
-                )
         return commit_head
 
     def _recover_accepted_control_predecessor(
@@ -9298,7 +9229,7 @@ class ServiceEngine:
         records the separately verified current predecessor before changing the
         ticket, so a crash cannot turn unrelated control history into provenance.
         """
-        pending = self._state.get("accepted_integration")
+        pending = self._state.get("delivery")
         if (
             not isinstance(pending, dict)
             or pending.get("ticket_id") != ticket_id
@@ -9314,12 +9245,14 @@ class ServiceEngine:
             raise WorkflowBlockedError("accepted integration recovery is ambiguous")
         if saved_predecessor is None:
             saved_predecessor = historical_head
-        if (
-            saved_predecessor != expected_predecessor
-            or saved_predecessor != historical_head
-        ):
+        if saved_predecessor != expected_predecessor:
             raise WorkflowBlockedError(
                 "control HEAD changed during accepted integration"
+            )
+        persisted, control_revision = self._runtime_store.observe()
+        if persisted != self._state:
+            raise WorkflowBlockedError(
+                "delivery owner changed before control revalidation"
             )
         try:
             remote_head = remote_ref(
@@ -9417,8 +9350,9 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "accepted integration control ancestry could not be observed"
             ) from error
-        refreshed = {**pending, "control_predecessor": current_head}
-        self._save_state("idle", accepted_integration=refreshed)
+        self._save_state("idle", delivery_update=DeliveryUpdate(
+            report.execution_id, control_parent=current_head,
+        ), expected_store_revision=control_revision)
         return current_head
 
     def _observe_accepted_control_integration(
@@ -10795,7 +10729,7 @@ class ServiceEngine:
         }
 
     def _has_pending_accepted_integration(self) -> bool:
-        return isinstance(self._state.get("accepted_integration"), dict)
+        return isinstance(self._state.get("delivery"), dict)
 
     def _dispatch_operator_command(
         self, command: OperatorCommand, stop_event: threading.Event | None
@@ -11253,7 +11187,7 @@ class ServiceEngine:
                     return False
             except WorkflowBlockedError:
                 return False
-        for key in ("reconciliation", "accepted_integration", "automatic_retry",
+        for key in ("reconciliation", "delivery", "automatic_retry",
                     "manual_retry_required", "resume_required", "operator_recovery",
                     "force_retry_authorization", "execution_ref_retirement"):
             marker = state.get(key)
@@ -11348,7 +11282,7 @@ class ServiceEngine:
         """
         if not history or not isinstance(metadata, dict):
             return False
-        for key in ("reconciliation", "accepted_integration", "automatic_retry",
+        for key in ("reconciliation", "delivery", "automatic_retry",
                     "manual_retry_required", "resume_required", "operator_recovery",
                     "force_retry_authorization", "execution_ref_retirement"):
             marker = state.get(key)
@@ -12348,7 +12282,7 @@ class ServiceEngine:
                 if isinstance(reconciliation.get("ticket_id"), str)
                 else None,
             )
-        accepted_integration = state.get("accepted_integration")
+        accepted_integration = state.get("delivery")
         if isinstance(accepted_integration, dict):
             ticket_id = accepted_integration.get("ticket_id")
             ticket = (
@@ -12462,7 +12396,7 @@ class ServiceEngine:
         code = git_observation["code"]
         control = git_observation["control"]
         assert code is not None
-        pending_integration = state.get("accepted_integration")
+        pending_integration = state.get("delivery")
         lifecycle_integration = (
             (pending_integration["ticket_id"], "in-progress")
             if isinstance(pending_integration, dict)
@@ -13116,7 +13050,7 @@ class ServiceEngine:
 
     def recovery_save_state(self, state: str, **values: object) -> None:
         self._save_state(state, **values)
-        if values.get("accepted_integration", _UNSET) is None:
+        if self._state.get("delivery") is None:
             self._finish_integrated_workspace_cleanup()
 
     def recovery_worker_observation(self, identity) -> str:

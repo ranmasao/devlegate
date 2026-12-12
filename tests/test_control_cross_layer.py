@@ -157,9 +157,8 @@ def test_done_cleanup_recovery_after_process_loss_before_state_clear(
     original_save = engine._save_state
 
     def crash_before_clear(phase, **kwargs):
-        if kwargs.get("accepted_integration") is None and kwargs.get(
-            "handled_control_head"
-        ):
+        update = kwargs.get("delivery_update")
+        if update is not None and update.completed:
             raise RuntimeError("simulated process loss after cleanup")
         return original_save(phase, **kwargs)
 
@@ -167,7 +166,7 @@ def test_done_cleanup_recovery_after_process_loss_before_state_clear(
     with pytest.raises(RuntimeError, match="simulated process loss"):
         run_test_iteration(engine)
 
-    assert engine._state.get("accepted_integration", {}).get("ticket_id") == "T-1"
+    assert engine._state.get("delivery", {}).get("ticket_id") == "T-1"
     execution_path = engine.execution_worktree_root / "work" / "T-1"
     assert execution_path.is_dir()
     assert resolve_commit(engine.repo, "refs/heads/devlegate/work/T-1") is not None
@@ -183,13 +182,13 @@ def test_done_cleanup_recovery_after_process_loss_before_state_clear(
     git(control, "commit", "-m", "advance control after done before acknowledgement")
     git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
     restarted = Devlegate(config)
-    assert restarted._state.get("accepted_integration", {}).get("ticket_id") == "T-1"
+    assert restarted._state.get("delivery", {}).get("ticket_id") == "T-1"
     monkeypatch.setattr(
         ExecutionReportStore, "list",
         lambda *_a, **_k: pytest.fail("settled cleanup rediscovered report history"),
     )
     assert run_test_iteration(restarted) == 0
-    assert restarted._state.get("accepted_integration") is None
+    assert restarted._state.get("delivery") is None
     assert (working / "implementation.txt").is_file()
     assert (control / "kanban/done/T-1.md").is_file()
     assert not execution_path.exists()

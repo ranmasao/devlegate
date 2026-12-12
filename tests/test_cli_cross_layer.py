@@ -317,7 +317,7 @@ def test_accepted_integration_blocks_dependent_worker_after_product_publication(
     try:
         _wait_process_death(service)
         assert attempts.read_text().splitlines() == ["attempt"]
-        assert isinstance(_disk_state(config).get("accepted_integration"), dict)
+        assert isinstance(_disk_state(config).get("delivery"), dict)
 
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         service.restart()
@@ -325,7 +325,7 @@ def test_accepted_integration_blocks_dependent_worker_after_product_publication(
             lambda: (engine.control_worktree / "kanban/review/T-2.md").is_file()
         )
         assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
-        assert not isinstance(_disk_state(config).get("accepted_integration"), dict)
+        assert not isinstance(_disk_state(config).get("delivery"), dict)
         assert attempts.read_text().splitlines() == ["attempt", "attempt"]
     finally:
         service.stop()
@@ -370,7 +370,7 @@ def test_live_accepted_integration_window_precedes_dependent_scheduling(
     owner.start()
     try:
         assert entered.wait(15)
-        pending = _disk_state(config)["accepted_integration"]
+        pending = _disk_state(config)["delivery"]
         assert pending["ticket_id"] == "T-1"
         assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
         assert (
@@ -397,7 +397,7 @@ def test_live_accepted_integration_window_precedes_dependent_scheduling(
         assert not owner.is_alive()
         assert result == [0]
         assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
-        assert _disk_state(config).get("accepted_integration") is None
+        assert _disk_state(config).get("delivery") is None
 
         completed = engine.status_view()
         assert ("T-2", "Dependent") in completed.eligible
