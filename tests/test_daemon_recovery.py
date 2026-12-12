@@ -262,37 +262,38 @@ def test_hosted_safe_control_descendant_adoption_survives_status_refresh(
     monkeypatch.setattr(
         engine._workers, "run",
         lambda *_args, stop_request, **_kwargs: (
-            stop_request.wait(15), WorkerRunResult(1, None, None, None)
+            stop_request.wait(), WorkerRunResult(1, None, None, None)
         )[1],
     )
     stop_event = threading.Event()
     thread = threading.Thread(target=lambda: engine.serve(stop_event), daemon=True)
     thread.start()
-    assert preparation_attempted.wait(10)
-    assert worker_progress_published.wait(10)
+    try:
+        assert preparation_attempted.wait(10)
+        assert worker_progress_published.wait(10)
 
-    snapshot = engine.service_snapshot()
-    dispatch_read_only(engine, IPCRequest(1, "status", "status", {}))
-    assert snapshot.lifecycle == "worker"
-    assert snapshot.worker_running is True
-    assert {
-        key: engine._state[key]
-        for key in binding_before
-    } == binding_before
-    assert engine._state["control_head"] == git(
-        control, "rev-parse", "HEAD"
-    ).stdout.strip()
-    assert "execution_validated_control_head" not in engine._runtime_store.load()
-    assert (
-        git(engine.repo, "rev-parse", workspace.branch).stdout.strip()
-        == branch_before
-    )
+        snapshot = engine.service_snapshot()
+        dispatch_read_only(engine, IPCRequest(1, "status", "status", {}))
+        assert snapshot.lifecycle == "worker"
+        assert snapshot.worker_running is True
+        assert {
+            key: engine._state[key]
+            for key in binding_before
+        } == binding_before
+        assert engine._state["control_head"] == git(
+            control, "rev-parse", "HEAD"
+        ).stdout.strip()
+        assert "execution_validated_control_head" not in engine._runtime_store.load()
+        assert (
+            git(engine.repo, "rev-parse", workspace.branch).stdout.strip()
+            == branch_before
+        )
+    finally:
+        stop_event.set()
+        engine.wake()
+        thread.join(timeout=15)
+        assert not thread.is_alive()
 
-    stop_event.set()
-    engine.wake()
-    thread.join(timeout=3)
-
-    assert not thread.is_alive()
     assert len(attempts) == 1
     assert "workflow blocked:" not in capsys.readouterr().out
 
@@ -352,7 +353,7 @@ def test_hosted_preparation_refusal_recovers_same_execution_without_restart(
             }
         )
         worker_started.set()
-        assert release_worker.wait(2)
+        release_worker.wait()
         return WorkerRunResult(1, None, None, None)
 
     monkeypatch.setattr(engine, "_prepare_execution_workspace", prepare)
@@ -361,32 +362,33 @@ def test_hosted_preparation_refusal_recovers_same_execution_without_restart(
     stop_event = threading.Event()
     thread = threading.Thread(target=lambda: engine.serve(stop_event), daemon=True)
     thread.start()
-    assert preparation_refused.wait(10)
-    assert blocked_status_published.wait(10)
-    assert engine.service_snapshot().lifecycle == "blocked"
-    assert (
-        "submodule materialization temporarily failed"
-        in engine.published_status_payload()["plan"]["reason"]
-    )
-    assert engine.service_snapshot().worker_running is False
-    assert {
-        key: engine._state[key]
-        for key in binding_before
-    } == binding_before
+    try:
+        assert preparation_refused.wait(10)
+        assert blocked_status_published.wait(10)
+        assert engine.service_snapshot().lifecycle == "blocked"
+        assert (
+            "submodule materialization temporarily failed"
+            in engine.published_status_payload()["plan"]["reason"]
+        )
+        assert engine.service_snapshot().worker_running is False
+        assert {
+            key: engine._state[key]
+            for key in binding_before
+        } == binding_before
 
-    engine.wake()
-    assert worker_started.wait(10)
-    assert launched == [binding_before]
-    assert engine.service_snapshot().lifecycle == "worker"
-    assert engine.service_snapshot().blocked_reason is None
-    assert engine.service_snapshot().worker_running is True
+        engine.wake()
+        assert worker_started.wait(10)
+        assert launched == [binding_before]
+        assert engine.service_snapshot().lifecycle == "worker"
+        assert engine.service_snapshot().blocked_reason is None
+        assert engine.service_snapshot().worker_running is True
+    finally:
+        stop_event.set()
+        release_worker.set()
+        engine.wake()
+        thread.join(timeout=15)
+        assert not thread.is_alive()
 
-    stop_event.set()
-    release_worker.set()
-    engine.wake()
-    thread.join(timeout=3)
-
-    assert not thread.is_alive()
     assert len(prepare_calls) == 2
     assert len(launched) == 1
 
@@ -436,51 +438,62 @@ def test_actual_unrelated_execution_branch_keeps_hosted_service_available(
 
 
 def test_workspace_preparation_error_keeps_hosted_service_blocked_and_alive(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
     engine.poll_interval = "1"
     first_iteration = threading.Event()
     allow_failure = threading.Event()
+    blocked_status_published = threading.Event()
     stop_event = threading.Event()
     calls = []
+    original_publish = engine._publish_service_snapshot
 
     def prepare(_plan):
         calls.append(True)
         first_iteration.set()
-        allow_failure.wait(2)
+        # The assertion thread releases this gate even when startup fails.
+        allow_failure.wait()
         raise ExecutionWorkspaceError("submodule materialization failed")
+
+    def publish(**kwargs):
+        original_publish(**kwargs)
+        snapshot = engine.service_snapshot()
+        if (
+            first_iteration.is_set()
+            and snapshot.lifecycle == "blocked"
+            and "submodule materialization failed" in (snapshot.blocked_reason or "")
+        ):
+            blocked_status_published.set()
 
     monkeypatch.setattr(
         engine,
         "_prepare_execution_workspace",
         prepare,
     )
+    monkeypatch.setattr(engine, "_publish_service_snapshot", publish)
     thread = threading.Thread(target=lambda: engine.serve(stop_event), daemon=True)
     thread.start()
-    assert first_iteration.wait(2)
-    allow_failure.set()
-    engine.wake()
-    deadline = time.monotonic() + 2
-    while (
-        engine.service_snapshot().lifecycle != "blocked"
-        and time.monotonic() < deadline
-    ):
-        time.sleep(0.01)
+    try:
+        assert first_iteration.wait(15)
+        allow_failure.set()
+        assert blocked_status_published.wait(15)
 
-    assert engine.service_snapshot().lifecycle == "blocked"
-    assert (
-        "submodule materialization failed"
-        in engine.service_snapshot().blocked_reason
-    )
-    assert thread.is_alive()
-    assert engine._state["phase"] == "agent_pending"
-    assert engine.service_snapshot().worker_running is False
-    stop_event.set()
-    engine.wake()
-    thread.join(timeout=3)
+        snapshot = engine.service_snapshot()
+        assert snapshot.lifecycle == "blocked"
+        assert "submodule materialization failed" in snapshot.blocked_reason
+        assert thread.is_alive()
+        assert engine._state["phase"] == "agent_pending"
+        assert snapshot.worker_running is False
+    finally:
+        stop_event.set()
+        allow_failure.set()
+        engine.wake()
+        thread.join(timeout=15)
+        assert not thread.is_alive()
 
-    assert not thread.is_alive()
+    output = capsys.readouterr().out
+    assert "workflow blocked: submodule materialization failed" in output
     assert calls
 
 @pytest.mark.parametrize("kind", ["operator_abort"])
