@@ -1,0 +1,30 @@
+{
+  "code_base_head": "c91adc960f631f5ddcbcf8e9f3257e181dba7bfa",
+  "conclusion": "completed",
+  "control_head": "df6b693d876dd85b9c9e890e19bf116b7b579287",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-253",
+  "execution_id": "f529e44a84d04d918370366b01f42ccb",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-253",
+  "process_returncode": 0,
+  "process_started": true,
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-253/f529e44a84d04d918370366b01f42ccb.md",
+  "report_sha256": "ac687a1c6f12f0b0a31d5052c8e4a55d5a85f778c186c8dce3359587e76a15ef",
+  "resource_generation": "d78eab1573876de9e47f6fdf4908f6e1528bea3f398c70d88ca530241fed8e74",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-253",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Rework changes are confined to tests/test_daemon_recovery.py; retained cumulative custody implementation and documentation are preserved. The preparation-failure test observes the actual owner reaching _prepare_execution_workspace, releases the injected failure, and waits for publication of the matching blocked snapshot. It retains pending phase, alive service, no running worker, diagnostic, and service retirement assertions. A finally block always requests stop, releases the gate, wakes the service, joins with a bounded 15-second allowance for real Git/SQLite work, and asserts retirement before fixture restoration. Two adjacent hosted-owner tests now similarly use finally-based teardown; worker gates wait for explicit release/stop rather than timing out autonomously. The operator_abort test and its negative execution-failed output assertion are unchanged.\n\nValidation evidence (Python 3.14.10):\n- ./dev test tests/test_daemon_recovery.py::test_workspace_preparation_error_keeps_hosted_service_blocked_and_alive 'tests/test_daemon_recovery.py::test_controlled_worker_interruption_is_persisted_and_preserves_workspace[operator_abort]' \u2014 initially 2 passed in 18.37s; final run after edits 2 passed in 11.54s.\n- ./dev test -n 4 --dist worksteal tests/test_daemon_recovery.py tests/test_daemon_lifecycle.py \u2014 first run 56 passed, 2 failed in 94.94s. Both review-targeted tests passed; the failures demonstrated adjacent safe-control-descendant and preparation-refusal tests leaving threads alive after their three-second shutdown joins. Output from the first leaked thread interleaved into the second test. These directly related leaks motivated the adjacent fixes.\n- Same bounded parallel command after those corrections \u2014 58 passed in 91.34s, no warnings reported. Clean-shutdown assertions passed, and the operator-abort contamination did not recur. These results do not independently establish a production operator-abort defect.\n- ./dev lint \u2014 first run found one E501 in the new diagnostic assertion; corrected it. Final run: All checks passed! (src, tests, tools).\n- Change Explorer check(BASE, WORKTREE) \u2014 status clean, complete true, has_more false, diagnostics empty. Cumulative changes inventory was consumed through both pages; incremental diff review covered the sole newly edited file through both pages.\n\nScope/limits: bounded relevant real-owner tests were run, not the unrestricted suite. No hosted CI was invoked or monitored. Existing cumulative research and measurement limitations remain documented in docs/logical-custody-work.md; no new performance or whole-assignment measurement claims are made by this test-only correction.",
+    "summary": "Made the real-owner workspace preparation failure test synchronize on the injected preparation boundary and published blocked status, with failure-safe gate release and service shutdown. Applied the same teardown protection to two adjacent hosted-owner tests whose shutdown leaks reproduced under parallel load, preserving the operator-abort diagnostic and WIP assertions."
+  },
+  "workspace_head": "a73aeabd994a66ed2a37ece26d38179210bad5a5"
+}
