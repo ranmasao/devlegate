@@ -205,7 +205,8 @@ _ADMISSION_SCHEMA = {
     "delivery_admission": (
         "CREATE TRIGGER delivery_admission BEFORE INSERT ON delivery WHEN "
         "EXISTS (SELECT 1 FROM delivery WHERE execution_id = NEW.execution_id "
-        "OR cycle_id = NEW.cycle_id) OR NEW.product_expected_old IS NOT NULL "
+        "OR cycle_id = NEW.cycle_id OR completed = 0) "
+        "OR NEW.product_expected_old IS NOT NULL "
         "OR NEW.product_settled_tip IS NOT NULL OR NEW.control_parent IS NOT NULL "
         "OR NEW.done_commit IS NOT NULL OR NEW.completed != 0 OR NOT EXISTS ("
         "SELECT 1 FROM cycle c JOIN review_disposition d "

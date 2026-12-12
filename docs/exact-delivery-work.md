@@ -12,6 +12,9 @@ require that execution to be the latest execution of its still-open cycle and
 the disposition to be the exact applicable ACCEPT. A unique cycle association
 and a partial unique index on outstanding delivery enforce one per cycle and at
 most one outstanding obligation for the serial owner.
+The admission trigger explicitly refuses any existing pending row before unique
+index resolution, including `INSERT OR REPLACE` with recursive triggers disabled;
+implicit conflict replacement cannot discard the retained subject or its progress.
 
 The immutable admission scalar `accepted_control` bounds initial applicability.
 Ticket identity, review decision, publication commit/blob, reviewed checkpoint H
@@ -42,8 +45,8 @@ are uncertainty, never a negative ancestry proof or a permission to replay.
 | Admit delivery | Exact current execution/cycle, retained immutable report publication and exact applicable ACCEPT | One delivery row, accepted control boundary, owner revision CAS | No Git effect |
 | Observe product already contains H | Fresh configured canonical P; A ancestor of H and P; H ancestor of P | Existing exact delivery admission | Commit observed P as product settlement; no push or commit |
 | Publish product H | Same exact subject; A ancestor of P and P ancestor of H; exact independently proved checkpoint publication/availability | Exact P expected-old under owner CAS | Push only H with exact lease; freshly prove H in admissible forward canonical history; persist settlement before DONE |
-| Synchronize local product checkout | Independent branch/index/worktree safety and canonical ancestry | Product settlement is independent of local HEAD | Safe optional FF only; local HEAD never proves canonical settlement |
-| Create local DONE | Product settlement still valid; exact applicable ACCEPT over the entire interval, dependencies and expected canonical predecessor | Validated control parent under owner CAS | Sole-parent exact-path move preserving blob and existing trailers; retain exact local commit |
+| Synchronize local product checkout | Independent branch/index/worktree safety; actual fetched target extends the observed settled product lineage | Product settlement is independent of local HEAD | Safe optional FF to the proved exact fetched commit only; unknown/rewritten fetched history refuses before checkout/control effects |
+| Create local DONE | Product settlement still valid; exact applicable ACCEPT over the entire interval, dependencies and expected canonical predecessor | Validated control parent under owner CAS | Sole-parent exact-path move preserving blob; actual commit must have exactly the modern execution/checkpoint attribution before target admission/publication |
 | Publish local DONE | Exact retained parent/target, publication identity, current canonical control history | Exact target/parent obligation | Conditional push or observe exact historical DONE in canonical history, including after reopen; no second DONE |
 | Complete locally | Exact canonical DONE and product settlement | Both settled facts | Atomically complete delivery and close only its cycle |
 | Retire resources | Independent G2 custody, worker retirement, actual occupancy, exact generation and conditional release | Existing resource retirement obligation | Optional cleanup; refusal cannot reopen delivery or replay effects |
@@ -94,6 +97,9 @@ queries, and a local checkout already at the observed canonical tip needs no
 additional synchronization. Missing/contradictory checkpoint or publication
 receipts refuse even when the original checkout is absent. A fresh exact
 candidate upstream observation is required before a new product push.
+When synchronization fetches a newer target, that actual observation must contain
+the just-observed settlement tip, not only A or a same-tree commit. The merge uses
+the proved commit identity rather than rereading the mutable tracking ref.
 
 `DeliveryUpdate` supplies only the exact execution and a native effect boundary.
 SQLite enforces immutable admission, one execution per cycle, one outstanding
@@ -101,6 +107,13 @@ delivery, ordered effect facts and monotonic settlement. Completion closes that
 exact latest cycle in the same transaction. Both product intent and settled
 lineage survive restart; subsequent observations must be descendants of the
 retained tip, even if a rewind would otherwise permit a fresh FF to H.
+Local DONE creation, local-commit recovery and canonical settlement share exact
+modern attribution proof; missing, wrong or conflicting execution/checkpoint
+trailers cannot authorize a native delivery. Trailerless inference remains only
+historical read-only inspection. A lost ACK of an independently proved canonical
+DONE can close its original subject despite a later product contradiction; this
+does not authorize new product/control publication. Optional cleanup still proves
+current product inclusion and independent custody before any retirement.
 
 Checkpoint formation, candidate-publication operation receipts and immutable
 report/review publication retain their existing formats. Missing disposable
@@ -120,6 +133,11 @@ canonical DONE cuts. The service crash driver now cuts native scalar boundaries;
 the descendant-merge replay and synthetic legacy-aggregate fixtures are retired.
 SQL regressions exercise exact admission, duplicate and competing admissions,
 cycle association, monotonic settlement and rollback of atomic cycle closure.
+Real commit-msg hooks exercise message-only corruption of otherwise exact local
+DONEs, including replay. Bare-remote sync-fetch cuts cover a rewind, an incompatible
+descendant, unknown ancestry and an eligible later forward tip after durable
+settlement. Canonical-DONE versus local-unpublished cuts followed by product rewind
+separate historical ACK from new-effect permission, with clean and dirty resources.
 The reopening fixture loses the actual ACK rather than recreating an obligation
 after a completed cycle. Existing status/domain rendering is preserved; hosted
 SQL and snapshot parity checks use the native pending projection.
@@ -129,7 +147,8 @@ records actual Git/remote-class, SQLite, binding-file and time observations for
 normal FF, H=A, already-forward H, incompatible history and interrupted effects.
 The admitted BASE source was reconstructed with complete reverse admitted diffs
 after a workspace-local archive; it is not the first retained safety checkpoint.
-Git observations fall on common successful paths, but SQL work increases for
-native effect-boundary CAS and retained attribution. No overall speedup, SQL
+Git counts are mixed after the required fetched-lineage and exact DONE proofs;
+SQL work increases for native effect-boundary CAS and retained attribution.
+No overall speedup, SQL
 reduction or global metadata-file reduction is claimed. Residual time is an
 upper bound on orchestration-only work; the comparison documents its limits.

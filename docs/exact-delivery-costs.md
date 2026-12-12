@@ -23,8 +23,11 @@ Reconstructed BASE SHA-256:
 - `runtime_state_validation.py`: `150cf855032654c9380cc896ef8646b943fa47c2a9152a5528622c109570c415`
 - `cleanup_dependency.py`: `2bc03073ffd007599eb1bf0f7765b99002f24509dbfd2f6148625185e3cccbce`
 
-Replacement `runtime.py` SHA-256 at measurement:
-`a536a1e58348c694fb8403cfe835182767ab2396940239233573ff71f90056ab`.
+Hardened replacement `runtime.py` SHA-256 at measurement:
+`4d4e25c02da0298a2b81907fc1420c99c64a4118608375ad202c722a49962bd8`
+(620571 bytes). `runtime_store.py`:
+`3746ae65ac5c0ddff463e8777b0fbd984a121d605dd27427f1bca392a27d18a9`
+(98387 bytes).
 
 Commands actually run were `python3 tools/.g3_cost.py tools/.g3-baseline` and
 `python3 tools/.g3_cost.py .`. Both completed all seven scenarios. Temporary
@@ -34,6 +37,12 @@ its argument. It uses each checkout's existing identical accepted-execution
 fixture; run with the project's development interpreter and pytest dependency.
 An initial external-directory archive attempt was denied; the workspace-local
 archive and complete reverse admitted diffs provided the permitted alternative.
+The BASE observations below are retained from that original comparison. After
+effect-boundary hardening, `python3 tools/.g3_rework_measure.py .` reran the same
+seven scenarios and instrumentation against the hardened replacement; those are
+the replacement values now shown below. The temporary probe was removed. Its
+first external-path creation was denied, so it ran from the verified workspace
+tools directory. No BASE reconstruction or BASE timing was repeated in this pass.
 
 ## Observed work
 
@@ -46,13 +55,13 @@ They are not distinct domain facts or separate logical delivery effects.
 
 | Scenario | Git | Remote-class | SELECT | BEGIN | Commit calls | Committed row effects |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| P=A, direct FF | 317 → 308 | 22 → 23 | 415 → 536 | 51 → 68 | 19 → 23 | 18 → 28 |
-| H=A, P=A | 309 → 301 | 19 → 19 | 415 → 507 | 51 → 64 | 19 → 22 | 18 → 26 |
-| H=A, forward P | 84 → 317 | 4 → 19 | 158 → 535 | 20 → 68 | 8 → 24 | 10 → 28 |
-| H already in forward P | 330 → 319 | 21 → 19 | 443 → 535 | 55 → 68 | 21 → 24 | 20 → 28 |
+| P=A, direct FF | 317 → 319 | 22 → 23 | 415 → 536 | 51 → 68 | 19 → 23 | 18 → 28 |
+| H=A, P=A | 309 → 309 | 19 → 19 | 415 → 507 | 51 → 64 | 19 → 22 | 18 → 26 |
+| H=A, forward P | 84 → 325 | 4 → 19 | 158 → 535 | 20 → 68 | 8 → 24 | 10 → 28 |
+| H already in forward P | 330 → 327 | 21 → 19 | 443 → 535 | 55 → 68 | 21 → 24 | 20 → 28 |
 | Incompatible forward P | 339 → 71 | 22 → 3 | 485 → 166 | 61 → 22 | 24 → 8 | 23 → 11 |
-| Lost product result + replay | 379 → 355 | 25 → 25 | 485 → 606 | 60 → 78 | 23 → 27 | 18 → 28 |
-| Lost canonical DONE result + replay | 395 → 363 | 28 → 26 | 487 → 629 | 59 → 79 | 24 → 27 | 23 → 33 |
+| Lost product result + replay | 379 → 366 | 25 → 25 | 485 → 606 | 60 → 78 | 23 → 27 | 18 → 28 |
+| Lost canonical DONE result + replay | 395 → 361 | 28 → 25 | 487 → 599 | 59 → 75 | 24 → 27 | 23 → 33 |
 
 The zero-forward and incompatible rows have deliberately different outcomes:
 BASE held zero-forward but delivered an unreviewed merge for incompatible P;
@@ -74,16 +83,17 @@ isolated measurement of pure orchestration CPU time. No worker time is included.
 
 | Scenario | Wall BASE → replacement | Residual BASE → replacement |
 | --- | ---: | ---: |
-| FF | 1.726 → 2.038 | 0.265 → 0.298 |
-| Zero | 1.421 → 1.775 | 0.194 → 0.281 |
-| Zero-forward (different outcome) | 0.525 → 1.855 | 0.060 → 0.327 |
-| Forward H | 1.882 → 2.158 | 0.295 → 0.356 |
-| Incompatible (different outcome) | 1.984 → 0.587 | 0.263 → 0.094 |
-| Product cut | 1.967 → 2.235 | 0.311 → 0.369 |
-| Control cut | 1.908 → 2.294 | 0.250 → 0.335 |
+| FF | 1.726 → 2.063 | 0.265 → 0.300 |
+| Zero | 1.421 → 1.807 | 0.194 → 0.342 |
+| Zero-forward (different outcome) | 0.525 → 2.056 | 0.060 → 0.346 |
+| Forward H | 1.882 → 2.125 | 0.295 → 0.365 |
+| Incompatible (different outcome) | 1.984 → 0.528 | 0.263 → 0.089 |
+| Product cut | 1.967 → 2.484 | 0.311 → 0.625 |
+| Control cut | 1.908 → 2.056 | 0.250 → 0.309 |
 
-There is **no overall speedup or SQL reduction claim**. Common successful paths
-use fewer Git observations, while native effect-boundary CAS/retained attribution
+There is **no overall speedup or SQL reduction claim**. Git counts are mixed
+(direct FF now slightly exceeds BASE after the required proofs), while native
+effect-boundary CAS/retained attribution
 cost additional SQLite reads and writes. Exact candidate availability adds one
 remote observation for FF. The JSON delivery/merge aggregate and post-review
 merge/replay producer are removed; the added progress is required native scalar
@@ -91,12 +101,17 @@ intent/settlement, not a second authority. These measurements include G2 cleanup
 and existing publication proof costs, which have separate replacement boundaries.
 Single samples, local transport, uncaptured non-owner Git/other SQLite, unmeasured
 global metadata files and the residual-time boundary limit generalization.
+Relative to the first replacement measurement, hardening adds 11 Git launches to
+FF/product-cut and 8 to zero/forward paths, with no extra remote-class operation:
+actual fetched-target proof and modern DONE attribution are now checked at their
+effect boundaries. Canonical-DONE replay avoids revalidating product publication
+as a prerequisite for its historical ACK; independent cleanup proof remains.
 
-The complete `changes(BASE, WORKTREE)` inventory after implementation contained
-8 changed production Python files, net **+659 UTF-8 bytes**, and 17 changed/added
-test-support/test files, net **+17,676 bytes**. This is a byte-size delta, not a LOC
-or complexity metric. `runtime.py` shrank by 7,063 bytes; native constraints and
-transactions added 8,841 bytes in `runtime_store.py`. Removed mechanisms include
+The complete hardened `changes(BASE, WORKTREE)` inventory contains
+8 changed production Python files, net **+2,787 UTF-8 bytes**, and 17 changed/added
+test-support/test files, net **+29,622 bytes**. This is a byte-size delta, not a LOC
+or complexity metric. `runtime.py` shrank by 4,963 bytes; native constraints and
+transactions added 8,869 bytes in `runtime_store.py`. Removed mechanisms include
 the descendant merge producer, its mutable merge statuses/decoder, the live
 published-accepted report selector and the unreachable duplicate pending branch.
 The net size is not evidence of runtime speed or proof sufficiency.

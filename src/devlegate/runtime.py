@@ -7418,29 +7418,36 @@ class ServiceEngine:
         if stored is None or stored.disposition != "accept":
             raise WorkflowBlockedError("delivery has no exact ACCEPT relation")
         target = pending.get("done_commit")
-        if target is None and (ticket is None or ticket.state != "accepted"):
-            classification, target = self._observe_accepted_control_integration(
-                ticket_id, str(pending["control_predecessor"]),
-                control.local_head, None,
+        classification = "not_applied"
+        if target is not None or ticket is None or ticket.state != "accepted":
+            classification, observed_target = (
+                self._observe_accepted_control_integration(
+                    ticket_id, str(pending["control_predecessor"]),
+                    control.local_head, None, report=report,
+                )
             )
             if classification not in {
                 "local_exact_unpublished", "remote_exact_published",
-            }:
+            } or (target is not None and observed_target != target):
                 raise WorkflowBlockedError("delivery control effect is unknown")
+            target = observed_target
         if target is None:
             self._applicable_disposition(
                 stored, ticket_id=ticket_id, control_head=control.local_head,
                 allowed=frozenset({"applicable", "amended"}),
             )
         if target is not None:
-            if not self._accepted_integration_commit_matches_report(
-                str(target), ticket_id, report,
-            ):
-                raise WorkflowBlockedError("delivery DONE names another execution")
             if pending.get("done_commit") is None:
                 self._save_state("idle", delivery_update=DeliveryUpdate(
                     bound, done_commit=str(target),
                 ))
+            if classification == "remote_exact_published":
+                # This is an ACK of the already proved historical effect, not
+                # permission for new product/control effects or resource release.
+                # Later product contradiction cannot erase an exact canonical DONE.
+                self._acknowledge_done(report, str(target))
+                self._pending_integrated_cleanup = (report, str(target))
+                return str(target)
         admission = self._execution_admission(report.execution_id)
         if (admission.ticket_id != report.ticket_id
                 or admission.admitted_control != report.control_head):
@@ -7640,9 +7647,28 @@ class ServiceEngine:
             )
             if fetch.returncode:
                 raise WorkflowBlockedError("cannot refresh published product branch")
+            fetched_head = self._resolve_commit_runtime(
+                self.repo, f"refs/remotes/{self.remote_name}/{self.remote_branch}",
+            )
+            try:
+                forward = fetched_head is not None and (
+                    fetched_head == reobserved_head or is_ancestor(
+                        self.repo, reobserved_head, fetched_head,
+                        runner=self._git_runtime,
+                    )
+                )
+            except GitAncestryError as error:
+                raise WorkflowBlockedError(
+                    "fetched product settlement lineage is unknown; preserve delivery"
+                ) from error
+            if not forward:
+                raise WorkflowBlockedError(
+                    "fetched product settlement lineage was rewritten or rewound; "
+                    "preserve delivery for authorized reconciliation"
+                )
             sync = merge_fast_forward(
                 self.repo,
-                f"{self.remote_name}/{self.remote_branch}",
+                fetched_head,
                 runner=self._git_runtime,
             )
             if sync.returncode:
@@ -8958,7 +8984,8 @@ class ServiceEngine:
         return None
 
     def _accepted_integration_commit_matches_report(
-        self, commit: str, ticket_id: str, report: ExecutionReport
+        self, commit: str, ticket_id: str, report: ExecutionReport, *,
+        require_modern: bool = False,
     ) -> bool:
         """Bind a done transition to the exact accepted execution generation."""
         if report.ticket_id != ticket_id or not _is_git_identity(report.control_head):
@@ -8992,14 +9019,17 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "canonical integration commit message could not be observed"
             )
-        lines = {line.strip() for line in shown.stdout.splitlines()}
-        modern = {
-            f"Devlegate-Execution: {report.execution_id}",
-            f"Devlegate-Checkpoint: {report.workspace_head}",
-        }
-        if modern.issubset(lines):
+        lines = [line.strip() for line in shown.stdout.splitlines()]
+        executions = [
+            line for line in lines if line.startswith("Devlegate-Execution:")
+        ]
+        checkpoints = [
+            line for line in lines if line.startswith("Devlegate-Checkpoint:")
+        ]
+        if (executions == [f"Devlegate-Execution: {report.execution_id}"]
+                and checkpoints == [f"Devlegate-Checkpoint: {report.workspace_head}"]):
             return True
-        if any(line.startswith("Devlegate-") for line in lines):
+        if require_modern or any(line.startswith("Devlegate-") for line in lines):
             return False
         return self._trailerless_integration_matches_report(
             ticket_id, report, parents[0]
@@ -9069,10 +9099,13 @@ class ServiceEngine:
         delivery = self._state.get("delivery")
         if not isinstance(delivery, dict) or delivery["ticket_id"] != ticket_id:
             raise WorkflowBlockedError("control completion has no exact delivery")
+        _publication, report = self._published_report(str(delivery["execution_id"]))
+        if report.ticket_id != ticket_id:
+            raise WorkflowBlockedError("delivery DONE subject names another ticket")
         target = delivery.get("done_commit")
         if target is not None:
             classification, observed = self._observe_accepted_control_integration(
-                ticket_id, expected_head, current, None,
+                ticket_id, expected_head, current, None, report=report,
             )
             if classification == "remote_exact_published" and observed == target:
                 return str(target)
@@ -9084,7 +9117,7 @@ class ServiceEngine:
             raise WorkflowBlockedError("accepted ticket disappeared during integration")
         if ticket.state == "done":
             classification, commit = self._observe_accepted_control_integration(
-                ticket_id, expected_head, current, None
+                ticket_id, expected_head, current, None, report=report,
             )
             if classification == "local_exact_unpublished" and commit is not None:
                 if target is None:
@@ -9103,7 +9136,7 @@ class ServiceEngine:
                 if push.returncode:
                     classification, published = (
                         self._observe_accepted_control_integration(
-                            ticket_id, expected_head, current, None
+                            ticket_id, expected_head, current, None, report=report,
                         )
                     )
                     if (
@@ -9115,7 +9148,7 @@ class ServiceEngine:
                             or "control branch changed during accepted publication"
                         )
                 classification, commit = self._observe_accepted_control_integration(
-                    ticket_id, expected_head, current, None
+                    ticket_id, expected_head, current, None, report=report,
                 )
             if classification not in {"remote_exact_published"}:
                 raise WorkflowBlockedError(
@@ -9127,17 +9160,6 @@ class ServiceEngine:
             return commit
         if ticket.state != "accepted":
             raise WorkflowBlockedError("accepted ticket changed during integration")
-        pending = self._state.get("delivery")
-        bound = pending.get("execution_id") if isinstance(pending, dict) else None
-        if not isinstance(bound, str) or not bound:
-            raise WorkflowBlockedError(
-                "accepted integration is not bound to an execution"
-            )
-        _publication, report = self._published_report(bound)
-        if report.ticket_id != ticket_id:
-            raise WorkflowBlockedError(
-                "accepted integration subject names another ticket"
-            )
         if current != expected_head:
             expected_head = self._recover_accepted_control_predecessor(
                 ticket_id, report, expected_head, current
@@ -9188,9 +9210,11 @@ class ServiceEngine:
         commit_head = self._resolve_commit_runtime(self.control_worktree, "HEAD")
         if commit_head is None:
             raise WorkflowBlockedError("created control transition has no HEAD")
-        if not self._accepted_integration_commit_is_exact(
-            commit_head, ticket_id, expected_head
-        ):
+        if (not self._accepted_integration_commit_is_exact(
+            commit_head, ticket_id, expected_head,
+        ) or not self._accepted_integration_commit_matches_report(
+            commit_head, ticket_id, report, require_modern=True,
+        )):
             raise WorkflowBlockedError(
                 "created accepted integration commit is not exact"
             )
@@ -9207,7 +9231,7 @@ class ServiceEngine:
             runner=self._git_runtime,
         )
         classification, published = self._observe_accepted_control_integration(
-            ticket_id, expected_head, commit_head, None
+            ticket_id, expected_head, commit_head, None, report=report,
         )
         if classification != "remote_exact_published" or published != commit_head:
             raise WorkflowBlockedError(
@@ -9361,7 +9385,14 @@ class ServiceEngine:
         expected_parent: str,
         local_head: str,
         remote_head: str | None,
+        *,
+        report: ExecutionReport | None = None,
     ) -> tuple[str, str | None]:
+        if report is None:
+            delivery = self._state.get("delivery")
+            if not isinstance(delivery, dict) or delivery["ticket_id"] != ticket_id:
+                return "ambiguous", None
+            _publication, report = self._published_report(str(delivery["execution_id"]))
         if not _is_git_identity(expected_parent) or not _is_git_identity(local_head):
             return "ambiguous", None
         if remote_head is None:
@@ -9380,6 +9411,8 @@ class ServiceEngine:
                 return "not_applied", None
             if self._accepted_integration_commit_is_exact(
                 local_head, ticket_id, expected_parent
+            ) and self._accepted_integration_commit_matches_report(
+                local_head, ticket_id, report, require_modern=True,
             ):
                 return "local_exact_unpublished", local_head
             return "ambiguous", None
@@ -9397,6 +9430,8 @@ class ServiceEngine:
         candidate = descendants[0]
         if self._accepted_integration_commit_is_exact(
             candidate, ticket_id, expected_parent
+        ) and self._accepted_integration_commit_matches_report(
+            candidate, ticket_id, report, require_modern=True,
         ):
             return "remote_exact_published", candidate
         return "ambiguous", None

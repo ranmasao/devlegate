@@ -693,12 +693,21 @@ def test_delivery_monotonic_settlement_and_atomic_cycle_closure(tmp_path, monkey
     advance_delivery(store, execution, completed=True)
     assert store.open_cycle("TASK-1") is None
     assert store.load().get("delivery") is None
-    with sqlite3.connect(store.path) as connection:
+    with store._connect(read_only=False) as connection:
         assert connection.execute(
             "SELECT product_expected_old, product_settled_tip, control_parent, "
             "done_commit, "
             "completed FROM delivery WHERE execution_id = ?", (execution,),
         ).fetchone() == ("c" * 40, "3" * 40, "8" * 40, "6" * 40, 1)
+        retained = connection.execute("SELECT * FROM delivery").fetchall()
+        with pytest.raises(sqlite3.IntegrityError, match="exact current ACCEPT"):
+            connection.execute(
+                "INSERT OR REPLACE INTO delivery "
+                "(execution_id, cycle_id, accepted_control) VALUES (?, ?, ?)",
+                (execution, execution, "8" * 40),
+            )
+        assert connection.execute("SELECT * FROM delivery").fetchall() == retained
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     with pytest.raises(RuntimeStoreError):
         advance_delivery(store, execution, completed=True)
 
@@ -715,18 +724,38 @@ def test_delivery_serial_owner_and_exact_cycle_constraints(tmp_path):
                               disposition="accept", transitions=()),),
     )
     advance_delivery(store, first, accepted_control="8" * 40)
+    advance_delivery(store, first, product_expected_old="c" * 40)
+    advance_delivery(store, first, product_settled_tip="3" * 40)
     before = store.observe()
-    with pytest.raises(RuntimeStoreError, match="UNIQUE"):
+    with pytest.raises(RuntimeStoreError, match="exact current ACCEPT"):
         advance_delivery(store, second.execution_id, accepted_control="8" * 40)
     with pytest.raises(RuntimeStoreError, match="pending delivery"):
         store.settle(before[0], (first,), expected_revision=before[1])
     assert store.observe() == before
     with store._connect(read_only=False) as connection:
+        rows = connection.execute("SELECT * FROM delivery").fetchall()
+        cycles = connection.execute("SELECT * FROM cycle ORDER BY cycle_id").fetchall()
+        # REPLACE's implicit deletion does not run delete triggers under SQLite's
+        # default recursive_triggers=0. Admission must refuse before that cut.
+        assert connection.execute("PRAGMA recursive_triggers").fetchone()[0] == 0
+        for insert in ("INSERT", "INSERT OR REPLACE", "REPLACE", "INSERT OR IGNORE"):
+            with pytest.raises(sqlite3.IntegrityError, match="exact current ACCEPT"):
+                connection.execute(
+                    f"{insert} INTO delivery "
+                    "(execution_id, cycle_id, accepted_control) VALUES (?, ?, ?)",
+                    (second.execution_id, second.execution_id, "8" * 40),
+                )
+            assert connection.execute("SELECT * FROM delivery").fetchall() == rows
+            assert connection.execute(
+                "SELECT * FROM cycle ORDER BY cycle_id",
+            ).fetchall() == cycles
+            assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         with pytest.raises(sqlite3.IntegrityError, match="exact current ACCEPT"):
             connection.execute(
                 "INSERT INTO delivery (execution_id, cycle_id, accepted_control) "
                 "VALUES (?, ?, ?)", (second.execution_id, first, "8" * 40),
             )
+    assert store.observe() == before
     assert store.open_cycle("TASK-1").execution_id == first
     assert store.open_cycle("TASK-2").execution_id == second.execution_id
 

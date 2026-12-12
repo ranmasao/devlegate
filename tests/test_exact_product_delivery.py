@@ -485,3 +485,222 @@ def test_native_product_intent_refuses_stale_owner_revision(tmp_path, monkeypatc
     assert pending["execution_id"] == report["execution_id"]
     assert pending["product_expected_old"] is None
     assert pending["product_settled_tip"] is None
+
+
+@pytest.mark.parametrize("fetched", ["rewind", "divergent", "unknown", "forward"])
+def test_actual_product_sync_fetch_must_extend_settlement(
+    tmp_path, monkeypatch, fetched,
+):
+    engine, working, state, path, original, report, _ = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    base, head = report["code_base_head"], report["workspace_head"]
+    replacement = base if fetched == "rewind" else git(
+        working, "commit-tree", f"{base}^{{tree}}", "-p",
+        base if fetched == "divergent" else head, "-m", "concurrent product change",
+    ).stdout.strip()
+    control_parent = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    binding = ResourceBinding.for_execution(
+        engine.recovery_workspace_manager("T-1"), report["execution_id"],
+    )
+    wip = binding.manager.path / "unreviewed.txt"
+    wip.write_text("preserve WIP\n")
+    fetch, push, ancestry = runtime.fetch_ref, runtime.push_refs, runtime.is_ancestor
+    changed = False
+    publications = []
+
+    def replace_before_fetch(repo, remote, branch, **kwargs):
+        nonlocal changed
+        pending = state_payload(state).get("delivery")
+        if (repo == working and branch == "main" and pending is not None
+                and pending["product_settled_tip"] is not None and not changed):
+            assert pending["product_settled_tip"] == head
+            assert git(working, "rev-parse", "HEAD").stdout.strip() == base
+            git(working, "push", "origin", f"{replacement}:refs/heads/main",
+                f"--force-with-lease=refs/heads/main:{head}")
+            changed = True
+        return fetch(repo, remote, branch, **kwargs)
+
+    def counted_push(repo, remote, refspec, **kwargs):
+        publications.append(refspec)
+        return push(repo, remote, refspec, **kwargs)
+
+    def observed_ancestry(repo, old, new, **kwargs):
+        if fetched == "unknown" and changed and (old, new) == (head, replacement):
+            raise GitAncestryError("fetched lineage unavailable")
+        return ancestry(repo, old, new, **kwargs)
+
+    monkeypatch.setattr(runtime, "fetch_ref", replace_before_fetch)
+    monkeypatch.setattr(runtime, "push_refs", counted_push)
+    monkeypatch.setattr(runtime, "is_ancestor", observed_ancestry)
+    if fetched == "forward":
+        assert run_test_iteration(engine) == 0
+        assert engine._runtime_store.open_cycle("T-1") is None
+        assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
+        assert git(working, "rev-parse", "HEAD").stdout.strip() == replacement
+    else:
+        with pytest.raises(DevlegateError, match="fetched product settlement lineage"):
+            run_test_iteration(engine)
+        pending = state_payload(state)["delivery"]
+        assert pending["execution_id"] == report["execution_id"]
+        assert pending["product_settled_tip"] == head
+        assert pending["done_commit"] is None
+        assert engine._runtime_store.open_cycle("T-1") is not None
+        assert git(working, "rev-parse", "HEAD").stdout.strip() == base
+        assert git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip() == (
+            control_parent
+        )
+        assert not (engine.control_worktree / "kanban/done/T-1.md").exists()
+    assert changed
+    assert git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == (
+        replacement
+    )
+    assert publications.count(f"{head}:refs/heads/main") == 1
+    assert len(publications) == (2 if fetched == "forward" else 1)
+    assert wip.read_text() == "preserve WIP\n"
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("alteration", [
+    "trailerless", "missing-execution", "missing-checkpoint", "wrong-execution",
+    "wrong-checkpoint", "conflicting-execution", "conflicting-checkpoint",
+])
+def test_local_done_commit_hook_cannot_change_exact_attribution(
+    tmp_path, monkeypatch, alteration,
+):
+    engine, working, state, path, original, report, _ = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    control = engine.control_worktree
+    parent = git(control, "rev-parse", "HEAD").stdout.strip()
+    execution = f"Devlegate-Execution: {report['execution_id']}"
+    checkpoint = f"Devlegate-Checkpoint: {report['workspace_head']}"
+    replacements = {
+        "trailerless": ((execution, ""), (checkpoint, "")),
+        "missing-execution": ((execution, ""),),
+        "missing-checkpoint": ((checkpoint, ""),),
+        "wrong-execution": ((execution, "Devlegate-Execution: other"),),
+        "wrong-checkpoint": ((checkpoint, f"Devlegate-Checkpoint: {'0' * 40}"),),
+        "conflicting-execution": (
+            (execution, execution + "\nDevlegate-Execution: other"),
+        ),
+        "conflicting-checkpoint": ((checkpoint, checkpoint +
+                                    f"\nDevlegate-Checkpoint: {'0' * 40}"),),
+    }[alteration]
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    hook = hooks / "commit-msg"
+    hook.write_text(
+        "#!/usr/bin/env python3\nimport pathlib, sys\n"
+        "p = pathlib.Path(sys.argv[1])\nm = p.read_text()\n"
+        f"for old, new in {replacements!r}:\n    m = m.replace(old, new)\n"
+        "p.write_text(m)\n",
+    )
+    hook.chmod(0o755)
+    git(control, "config", "core.hooksPath", hooks)
+    pushes = []
+    push = runtime.push_refs
+
+    def counted_push(repo, remote, refspec, **kwargs):
+        pushes.append(refspec)
+        return push(repo, remote, refspec, **kwargs)
+
+    monkeypatch.setattr(runtime, "push_refs", counted_push)
+    with pytest.raises(
+        DevlegateError, match="created accepted integration commit is not exact",
+    ):
+        run_test_iteration(engine)
+    invalid = git(control, "rev-parse", "HEAD").stdout.strip()
+    assert invalid != parent
+    assert engine._accepted_integration_commit_is_exact(invalid, "T-1", parent)
+    pending = state_payload(state)["delivery"]
+    assert pending["control_predecessor"] == parent
+    assert pending["done_commit"] is None
+    assert pending["product_settled_tip"] == report["workspace_head"]
+    # Local commit recovery must apply the identical modern proof, including
+    # when the target was never durably admitted because the hook corrupted it.
+    with pytest.raises(DevlegateError, match="ambiguous"):
+        engine._complete_accepted("T-1", parent)
+    with pytest.raises(DevlegateError):
+        run_test_iteration(Devlegate(engine.env_file))
+    assert state_payload(state)["delivery"] == pending
+    assert engine._runtime_store.open_cycle("T-1") is not None
+    assert git(
+        control, "ls-remote", "origin", "refs/heads/devlegate/control",
+    ).stdout.split()[0] == parent
+    assert pushes == [f"{report['workspace_head']}:refs/heads/main"]
+    assert git(
+        working, "ls-remote", "origin", "refs/heads/main",
+    ).stdout.split()[0] == report["workspace_head"]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("canonical_done", [False, True])
+@pytest.mark.parametrize("dirty", [False, True])
+def test_product_contradiction_after_done_cut_only_acknowledges_canonical_effect(
+    tmp_path, monkeypatch, canonical_done, dirty,
+):
+    engine, working, state, _path, _original, report, _ = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    binding = ResourceBinding.for_execution(
+        engine.recovery_workspace_manager("T-1"), report["execution_id"],
+    )
+    wip = binding.manager.path / "unreviewed.txt"
+    if dirty:
+        wip.write_text("retain after contradiction\n")
+    push, commit = runtime.push_refs, runtime.git_commit
+    counts = {"product": 0, "done": 0, "commit": 0}
+
+    def cut_push(repo, remote, refspec, **kwargs):
+        result = push(repo, remote, refspec, **kwargs)
+        if result.returncode == 0:
+            if refspec.endswith(":refs/heads/main"):
+                counts["product"] += 1
+            if refspec.endswith(":refs/heads/devlegate/control"):
+                counts["done"] += 1
+                if canonical_done:
+                    raise SystemExit("DONE cut")
+        return result
+
+    def cut_commit(repo, message, **kwargs):
+        result = commit(repo, message, **kwargs)
+        counts["commit"] += result.returncode == 0
+        if not canonical_done and result.returncode == 0:
+            raise SystemExit("DONE cut")
+        return result
+
+    monkeypatch.setattr(runtime, "push_refs", cut_push)
+    monkeypatch.setattr(runtime, "git_commit", cut_commit)
+    with pytest.raises(SystemExit, match="DONE cut"):
+        run_test_iteration(engine)
+    pending = state_payload(state)["delivery"]
+    assert pending["product_settled_tip"] == report["workspace_head"]
+    done = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    git(working, "push", "origin", f"{report['code_base_head']}:refs/heads/main",
+        f"--force-with-lease=refs/heads/main:{report['workspace_head']}")
+    monkeypatch.setattr(
+        runtime, "push_refs", lambda *_a, **_k: pytest.fail("republication"),
+    )
+    monkeypatch.setattr(
+        runtime, "git_commit", lambda *_a, **_k: pytest.fail("second DONE"),
+    )
+    restarted = Devlegate(engine.env_file)
+    if canonical_done:
+        assert run_test_iteration(restarted) == 0
+        assert state_payload(state).get("delivery") is None
+        assert restarted._runtime_store.open_cycle("T-1") is None
+        with sqlite3.connect(restarted._runtime_store.path) as connection:
+            assert connection.execute(
+                "SELECT completed, done_commit FROM delivery",
+            ).fetchone() == (1, done)
+    else:
+        with pytest.raises(DevlegateError, match="rewritten or rewound"):
+            run_test_iteration(restarted)
+        assert state_payload(state)["delivery"] == {**pending, "done_commit": done}
+        assert restarted._runtime_store.open_cycle("T-1") is not None
+    assert counts == {"product": 1, "done": int(canonical_done), "commit": 1}
+    assert binding.manager.path.is_dir()
+    if dirty:
+        assert wip.read_text() == "retain after contradiction\n"
+    assert git(working, "rev-parse", "HEAD").stdout.strip() == report["workspace_head"]
