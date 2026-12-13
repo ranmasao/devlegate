@@ -110,18 +110,11 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
         original_create_pin(*args, **kwargs)
         raise RuntimeError("simulated crash after evidence")
 
-    def crash_after_remote(report, workspace):
-        git(
-            engine.repo,
-            "push",
-            f"--force-with-lease=refs/heads/{report.execution_branch}:{report.workspace_head}",
-            "origin",
-            f":refs/heads/{report.execution_branch}",
-        )
-        if fault_stage == "after-worktree":
-            ExecutionWorkspaceManager(
-                engine.repo, engine.execution_worktree_root, report.ticket_id
-            ).retire(workspace, report.workspace_head)
+    def crash_after_worktree(report, workspace):
+        engine._execution_generation_binding().retire_custody()
+        ExecutionWorkspaceManager(
+            engine.repo, engine.execution_worktree_root, report.ticket_id
+        ).retire(workspace, report.workspace_head)
         raise RuntimeError(f"simulated crash {fault_stage}")
 
     if fault_stage == "after-intent":
@@ -133,14 +126,14 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
     elif fault_stage == "after-disposition":
         monkeypatch.setattr(engine, "_retire_drop_workspace", crash_after_disposition)
         expected_error = "after disposition"
-    elif fault_stage in {"push-ambiguous", "after-local"}:
+    elif fault_stage in {"push-ambiguous", "after-local", "after-remote"}:
         original_git_runtime = engine._git_runtime
 
         def interrupt_after_push(repo, *args, **kwargs):
             result = original_git_runtime(repo, *args, **kwargs)
             if args[0] == "push" and any(
                 arg.startswith(":refs/heads/") for arg in args
-            ) and fault_stage == "push-ambiguous":
+            ) and fault_stage in {"push-ambiguous", "after-remote"}:
                 raise RuntimeError("simulated crash after actual push")
             if args[:2] == ("update-ref", "-d") and fault_stage == "after-local":
                 raise RuntimeError("simulated crash after local delete")
@@ -149,11 +142,11 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
         monkeypatch.setattr(engine, "_git_runtime", interrupt_after_push)
         expected_error = (
             "after actual push"
-            if fault_stage == "push-ambiguous"
+            if fault_stage in {"push-ambiguous", "after-remote"}
             else "after local delete"
         )
     else:
-        monkeypatch.setattr(engine, "_retire_drop_workspace", crash_after_remote)
+        monkeypatch.setattr(engine, "_retire_drop_workspace", crash_after_worktree)
         expected_error = f"after-{fault_stage.removeprefix('after-')}"
     with pytest.raises(RuntimeError, match=expected_error):
         engine._drop_owned("T-1", "drop-final-boundary")
@@ -171,7 +164,8 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
     assert disposition["disposition"] == (
         "dropping" if fault_stage in {"after-intent", "after-evidence"} else "dropped"
     )
-    assert engine._state["phase"] == "agent_running"
+    closed = fault_stage in {"push-ambiguous", "after-remote"}
+    assert engine._state["phase"] == ("idle" if closed else "agent_running")
 
     monkeypatch.setattr(engine, "_retire_drop_workspace", original_retire)
     monkeypatch.setattr(engine, "_pin_drop_evidence", original_pin)
@@ -190,16 +184,16 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
     ref = f"refs/heads/{workspace.branch}"
     assert not git(restarted.repo, "for-each-ref", "--format=%(refname)", ref).stdout
     assert not git(restarted.repo, "ls-remote", "origin", ref).stdout
+    assert restarted._runtime_store.candidate("drop-final-boundary").absent
     assert not list((control / "executions").glob("**/*.json"))
     output = capsys.readouterr().out
-    assert "recovering dropped execution T-1 (drop-final-b)" in output
-    assert "dropped execution cleanup complete: T-1 (drop-final-b)" in output
+    if not closed:
+        assert "recovering dropped execution T-1 (drop-final-b)" in output
+        assert "dropped execution cleanup complete: T-1 (drop-final-b)" in output
 
 def test_restart_recovers_dropped_submodule_worktree_without_lifecycle(
     tmp_path, monkeypatch
 ):
-    from devlegate.abandonment_refs import publish_checkpoint
-
     engine, config, _state = make_engine(tmp_path, monkeypatch)
     control = engine.control_worktree
     binding, workspace = prepare_bound_publication(
@@ -230,31 +224,22 @@ def test_restart_recovers_dropped_submodule_worktree_without_lifecycle(
         "dependency",
     )
     checkpoint = bind_checkpoint(engine, binding, workspace).after_head
-    publish_checkpoint(binding, checkpoint, None)
+    report = engine._publish_checkpoint_report(runtime.ExecutionReport.from_dict(
+        engine._state["pending_execution_report"],
+    ))
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
     workspace = manager.inspect(workspace.base_head).workspace
-    report = runtime.ExecutionReport.from_dict(
-        engine._state["pending_execution_report"]
-    )
     engine._save_state(
         "agent_running",
         execution_stage="lifecycle",
         worker_identity=None,
         execution_start_head=checkpoint_parent,
-        execution_remote_head=checkpoint,
         pending_execution_report=report.as_dict(),
     )
     engine._persist_drop_intent(report)
     engine._pin_drop_evidence(report)
-    git(
-        engine.repo,
-        "push",
-        f"--force-with-lease=refs/heads/{workspace.branch}:{checkpoint}",
-        "origin",
-        f":refs/heads/{workspace.branch}",
-    )
     assert workspace.path.exists()
     assert any(
         item.get("branch") == workspace.branch

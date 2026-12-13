@@ -252,13 +252,13 @@ def validate_state_invariant(state: dict[str, object]) -> None:
                 raise DevlegateError("abandonment retirement lacks terminal identity")
             cleanup = record["cleanup"]
             if not isinstance(cleanup, dict) or set(cleanup) != {
-                "status", "worktree", "local_ref", "upstream_ref", "code_pins",
+                "status", "worktree", "local_ref", "candidates", "code_pins",
                 "reason", "receipts",
             } or cleanup["status"] not in {"pending", "blocked", "retired"} or (
                 not isinstance(cleanup["reason"], str)
             ) or any(cleanup[field] not in {"pending", "removing", "absent", "blocked"}
                      for field in (
-                         "worktree", "local_ref", "upstream_ref", "code_pins",
+                          "worktree", "local_ref", "candidates", "code_pins",
             )):
                 raise DevlegateError("invalid abandonment cleanup progress")
             if not isinstance(cleanup["receipts"], dict) or any(

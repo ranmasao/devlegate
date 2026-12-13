@@ -498,12 +498,23 @@ def test_owner_active_transfer_transaction_rollback(
             owner._execution_generation_binding().manager, subject,
         )
         before = set(target.directory.iterdir())
-        for operation in ("worker", "checkpoint", "publication"):
+        for operation in ("worker", "checkpoint"):
             with pytest.raises(
                 ExecutionWorkspaceError, match="actual execution admission",
             ):
                 target.begin_operation(operation, {})
         assert set(target.directory.iterdir()) == before
+        from devlegate.checkpoint_candidate import CandidateError
+
+        with owner._lock(), pytest.raises(
+            CandidateError, match="no admitted execution",
+        ):
+            owner._checkpoint_candidates().publish(
+                target.intent["execution_id"], source.admitted_base,
+                source.admitted_base, require_checkpoint=lambda: None,
+                require_local_source=lambda: pytest.fail("reserved source publication"),
+            )
+        assert store.candidate(target.intent["execution_id"]) is None
 
     restarted = Devlegate(config)
     monkeypatch.setattr(

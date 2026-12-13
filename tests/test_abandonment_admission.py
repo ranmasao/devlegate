@@ -78,7 +78,7 @@ def test_admission_replays_exact_blobs_and_manifest_binding(admission_case):
     assert restored == admitted
     value = admitted.as_dict()
     assert value["resources"]["generation"] is None
-    assert value["resources"]["upstream_continuity"] == "unproven"
+    assert not {"upstream_head", "upstream_continuity"} & value["resources"].keys()
     (control / "unrelated").write_text("unrelated control history\n")
     descendant = commit(control, "unrelated publication")
     store = load_ticket_store(control, PATHS)
@@ -246,10 +246,10 @@ def test_lost_retirement_or_contradictory_registration_blocks(admission_case):
     assert source.read_text() == "preserve contradictory checkout\n"
 
 
-def test_remote_outage_and_upstream_only_resource_refused(admission_case):
+def test_remote_outage_and_foreign_work_branch_refused(admission_case):
     product, _control, base, _head, _root = admission_case
     git(product, "push", "origin", f"{base}:refs/heads/devlegate/work/A-TARGET")
-    with pytest.raises(EvidenceError, match="upstream-only"):
+    with pytest.raises(EvidenceError, match="foreign remote work branch"):
         resources(admission_case)
     git(product, "remote", "set-url", "origin", "/absent/disposable-test-remote")
     from devlegate.git import GitObservationError
@@ -310,7 +310,7 @@ def test_admission_state_validation_rejects_execution_overlap(admission_case):
     with pytest.raises(DevlegateError, match="conflicts with execution"):
         validate_state_invariant({**state, "phase": "agent_running"})
     value["resources"]["upstream_continuity"] = "proved by matching SHA"
-    with pytest.raises(DevlegateError, match="cannot assert"):
+    with pytest.raises(DevlegateError, match="invalid admitted abandonment resources"):
         validate_state_invariant(state)
 
 

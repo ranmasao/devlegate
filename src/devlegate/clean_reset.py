@@ -133,14 +133,6 @@ def _apply_retirement_effect(
     elif operation == "local":
         observe_git(owner.repo, "update-ref", "--no-deref", "-d",
                     str(binding.intent["ref"]), expected)
-    elif operation == "remote":
-        ref = str(binding.intent["remote_ref"])
-        observe_git(
-            owner.repo, "-c", "push.followTags=false", "push", "--porcelain",
-            "--no-verify", "--recurse-submodules=no",
-            f"--force-with-lease={ref}:{expected}",
-            str(binding.intent["remote"]), f":{ref}",
-        )
     else:
         raise ValueError("unknown exact retirement effect")
 
@@ -157,8 +149,17 @@ def retire_ticket_generation(owner, binding):
         owner._assert_repository_owner()
         require_control(owner, binding)
         intent = owner._state["ticket_reset"]
+        if intent["cycle_execution_id"] is not None:
+            owner._require_cycle_candidate_disposal(intent["cycle_execution_id"])
         journal = intent["retirement"]
         binding._validate_intent()
+        if remote_ref(
+            owner.repo, str(binding.intent["remote"]),
+            f"refs/heads/{binding.manager.branch}", runner=observe_git,
+        ) is not None:
+            raise ValueError(
+                "foreign remote work branch appeared after reset admission",
+            )
         if journal.get("status") == "completed" and binding.custody()[0] == "released":
             return
         binding.require_current(retiring=True)
@@ -175,25 +176,17 @@ def retire_ticket_generation(owner, binding):
         if not journal:
             workspace = _require_discardable_generation(binding)
             binding.require_ref(workspace.head)
-            upstream = remote_ref(
-                owner.repo, str(binding.intent["remote"]),
-                str(binding.intent["remote_ref"]), runner=observe_git,
-            )
             reconciliation = owner._state.get("reconciliation")
             if reconciliation is not None and (
                 (reconciliation.get("resumed_execution_id")
                  if reconciliation["status"] == "resolved"
                  else reconciliation["execution_id"]) != binding.intent["execution_id"]
                 or reconciliation["worker_checkpoint"] != workspace.head
-                or reconciliation["execution_remote_head"] != upstream
             ):
                 raise ValueError(
                     "active reconciliation source changed after reset admission"
                 )
-            if upstream not in {None, workspace.head}:
-                raise ValueError("reset remote ref does not match the exact generation")
             journal = {"status": "worktree-pending", "head": workspace.head,
-                       "upstream": upstream,
                        "registration": manager._registrations()[manager.path.resolve()]}
             _save(owner, intent, retirement=journal)
             continue
@@ -213,19 +206,11 @@ def retire_ticket_generation(owner, binding):
                                str(binding.intent["ref"]), check=False)
         if symbolic.returncode != 1:
             raise ValueError("reset local ref is symbolic or unavailable")
-        upstream = remote_ref(
-            owner.repo, str(binding.intent["remote"]),
-            str(binding.intent["remote_ref"]), runner=observe_git,
-        )
         stage = journal["status"]
         if local != journal["head"] and not (
-            local is None and stage in {"local-pending", "remote-pending"}
+            local is None and stage == "local-pending"
         ):
             raise ValueError("reset local ref changed")
-        if upstream != journal["upstream"] and not (
-            upstream is None and stage == "remote-pending"
-        ):
-            raise ValueError("reset remote ref changed")
         if stage == "worktree-pending":
             owner._receipt_code_pin(
                 binding,
@@ -248,11 +233,6 @@ def retire_ticket_generation(owner, binding):
             if local is not None:
                 binding.require_ref(local)
                 _apply_retirement_effect(owner, binding, "local", local)
-                continue
-            following = "remote-pending"
-        elif stage == "remote-pending":
-            if upstream is not None:
-                _apply_retirement_effect(owner, binding, "remote", upstream)
                 continue
             following = "completed"
         else:

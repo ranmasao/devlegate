@@ -889,22 +889,9 @@ class ResourceBinding:
 
     def latest_remote(self, initial: str | None) -> str | None:
         # TODO: remove the frozen upstream-slot projection when the remaining
-        # reset/abandonment/admission consumers use candidate attribution directly.
+        # transfer/reconciliation/admission consumers stop reading the remote slot.
         self._require_settled()
         return initial
-
-    def abandonment_remote_authority(self) -> str | None:
-        """No operation owns a mutable remote workspace slot after cutover."""
-        self._validate_intent()
-        self.require_current(retiring=True)
-        if self.is_unlaunched_transfer():
-            self.require_unlaunched_install()
-        else:
-            self.require_worker_retirement()
-        self._require_settled()
-        if self.intent["prior_remote"] is not None:
-            raise UnprovenResource("mutable remote workspace authority is obsolete")
-        return None
 
     def prepare(self, *, remote_head: str | None) -> ExecutionWorkspace:
         """Settle only effects covered by the committed exclusive fresh claim."""

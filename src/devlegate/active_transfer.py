@@ -361,15 +361,12 @@ def plan_transfer(owner, value, target, *, automatic):
     if owner._stop_before_admission():
         raise ExecutionWorkspaceError("transfer paused for service shutdown")
     ticket_id = value["ticket_id"]
-    base, checkpoint = value["original_base"], value["worker_checkpoint"]
+    base = value["original_base"]
     source = owner._execution_generation_binding()
     manager = source.manager
     if (manager.branch != value["execution_branch"]
             or str(manager.path) != value["execution_path"]):
         raise ExecutionWorkspaceError("reconciliation workspace binding is invalid")
-    if "execution_remote_head" not in value:
-        raise ExecutionWorkspaceError("reconciliation lacks execution predecessor")
-    before = value["execution_remote_head"]
     product = owner._observe_product_generation(base)
     if not product["target_eligible"]:
         raise ExecutionWorkspaceError(str(product["reason"]))
@@ -391,22 +388,14 @@ def plan_transfer(owner, value, target, *, automatic):
             )
     control = value["control_head"]
     require_control(owner, control, ticket_id)
-    if source.latest_remote(source.intent["prior_remote"]) != before:
-        raise ExecutionWorkspaceError("active upstream predecessor is unproven")
-    if before is not None and source.abandonment_remote_authority() != before:
-        raise ExecutionWorkspaceError("published execution ref ownership is unproved")
-    if before is not None and (
-        (before == base and not (automatic and before == checkpoint))
-        or not owner._is_ancestor_runtime(owner.repo, base, before)
-        or not owner._is_ancestor_runtime(owner.repo, before, checkpoint)
-    ):
+    if owner._execution_remote_head(manager.branch) is not None:
         raise ExecutionWorkspaceError(
-            "published execution ref is outside the proven execution lineage"
+            "foreign remote work branch requires operator disposition",
         )
     binding = ResourceBinding.plan(
         manager, execution_id=new_execution_id(), base=target, control=control,
         ticket_blob=source.intent["ticket_blob"], remote=owner.remote_name,
-        remote_head=before,
+        remote_head=None,
     )
     binding.intent["transfer_origin"] = _origin(value, automatic)
     binding.intent["predecessor_generation"] = source.intent["generation"]

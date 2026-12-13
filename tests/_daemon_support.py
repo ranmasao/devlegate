@@ -79,7 +79,7 @@ def make_engine(tmp_path, monkeypatch):
     return ServiceEngine(config), config, state
 
 def _prepare_drop_owner_command(tmp_path, monkeypatch):
-    from devlegate.abandonment_refs import publish_checkpoint
+    from devlegate.execution_result import ExecutionReport
 
     engine, config, _state = make_engine(tmp_path, monkeypatch)
     control = engine.control_worktree
@@ -87,15 +87,17 @@ def _prepare_drop_owner_command(tmp_path, monkeypatch):
         engine, execution_id="drop-final-boundary"
     )
     (workspace.path / "drop-change.txt").write_text("drop checkpoint\n")
-    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
-    publish_checkpoint(binding, checkpoint, None)
+    bind_checkpoint(engine, binding, workspace)
+    report = engine._publish_checkpoint_report(ExecutionReport.from_dict(
+        engine._state["pending_execution_report"],
+    ))
     workspace = binding.require_local(clean=True, read_only=True)
     engine._save_state(
         "agent_running",
         execution_stage="lifecycle",
         worker_identity=None,
         execution_start_head=workspace.base_head,
-        execution_remote_head=checkpoint,
+        pending_execution_report=report.as_dict(),
     )
     command = OperatorCommand(
         request_id="drop-final-boundary-request",

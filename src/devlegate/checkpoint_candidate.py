@@ -13,9 +13,11 @@ CAS. Local checkpoint/worker effects remain independently receipted.
 
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from devlegate.candidate_identity import Candidate, CandidateUpdate, ExecutionSource
 from devlegate.git import (
+    GitAncestryError,
     GitRunner,
     is_ancestor,
     push_refs,
@@ -26,6 +28,20 @@ from devlegate.runtime_store import RuntimeStoreError, SQLiteRuntimeStore
 
 class CandidateError(RuntimeStoreError):
     """The exact candidate effect is unavailable, contradictory or unauthorized."""
+
+
+def publication_address(endpoint: str) -> str:
+    """Represent an admitted endpoint without publishing URL credentials.
+
+    Authentication belongs to Git configuration. Refuse credential-bearing URL
+    forms rather than guessing how to strip them into a usable review locator.
+    SSH's ordinary login name (including scp syntax) is an address, not a secret.
+    """
+    parsed = urlsplit(endpoint)
+    if (parsed.query or parsed.fragment or parsed.password is not None
+            or (parsed.scheme in {"http", "https"} and parsed.username is not None)):
+        raise CandidateError("admitted endpoint cannot be a credential-free locator")
+    return endpoint
 
 
 class CheckpointCandidate:
@@ -175,20 +191,7 @@ class CheckpointCandidate:
         self.require_owner()
         require_checkpoint()
         require_validation()
-        self._ref(product_ref)
-        if not product_ref.startswith("refs/heads/") or product_ref.startswith(
-            "refs/heads/devlegate/",
-        ):
-            raise CandidateError("product source is not an ordinary product branch")
-        remote, _endpoint = self._endpoint(execution_id)
-        tip = self._observe(remote, product_ref)
-        if tip is None:
-            raise CandidateError("canonical product source is absent")
-        for ancestor, descendant in {(base, head), (base, tip), (head, tip)}:
-            if ancestor != descendant and not is_ancestor(
-                self.repo, ancestor, descendant, runner=self._history,
-            ):
-                raise CandidateError("canonical product does not contain exact A/H")
+        tip = self.require_product(execution_id, head, base, product_ref)
         existing = self.store.execution_source(execution_id)
         if existing is not None:
             if (existing.candidate_execution is not None
@@ -203,8 +206,57 @@ class CheckpointCandidate:
         self.commit(None, source)
         return source
 
+    def product_tip(self, execution_id: str, product_ref: str) -> str | None:
+        """Observe the configured product at the exact admitted Git endpoint."""
+        self._ref(product_ref)
+        if not product_ref.startswith("refs/heads/") or product_ref.startswith(
+            "refs/heads/devlegate/",
+        ):
+            raise CandidateError("product source is not an ordinary product branch")
+        remote, _endpoint = self._endpoint(execution_id)
+        return self._observe(remote, product_ref)
+
+    def require_product(
+        self, execution_id: str, head: str, base: str, product_ref: str,
+    ) -> str:
+        """Prove current exact A/H reachability, without replacement objects."""
+        self.require_owner()
+        tip = self.product_tip(execution_id, product_ref)
+        if tip is None:
+            raise CandidateError("canonical product source is absent")
+        for ancestor, descendant in {(base, head), (base, tip), (head, tip)}:
+            try:
+                contains = ancestor == descendant or is_ancestor(
+                    self.repo, ancestor, descendant, runner=self._history,
+                )
+            except GitAncestryError as error:
+                raise CandidateError("canonical product ancestry is UNKNOWN") from error
+            if not contains:
+                raise CandidateError("canonical product does not contain exact A/H")
+        return tip
+
     def _history(self, repo: Path, *args: str, **kwargs):
         return self.runner(repo, "--no-replace-objects", *args, **kwargs)
+
+    def require_disposable(self, creating_execution: str) -> Candidate:
+        """Observe contradictions before an operation discards its local source.
+
+        This grants no deletion authority. Pending creates may be absent or have
+        an exact lost result; confirmed creations may only be absent following
+        committed retirement authorization.
+        """
+        self.require_owner()
+        candidate = self._candidate(creating_execution)
+        remote, _endpoint = self._endpoint(creating_execution)
+        observed = self._observe(remote, candidate.ref)
+        if (observed not in {None, candidate.checkpoint}
+                or candidate.absent and observed is not None
+                or candidate.retirement_kind is not None and not candidate.confirmed
+                and observed is not None
+                or candidate.confirmed and observed is None
+                and candidate.retirement_kind is None):
+            raise CandidateError("candidate changed before resource disposal")
+        return candidate
 
     def retire(
         self, creating_execution: str, *, kind: str, control: str,

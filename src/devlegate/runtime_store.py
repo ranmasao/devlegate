@@ -731,6 +731,7 @@ class RuntimeStore(Protocol):
         dispositions: tuple[ReviewDisposition, ...] = (),
         release_resources: tuple[str, ...] = (),
         cancel_resources: tuple[str, ...] = (),
+        cycle_discard: tuple[str, str, str] | None = None,
     ) -> None: ...
 
 
@@ -742,7 +743,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 11
+    schema_version = 12
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -1163,6 +1164,7 @@ class SQLiteRuntimeStore:
         dispositions: tuple[ReviewDisposition, ...] = (),
         release_resources: tuple[str, ...] = (),
         cancel_resources: tuple[str, ...] = (),
+        cycle_discard: tuple[str, str, str] | None = None,
     ) -> None:
         """Close exactly the operation's implementation cycles with settlement."""
         if not isinstance(expected_revision, str) or not expected_revision:
@@ -1174,6 +1176,7 @@ class SQLiteRuntimeStore:
             publications=publications, dispositions=dispositions,
             release_resources=release_resources,
             cancel_resources=cancel_resources,
+            cycle_discard=cycle_discard,
         )
 
     @staticmethod
@@ -1228,6 +1231,28 @@ class SQLiteRuntimeStore:
         except sqlite3.Error as error:
             raise RuntimeStoreError(
                 f"cannot read implementation cycle: {error}"
+            ) from error
+        finally:
+            connection.close()
+
+    def pending_drop_candidates(self) -> tuple[tuple[str, str], ...]:
+        """Bounded replay of candidate effects after an exact DROP cycle closure."""
+        if not self._path.exists():
+            return ()
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            return tuple(connection.execute(
+                "SELECT DISTINCT x.execution_id, x.authority FROM cycle_discard x "
+                "JOIN execution e USING (cycle_id) "
+                "JOIN execution_source s ON s.execution_id = e.execution_id "
+                "JOIN candidate k ON k.creating_execution = s.candidate_execution "
+                "WHERE x.kind = 'drop' AND k.absent = 0 "
+                "ORDER BY x.execution_id LIMIT 100",
+            ))
+        except sqlite3.Error as error:
+            raise RuntimeStoreError(
+                f"cannot read pending DROP candidates: {error}",
             ) from error
         finally:
             connection.close()
@@ -1721,6 +1746,7 @@ class SQLiteRuntimeStore:
         delivery: DeliveryUpdate | None = None,
         candidate: CandidateUpdate | None = None,
         source: ExecutionSource | None = None,
+        cycle_discard: tuple[str, str, str] | None = None,
     ) -> dict[str, object] | None:
         if "accepted_integration" in state:
             raise RuntimeStoreError("obsolete accepted integration aggregate")
@@ -1803,6 +1829,24 @@ class SQLiteRuntimeStore:
                     raise RuntimeStoreError(
                         "pending transfer has no matching resource reservation"
                     )
+            if cycle_discard is not None:
+                execution_id, kind, authority = cycle_discard
+                if expected_revision is None or close != (execution_id,):
+                    raise RuntimeStoreError("discard requires exact cycle closure CAS")
+                admitted = self._admission(connection, execution_id)
+                if admitted is None:
+                    raise RuntimeStoreError("discard requires execution admission")
+                existing = connection.execute(
+                    "SELECT execution_id, kind, authority FROM cycle_discard "
+                    "WHERE cycle_id = ?", (admitted.cycle_id,),
+                ).fetchone()
+                if existing is None:
+                    connection.execute(
+                        "INSERT INTO cycle_discard VALUES (?, ?, ?, ?)",
+                        (admitted.cycle_id, execution_id, kind, authority),
+                    )
+                elif existing != cycle_discard:
+                    raise RuntimeStoreError("conflicting cycle discard replay")
             for execution_id in close:
                 admitted = self._admission(connection, execution_id)
                 if admitted is None:

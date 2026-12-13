@@ -99,9 +99,38 @@ def pushes(subject):
     return [command for command in subject[6] if command[0] == "push"]
 
 
-def close(subject, execution="first"):
+@pytest.mark.parametrize("endpoint", [
+    "https://token@example.com/project.git",
+    "https://user:secret@example.com/project.git",
+    "ssh://git:secret@example.com/project.git",
+    "https://example.com/project.git?token=secret",
+    "https://example.com/project.git#secret",
+])
+def test_publication_locator_refuses_credentials_without_exposing_them(endpoint):
+    from devlegate.checkpoint_candidate import publication_address
+
+    with pytest.raises(CandidateError, match="credential-free locator") as failure:
+        publication_address(endpoint)
+    assert endpoint not in str(failure.value)
+    assert "secret" not in str(failure.value)
+
+
+@pytest.mark.parametrize("endpoint", [
+    "https://example.com/project.git", "ssh://git@example.com/project.git",
+    "git@example.com:project.git", "/tmp/disposable-project.git",
+])
+def test_publication_locator_preserves_ordinary_review_address(endpoint):
+    from devlegate.checkpoint_candidate import publication_address
+
+    assert publication_address(endpoint) == endpoint
+
+
+def close(subject, execution="first", *, discard=True, kind="reset"):
     store = subject[1]
-    store.settle({"phase": "idle"}, (execution,), expected_revision=store.observe()[1])
+    store.settle(
+        {"phase": "idle"}, (execution,), expected_revision=store.observe()[1],
+        cycle_discard=(execution, kind, "d" * 40) if discard else None,
+    )
 
 
 def retire(subject):
@@ -304,7 +333,9 @@ def test_product_reachable_source_records_actual_tip_without_push(subject, posit
 
 def test_retirement_requires_closed_consumers_and_preserves_product(subject):
     created = publish(subject)
-    with pytest.raises(RuntimeStoreError, match="open-cycle consumer"):
+    with pytest.raises(
+        RuntimeStoreError, match="cycle disposition|open-cycle consumer",
+    ):
         retire(subject)
     assert subject[1].candidate("first") == created
     close(subject)
@@ -447,6 +478,84 @@ def test_reused_candidate_is_held_for_later_cycle(subject):
     assert subject[1].candidate("first") == created
     close(subject, "second")
     assert retire(subject).absent
+
+
+@pytest.mark.parametrize("first_done", [False, True])
+def test_candidate_release_with_mixed_delivered_and_discarded_consumer_cycles(
+    subject, first_done,
+):
+    created = publish(subject)
+    store, head = subject[1], subject[5]
+    if first_done:
+        complete_delivery(subject, "first", head)
+    else:
+        publish_validation(subject)
+        close(subject, kind="drop")
+    generation = store.resource_for_execution("first").authorization.generation
+    store.retire_custody(
+        generation, settled=True, expected_revision=store.observe()[1],
+    )
+    subject[7]("second")
+    subject[0].reuse(
+        "second", "first", head, subject[4], validation_execution="first",
+        require_validation=lambda: None, require_checkpoint=lambda: None,
+    )
+    with pytest.raises(RuntimeStoreError, match="open-cycle consumer"):
+        subject[0].retire(
+            "first", kind="done" if first_done else "drop", control="d" * 40,
+            require_consumers_finished=lambda: None,
+        )
+    assert store.candidate("first") == created
+    if first_done:
+        close(subject, "second", kind="reset")
+    else:
+        complete_delivery(subject, "second", head)
+    retired = subject[0].retire(
+        "first", kind="reset" if first_done else "done", control="d" * 40,
+        require_consumers_finished=lambda: None,
+    )
+    assert retired.absent
+    assert remote_ref(subject[2], "origin", created.ref) is None
+    connection = store._connect(read_only=True)
+    try:
+        assert connection.execute(
+            "SELECT execution_id, completed FROM delivery",
+        ).fetchall() == [("first" if first_done else "second", 1)]
+        assert connection.execute(
+            "SELECT execution_id, kind FROM cycle_discard",
+        ).fetchall() == [("second", "reset") if first_done else ("first", "drop")]
+    finally:
+        connection.close()
+
+
+def test_native_discard_is_exact_immutable_and_conflict_replacement_safe(subject):
+    publish(subject)
+    store = subject[1]
+    close(subject, kind="drop")
+    before = store.observe()
+    with pytest.raises(RuntimeStoreError, match="conflicting cycle discard replay"):
+        store.settle(
+            {"phase": "idle"}, ("first",), expected_revision=before[1],
+            cycle_discard=("first", "reset", "d" * 40),
+        )
+    assert store.observe() == before
+    connection = store._connect(read_only=False)
+    try:
+        for statement in (
+            "UPDATE cycle_discard SET kind = 'reset'",
+            "UPDATE cycle_discard SET authority = '" + "e" * 40 + "'",
+            "DELETE FROM cycle_discard",
+            "INSERT OR REPLACE INTO cycle_discard SELECT * FROM cycle_discard",
+            "REPLACE INTO cycle_discard SELECT * FROM cycle_discard",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(statement)
+            connection.rollback()
+        assert connection.execute(
+            "SELECT execution_id, kind, authority FROM cycle_discard",
+        ).fetchall() == [("first", "drop", "d" * 40)]
+    finally:
+        connection.close()
 
 
 @pytest.mark.parametrize("mode", ["reuse", "product"])
@@ -712,7 +821,9 @@ def test_done_releases_intermediate_candidate_after_exact_cycle_completion(
             require_consumers_finished=require,
         )
 
-    with pytest.raises(RuntimeStoreError, match="completed consumer cycles"):
+    with pytest.raises(
+        RuntimeStoreError, match="cycle disposition|open-cycle consumer",
+    ):
         done_retire()
     assert store.candidate("first") == created
     complete_delivery(subject, "second", final_head)
@@ -733,8 +844,8 @@ def test_done_releases_intermediate_candidate_after_exact_cycle_completion(
 
 def test_done_retirement_does_not_invent_delivery_for_a_closed_cycle(subject):
     publish(subject)
-    close(subject)
-    with pytest.raises(RuntimeStoreError, match="completed consumer cycles"):
+    close(subject, discard=False)
+    with pytest.raises(RuntimeStoreError, match="cycle disposition|settled consumer"):
         subject[0].retire(
             "first", kind="done", control="d" * 40,
             require_consumers_finished=lambda: None,
@@ -768,7 +879,7 @@ def test_pending_creation_retirement_observes_without_creating(
     with pytest.raises(OSError):
         publish(subject)
     assert not store.candidate("first").confirmed
-    close(subject)
+    close(subject, kind=kind)
     candidate.runner = runner
 
     def interrupt(update, source):
@@ -906,7 +1017,7 @@ def test_done_retains_candidate_for_a_reused_open_cycle(subject):
         "second", "first", head, base, validation_execution="first",
         require_validation=lambda: None, require_checkpoint=lambda: None,
     )
-    with pytest.raises(RuntimeStoreError, match="completed consumer cycles"):
+    with pytest.raises(RuntimeStoreError, match="open-cycle consumer"):
         candidate.retire(
             "first", kind="done", control="d" * 40,
             require_consumers_finished=lambda: None,

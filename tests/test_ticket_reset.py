@@ -226,7 +226,12 @@ def test_reset_deferred_cycle_does_not_close_or_retire_bound_other_work(owner):
     assert owner._runtime_store.open_cycle("T-2") == other
     assert owner._execution_admission() == other
     assert binding.require_local(clean=True).head == before
-    assert owner._execution_remote_head(binding.manager.branch) == before
+    source = owner._runtime_store.execution_source(other.execution_id)
+    candidate = owner._checkpoint_candidates().require_available(
+        source.candidate_execution,
+    )
+    assert candidate.checkpoint == before
+    assert owner._execution_remote_head(binding.manager.branch) is None
 
 
 def test_reset_stopped_dirty_generation_restarts_without_old_content(
@@ -456,7 +461,7 @@ def test_reset_admission_identity_is_immutable(owner, field):
         validate(owner._state)
 
 
-@pytest.mark.parametrize("effect", ["worktree", "local", "remote"])
+@pytest.mark.parametrize("effect", ["worktree", "local"])
 @pytest.mark.parametrize("after", [False, True])
 def test_reset_effect_ack_loss_replays_exact_namespace(
     owner, monkeypatch, effect, after,
@@ -476,9 +481,6 @@ def test_reset_effect_ack_loss_replays_exact_namespace(
         selected = (
             effect == "worktree" and args[:2] == ("worktree", "remove")
             or effect == "local" and "update-ref" in args and "-d" in args
-            or effect == "remote" and "push" in args and any(
-                arg.startswith(":refs/heads/devlegate/work/") for arg in args
-            )
         )
         if selected and not interrupted:
             interrupted.append(True)

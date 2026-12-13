@@ -3458,6 +3458,7 @@ class ServiceEngine:
         resource: ResourceBinding | None = None,
         reserve_resource: ResourceBinding | None = None,
         close_cycles: tuple[str, ...] = (),
+        cycle_discard: tuple[str, str, str] | None = None,
         release_resources: tuple[str, ...] = (),
         cancel_resources: tuple[str, ...] = (),
         publications: tuple[ReportPublication, ...] = (),
@@ -3484,6 +3485,7 @@ class ServiceEngine:
                     resource=resource,
                     reserve_resource=reserve_resource,
                     close_cycles=close_cycles,
+                    cycle_discard=cycle_discard,
                     release_resources=release_resources,
                     cancel_resources=cancel_resources,
                     publications=publications,
@@ -3518,6 +3520,7 @@ class ServiceEngine:
         resource: ResourceBinding | None = None,
         reserve_resource: ResourceBinding | None = None,
         close_cycles: tuple[str, ...] = (),
+        cycle_discard: tuple[str, str, str] | None = None,
         release_resources: tuple[str, ...] = (),
         cancel_resources: tuple[str, ...] = (),
         publications: tuple[ReportPublication, ...] = (),
@@ -3651,6 +3654,7 @@ class ServiceEngine:
                         publications=publications, dispositions=dispositions,
                         release_resources=release_resources,
                         cancel_resources=cancel_resources,
+                        cycle_discard=cycle_discard,
                     )
             elif expected_store_revision is None:
                 self._runtime_store.replace(
@@ -3885,6 +3889,19 @@ class ServiceEngine:
             )
         if self._stop_requested() and self._state.get("phase") != "merge_pending":
             return 0
+        if self._state.get("phase") == "idle":
+            settled_drop = False
+            for execution, authority in self._runtime_store.pending_drop_candidates():
+                try:
+                    self._retire_discard_candidates(
+                        execution, kind="drop", authority=authority,
+                    )
+                    settled_drop = True
+                except (RuntimeStoreError, WorkflowBlockedError,
+                        GitObservationError) as error:
+                    _log(f"DROP candidate cleanup retained: {error}")
+            if settled_drop:
+                return 0
         self._workflow_validation_succeeded = False
         if self._state.get("phase") == "agent_pending":
             pending_intent = self._resource_intent()
@@ -6133,7 +6150,8 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "published report differs from its execution admission"
             )
-        if report.publication_ref is not None:
+        if (publication.apply_conclusion and report.result.conclusion != "failed"
+                or report.publication_ref is not None):
             self._require_report_source(report)
         try:
             return report_publication_facts(
@@ -6885,6 +6903,8 @@ class ServiceEngine:
 
     def _require_report_source(self, report, *, available=False):
         """Bind committed locator to native attribution, never a work-ref fallback."""
+        from devlegate.checkpoint_candidate import publication_address
+
         source = self._runtime_store.execution_source(report.execution_id)
         if (source is None or source.checkpoint != report.workspace_head
                 or source.effective_base != report.code_base_head):
@@ -6894,6 +6914,8 @@ class ServiceEngine:
         resource = self._runtime_store.resource_for_execution(
             report.execution_id,
         ).authorization
+        if available and resource.remote_name != self.remote_name:
+            raise WorkflowBlockedError("publication remote differs from admission")
         if source.candidate_execution is not None:
             candidate = self._runtime_store.candidate(source.candidate_execution)
             if candidate is None or not candidate.confirmed:
@@ -6909,14 +6931,18 @@ class ServiceEngine:
         else:
             ref = source.product_ref
             if available:
-                tip = remote_ref(
-                    self.repo, resource.remote_name, ref, runner=self._git_runtime,
-                )
-                if tip is None or (tip != source.checkpoint and not is_ancestor(
-                    self.repo, source.checkpoint, tip, runner=self._git_runtime,
-                )):
-                    raise WorkflowBlockedError("exact product source is unavailable")
-        if (report.publication_remote != resource.remote_endpoint
+                if ref != f"refs/heads/{self.remote_branch}":
+                    raise WorkflowBlockedError(
+                        "product source differs from configured product ref",
+                    )
+                try:
+                    self._checkpoint_candidates().require_product(
+                        report.execution_id, source.checkpoint,
+                        source.effective_base, ref,
+                    )
+                except (RuntimeStoreError, GitObservationError) as error:
+                    raise WorkflowBlockedError(str(error)) from error
+        if (report.publication_remote != publication_address(resource.remote_endpoint)
                 or report.publication_ref != ref):
             raise WorkflowBlockedError(
                 "report publication locator differs from admission",
@@ -6925,7 +6951,10 @@ class ServiceEngine:
 
     def _publish_checkpoint_report(self, report: ExecutionReport) -> ExecutionReport:
         """One publication authority for normal execution and observe-first replay."""
+        from devlegate.checkpoint_candidate import publication_address
+
         binding = self._require_checkpoint_authority(report)
+        address = publication_address(binding.intent["remote_urls"][0])
         head = report.workspace_head
         assert head is not None
         candidates = self._checkpoint_candidates()
@@ -6935,14 +6964,25 @@ class ServiceEngine:
 
         source = self._runtime_store.execution_source(report.execution_id)
         product_ref = f"refs/heads/{self.remote_branch}"
-        # Record availability, never a successful project-validation verdict.
-        product = remote_ref(
-            self.repo, self.remote_name, product_ref, runner=self._git_runtime,
+        previous = self._runtime_store.live_publications(
+            report.ticket_id, newest_only=True,
+        ) if source is None else ()
+        # A product-only source can enter ordinary REWORK when mandatory project
+        # validation needs its own stable push/dispatch ref. Preserve H and form
+        # a distinct execution/report; do not loop through product-only no-ops.
+        previous_product_source = (
+            self._runtime_store.execution_source(previous[0].execution_id)
+            if previous and previous[0].publication_kind == "review" else None
         )
+        # Record availability, never a successful project-validation verdict.
+        product = candidates.product_tip(report.execution_id, product_ref)
         in_product = product is not None and (head == product or is_ancestor(
-            self.repo, head, product, runner=self._git_runtime,
+            self.repo, head, product, runner=candidates._history,
         ))
-        if ((source is None and in_product)
+        if ((source is None and in_product and (
+            previous_product_source is None
+            or previous_product_source.product_ref is None
+        ))
                 or (source is not None and source.product_ref is not None)):
             candidates.product_source(
                 report.execution_id, head, report.code_base_head, product_ref,
@@ -6955,9 +6995,6 @@ class ServiceEngine:
             # It remains a distinct execution/report/review subject, and offers
             # the prior validation attribution for independent reviewer assessment.
             if source is None:
-                previous = self._runtime_store.live_publications(
-                    report.ticket_id, newest_only=True,
-                )
                 if previous and (
                     previous[0].publication_kind == "review"
                     and previous[0].checkpoint == head
@@ -6989,7 +7026,7 @@ class ServiceEngine:
                 candidate = candidates.require_available(source.candidate_execution)
             ref = candidate.ref
         report = dataclasses.replace(
-            report, publication_remote=binding.intent["remote_urls"][0],
+            report, publication_remote=address,
             publication_ref=ref,
         )
         self._require_report_source(report, available=True)
@@ -9725,10 +9762,19 @@ class ServiceEngine:
         binding._validate_intent()
         self._require_report_generation_identity(report, binding)
         binding.require_worker_retirement()
-        # TODO: replace DROP's workspace-upstream contract with exact native
-        # source/disposition retirement, including observe-first cleanup replay.
-        if binding.abandonment_remote_authority() != report.workspace_head:
-            raise DevlegateError("drop remote generation authority is unproven")
+        # DROP may cancel a stopped checkpoint before candidate creation. Local
+        # worker/checkpoint and pin proofs remain mandatory; remote availability
+        # is settled by the candidate retirement intent after cycle disposition.
+        source = self._runtime_store.execution_source(execution_id)
+        if source is not None and (
+            source.checkpoint != report.workspace_head
+            or source.effective_base != report.code_base_head
+        ):
+            raise DevlegateError("drop source attribution differs from checkpoint")
+        if self._execution_remote_head(report.execution_branch) is not None:
+            raise DevlegateError(
+                "foreign remote work branch requires operator disposition",
+            )
         existing = self._read_drop_disposition(ticket_id, execution_id)
         if existing is not None and existing not in (
             self._drop_disposition_payload_for(
@@ -9786,11 +9832,6 @@ class ServiceEngine:
             )
             if evidence != report.workspace_head:
                 raise DevlegateError("retired execution checkpoint evidence is invalid")
-        remote = self._execution_remote_head(report.execution_branch)
-        if remote != report.workspace_head and not (
-            allow_missing_remote and remote is None
-        ):
-            raise DevlegateError("execution remote checkpoint is not exact")
         return report, workspace
 
     def _drop_workspace_from_state(self, report: ExecutionReport) -> ExecutionWorkspace:
@@ -9844,27 +9885,11 @@ class ServiceEngine:
         self._require_report_generation_identity(report, binding)
         binding.require_ref(expected)
         binding.require_worker_retirement()
-        binding.retire_custody()
-        remote = self._execution_remote_head(report.execution_branch)
-        if remote is not None and remote != expected:
-            raise DevlegateError("execution remote changed before drop")
-        if remote == expected:
-            deleted = push_refs(
-                self.repo,
-                self.remote_name,
-                f":refs/heads/{report.execution_branch}",
-                options=(
-                    f"--force-with-lease=refs/heads/{report.execution_branch}:{expected}",
-                ),
-                runner=self._git_runtime,
+        if self._execution_remote_head(report.execution_branch) is not None:
+            raise DevlegateError(
+                "foreign remote work branch requires operator disposition",
             )
-            if deleted.returncode:
-                remaining = self._execution_remote_head(report.execution_branch)
-                if remaining is not None:
-                    raise DevlegateError(
-                        deleted.stderr.strip()
-                        or "cannot retire execution remote branch"
-                    )
+        binding.retire_custody()
         manager = ExecutionWorkspaceManager(
             self.repo,
             self.execution_worktree_root,
@@ -9890,17 +9915,90 @@ class ServiceEngine:
                 raise DevlegateError(
                     removed.stderr.strip() or "cannot retire local execution branch"
                 )
-        if self._execution_remote_head(report.execution_branch) is not None:
-            raise DevlegateError("drop remote retirement is not settled")
+
+    def _retire_discard_candidates(self, execution_id, *, kind, authority):
+        """Finish the native remote effect after an exact operation closes a cycle.
+
+        A discarded cycle is not a delivered cycle. SQL retains that distinction
+        and refuses retirement while any attributed consumer is still open or
+        lacks a delivery/discard settlement. Local operation pins independently
+        retain discarded checkpoints for inspection and cleanup recovery.
+        """
+        admission = self._execution_admission(execution_id)
+
+        def require_finished():
+            self._assert_repository_owner()
+            if kind == "drop":
+                disposition = self._drop_disposition_ref(
+                    admission.ticket_id, execution_id,
+                )
+                if resolve_object(self.repo, disposition, runner=self._git_runtime) != (
+                    authority
+                ) or not self._drop_already_completed(
+                    admission.ticket_id, execution_id,
+                ):
+                    raise WorkflowBlockedError("exact DROP disposition is unavailable")
+                payload = self._read_drop_disposition(admission.ticket_id, execution_id)
+                report = ExecutionReport.from_dict(payload["execution_report"])
+                manager = self.recovery_workspace_manager(admission.ticket_id)
+                binding = ResourceBinding.for_execution(manager, execution_id)
+                self._require_report_generation_identity(report, binding)
+                binding.require_worker_retirement()
+                require_pin(binding, {
+                    "location": "local",
+                    "ref": self._drop_evidence_ref(admission.ticket_id, execution_id),
+                    "head": report.workspace_head,
+                })
+            if (self._bound_ticket_id() == admission.ticket_id
+                    and self._state.get("phase") in {"agent_pending", "agent_running"}):
+                raise WorkflowBlockedError("candidate has a bound execution consumer")
+            for name in ("rework_provenance", "transfer_progress", "reconciliation",
+                         "automatic_retry"):
+                dependency = self._state.get(name)
+                if isinstance(dependency, dict) and dependency.get("ticket_id") == (
+                    admission.ticket_id
+                ):
+                    raise WorkflowBlockedError(f"candidate has a {name} consumer")
+            pending = snapshot_integration(self._state.get("delivery"))
+            if pending is not None and pending.ticket_id == admission.ticket_id:
+                raise WorkflowBlockedError("candidate has a pending delivery consumer")
+
+        for creator in self._runtime_store.cycle_candidates(execution_id):
+            candidate = self._runtime_store.candidate(creator)
+            # A prior operation may already have authorized this exact ref. Its
+            # authority remains immutable across later cleanup/reopen attempts.
+            try:
+                self._checkpoint_candidates().retire(
+                    creator, kind=candidate.retirement_kind or kind,
+                    control=candidate.retirement_control or authority,
+                    require_consumers_finished=require_finished,
+                )
+            except RuntimeStoreError as error:
+                raise WorkflowBlockedError(str(error)) from error
+
+    def _require_cycle_candidate_disposal(self, execution_id):
+        try:
+            for creator in self._runtime_store.cycle_candidates(execution_id):
+                self._checkpoint_candidates().require_disposable(creator)
+        except RuntimeStoreError as error:
+            raise WorkflowBlockedError(str(error)) from error
 
     def _drop_owned(self, ticket_id: str, execution_id: str | None) -> None:
         if not isinstance(execution_id, str) or not execution_id:
             raise DevlegateError("drop requires an exact execution identity")
         if self._drop_already_completed(ticket_id, execution_id):
+            authority = resolve_object(
+                self.repo, self._drop_disposition_ref(ticket_id, execution_id),
+                runner=self._git_runtime,
+            )
+            self._retire_discard_candidates(
+                execution_id, kind="drop", authority=authority,
+            )
             return
         validated = self._validate_drop_admission(ticket_id, execution_id)
         assert validated is not None
         report, workspace = validated
+        self._require_cycle_candidate_disposal(execution_id)
         self._persist_drop_intent(report)
         self._pin_drop_evidence(report)
         self._retire_drop_workspace(report, workspace)
@@ -9908,6 +10006,16 @@ class ServiceEngine:
         self._save_state(
             "idle", clear_execution=True, close_cycles=(report.execution_id,),
             release_resources=(report.resource_generation,),
+            cycle_discard=(report.execution_id, "drop", resolve_object(
+                self.repo, self._drop_disposition_ref(ticket_id, execution_id),
+                runner=self._git_runtime,
+            )),
+        )
+        self._retire_discard_candidates(
+            execution_id, kind="drop", authority=resolve_object(
+                self.repo, self._drop_disposition_ref(ticket_id, execution_id),
+                runner=self._git_runtime,
+            ),
         )
 
     def _observe_product_generation(
@@ -10563,6 +10671,12 @@ class ServiceEngine:
         apply_conclusion: bool = True,
     ) -> LifecyclePublication:
         self._require_report_generation_identity(report)
+        if apply_conclusion and report.result.conclusion != "failed":
+            # This is the review publication gate, shared by normal, zero-delta
+            # and restart routes. Report-only failure/transfer evidence does not
+            # claim a review source. Check before any control mutation, and again
+            # immediately before the external publication effect below.
+            self._require_report_source(report, available=True)
         if allow_unpublished:
             self._report_matches_execution_binding(report)
             if not isinstance(report.workspace_head, str) or not report.workspace_head:
@@ -10728,6 +10842,8 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     "local control commit is not the exact lifecycle mutation"
                 )
+            if apply_conclusion and report.result.conclusion != "failed":
+                self._require_report_source(report, available=True)
             pushed = push_refs(
                 self.control_worktree,
                 self.remote_name,
@@ -12008,7 +12124,7 @@ class ServiceEngine:
                 "admission": admission, "analysis": self._state["abandonment_analysis"],
                 "publication": self._state["abandonment_publication"],
                 "cleanup": {"status": "pending", "worktree": "pending",
-                            "local_ref": "pending", "upstream_ref": "pending",
+                             "local_ref": "pending", "candidates": "pending",
                              "code_pins": "pending", "reason": "", "receipts": {}},
             }
             if target_id in retirements and retirements[target_id] != record:
@@ -12019,6 +12135,11 @@ class ServiceEngine:
             self._save_state(
                 "idle", abandonment_retirements=retirements,
                 close_cycles=(execution,) if execution is not None else (),
+                cycle_discard=(
+                    (execution, "abandonment",
+                     record["publication"]["terminal"]["commit"])
+                    if execution is not None else None
+                ),
                 abandonment_target_execution_id=None,
                 abandonment_admission=None, abandonment_analysis=None,
                 abandonment_publication=None, abandonment_feedback=None,
@@ -12085,6 +12206,13 @@ class ServiceEngine:
                 raise EvidenceError("another abandonment worker ownership is uncertain")
             if str(manager.path) != resources["path"]:
                 raise EvidenceError("abandoned resource path differs from admission")
+            if self._execution_remote_head(manager.branch) is not None:
+                raise EvidenceError(
+                    "foreign remote work branch requires operator disposition",
+                )
+            execution = record["cycle_execution_id"]
+            if execution is not None:
+                self._require_cycle_candidate_disposal(execution)
 
         def authority():
             terminal_authority()
@@ -12108,7 +12236,7 @@ class ServiceEngine:
             if binding.intent["generation"] != resources["generation"]:
                 raise EvidenceError("abandoned resource generation changed")
             binding.require_worker_retirement()
-            binding.require_ref(resources["local_head"] or resources["upstream_head"])
+            binding.require_ref(resources["local_head"])
             binding.retire_custody()
             if registration is not None:
                 if registration != resources["registration"]:
@@ -12193,27 +12321,6 @@ class ServiceEngine:
             manager.branch, resources["local_head"], abandonment=authority,
         ), resources["generation"])
 
-        def remote_authority(observed):
-            authority()
-            if observed is None:
-                if resources["upstream_head"] is not None and not (
-                    (cleanup.get("receipts", {}).get("upstream_ref", {}).get("before")
-                     or {}).get("authorized")
-                ):
-                    raise EvidenceError(
-                        "admitted upstream disappeared without retirement intent"
-                    )
-                return
-            if observed != resources["upstream_head"] or (
-                resources["generation"] is None
-            ):
-                raise EvidenceError("upstream changed or appeared after admission")
-            binding = ResourceBinding.for_execution(manager, resources["execution_id"])
-            if binding.intent["generation"] != resources["generation"] or (
-                binding.abandonment_remote_authority() != observed
-            ):
-                raise EvidenceError("upstream generation publication differs")
-
         def delete_remote(ref, observed):
             policy = self._git_runtime(
                 self.repo, "config", "--get", "devlegate.abandonmentRemoteAuthority",
@@ -12235,11 +12342,17 @@ class ServiceEngine:
                     removed.stderr.strip() or "remote deletion is ambiguous"
                 )
 
-        remote_branch = f"refs/heads/{manager.branch}"
-        resource("upstream_ref", lambda: remote_ref(
-            self.repo, self.remote_name, remote_branch, runner=self._git_runtime,
-        ), remote_authority, lambda observed: delete_remote(remote_branch, observed),
-                 resources["generation"])
+        try:
+            terminal_authority()
+            execution = record["cycle_execution_id"]
+            if execution is not None:
+                self._retire_discard_candidates(
+                    execution, kind="abandonment",
+                    authority=record["publication"]["terminal"]["commit"],
+                )
+            persist(candidates="absent")
+        except (*errors, RuntimeStoreError) as error:
+            persist(candidates="blocked", reason=str(error))
 
         admitted_pins = resources["code_pins"]
         for pin in admitted_pins:
@@ -12295,7 +12408,7 @@ class ServiceEngine:
             observed = {pin["location"] + ":" + pin["ref"]: pin
                         for pin in observed_pins}
             for key in (set(observed) | set(receipts)) - known - {
-                "worktree", "local_ref", "upstream_ref",
+                "worktree", "local_ref",
             }:
                 old = receipts.get(key, {"generation": None, "before": None})
                 receipts[key] = {"generation": old["generation"],
@@ -12318,11 +12431,13 @@ class ServiceEngine:
                    if item["status"] != "absent"]
         if cleanup["code_pins"] != "absent":
             blocked.append(cleanup["reason"])
+        if cleanup["candidates"] != "absent":
+            blocked.append(cleanup["reason"])
         persist(status="blocked" if blocked else "retired", reason="; ".join(blocked),
                 release_resources=((resources["generation"],)
                                    if not blocked and resources["generation"] else ()),
                 **{key: receipts[key]["status"] for key in
-                   ("worktree", "local_ref", "upstream_ref")})
+                   ("worktree", "local_ref")})
 
     def _admission_barrier(
         self,

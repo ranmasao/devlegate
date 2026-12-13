@@ -3,14 +3,16 @@
 **This is incomplete production cutover work.** `ServiceEngine` now publishes
 immutable candidates through its actual owner state-write lock and revision CAS.
 Normal/restart publication, committed source attribution, immediate G3 delivery,
-same-base REWORK and DONE candidate retirement use the native relations. The
+same-base REWORK and DONE/RESET/DROP/abandonment candidate retirement use native
+relations. The
 mutable work-branch/ACK producer and transfer predecessor-push producer are
-removed. Remaining disposition/admission/inspection consumers and obsolete test
+removed. Remaining admission/transfer/inspection consumers and obsolete test
 fixtures still need coordinated replacement; this is not a completed milestone.
 
 ## Implemented native boundary
 
-Fresh schema 11 retains `candidate` and `execution_source` alongside the existing
+Fresh schema 12 retains `candidate`, `execution_source` and `cycle_discard` alongside
+the existing
 admission, custody, report/review and delivery relations. Older databases refuse;
 there is no importer, historical row synthesis, or state conversion.
 The cutover refuses provisional schema 10 as well: its resource-operation journal
@@ -28,6 +30,7 @@ obligations and then admits a new candidate operation.
 | `candidate_execution` | Retained candidate attribution, independent of the current workspace/execution | FK binds exact H; indexed open-cycle consumers prevent retirement |
 | `product_ref`, `product_tip` | Alternative actual canonical product reachability observation | No pretend candidate identity or push; subsequent observations never overwrite the admitted tip |
 | `validation_execution` | Exact retained review publication offered for reuse assessment | FK plus exact checkpoint/base/source relation checks; policy assessment is still required |
+| `cycle_discard.cycle_id`, `execution_id`, `kind`, `authority` | Exact operation closes the latest cycle under the existing owner CAS; kind is RESET, DROP or abandonment, authority is its committed requeue/terminal commit or immutable DROP disposition blob | Immutable, conflict-replacement-safe attribution; not a delivery or review verdict |
 
 The candidate's configured endpoint comes from its creator's immutable
 `resource_intent`/`resource_admission`, without copying endpoint lists into a
@@ -42,8 +45,11 @@ a creator already bound to a product or reused source, including conflict-mode
 inserts. SQL rejects
 reassignment, regression, conflict replacement (including `INSERT OR REPLACE`
 with ordinary recursive-trigger settings), and deletion of retained identities.
-Open creator/consumer cycles block retirement. DONE retirement additionally
-requires completed native delivery for every creator/consumer cycle. That final
+Open creator/consumer cycles block retirement. Every closed creator/consumer cycle
+must have either completed native delivery or its exact native discard disposition.
+The retirement kind/control must match an actual disposition of an associated
+cycle, rather than inventing DONE to close a discard. Mixed outcomes are supported.
+That final
 delivery can name a different candidate or a product-reachable source; it does
 not assert that an intermediate rejected H was itself integrated.
 Reset/DROP/abandonment disposition and
@@ -88,17 +94,37 @@ not canonical observations. Neither case publishes another report or decision.
   the clean current local source. Replay of a committed create intent observes
   and settles the remote result without requiring the disposable checkout.
 - Reports retain the existing v1 schema with two optional scalar locator fields,
-  `publication_remote` (admitted exact endpoint) and `publication_ref` (ordinary
+   `publication_remote` (credential-free admitted endpoint) and `publication_ref` (ordinary
   candidate or canonical product ref). H and A remain `workspace_head` and
   `code_base_head`; `execution_branch` remains the local work address. New live
   publication/read paths bind this locator to `execution_source`; historical
-  report parsing neither adds fields nor synthesizes native authority.
+   report parsing neither adds fields nor synthesizes native authority.
+   A credential-bearing URL cannot be represented in a new committed locator:
+   publication refuses it without echoing credentials. Actual Git authority stays
+   bound to the admitted endpoint; no alternate display endpoint is guessed.
+   Normal and restart review publication require exact native attribution and a
+   matching locator before control mutation and immediately before the push.
+   Report-only transfer/failure evidence does not claim a review source.
 - Exact canonical H reachability uses a product locator without a candidate push.
   An unchanged same-base REWORK can bind the prior confirmed candidate and exact
   review publication as validation attribution. It still publishes a separate
   report for its own admission. Neither source availability nor reused attribution
   asserts project validation success: the reviewer assesses actual SHA/evidence
-  under the existing policy.
+   under the existing policy.
+   Product availability uses the same admitted fetch/push endpoint checks and
+   no-replacement-object A/H ancestry proof at association and review-effect
+   boundaries. Changed product-ref configuration, unknown ancestry and contradictory
+   product observations refuse a new effect; historical source reads retain their
+   original locator. Exact canonical DONE acknowledgement remains independent.
+   Ordinary REWORK after a product-only source can publish a new immutable
+   candidate at the unchanged H, supplying a stable validation ref without an
+   empty commit. The existing CI job also permits manual dispatch on a selected
+   retained candidate ref; it runs the identical suite and lint. Coverage publication
+   remains restricted to push on default/release branches. Availability, dispatch
+   and reuse coordinates are never validation verdicts. The independent reviewer
+   must verify actual SHA and required results before acceptance. Hosted dispatch
+   availability depends on the workflow being present on the default branch;
+   no hosted dispatch or monitoring is performed by the runtime.
 - G3 retains checkpoint/worker proofs and observes the candidate afresh before
   a new product effect. Already-canonical H and canonical DONE acknowledgement
   remain independent of missing disposable source availability. Optional cleanup
@@ -107,8 +133,25 @@ not canonical observations. Neither case publishes another report or decision.
   including intermediates. Existing dependency and canonical-product proofs
   precede native retirement authorization and leased deletion. Lost delete result
   re-enters the actual cleanup proof and settles absence without another delete.
-  Open cycles remain SQL blockers. Mixed DONE/discard consumers and disposition
-  cleanup are unfinished; the current conservative DONE guard can retain refs.
+   Open cycles remain SQL blockers; closed mixed DONE/discard cycles require their
+   actual independent settlements.
+- RESET preflights candidate contradictions before local disposal, preserves its
+  independent execution pin, and atomically records native discard with exact
+  requeue closure. A durable `releasing-candidates` stage settles conditional
+  retirement before fresh execution activation, including lost deletion/local ACK.
+  A stopped settled checkpoint may cancel an unexecuted create or observe and
+  retire its lost result. Checkpointing with an unsettled local effect still holds.
+- DROP keeps its operation-specific disposition blob and independently receipted
+  checkpoint pin. It retires only local workspace/ref custody, closes the exact
+  cycle with that immutable disposition, then conditionally retires candidates.
+  A bounded native query resumes unfinished DROP candidate effects after an idle
+  restart; completed disposal cannot delete a later occupant or touch a fresh
+  execution's resources.
+- Abandonment records native discard with verified terminal publication, then
+  advances candidate cleanup independently of terminal success and local/pin
+  cleanup. Mutable remote work refs are foreign observations only: admission or
+  cleanup holds without adopting/deleting them. Independent reconciliation pins
+  retain their exact generation/worker/publication and conditional-delete proofs.
 - `ReworkTransfer.require_source` checks the exact retained report/candidate as
   well as independent local source, worker-retirement and source-pin proofs.
   Installed transfer C remains an installation fact, not a review candidate.
@@ -160,8 +203,7 @@ below describes remaining work.
   it does not prove availability of every older intermediate source.
 
 Remaining work includes advanced-base active reconciliation and its admission
-fields, complete RESET/DROP/abandonment candidate retirement (including mixed
-consumer dispositions), removal of frozen upstream-slot columns/projections,
+fields, removal of frozen upstream-slot columns/projections,
 cleanup cohort replay, independent export/inspection availability and retention,
 and replacement of obsolete mutable-publication test fixtures. No workspace
 formation change has been established as necessary. These consumers must be
@@ -187,6 +229,13 @@ The owner regressions also exercise advanced-base active transfer with a
 report-only original source and its independent retained pin, plus lost candidate
 create settlement before product-drift reconciliation and a resumed successor.
 Pre-intent same-H, foreign and UNKNOWN observations refuse before native writes.
+Owner regressions now also cover the review-effect gate for missing/mismatched
+locators and missing native attribution, changed fetch/push/product configuration,
+real contradictory/unknown product ancestry, product-only REWORK validation refs,
+RESET create/delete/ACK cuts and WIP preservation, and actual reviewed-candidate
+abandonment. DROP uses the actual owner/SQLite/Git restart regressions, including
+local-resource cuts and candidate-delete response loss. The real-service CLI
+regression exercises DROP over IPC, restart and fresh execution admission.
 
 Reproduce the candidate boundary and existing native relation checks with:
 
@@ -211,17 +260,21 @@ final H, product-reachable final H=A, retained independent inspection and a reus
 open cycle. Real bare-remote retirement cuts cover unexecuted and lost-result
 create intents, RESET/abandonment authorization, foreign/UNKNOWN observations and
 same-H occupancy after cancellation. These remain relation/effect-boundary tests;
-the callback proofs are not owner/CLI/reset/abandonment lifecycle integration.
+the callback proofs are not substitutes for the separate owner/CLI lifecycle
+regressions above. Mixed delivered/discarded native consumer cycles and immutable
+discard `INSERT OR REPLACE` refusal are checked independently at the SQL boundary.
 
 `.github/workflows/ci.yaml` has a branch-push `check` job with only `badges`
 excluded. It checks out recursive submodules and runs the configured coverage
 suite plus Ruff. Candidate branches match this trigger; the separate coverage
-publication job remains limited to default/release branches. The disposable
+publication job remains limited to default/release branch pushes. Manual dispatch
+runs the same job on a retained candidate ref; it does not waive validation or
+enable coverage publication on that candidate. The disposable
 candidate regression verifies ordinary `ls-remote` branch visibility. No hosted
 CI run was requested, invoked or monitored.
 
 There is **no complete BASE-to-replacement cost comparison yet**. Counting only
-the connected ordinary owner paths would omit remaining disposition/transfer
+the connected ordinary owner paths would omit remaining transfer/cohort/inspection
 consumers and indirect SQLite/Git effects. No whole-protocol speedup or end-to-end
 acceptance is claimed. Ordinary owner ref inventories do demonstrate elimination
 of mutable work upstream and ACK refs, and committed reports expose source locators.

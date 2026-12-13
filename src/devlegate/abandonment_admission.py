@@ -101,16 +101,17 @@ def current_cycle_pins(pins, reports, control, reopening, *, runner):
 def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
                       control: Path, control_head: str, source: OwnerGitEvidence,
                       runner, reopening=None) -> dict[str, object]:
-    """Capture independent local ownership; label upstream continuity honestly.
-
-    An exact upstream observation is recorded for later lease comparison, never
-    promoted to proof of uninterrupted ref identity. No resource is modified.
-    """
+    """Capture independently owned local resources and operation-specific pins."""
     manager = ExecutionWorkspaceManager(repo, root, target.id, runner=runner)
     registrations = manager._registrations()
     registration = registrations.get(manager.path.resolve())
     local = resolve_ref_commit(repo, f"refs/heads/{manager.branch}", runner=runner)
-    upstream = remote_ref(repo, remote, f"refs/heads/{manager.branch}", runner=runner)
+    if remote_ref(
+        repo, remote, f"refs/heads/{manager.branch}", runner=runner,
+    ) is not None:
+        # This namespace is local-only. A remote occupant is foreign/operator
+        # evidence, never authority to adopt or delete it on abandonment.
+        raise EvidenceError("foreign remote work branch requires operator disposition")
     if manager.path.is_symlink() or any(
         path != manager.path.resolve() and item.get("branch") == manager.branch
         for path, item in registrations.items()
@@ -125,7 +126,6 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
     result: dict[str, object] = {
         "path": str(manager.path), "branch": manager.branch,
         "registration": registration, "local_head": local,
-        "upstream_head": upstream, "upstream_continuity": "unproven",
         "generation": None, "execution_id": None, "dirty": None,
         "code_pins": [],
     }
@@ -162,7 +162,7 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
         result["code_pins"].append(pin)
     store = ResourceBinding.store(manager)
     subjects = store.live_resources_for_ticket(target.id) if store.path.exists() else ()
-    if registration is None and local is None and upstream is None:
+    if registration is None and local is None:
         if subjects:
             raise EvidenceError(
                 "abandonment resources are absent with unsettled logical custody; "
@@ -177,7 +177,7 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
     matches = []
     for report in reports:
         if report.resource_generation not in current or report.workspace_head != (
-            local if local is not None else upstream
+            local
         ):
             continue
         report_path = f"executions/{target.id}/{report.execution_id}.json"
@@ -202,8 +202,6 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
             else:
                 if local is not None:
                     binding.require_ref(local)
-                elif binding.abandonment_remote_authority() != upstream:
-                    raise EvidenceError("upstream-only publication generation differs")
                 dirty = None
             binding.require_worker_retirement()
         except (OSError, ValueError, ExecutionWorkspaceError) as error:
@@ -213,15 +211,11 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
         matches.append((report, binding, dirty))
     if len(matches) != 1:
         raise EvidenceError(
-            ("upstream-only " if local is None else "abandonment ")
+            "abandonment "
             + "resource has no unique independently verified generation; "
             "do not adopt an old or replacement checkout"
         )
     report, binding, dirty = matches[0]
-    if upstream is not None and upstream != binding.latest_remote(
-        binding.intent["prior_remote"]
-    ):
-        raise EvidenceError("abandonment upstream differs from generation publication")
     result.update(generation=report.resource_generation,
                   execution_id=report.execution_id, dirty=dirty)
     return result
@@ -273,13 +267,11 @@ class AbandonmentAdmission:
                 raise EvidenceError("invalid admitted abandonment blob identity")
         resources = value["resources"]
         if not isinstance(resources, dict) or set(resources) != {
-            "path", "branch", "registration", "local_head", "upstream_head",
-            "upstream_continuity", "generation", "execution_id", "dirty",
+            "path", "branch", "registration", "local_head",
+            "generation", "execution_id", "dirty",
             "code_pins",
         } or resources["branch"] != f"devlegate/work/{value['target_id']}":
             raise EvidenceError("invalid admitted abandonment resources")
-        if resources["upstream_continuity"] != "unproven":
-            raise EvidenceError("abandonment cannot assert plain Git remote continuity")
         pins = resources["code_pins"]
         if not isinstance(pins, list) or len(pins) > 4096 or any(
             not isinstance(pin, dict) or set(pin) != {
@@ -313,7 +305,7 @@ class AbandonmentAdmission:
             resources["dirty"] is not None and type(resources["dirty"]) is not bool
         ):
             raise EvidenceError("invalid admitted abandonment resource path/state")
-        for key in ("local_head", "upstream_head"):
+        for key in ("local_head",):
             if resources[key] is not None and (
                 not isinstance(resources[key], str)
                 or not _OID.fullmatch(resources[key])
@@ -327,7 +319,7 @@ class AbandonmentAdmission:
         execution = resources["execution_id"]
         if generation is None:
             if any(resources[key] is not None for key in (
-                "execution_id", "registration", "local_head", "upstream_head", "dirty",
+                "execution_id", "registration", "local_head", "dirty",
             )):
                 raise EvidenceError("unbound abandonment resources are not absent")
         elif not isinstance(generation, str) or not re.fullmatch(

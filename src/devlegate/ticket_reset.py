@@ -30,7 +30,8 @@ from devlegate.tickets import (
 from devlegate.worker_supervisor import WorkerSupervisionError
 
 SCHEMA = "devlegate.ticket-reset.v1"
-STAGES = {"stopping-worker", "retiring-old-generation", "requeue", "queued", "started"}
+STAGES = {"stopping-worker", "retiring-old-generation", "requeue",
+          "releasing-candidates", "queued", "started"}
 
 
 def log_progress(intent, outcome):
@@ -53,6 +54,7 @@ def log_blocked(owner, intent, reason, previous):
         "stopping-worker": "worker retirement could not be proven",
         "retiring-old-generation": "resource retirement could not be proven",
         "requeue": "requeue publication or activation could not be proven",
+        "releasing-candidates": "candidate retirement could not be proven",
         "queued": "fresh worker launch or retirement could not be proven",
     }
     log_progress(intent, f"blocked reason={descriptions[intent['status']]}")
@@ -146,9 +148,8 @@ def _validate(state):
         or any(not isinstance(v, str) for v in intent["fresh_configuration"].values())
     ):
         raise ValueError("invalid reset fresh execution binding")
-    if intent["status"] in {"requeue", "queued", "started"} and (
-        intent["retirement"].get("status") != "completed"
-    ):
+    if (intent["status"] in {"requeue", "releasing-candidates", "queued", "started"}
+            and intent["retirement"].get("status") != "completed"):
         raise ValueError("ticket reset has no proven resource retirement")
 
 
@@ -464,8 +465,20 @@ def admit(owner, ticket_id):
         "execution_stage"
     ) not in {
         None, "worker-launch", "worker-running", "post-worker", "pre-checkpoint",
+        "post-checkpoint", "publishing", "post-publication",
     }:
         raise ValueError("reset blocked by pending execution checkpoint/publication")
+    if current and owner._state["phase"] == "agent_running" and owner._state.get(
+        "execution_stage",
+    ) in {
+        "post-checkpoint", "publishing", "post-publication",
+    }:
+        from devlegate.execution_result import ExecutionReport
+
+        pending = ExecutionReport.from_dict(
+            owner._state.get("pending_execution_report"),
+        )
+        owner._require_checkpoint_authority(pending)
     persisted, revision = owner._runtime_store.observe()
     if persisted != owner._state:
         raise ValueError("reset runtime authority changed; restart required")
@@ -604,7 +617,8 @@ def advance(owner):
         return
     intent = owner._state["ticket_reset"]
     try:
-        if not _owns_prior(owner, intent):
+        if (intent["status"] != "releasing-candidates"
+                and not _owns_prior(owner, intent)):
             raise ValueError("reset prior execution or generation no longer matches")
         if intent["status"] == "stopping-worker":
             prior = intent["prior_execution"]
@@ -741,7 +755,9 @@ def advance(owner):
             failures = dict(owner._state.get("failed_executions", {}))
             failures.pop(intent["ticket_id"], None)
             fields: dict = {
-                "ticket_reset": {**intent, "status": "queued", "blocker": None},
+                "ticket_reset": {
+                    **intent, "status": "releasing-candidates", "blocker": None,
+                },
                 "failed_executions": failures, "handled_todo_fingerprint": "",
             }
             for key in (
@@ -773,6 +789,11 @@ def advance(owner):
                     (intent["cycle_execution_id"],)
                     if intent["cycle_execution_id"] is not None else ()
                 ),
+                cycle_discard=(
+                    (intent["cycle_execution_id"], "reset",
+                     intent["transaction"]["commit"])
+                    if intent["cycle_execution_id"] is not None else None
+                ),
                 expected_store_revision=revision,
                 **fields,
                 reset_boundaries={
@@ -780,6 +801,14 @@ def advance(owner):
                     intent["ticket_id"]: intent["prior_reports"],
                 },
             )
+            intent = owner._state["ticket_reset"]
+        if intent["status"] == "releasing-candidates":
+            if intent["cycle_execution_id"] is not None:
+                owner._retire_discard_candidates(
+                    intent["cycle_execution_id"], kind="reset",
+                    authority=intent["transaction"]["commit"],
+                )
+            _save(owner, intent, status="queued", blocker=None)
             log_progress(
                 owner._state["ticket_reset"], "requeue published and activated",
             )

@@ -4,6 +4,7 @@
 """Candidate publication through actual owner admission, checkpoint and SQLite CAS."""
 
 import json
+from dataclasses import replace
 
 import pytest
 from _control_support import Devlegate, control_fixture, git, invoke
@@ -232,6 +233,29 @@ def test_owner_same_sha_rework_retains_distinct_report_and_source_attribution(
     assert len(ExecutionReportStore(owner.control_worktree).list("T-1")) == 2
 
 
+def test_product_noop_rework_can_supply_mandatory_validation_ref_without_new_commit(
+    tmp_path, monkeypatch,
+):
+    owner, _config = owner_fixture(tmp_path, monkeypatch, zero=True)
+    assert run_test_iteration(owner) == 0
+    first = read_report(owner)
+    assert first.publication_ref == "refs/heads/main"
+    publish_rework(owner, first)
+    assert run_test_iteration(owner) == 0
+    second = read_report(owner)
+    assert second.execution_id != first.execution_id
+    assert second.workspace_head == first.workspace_head == first.code_base_head
+    candidate = owner._runtime_store.candidate(second.execution_id)
+    assert candidate.confirmed
+    assert second.publication_ref == candidate.ref
+    assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout.split()[0] == (
+        first.workspace_head
+    )
+    assert owner._runtime_store.publication(second.execution_id).publication_kind == (
+        "review"
+    )
+
+
 def test_owner_active_transfer_keeps_independent_reportless_source_pin(
     tmp_path, monkeypatch,
 ):
@@ -365,3 +389,307 @@ def test_owner_settles_lost_create_before_product_drift_reconciliation(
     assert len(launches) == 1
     assert read_report(restarted).execution_id != execution
     assert restarted._runtime_store.candidate(execution).confirmed
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("zero", [False, True])
+@pytest.mark.parametrize("defect", ["missing-locator", "mismatched-locator"])
+def test_review_publication_refuses_invalid_locator_before_control_effect(
+    tmp_path, monkeypatch, restart, zero, defect,
+):
+    from devlegate.runtime import DevlegateError
+
+    owner, config = owner_fixture(tmp_path, monkeypatch, zero=zero)
+    apply = owner._apply_execution_lifecycle
+    control_ref = f"refs/heads/{owner.control_branch}"
+    before = git(owner.repo, "ls-remote", "origin", control_ref).stdout
+
+    if restart:
+        def interrupt(_report, **_kwargs):
+            raise OwnerLoss("before review publication")
+
+        monkeypatch.setattr(owner, "_apply_execution_lifecycle", interrupt)
+        with pytest.raises(OwnerLoss):
+            run_test_iteration(owner)
+        owner = Devlegate(config)
+        apply = owner._apply_execution_lifecycle
+
+    def corrupt(report, **kwargs):
+        report = replace(
+            report,
+            publication_ref=(None if defect == "missing-locator"
+                             else "refs/heads/another-subject"),
+            publication_remote=None if defect == "missing-locator" else (
+                report.publication_remote
+            ),
+        )
+        return apply(report, **kwargs)
+
+    monkeypatch.setattr(owner, "_apply_execution_lifecycle", corrupt)
+    with pytest.raises(DevlegateError, match="publication locator"):
+        run_test_iteration(owner)
+    assert git(owner.repo, "ls-remote", "origin", control_ref).stdout == (
+        before
+    )
+    assert not list((owner.control_worktree / "executions").glob("**/*.json"))
+
+
+def test_review_publication_requires_native_source_before_control_effect(
+    tmp_path, monkeypatch,
+):
+    from devlegate.runtime import DevlegateError
+
+    owner, _config = owner_fixture(tmp_path, monkeypatch)
+    endpoint = git(owner.repo, "remote", "get-url", "origin").stdout.strip()
+    monkeypatch.setattr(owner, "_publish_checkpoint_report", lambda report: replace(
+        report, publication_remote=endpoint,
+        publication_ref=f"refs/heads/devlegate/candidate/T-1/{report.execution_id}",
+    ))
+    with pytest.raises(DevlegateError, match="retained publication source"):
+        run_test_iteration(owner)
+    assert not list((owner.control_worktree / "executions").glob("**/*.json"))
+
+
+@pytest.mark.parametrize("defect", ["fetch-endpoint", "push-endpoint", "product-ref"])
+def test_product_source_rechecks_admitted_configuration_before_review_push(
+    tmp_path, monkeypatch, defect,
+):
+    from devlegate.runtime import DevlegateError
+
+    owner, _config = owner_fixture(tmp_path, monkeypatch, zero=True)
+    endpoint = git(owner.repo, "remote", "get-url", "origin").stdout.strip()
+    control_ref = f"refs/heads/{owner.control_branch}"
+    before = git(owner.repo, "ls-remote", endpoint, control_ref).stdout
+    publish = owner._apply_lifecycle_once
+
+    def change(*args, **kwargs):
+        result = publish(*args, **kwargs)
+        if defect == "product-ref":
+            owner.remote_branch = "other-product"
+        else:
+            git(owner.repo, "remote", "set-url",
+                *(["--push"] if defect == "push-endpoint" else []),
+                "origin", str(tmp_path / "different-endpoint"))
+        return result
+
+    monkeypatch.setattr(owner, "_apply_lifecycle_once", change)
+    with pytest.raises(DevlegateError, match="endpoint|configured product ref"):
+        run_test_iteration(owner)
+    report = owner._state["pending_execution_report"]
+    assert owner._runtime_store.publication(report["execution_id"]) is None
+    assert git(owner.repo, "ls-remote", endpoint, control_ref).stdout == before
+
+
+@pytest.mark.parametrize("observation", ["contradictory", "unknown-ancestry"])
+def test_product_source_rechecks_actual_history_before_review_push(
+    tmp_path, monkeypatch, observation,
+):
+    from devlegate.runtime import DevlegateError
+
+    owner, _config = owner_fixture(tmp_path, monkeypatch, zero=True)
+    endpoint = git(owner.repo, "remote", "get-url", "origin").stdout.strip()
+    control_ref = f"refs/heads/{owner.control_branch}"
+    before = git(owner.repo, "ls-remote", endpoint, control_ref).stdout
+    publish = owner._apply_lifecycle_once
+
+    def change(*args, **kwargs):
+        result = publish(*args, **kwargs)
+        if observation == "contradictory":
+            tree = git(owner.repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+            foreign = git(owner.repo, "commit-tree", tree, "-m", "foreign product")
+            git(owner.repo, "push", "--force", "origin",
+                f"{foreign.stdout.strip()}:refs/heads/main")
+        else:
+            # The actual remote contains H but the owner's object database lacks
+            # the newly published tip. Ancestry must stay UNKNOWN, not become a
+            # negative result, a tracking-ref shortcut, or an implicit fetch.
+            independent = tmp_path / "independent-product"
+            git(tmp_path, "clone", "--branch", "main", endpoint, independent)
+            git(independent, "config", "user.name", "Independent publisher")
+            git(independent, "config", "user.email", "publisher@example.com")
+            (independent / "forward.txt").write_text("forward product\n")
+            git(independent, "add", "forward.txt")
+            git(independent, "commit", "-m", "forward product")
+            git(independent, "push", "origin", "main")
+        return result
+
+    monkeypatch.setattr(owner, "_apply_lifecycle_once", change)
+    with pytest.raises(DevlegateError, match="does not contain|ancestry is UNKNOWN"):
+        run_test_iteration(owner)
+    assert git(owner.repo, "ls-remote", endpoint, control_ref).stdout == before
+    report = owner._state["pending_execution_report"]
+    assert owner._runtime_store.publication(report["execution_id"]) is None
+
+
+@pytest.mark.parametrize("cut", ["intent", "remote", "confirmed"])
+def test_reset_cancels_or_retires_candidate_with_restart_settlement(
+    tmp_path, monkeypatch, cut,
+):
+    from devlegate.ticket_reset import admit, advance
+
+    owner, config = owner_fixture(tmp_path, monkeypatch)
+    commit = owner._retain_candidate_progress
+    push = candidate_git.push_refs
+
+    def stop(update, source):
+        commit(update, source)
+        if update is not None and update.boundary == (
+            "create" if cut == "intent" else "confirm"
+        ):
+            raise OwnerLoss("candidate publication cut")
+
+    def lose(*args, **kwargs):
+        result = push(*args, **kwargs)
+        if cut == "remote":
+            raise OwnerLoss("lost candidate create")
+        return result
+
+    monkeypatch.setattr(owner, "_retain_candidate_progress", stop)
+    monkeypatch.setattr(candidate_git, "push_refs", lose)
+    with pytest.raises(OwnerLoss):
+        run_test_iteration(owner)
+    execution = owner._state["execution_id"]
+    owner = Devlegate(config)
+    monkeypatch.setattr(candidate_git, "push_refs", push)
+    with owner._lock():
+        admit(owner, "T-1")
+        advance(owner)
+    candidate = owner._runtime_store.candidate(execution)
+    assert candidate.retirement_kind == "reset" and candidate.absent
+    assert bool(candidate.confirmed) is (cut != "intent")
+    assert owner._runtime_store.open_cycle("T-1") is None
+    assert owner._state["ticket_reset"]["status"] == "queued"
+    assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout == ""
+
+
+@pytest.mark.parametrize("cut", ["authorize-retirement", "remote", "settle-absence"])
+def test_reset_replays_candidate_retirement_without_repeated_delete(
+    tmp_path, monkeypatch, cut,
+):
+    from devlegate.ticket_reset import admit, advance
+
+    owner, config = owner_fixture(tmp_path, monkeypatch)
+    assert run_test_iteration(owner) == 0
+    execution = owner._state["execution_id"]
+    commit, push = owner._retain_candidate_progress, candidate_git.push_refs
+    deleted = []
+
+    def interrupt(update, source):
+        commit(update, source)
+        if update is not None and update.boundary == cut:
+            raise OwnerLoss("lost retirement acknowledgement")
+
+    def delete(*args, **kwargs):
+        result = push(*args, **kwargs)
+        if args[2].startswith(":"):
+            deleted.append(args[2])
+            if cut == "remote":
+                raise OwnerLoss("lost deletion response")
+        return result
+
+    monkeypatch.setattr(owner, "_retain_candidate_progress", interrupt)
+    monkeypatch.setattr(candidate_git, "push_refs", delete)
+    with owner._lock():
+        admit(owner, "T-1")
+        with pytest.raises(OwnerLoss):
+            advance(owner)
+    assert owner._state["ticket_reset"]["status"] == "releasing-candidates"
+    assert owner._runtime_store.open_cycle("T-1") is None
+    owner = Devlegate(config)
+    monkeypatch.setattr(candidate_git, "push_refs", push if cut == (
+        "authorize-retirement"
+    ) else lambda *_a, **_k: pytest.fail("repeated candidate delete"))
+    with owner._lock():
+        advance(owner)
+    assert owner._state["ticket_reset"]["status"] == "queued"
+    candidate = owner._runtime_store.candidate(execution)
+    assert candidate.absent and candidate.retirement_kind == "reset"
+    assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout == ""
+    assert len(deleted) == (0 if cut == "authorize-retirement" else 1)
+
+
+@pytest.mark.parametrize("observation", ["foreign", "UNKNOWN"])
+def test_reset_candidate_contradiction_preserves_workspace_wip(
+    tmp_path, monkeypatch, observation,
+):
+    from devlegate.git import GitObservationError
+    from devlegate.runtime import DevlegateError
+    from devlegate.ticket_reset import admit, advance
+
+    owner, _config = owner_fixture(tmp_path, monkeypatch)
+    assert run_test_iteration(owner) == 0
+    report = read_report(owner)
+    candidate = owner._runtime_store.candidate(report.execution_id)
+    path = owner.recovery_workspace_manager("T-1").path
+    (path / "staged.txt").write_text("staged WIP\n")
+    git(path, "add", "staged.txt")
+    (path / "staged.txt").write_text("unstaged WIP\n")
+    (path / "untracked.txt").write_text("untracked WIP\n")
+    (path / ".gitignore").write_text("ignored.txt\n")
+    (path / "ignored.txt").write_text("ignored WIP\n")
+    status = git(path, "status", "--porcelain=v1", "--ignored").stdout
+    if observation == "foreign":
+        git(owner.repo, "push", "--force", "origin",
+            f"{report.code_base_head}:{candidate.ref}")
+    else:
+        def unknown(*_args, **_kwargs):
+            raise GitObservationError("candidate observation UNKNOWN")
+
+        monkeypatch.setattr(candidate_git, "remote_ref", unknown)
+    with owner._lock():
+        admit(owner, "T-1")
+        with pytest.raises(
+            (DevlegateError, GitObservationError), match="changed|UNKNOWN",
+        ):
+            advance(owner)
+    assert git(path, "status", "--porcelain=v1", "--ignored").stdout == status
+    assert (path / "ignored.txt").read_text() == "ignored WIP\n"
+    assert (path / "untracked.txt").read_text() == "untracked WIP\n"
+    assert (path / "staged.txt").read_text() == "unstaged WIP\n"
+    assert owner._runtime_store.candidate(report.execution_id) == candidate
+    assert owner._runtime_store.open_cycle("T-1") is not None
+
+
+def test_abandonment_retires_actual_review_candidate_after_terminal_publication(
+    tmp_path_factory, monkeypatch,
+):
+    from test_abandonment import request
+    from test_abandonment_publication import review
+
+    from devlegate.evidence_worker import REPORT_SECTIONS
+
+    owner, _config = owner_fixture(tmp_path_factory.mktemp("ca"), monkeypatch)
+    assert run_test_iteration(owner) == 0
+    report = read_report(owner)
+    candidate = owner._runtime_store.candidate(report.execution_id)
+    request(owner.control_worktree, target="T-1", start_head=report.code_base_head)
+    git(owner.control_worktree, "add", "kanban")
+    git(owner.control_worktree, "commit", "-m", "request exact target abandonment")
+    git(owner.control_worktree, "push", "origin", owner.control_branch)
+
+    def analyst(_workspace, _prompt, **kwargs):
+        manifest = kwargs["evidence"].bundle.manifest()
+        text = "\n".join(f"## {name}\nObservations about {name}."
+                         for name in REPORT_SECTIONS)
+        text += "\n" + manifest["manifest_id"]
+        for execution in manifest["executions"]:
+            text += "\n" + execution.get("execution_id", "")
+            text += "\n" + (execution.get("checkpoint") or "")
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "exact source analysis", (), (), text),
+            None,
+        )
+
+    monkeypatch.setattr(owner._workers, "run", analyst)
+    assert run_test_iteration(owner) == 0
+    assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout
+    review(owner)
+    assert run_test_iteration(owner) == 0
+    assert owner._runtime_store.open_cycle("T-1") is None
+    assert owner._state["abandonment_cleanup"]["status"] == "retired"
+    retired = owner._runtime_store.candidate(report.execution_id)
+    assert retired.absent and retired.retirement_kind == "abandonment"
+    assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout == ""
+    assert ExecutionReportStore(owner.control_worktree).read(
+        "T-1", report.execution_id,
+    ) == report

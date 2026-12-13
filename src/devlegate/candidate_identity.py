@@ -9,6 +9,30 @@ These relations do not adapt old publication WALs or historical reports.
 from dataclasses import dataclass
 
 CANDIDATE_SCHEMA = {
+    "cycle_discard": (
+        "CREATE TABLE cycle_discard ("
+        "cycle_id TEXT PRIMARY KEY NOT NULL REFERENCES cycle(cycle_id), "
+        "execution_id TEXT UNIQUE NOT NULL REFERENCES execution(execution_id), "
+        "kind TEXT NOT NULL CHECK (kind IN ('reset', 'drop', 'abandonment')), "
+        "authority TEXT NOT NULL CHECK (length(authority) = 40 "
+        "AND authority NOT GLOB '*[^0-9a-f]*'))"
+    ),
+    "cycle_discard_admission": (
+        "CREATE TRIGGER cycle_discard_admission BEFORE INSERT ON cycle_discard WHEN "
+        "EXISTS (SELECT 1 FROM cycle_discard WHERE cycle_id = NEW.cycle_id) "
+        "OR NOT EXISTS (SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
+        "WHERE e.execution_id = NEW.execution_id AND e.cycle_id = NEW.cycle_id "
+        "AND c.latest_execution_id = e.execution_id AND c.closed = 0) "
+        "BEGIN SELECT RAISE(ABORT, 'discard requires exact open cycle'); END"
+    ),
+    "cycle_discard_no_update": (
+        "CREATE TRIGGER cycle_discard_no_update BEFORE UPDATE ON cycle_discard "
+        "BEGIN SELECT RAISE(ABORT, 'cycle discard is immutable'); END"
+    ),
+    "cycle_discard_no_delete": (
+        "CREATE TRIGGER cycle_discard_no_delete BEFORE DELETE ON cycle_discard "
+        "BEGIN SELECT RAISE(ABORT, 'cycle discard is retained'); END"
+    ),
     "candidate": (
         "CREATE TABLE candidate ("
         "creating_execution TEXT PRIMARY KEY NOT NULL "
@@ -74,17 +98,36 @@ CANDIDATE_SCHEMA = {
         "CREATE TRIGGER candidate_no_delete BEFORE DELETE ON candidate "
         "BEGIN SELECT RAISE(ABORT, 'candidate identity is retained'); END"
     ),
-    "candidate_done_retirement": (
-        "CREATE TRIGGER candidate_done_retirement BEFORE UPDATE ON candidate "
-        "WHEN OLD.retirement_kind IS NULL AND NEW.retirement_kind = 'done' "
-        "AND EXISTS (SELECT 1 FROM execution e WHERE "
+    "candidate_settled_retirement": (
+        "CREATE TRIGGER candidate_settled_retirement BEFORE UPDATE ON candidate "
+        "WHEN OLD.retirement_kind IS NULL AND NEW.retirement_kind IS NOT NULL "
+        "AND EXISTS (SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) WHERE "
         "(e.execution_id = OLD.creating_execution OR EXISTS ("
         "SELECT 1 FROM execution_source s WHERE s.execution_id = e.execution_id "
         "AND s.candidate_execution = OLD.creating_execution)) "
-        "AND NOT EXISTS (SELECT 1 FROM delivery d "
-        "WHERE d.cycle_id = e.cycle_id AND d.completed = 1)) "
+        "AND c.closed = 1 AND NOT EXISTS (SELECT 1 FROM delivery d "
+        "WHERE d.cycle_id = e.cycle_id AND d.completed = 1) "
+        "AND NOT EXISTS (SELECT 1 FROM cycle_discard x "
+        "WHERE x.cycle_id = e.cycle_id)) "
         "BEGIN SELECT RAISE(ABORT, "
-        "'candidate DONE retirement requires completed consumer cycles'); END"
+        "'candidate retirement requires settled consumer cycles'); END"
+    ),
+    "candidate_retirement_authority": (
+        "CREATE TRIGGER candidate_retirement_authority BEFORE UPDATE ON candidate "
+        "WHEN OLD.retirement_kind IS NULL AND NEW.retirement_kind IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
+        "WHERE c.closed = 1 AND (e.execution_id = OLD.creating_execution "
+        "OR EXISTS (SELECT 1 FROM execution_source s "
+        "WHERE s.execution_id = e.execution_id "
+        "AND s.candidate_execution = OLD.creating_execution)) AND ("
+        "(NEW.retirement_kind = 'done' AND EXISTS (SELECT 1 FROM delivery d "
+        "WHERE d.cycle_id = c.cycle_id AND d.completed = 1 "
+        "AND d.done_commit = NEW.retirement_control)) OR EXISTS ("
+        "SELECT 1 FROM cycle_discard x WHERE x.cycle_id = c.cycle_id "
+        "AND x.kind = NEW.retirement_kind "
+        "AND x.authority = NEW.retirement_control))) "
+        "BEGIN SELECT RAISE(ABORT, "
+        "'candidate retirement requires exact cycle disposition'); END"
     ),
     "execution_source": (
         "CREATE TABLE execution_source ("

@@ -162,13 +162,13 @@ def test_reviewed_terminal_transition_and_guarded_retirement(
     assert git(engine.repo, "rev-parse", "HEAD") == product_head
     cleanup = engine._state["abandonment_cleanup"]
     if resource in {"absent", "dirty-owned", "unbound"}:
-        assert cleanup["status"] == "retired", cleanup
+        assert cleanup["status"] == "retired", cleanup["reason"]
         if binding:
             assert not binding.manager.path.exists()
             assert git(engine.repo, "branch", "--list", binding.manager.branch) == ""
     else:
         assert cleanup["status"] == "blocked", cleanup
-        if resource == "foreign":
+        if resource in {"foreign", "remote"}:
             assert binding.manager.path.exists()
             assert git(engine.repo, "branch", "--list", binding.manager.branch)
         else:
@@ -334,9 +334,9 @@ def test_cleanup_retry_is_explicit_and_terminal_does_not_reserve_other_work(
 
 @pytest.mark.parametrize("mode", [
     "retire", "remote-crash", "pin-crash", "lost-receipt", "manual",
-    "two-generations", "upstream-only",
+    "two-generations", "ref-only",
 ])
-def test_receipted_remote_and_pins_retire_independently_and_replay(
+def test_independent_pins_retire_with_local_custody_and_replay(
     tmp_path, monkeypatch, mode,
 ):
     from devlegate.abandonment_refs import create_pin, publish_pin
@@ -346,17 +346,11 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
     )
     manager = binding.manager
     head = git(engine.repo, "rev-parse", "HEAD")
-    ref = f"refs/heads/{manager.branch}"
     pin = "refs/devlegate/recovery/workspace/A-TARGET/" + "2" * 32
-    binding.begin_operation("publication", {"before": None, "after": head})
-    git(engine.repo, "push", "--force-with-lease=" + ref + ":", "origin",
-        f"{head}:{ref}")
-    binding.finish_operation("publication", {"before": None, "after": head})
     create_pin(binding, pin, head)
     publish_pin(binding, pin, head)
-    if mode == "upstream-only":
+    if mode == "ref-only":
         git(engine.repo, "worktree", "remove", "--force", str(manager.path))
-        git(engine.repo, "branch", "-D", manager.branch)
     if mode == "two-generations":
         import dataclasses
 
@@ -372,7 +366,7 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
         successor = ResourceBinding.plan(
             manager, execution_id="3" * 32, base=advanced, control=control_head,
             ticket_blob=git(control, "rev-parse", "HEAD:kanban/todo/A-TARGET.md"),
-            remote="origin", remote_head=head,
+            remote="origin", remote_head=None,
         )
         from _control_support import admit_binding
 
@@ -386,12 +380,6 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
         workspace = successor.install_transfer(
             binding, head, head, advanced, require_current=lambda: None,
         )
-        successor.begin_operation("predecessor-publication",
-                                  {"before": head, "after": advanced})
-        git(engine.repo, "push", f"--force-with-lease={ref}:{head}", "origin",
-            f"{advanced}:{ref}")
-        successor.finish_operation("predecessor-publication",
-                                   {"before": head, "after": advanced})
         successor.begin_operation("worker", {"start": advanced})
         successor.finish_operation("worker", {"group_retired": True})
         successor.record_worker_retirement()
@@ -415,7 +403,7 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
                for item in admission["resources"]["code_pins"])
     review(engine)
     if mode == "lost-receipt":
-        next(binding.directory.glob("publication-receipt.json")).unlink()
+        next((binding.directory / "pins").glob("*/remote.json")).unlink()
     elif mode == "manual":
         git(engine.repo, "config", "devlegate.abandonmentRemoteAuthority", "manual")
     elif mode in {"remote-crash", "pin-crash"}:
@@ -423,7 +411,7 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
 
         def crash(repo, *args, **kwargs):
             result = original(repo, *args, **kwargs)
-            remote_delete = args and args[0] == "push" and f":{ref}" in args
+            remote_delete = args and args[0] == "push" and f":{pin}" in args
             pin_delete = args[:3] == ("update-ref", "-d", pin)
             if not result.returncode and (
                 mode == "remote-crash" and remote_delete
@@ -439,22 +427,15 @@ def test_receipted_remote_and_pins_retire_independently_and_replay(
         engine = ServiceEngine(config)
     run_test_iteration(engine)
     cleanup = engine._state["abandonment_cleanup"]
-    if mode == "lost-receipt":
-        # Missing publication receipts also preserve local generation protection.
+    assert not manager.path.exists()
+    assert not git(engine.repo, "branch", "--list", manager.branch)
+    assert not git(engine.repo, "ls-remote", "origin", f"refs/heads/{manager.branch}")
+    if mode in {"manual", "lost-receipt"}:
         assert cleanup["status"] == "blocked"
-        assert manager.path.exists()
-        assert git(engine.repo, "ls-remote", "origin", ref)
+        assert cleanup["receipts"]["local:" + pin]["status"] == "absent"
+        assert cleanup["receipts"]["remote:" + pin]["status"] == "blocked"
+        assert git(engine.repo, "ls-remote", "origin", pin)
     else:
-        assert not manager.path.exists()
-        assert not git(engine.repo, "branch", "--list", manager.branch)
-        if mode == "manual":
-            assert cleanup["status"] == "blocked"
-            assert git(engine.repo, "ls-remote", "origin", ref)
-            assert cleanup["receipts"]["upstream_ref"]["status"] == "blocked"
-            assert cleanup["receipts"]["local:" + pin]["status"] == "absent"
-            assert cleanup["receipts"]["remote:" + pin]["status"] == "blocked"
-            return
-        assert not git(engine.repo, "ls-remote", "origin", ref)
         assert cleanup["status"] == "retired", cleanup
         assert not git(engine.repo, "for-each-ref", "--format=%(refname)", pin)
         assert not git(engine.repo, "ls-remote", "origin", pin)

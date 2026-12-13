@@ -2478,7 +2478,7 @@ def test_engine_reconcile_update_base_conflict_preserves_original_checkpoint(
     if disposition == "reset":
         restarted = Devlegate(config)
         git(working, "push", "origin", f"{original_head}:{ref}")
-        with pytest.raises(WorkflowBlockedError, match="source changed after reset"):
+        with pytest.raises(WorkflowBlockedError, match="foreign remote work branch"):
             run_test_iteration(restarted)
         assert git(execution, "rev-parse", "HEAD").stdout.strip() == original_head
         assert (candidate / "shared.txt").read_text() == "explicit resolution\n"

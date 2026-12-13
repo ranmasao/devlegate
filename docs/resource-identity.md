@@ -23,7 +23,7 @@ relocation is a separate obligation.
 
 The immutable candidate cutover is in progress; see
 [candidate publication](candidate-publication-work.md) for connected production
-paths and outstanding consumers. Fresh schema 11 refuses older/provisional state
+paths and outstanding consumers. Fresh schema 12 refuses older/provisional state
 without conversion. Candidate source availability is distinct from workspace
 custody: ordinary checkpoint publication creates no mutable remote work branch
 and no acknowledgement ref. The frozen upstream-slot columns below are remaining
@@ -78,7 +78,7 @@ mutable branch as historical evidence.
 Release requires current custody and the operation's independent report,
 terminal/discard disposition and worker-retirement proofs. Worktree occupancy,
 dirty-discard safety, expected-old local ref deletion, exact remote leases and
-known upstream observations remain independent requirements. Partial retirement
+independent candidate availability/retirement remain distinct requirements. Partial retirement
 retains custody. Reset, DROP and abandonment couple final relation release with
 their local SQLite settlement. A historical closed cycle or report cannot delete
 a successor's reused resources, even at the same SHA.
@@ -88,6 +88,14 @@ It cannot reacquire custody, repeat deletion or touch a later occupant. Abandonm
 selects live subjects through the custody index; historical reports only bind the
 exact current subject's immutable publication. Resource absence cannot settle an
 outstanding logical claim by itself.
+
+RESET, DROP and abandonment no longer delete remote workspace refs. Candidate
+retirement instead requires exact native cycle discard/delivery settlement and
+operation authorization, followed by expected-H deletion and observed absence.
+An observed remote workspace ref in abandonment is foreign evidence requiring
+operator disposition. The remaining upstream projections in transfer, resource
+proof and cohort cleanup are transitional and still need removal as a connected
+cut; they are not candidate publication effects.
 
 ## Retained evidence and limitations
 

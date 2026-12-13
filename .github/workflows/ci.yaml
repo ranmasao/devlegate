@@ -5,6 +5,7 @@ on:
     branches-ignore:
       - badges
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
