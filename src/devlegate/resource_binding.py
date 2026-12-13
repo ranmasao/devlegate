@@ -26,7 +26,7 @@ from devlegate.execution_workspace import (
     ExecutionWorkspaceError,
     ExecutionWorkspaceManager,
 )
-from devlegate.git import GitObservationError, GitRunner, remote_ref, resolve_ref_commit
+from devlegate.git import remote_ref, resolve_ref_commit
 from devlegate.runtime_store import (
     ReservedResourceAssignment,
     ResourceAuthorization,
@@ -56,13 +56,9 @@ class ResourceProof:
     state: str
     reason: str
     local_state: str = "unproven"
-    upstream_state: str = "unproven"
-    upstream_observed: str | None = None
-    upstream_exact: bool = False
     path: str = ""
     common_dir: str = ""
     local_ref: str = ""
-    upstream_ref: str = ""
 
 
 class _ProofIdentity(TypedDict):
@@ -72,7 +68,6 @@ class _ProofIdentity(TypedDict):
     path: str
     common_dir: str
     local_ref: str
-    upstream_ref: str
 
 
 def _safe_path(path: Path) -> None:
@@ -229,7 +224,7 @@ class ResourceBinding:
             raise ExecutionWorkspaceError("invalid resource generation token")
         strings = (
             "ticket_id", "execution_id", "base", "control", "ticket_blob", "common",
-            "path", "ref", "remote", "remote_ref",
+            "path", "ref", "remote",
         )
         if (
             type(intent.get("version")) is not int
@@ -245,7 +240,7 @@ class ResourceBinding:
             raise ExecutionWorkspaceError(
                 "resource creation intent is incomplete or invalid"
             )
-        for key in ("base", "control", "ticket_blob", "prior_local", "prior_remote"):
+        for key in ("base", "control", "ticket_blob", "prior_local"):
             value = intent.get(key)
             if key not in intent or (
                 value is not None and (
@@ -285,8 +280,8 @@ class ResourceBinding:
             ticket_id=intent["ticket_id"], effective_base=intent["base"],
             common_dir=intent["common"], worktree_path=intent["path"],
             local_ref=intent["ref"], remote_name=intent["remote"],
-            remote_endpoint=intent["remote_urls"][0], upstream_ref=intent["remote_ref"],
-            prior_local=intent["prior_local"], prior_upstream=intent["prior_remote"],
+            remote_endpoint=intent["remote_urls"][0],
+            prior_local=intent["prior_local"],
             prior_path_exists=intent["prior_path_exists"],
             prior_registration=(tuple(registration.items())
                                 if registration is not None else None),
@@ -316,9 +311,7 @@ class ResourceBinding:
             "ref": resource.local_ref, "remote": resource.remote_name,
             "remote_urls": [resource.remote_endpoint],
             "push_urls": [resource.remote_endpoint],
-            "remote_ref": resource.upstream_ref,
             "prior_local": resource.prior_local,
-            "prior_remote": resource.prior_upstream,
             "prior_path_exists": resource.prior_path_exists,
             "prior_registration": (
                 dict(resource.prior_registration)
@@ -376,7 +369,6 @@ class ResourceBinding:
         control: str,
         ticket_blob: str,
         remote: str,
-        remote_head: str | None,
     ) -> ResourceBinding:
         """Read preconditions only; caller must commit intent before materialize."""
         _safe_path(manager.path)
@@ -398,6 +390,9 @@ class ResourceBinding:
             raise ExecutionWorkspaceError(
                 "resource identity requires one exactly observed fetch/push endpoint"
             )
+        if remote_ref(manager.repo, remote, f"refs/heads/{manager.branch}",
+                      runner=manager._runner) is not None:
+            raise UnprovenResource("foreign remote work branch; preserve occupant")
         # Exact prior state is recorded, but it is not permission to adopt it.
         return cls(manager, {
             "version": 1,
@@ -413,9 +408,7 @@ class ResourceBinding:
             "remote": remote,
             "remote_urls": remote_urls,
             "push_urls": push_urls,
-            "remote_ref": f"refs/heads/{manager.branch}",
             "prior_local": local,
-            "prior_remote": remote_head,
             "prior_path_exists": manager.path.exists(),
             "prior_registration": prior_registration,
         })
@@ -487,7 +480,6 @@ class ResourceBinding:
             )
         if not self.intent.get("predecessor_generation") and (
             self.intent["prior_local"] is not None
-            or self.intent["prior_remote"] is not None
             or self.intent["prior_path_exists"]
             or self.intent["prior_registration"] is not None
         ):
@@ -506,12 +498,10 @@ class ResourceBinding:
         """Observe sufficient native fresh cuts, shared by planning and effects."""
         manager = self.manager
         _safe_path(manager.path)
-        upstream = remote_ref(
-            manager.repo, str(self.intent["remote"]), str(self.intent["remote_ref"]),
-            runner=manager._runner,
-        )
-        if upstream != self.intent["prior_remote"]:
-            raise UnprovenResource("upstream ref changed before resource creation")
+        if remote_ref(manager.repo, str(self.intent["remote"]),
+                      f"refs/heads/{manager.branch}",
+                      runner=manager._runner) is not None:
+            raise UnprovenResource("foreign remote work branch; preserve occupant")
         registrations = manager._registrations()
         if any(p != manager.path and r.get("branch") == manager.branch
                for p, r in registrations.items()):
@@ -834,7 +824,6 @@ class ResourceBinding:
             self.manager, self.store(self.manager).resource_for_generation(predecessor),
         )
         prior._validate_intent()
-        prior_remote = prior.latest_remote(prior.intent["prior_remote"])
         claim = evidence(self.manager.root / "transfers" / (
             f"{self.intent['generation']}.released.json"
         )).get("claim")
@@ -846,7 +835,6 @@ class ResourceBinding:
             or self.intent["prior_local"] not in {None, prior._expected_head()}
             or (self.intent["prior_local"] is None
                 and prior._expected_head() != prior.intent["base"])
-            or self.intent["prior_remote"] != prior_remote
             or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
             or (checkpoint is not None and head != checkpoint)
             or self._expected_head() != head
@@ -887,13 +875,7 @@ class ResourceBinding:
             )
         return receipt
 
-    def latest_remote(self, initial: str | None) -> str | None:
-        # TODO: remove the frozen upstream-slot projection when the remaining
-        # transfer/reconciliation/admission consumers stop reading the remote slot.
-        self._require_settled()
-        return initial
-
-    def prepare(self, *, remote_head: str | None) -> ExecutionWorkspace:
+    def prepare(self) -> ExecutionWorkspace:
         """Settle only effects covered by the committed exclusive fresh claim."""
         preparation = self._pending_preparation()
         if preparation is None:
@@ -902,10 +884,6 @@ class ResourceBinding:
             raise UnprovenResource("fresh preparation requires its exclusive claim")
         revision = self.store(self.manager).observe()[1]
         manager = self.manager
-        if remote_head != self.intent.get("prior_remote"):
-            raise ExecutionWorkspaceError(
-                "upstream ref changed before resource creation"
-            )
         registrations, local, workspace = preparation
         if local is None:
             created = manager._runner(
@@ -1031,13 +1009,11 @@ class ResourceBinding:
         return absent
 
     def prepare_handoff(
-        self, predecessor: ResourceBinding, *, remote_head: str | None
+        self, predecessor: ResourceBinding,
     ) -> ExecutionWorkspace:
         """Rebind proven resources only after the owner admits an explicit retry."""
         self._validate_intent()
         self._validate_handoff_predecessor(predecessor)
-        if remote_head != self.latest_remote(self.intent["prior_remote"]):
-            raise ExecutionWorkspaceError("retry upstream differs from admission")
         if self.custody()[0] == "current":
             return self.require_local(clean=False)
         if self.custody()[0] != "pending":
@@ -1045,8 +1021,7 @@ class ResourceBinding:
         revision = self.store(self.manager).observe()[1]
         predecessor.require_worker_retirement()
         workspace = predecessor.require_local(clean=False)
-        if (workspace.head != self.intent["prior_local"]
-                or remote_head != self.intent["prior_remote"]):
+        if workspace.head != self.intent["prior_local"]:
             raise ExecutionWorkspaceError(
                 "explicit retry generation precondition differs"
             )
@@ -1066,15 +1041,11 @@ class ResourceBinding:
                 self.intent[key] != predecessor.intent[key]
                 for key in (
                     "ticket_id", "common", "path", "ref", "remote",
-                    "remote_ref", "remote_urls", "push_urls",
+                    "remote_urls", "push_urls",
                 )
             )
         ):
             raise ExecutionWorkspaceError("explicit retry predecessor identity differs")
-        if self.intent["prior_remote"] != predecessor.latest_remote(
-            predecessor.intent["prior_remote"]
-        ):
-            raise ExecutionWorkspaceError("retry predecessor upstream receipt differs")
 
     def _admin(self) -> Path:
         result = self.manager._runner(
@@ -1224,7 +1195,7 @@ class ResourceBinding:
         return workspace
 
     def prove(
-        self, *, runner: GitRunner, expected_remote: str | None, clean: bool = True,
+        self, *, clean: bool = True,
         read_only: bool = True, worker_retired: bool = False,
     ) -> ResourceProof:
         """Strictly read-only snapshot for reset previews; no fetch or state writes."""
@@ -1235,13 +1206,11 @@ class ResourceBinding:
             "path": str(self.intent["path"]),
             "common_dir": str(self.intent["common"]),
             "local_ref": str(self.intent["ref"]),
-            "upstream_ref": f"{self.intent['remote']}:{self.intent['remote_ref']}",
         }
         try:
             self.require_local(clean=clean, read_only=read_only)
             if worker_retired:
                 self.require_worker_retirement()
-            expected_remote = self.latest_remote(expected_remote)
         except UnprovenResource as error:
             return ResourceProof(
                 **values, state="unproven",
@@ -1262,27 +1231,7 @@ class ResourceBinding:
             return ResourceProof(
                 **values, state="conflict", local_state="conflict", reason=str(error),
             )
-        try:
-            observed = remote_ref(
-                self.manager.repo, str(self.intent["remote"]),
-                str(self.intent["remote_ref"]), runner=runner,
-            )
-        except (GitObservationError, OSError, subprocess.SubprocessError) as error:
-            return ResourceProof(
-                **values, state="unproven", local_state="proved",
-                reason=f"upstream observation unavailable: {error}",
-            )
-        if observed != expected_remote:
-            return ResourceProof(
-                **values, state="conflict", local_state="proved",
-                upstream_observed=observed,
-                reason=(
-                    "upstream remote changed: ref differs from exact "
-                    "expected observation"
-                ),
-            )
         return ResourceProof(
-            **values, state="proved", local_state="proved", upstream_state="proved",
-            upstream_observed=observed, upstream_exact=True,
-            reason="current logical custody and exact upstream effect observed",
+            **values, state="proved", local_state="proved",
+            reason="current logical custody and exact local effect observed",
         )

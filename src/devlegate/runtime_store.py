@@ -292,11 +292,8 @@ _RESOURCE_SCHEMA = {
         "local_ref TEXT NOT NULL CHECK (local_ref LIKE 'refs/heads/%'), "
         "remote_name TEXT NOT NULL CHECK (length(remote_name) > 0), "
         "remote_endpoint TEXT NOT NULL CHECK (length(remote_endpoint) > 0), "
-        "upstream_ref TEXT NOT NULL CHECK (upstream_ref LIKE 'refs/heads/%'), "
         "prior_local TEXT CHECK (length(prior_local) = 40 "
         "AND prior_local NOT GLOB '*[^0-9a-f]*'), "
-        "prior_upstream TEXT CHECK (length(prior_upstream) = 40 "
-        "AND prior_upstream NOT GLOB '*[^0-9a-f]*'), "
         "prior_path_exists INTEGER NOT NULL CHECK (prior_path_exists IN (0, 1)), "
         "registration_path TEXT, registration_head TEXT, registration_branch TEXT, "
         "registration_bare TEXT CHECK "
@@ -593,9 +590,7 @@ class ResourceAuthorization:
     local_ref: str
     remote_name: str
     remote_endpoint: str
-    upstream_ref: str
     prior_local: str | None
-    prior_upstream: str | None
     prior_path_exists: bool
     # Transient projection of the finite Git parser record. Empty flag values
     # remain distinct from absent (SQL NULL) fields; no document is persisted.
@@ -629,8 +624,7 @@ class ResourceAuthorization:
         return (
             self.generation, self.execution_id, self.ticket_id, self.effective_base,
             self.common_dir, self.worktree_path, self.local_ref, self.remote_name,
-            self.remote_endpoint, self.upstream_ref, self.prior_local,
-            self.prior_upstream, int(self.prior_path_exists),
+            self.remote_endpoint, self.prior_local, int(self.prior_path_exists),
             *(registration.get(field) for field in _REGISTRATION_FIELDS),
             self.predecessor_generation, self.transfer_origin,
             reservation.control if reservation else None,
@@ -743,7 +737,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 12
+    schema_version = 13
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -1082,13 +1076,13 @@ class SQLiteRuntimeStore:
         connection: sqlite3.Connection, row: tuple[object, ...],
     ) -> ResourceSubject:
         registration = tuple(sorted(
-            (field, value) for field, value in zip(_REGISTRATION_FIELDS, row[13:20])
+            (field, value) for field, value in zip(_REGISTRATION_FIELDS, row[11:18])
             if value is not None
-        )) if row[13] is not None else None
+        )) if row[11] is not None else None
         authorization = ResourceAuthorization(
-            *row[:12], bool(row[12]),
-            registration, row[20], row[21],
-            (ReservedResourceAssignment(*row[22:25]) if row[22] is not None else None),
+            *row[:10], bool(row[10]),
+            registration, row[18], row[19],
+            (ReservedResourceAssignment(*row[20:23]) if row[20] is not None else None),
         )
         link = connection.execute(
             "SELECT execution_id FROM resource_admission WHERE generation = ?",

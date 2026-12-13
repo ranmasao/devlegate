@@ -95,11 +95,8 @@ def inspect_bound_workspace(
     if topology.classification == "REUSABLE":
         return topology
 
-    # A rework predecessor has already been retired and its replacement has
-    # been published.  At this pre-worker boundary, worker_identity=None is
-    # durable proof that no worker has been launched.  Preserve its interrupted
-    # edits when the registered workspace still names the exact published head;
-    # do not mistake those edits for foreign workspace ownership.
+    # The generation gate above proves the exact installed local checkpoint.
+    # Preserve pre-worker edits independently of review candidate publication.
     if (
         topology.reason == "execution worktree is dirty"
         and state.get("phase") == "agent_pending"
@@ -108,25 +105,12 @@ def inspect_bound_workspace(
         and ((state.get("transfer_progress") or {}).get("candidate") is not None
              or isinstance(intent, dict) and intent.get("predecessor_execution"))
     ):
-        expected_remote = state.get("execution_remote_head")
-        if not isinstance(expected_remote, str) or not expected_remote:
-            return WorkspaceInspection(
-                "UNSAFE", "rework workspace has no published predecessor identity"
-            )
         try:
-            registration = manager._registrations().get(manager.path.resolve())
-            workspace = manager._validate_existing(registration, base_head)
+            workspace = binding.require_local(clean=False)
         except (ExecutionWorkspaceError, OSError) as error:
             return WorkspaceInspection("UNSAFE", str(error))
-        if workspace.head == expected_remote:
-            return WorkspaceInspection(
-                "REUSABLE",
-                "dirty rework workspace is owned at its published predecessor",
-                workspace,
-            )
         return WorkspaceInspection(
-            "UNSAFE",
-            "dirty rework workspace HEAD differs from its published predecessor",
+            "REUSABLE", "dirty rework workspace has exact local custody", workspace,
         )
 
     return WorkspaceInspection(

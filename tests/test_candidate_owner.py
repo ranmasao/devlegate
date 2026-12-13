@@ -372,7 +372,7 @@ def test_owner_settles_lost_create_before_product_drift_reconciliation(
     reconciliation = restarted._state["reconciliation"]
     assert reconciliation["execution_id"] == execution
     assert reconciliation["execution_report"]["publication_ref"] == candidate.ref
-    assert reconciliation["execution_remote_head"] is None
+    assert "execution_remote_head" not in reconciliation
     launches = []
 
     def resume(workspace, _prompt, **_kwargs):

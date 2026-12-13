@@ -30,8 +30,6 @@ def _origin(reconciliation, automatic=False):
         "ticket": reconciliation["ticket_id"],
         "report": reconciliation.get("execution_report"),
         "evidence": reconciliation["evidence_ref"],
-        # Keep the origin digest stable; this fact no longer needs live state.
-        "rewrite_published": reconciliation["execution_remote_head"] is not None,
     }
     if automatic:
         authority["policy"] = "owned-linear-transfer"
@@ -79,8 +77,6 @@ class ActiveTransfer(TransferTransaction):
                 == source.intent["execution_id"]
                 and installed.get("effective_base") == self.identity.original_base
                 and installed.get("worker_checkpoint") == self.identity.checkpoint
-                and installed.get("execution_remote_head")
-                == binding.intent["prior_remote"]
                 and installed.get("externally_resolved") is False
             )
         if (
@@ -89,7 +85,6 @@ class ActiveTransfer(TransferTransaction):
             or source.intent["control"] != reconciliation["control_head"]
             or binding.intent["control"] != source.intent["control"]
             or binding.intent["prior_local"] != self.identity.checkpoint
-            or binding.intent["prior_remote"] != reconciliation["execution_remote_head"]
             or binding.intent.get("transfer_origin") != _origin(
                 reconciliation, automatic,
             )
@@ -158,7 +153,6 @@ class ActiveTransfer(TransferTransaction):
         owner, binding, identity = self.owner, self.binding, self.identity
         self.require_authority()
         checkpoint, target = workspace.head, identity.target
-        remote = binding.latest_remote(binding.intent["prior_remote"])
         source = self.reconciliation
         evidence = rewritten_evidence_ref(identity.ticket, source["execution_id"])
         # Pin installed C separately; the original report and H retain the
@@ -177,7 +171,7 @@ class ActiveTransfer(TransferTransaction):
             reconciliation={
                 **source, "status": "resolved", "resolution": "update-base",
                 "effective_base": target, "worker_checkpoint": checkpoint,
-                "execution_remote_head": remote, "evidence_ref": evidence,
+                "evidence_ref": evidence,
                 "displaced_evidence_ref": self.evidence,
                 "displaced_checkpoint": identity.checkpoint,
                 "resumed_execution_id": binding.intent["execution_id"],
@@ -188,7 +182,7 @@ class ActiveTransfer(TransferTransaction):
             control_head=binding.intent["control"],
             execution_base_head=target,
             execution_branch=workspace.branch, execution_path=str(workspace.path),
-            execution_id=binding.intent["execution_id"], execution_remote_head=remote,
+            execution_id=binding.intent["execution_id"],
             execution_resource_generation=binding.intent["generation"],
             worker_identity=None,
         )
@@ -326,11 +320,8 @@ def advance_pending(owner):
         "head": value["worker_checkpoint"],
     })
     workspace = source.require_local(clean=True)
-    if workspace.head != value["worker_checkpoint"] or (
-        owner._execution_remote_head(value["execution_branch"])
-        != value["execution_remote_head"]
-    ):
-        raise ExecutionWorkspaceError("execution checkpoint or upstream changed")
+    if workspace.head != value["worker_checkpoint"]:
+        raise ExecutionWorkspaceError("execution checkpoint changed")
     synchronize_target(owner, product, target)
     if intent and intent.effective_base != target:
         # Keep the old attempt and H on disk. A new generation cannot consume its
@@ -395,7 +386,6 @@ def plan_transfer(owner, value, target, *, automatic):
     binding = ResourceBinding.plan(
         manager, execution_id=new_execution_id(), base=target, control=control,
         ticket_blob=source.intent["ticket_blob"], remote=owner.remote_name,
-        remote_head=None,
     )
     binding.intent["transfer_origin"] = _origin(value, automatic)
     binding.intent["predecessor_generation"] = source.intent["generation"]

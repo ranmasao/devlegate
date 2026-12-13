@@ -42,9 +42,6 @@ class WorkflowRecoveryCapabilities(Protocol):
         self, report: ExecutionReport, product: dict[str, object]
     ) -> dict[str, object]: ...
     def recovery_save_state(self, state: str, **values: object) -> None: ...
-    def recovery_publish_execution(
-        self, workspace: Any, checkpoint: str, expected: str | None
-    ) -> None: ...
     def recovery_publish_report(self, report: ExecutionReport) -> ExecutionReport: ...
     def recovery_checkpoint_exact(
         self, workspace: Any, checkpoint: str, start: str
@@ -55,7 +52,6 @@ class WorkflowRecoveryCapabilities(Protocol):
         self,
         report: ExecutionReport,
         product: dict[str, object],
-        execution_remote: object,
     ) -> None: ...
     def recovery_execution_remote(self, branch: str) -> str | None: ...
     def recovery_report_from_store(
@@ -88,9 +84,6 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
         ) from error
     owner.recovery_report_matches_binding(report)
     owner.recovery_require_checkpoint_authority(report)
-    expected = state.get("execution_remote_head")
-    if expected is not None and not isinstance(expected, str):
-        raise WorkflowRecoveryError("execution remote identity is invalid")
     start_head = state.get("execution_start_head")
     if not isinstance(start_head, str) or not start_head:
         raise WorkflowRecoveryError("execution start HEAD is unavailable")
@@ -164,11 +157,10 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
         )
         return
     if classification != "stable":
-        remote = expected
         if stage == "post-publication":
             owner.recovery_publication_proved(str(report.workspace_head))
         owner.recovery_persist_reconciliation(
-            report, product, remote,
+            report, product,
         )
         raise WorkflowRecoveryError(
             "product generation changed; reconciliation required"

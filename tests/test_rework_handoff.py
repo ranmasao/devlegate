@@ -99,7 +99,7 @@ def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rewo
     )
     with owner._lock():
         current = owner._execution_generation_binding()
-        assert current.intent["prior_remote"] is None
+        assert "prior_remote" not in current.intent
         assert current.custody()[0] == "current"
         assert not (current.directory / "transfer-started.json").exists()
     restarted = Devlegate(config)
@@ -273,7 +273,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     target, head = source["observed_product"], source["worker_checkpoint"]
     ref = f"refs/heads/{source['execution_branch']}"
     path = Path(source["execution_path"])
-    assert source["execution_remote_head"] == published.workspace_head
+    assert "execution_remote_head" not in source
     count = git(path, "rev-list", "--count", f"{source['original_base']}..HEAD").stdout
     assert count == "3\n"
     reports = ExecutionReportStore(owner.control_worktree).list("T-1")
@@ -281,9 +281,8 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         with pytest.raises(DevlegateError, match="execution lineage is invalid"):
             run_test_iteration(owner)
         assert git(path, "rev-parse", "HEAD").stdout.strip() == head
-        assert git(repo, "ls-remote", "origin", ref).stdout.split()[0] == (
-            published.workspace_head
-        )
+        assert not git(repo, "ls-remote", "origin", ref).stdout
+        assert git(repo, "ls-remote", "origin", published.publication_ref).stdout.split()[0] == published.workspace_head
         assert owner._state["reconciliation"] == source
         return
 
@@ -310,7 +309,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     def interrupt_git(cwd, *args, **kwargs):
         nonlocal fired
         cas = args[:1] == ("update-ref",) and ref in args
-        push = f"--force-with-lease={ref}:{published.workspace_head}" in args
+        push = f"--force-with-lease={source['evidence_ref']}:" in args
         if push and boundary == "remote" and not fired:
             git(repo, "push", "--force", "origin", f"{head}:{ref}")
             fired = True
@@ -392,7 +391,9 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         assert restarted._state["reconciliation"] == source
         assert restarted._state["transfer_progress"]["active_generation"] == generation
         assert ExecutionReportStore(restarted.control_worktree).list("T-1") == reports
-        assert sum(name == "cas" for name, _ in effects) == 1
+        assert sum(name == "cas" for name, _ in effects) == (
+            0 if boundary == "remote" else 1
+        )
         return
     assert run_test_iteration(restarted) == 0
     assert not launches
@@ -429,7 +430,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     if boundary == "chain":
         binding = restarted._execution_generation_binding()
         report = next(r for r in new_reports if r.execution_id == final_execution)
-        assert binding.abandonment_remote_authority() == report.workspace_head
+        restarted._require_report_source(report, available=True)
         intermediate = ResourceBinding(binding.manager, intent)
         assert intermediate.is_unlaunched_transfer()
         intermediate.require_unlaunched_install()
@@ -442,8 +443,8 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         release.unlink()
         with pytest.raises(ExecutionWorkspaceError, match="transfer evidence missing"):
             intermediate.require_unlaunched_install()
-        # Current remote authority is not recursive historical custody proof.
-        assert binding.abandonment_remote_authority() == report.workspace_head
+        # Candidate availability is not recursive historical custody proof.
+        restarted._require_report_source(report, available=True)
 
 
 @pytest.mark.parametrize("boundary", ["reservation", "link"])
@@ -1407,9 +1408,7 @@ def interrupted_rework(tmp_path, monkeypatch):
         run_test_iteration(owner)
     prior = owner._execution_generation_binding()
     assert owner._state["phase"] == "agent_running"
-    assert prior.latest_remote(prior.intent["prior_remote"]) == (
-        owner._state["execution_start_head"]
-    )
+    assert prior.require_local(clean=False).head == owner._state["execution_start_head"]
     assert owner._state["transfer_progress"] is None
     assert not list(prior.directory.glob("worker-retired.*.json"))
     return owner, config, prior, copy.deepcopy(owner._state["rework_provenance"])

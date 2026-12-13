@@ -1628,7 +1628,7 @@ class ServiceEngine:
                 f"worker ownership is {observation}; forced retry requires absent"
             )
         try:
-            self._require_execution_generation(clean=False, remote=False)
+            self._require_execution_generation(clean=False)
             worker_receipt = self._execution_generation_binding().operation_receipt(
                 "worker"
             )
@@ -1730,7 +1730,7 @@ class ServiceEngine:
     ) -> None:
         """Checkpoint and retire a proven stranded execution before retry."""
         try:
-            self._require_execution_generation(clean=False, remote=False)
+            self._require_execution_generation(clean=False)
         except (ExecutionWorkspaceError, OSError) as error:
             raise WorkflowBlockedError(str(error)) from error
         binding = self._execution_generation_binding()
@@ -1815,7 +1815,6 @@ class ServiceEngine:
                 "evidence_ref": evidence_ref,
                 "force_retry": True,
                 "execution_base_head": state["execution_base_head"],
-                "execution_remote_head": state.get("execution_remote_head"),
             },
             force_retry_authorization={
                 "status": "admitted",
@@ -1826,7 +1825,6 @@ class ServiceEngine:
                 "todo_fingerprint": todo_fingerprint,
                 "checkpoint": checkpoint.after_head,
                 "execution_base_head": state["execution_base_head"],
-                "execution_remote_head": state.get("execution_remote_head"),
             },
             mutable_receipts={**receipts, request_id: receipt},
             force_retry_provenance={
@@ -3543,7 +3541,6 @@ class ServiceEngine:
                 "execution_branch",
                 "execution_path",
                 "execution_id",
-                "execution_remote_head",
                 "execution_start_head",
                 "resume_required",
                 "worker_prompt_sha256",
@@ -4694,23 +4691,6 @@ class ServiceEngine:
                     else local_head
                 )
             )
-            execution_remote_head = (
-                self._state.get("execution_remote_head")
-                if pending_agent_execution
-                else (
-                    self._state.get("force_retry_authorization", {}).get(
-                        "execution_remote_head"
-                    )
-                    if authorization is not None and authorization.is_forced_retry
-                    else self._execution_remote_head(
-                        f"devlegate/work/{selected_ticket.id}"
-                    )
-                )
-            )
-            if execution_remote_head is not None and not isinstance(
-                execution_remote_head, str
-            ):
-                raise DevlegateError("invalid persisted execution remote identity")
             automatic_retry = self._state.get("automatic_retry")
             automatic_fresh_id = (
                 automatic_retry.get("fresh_execution_id")
@@ -4861,7 +4841,6 @@ class ServiceEngine:
                     resource_manager, execution_id=execution_id,
                     base=execution_base_head, control=str(bound_execution_control),
                     ticket_blob=ticket_blob, remote=self.remote_name,
-                    remote_head=execution_remote_head,
                 )
                 if (
                     authorization is not None
@@ -4958,7 +4937,6 @@ class ServiceEngine:
                     self.execution_worktree_root / "work" / selected_ticket.id
                 ),
                 execution_id=execution_id,
-                execution_remote_head=execution_remote_head,
                 execution_resource_generation=(
                     resource_binding.intent["generation"]
                     if resource_binding is not None
@@ -5053,9 +5031,6 @@ class ServiceEngine:
             or (authorization is not None and authorization.is_forced_retry)
         ):
             directive = WorkDirective.RESUME
-        execution_remote_head = self._state.get("execution_remote_head")
-        if "execution_remote_head" not in self._state:
-            execution_remote_head = self._execution_remote_head(workspace.branch)
         review_feedback = None
         rework = self._state.get("rework_provenance")
         if isinstance(rework, dict):
@@ -5178,7 +5153,7 @@ class ServiceEngine:
                 raise WorkspacePreparationBlockedError(
                     f"stale update-base target: {product['reason']}"
                 )
-        self._require_execution_generation(clean=not workspace.dirty, remote=True)
+        self._require_execution_generation(clean=not workspace.dirty)
         prompt_artifact = write_worker_prompt_artifact(
             self.state_dir,
             execution_id,
@@ -5211,13 +5186,12 @@ class ServiceEngine:
             execution_branch=workspace.branch,
             execution_path=str(workspace.path),
             execution_id=execution_id,
-            execution_remote_head=execution_remote_head,
             worker_prompt_sha256=prompt_digest,
             worker_prompt_directive=directive.value,
             worker_identity=None,
         )
         self._owned_execution_id = execution_id
-        self._require_execution_generation(clean=not workspace.dirty, remote=True)
+        self._require_execution_generation(clean=not workspace.dirty)
         self._publish_service_snapshot(lifecycle="worker", worker_running=True)
         self._refresh_published_status()
         worker_returned = False
@@ -5252,7 +5226,7 @@ class ServiceEngine:
             if self._stop_before_admission() or not eligible():
                 return False
             try:
-                self._require_execution_generation(clean=False, remote=False)
+                self._require_execution_generation(clean=False)
                 binding = self._execution_generation_binding()
                 launch = self._workers.launch_evidence(execution_id)
                 if (
@@ -5412,7 +5386,7 @@ class ServiceEngine:
             # recovery boundary. The scheduler's next pass owns admission.
             return 0
         try:
-            self._require_execution_generation(clean=False, remote=False)
+            self._require_execution_generation(clean=False)
             manager = ExecutionWorkspaceManager(
                 self.repo,
                 self.execution_worktree_root,
@@ -5543,7 +5517,7 @@ class ServiceEngine:
                 self._refresh_published_status()
                 return self._complete_execution_lifecycle(report)
             reconciliation_product = self._persist_product_reconciliation(
-                report, product, execution_remote_head, allow_base_fallback=True
+                report, product, allow_base_fallback=True
             )
             self._refresh_published_status()
             reason = (
@@ -5562,7 +5536,6 @@ class ServiceEngine:
             self._publish_execution_branch(
                 workspace,
                 checkpoint.after_head,
-                self._state.get("execution_remote_head"),
             )
             report = ExecutionReport.from_dict(self._state["pending_execution_report"])
         except (DevlegateError, OSError) as error:
@@ -5873,7 +5846,7 @@ class ServiceEngine:
             or local_head not in {admitted_base, remote_head}
         ):
             return False
-        if self._state.get("execution_remote_head") is not None:
+        if self._runtime_store.execution_source(str(self._state.get("execution_id"))):
             return False
         execution_branch = self._state.get("execution_branch")
         if not isinstance(execution_branch, str) or not execution_branch:
@@ -6092,7 +6065,6 @@ class ServiceEngine:
                 and reconciliation.get("worker_checkpoint") == report.workspace_head):
             fields.update(
                 reconciliation={**reconciliation, "status": "resolved"},
-                execution_remote_head=report.workspace_head,
             )
         if automatic_retry is _UNSET:
             current_retry = self._state.get("automatic_retry")
@@ -6225,8 +6197,6 @@ class ServiceEngine:
                     "resource intent execution differs from runtime"
                 )
             return binding.prove(
-                runner=observe,
-                expected_remote=state.get("execution_remote_head"),
                 worker_retired=state.get("execution_stage") in {
                     "post-worker", "checkpointing", "post-checkpoint", "publishing",
                     "post-publication", "lifecycle",
@@ -6252,21 +6222,10 @@ class ServiceEngine:
                 str(intent.get("generation", "")), "conflict", str(error),
             )
 
-    def _require_execution_generation(self, *, clean: bool, remote: bool) -> None:
+    def _require_execution_generation(self, *, clean: bool) -> None:
         self._assert_repository_owner()
         binding = self._execution_generation_binding()
-        if remote:
-            proof = binding.prove(
-                runner=self._git_runtime,
-                expected_remote=self._state.get("execution_remote_head"),
-                clean=clean, read_only=False,
-            )
-            # Upstream continuity remains unknown. Current exact observation is
-            # sufficient only for the existing non-destructive lifecycle policy.
-            if proof.local_state != "proved" or not proof.upstream_exact:
-                raise ExecutionWorkspaceError(proof.reason)
-        else:
-            binding.require_local(clean=clean)
+        binding.require_local(clean=clean)
 
     def _execution_generation_binding(self) -> ResourceBinding:
         intent = self._resource_intent()
@@ -6395,15 +6354,11 @@ class ServiceEngine:
             # An admitted resource predecessor names the last worker generation,
             # which may be much newer than the reviewed execution.
             manager._validate_branch(base_head)
-            workspace = binding.prepare_handoff(
-                predecessor, remote_head=self._execution_remote_head(manager.branch),
-            )
+            workspace = binding.prepare_handoff(predecessor)
         elif isinstance(rework, dict):
             workspace = ReworkTransfer(self, binding, rework).prepare()
         else:
-            workspace = binding.prepare(
-                remote_head=self._execution_remote_head(manager.branch)
-            )
+            workspace = binding.prepare()
         current_control = self._resolve_commit_runtime(self.control_worktree, "HEAD")
         if current_control != plan.control.local_head:
             self._adopt_validated_control_descendant(
@@ -7239,7 +7194,6 @@ class ServiceEngine:
         self,
         workspace: ExecutionWorkspace,
         checkpoint_head: str,
-        expected_remote_head: str | None,
     ) -> None:
         # An already admitted execution must drain its checkpoint publication.
         # Other callers must not begin publication after shutdown is requested.
@@ -7357,19 +7311,13 @@ class ServiceEngine:
                 "accepted ticket transition parent is unavailable"
             )
         expected_branch = f"devlegate/work/{ticket_id}"
-        remote_head = self._execution_remote_head(expected_branch)
-        if remote_head is None:
-            # A local-only interrupted removal is still provable from its exact
-            # branch SHA; absence of the upstream ref is not absence of evidence.
-            remote_head = resolve_ref_commit(
-                self.repo, f"refs/heads/{expected_branch}", runner=self._git_runtime,
-            )
-            if remote_head is None and cleanup_head is not None:
-                # A retained cleanup cohort can outlive all physical refs.
-                # This is only a provenance lookup coordinate: the caller still
-                # proves the done integration, generation, publication, current
-                # absence and execution dependencies before declaring retirement.
-                remote_head = cleanup_head
+        # Historical discovery may use retained local topology or the admitted
+        # cleanup coordinate, never today's unowned remote workspace branch.
+        remote_head = resolve_ref_commit(
+            self.repo, f"refs/heads/{expected_branch}", runner=self._git_runtime,
+        )
+        if remote_head is None and cleanup_head is not None:
+            remote_head = cleanup_head
         try:
             report = resolve_accepted_execution_report(
                 self.control_worktree,
@@ -7535,18 +7483,16 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "accepted disposition names another execution branch"
             )
-        if report.publication_ref is not None:
+        if self._runtime_store.find_execution(report.execution_id) is not None:
             self._require_report_source(report)
             if cleanup_head is not None:
                 self._prove_published_product_checkpoint(report.workspace_head)
             return
-        remote_head = self._execution_remote_head(expected_branch)
-        if remote_head is None:
-            remote_head = resolve_ref_commit(
-                self.repo, f"refs/heads/{expected_branch}", runner=self._git_runtime,
-            )
-            if remote_head is None and cleanup_head is not None:
-                remote_head = cleanup_head
+        remote_head = resolve_ref_commit(
+            self.repo, f"refs/heads/{expected_branch}", runner=self._git_runtime,
+        )
+        if remote_head is None and cleanup_head is not None:
+            remote_head = cleanup_head
         if not (
             isinstance(report.workspace_head, str)
             and (
@@ -8536,12 +8482,9 @@ class ServiceEngine:
             binding.require_ref(report.workspace_head)
             if reopening is not None:
                 binding.require_worker_retirement()
-                upstream = self._execution_remote_head(report.execution_branch)
-                if upstream is not None and upstream != binding.latest_remote(
-                    binding.intent["prior_remote"],
-                ):
+                if self._execution_remote_head(report.execution_branch) is not None:
                     raise WorkflowBlockedError(
-                        "prior cycle upstream ownership is unproven"
+                        "foreign remote work branch; preserve occupant"
                     )
         self._validate_execution_ref_heads(
             report.execution_branch, report.workspace_head
@@ -8877,7 +8820,7 @@ class ServiceEngine:
                                     check=False,
                                 ).returncode != 1
                                 or remote_ref(self.repo, self.remote_name,
-                                              resource.intent["remote_ref"],
+                                              f"refs/heads/{manager.branch}",
                                               runner=self._git_runtime) is not None):
                             raise WorkflowBlockedError(
                                 "released cleanup subject has conflicting "
@@ -10086,7 +10029,6 @@ class ServiceEngine:
         self,
         report: ExecutionReport,
         product: dict[str, object],
-        execution_remote_head: object,
         *,
         allow_base_fallback: bool = False,
     ) -> str:
@@ -10160,7 +10102,6 @@ class ServiceEngine:
             "original_base": report.code_base_head,
             "observed_product": observed_product,
             "worker_checkpoint": report.workspace_head,
-            "execution_remote_head": execution_remote_head,
             "product_remote_head": product_remote_head,
             "control_head": self._execution_admission().admitted_control,
             "execution_branch": report.execution_branch,
@@ -10274,7 +10215,7 @@ class ServiceEngine:
         if branch != manager.branch or Path(path) != manager.path:
             raise WorkflowBlockedError("execution workspace binding is invalid")
         try:
-            self._require_execution_generation(clean=False, remote=False)
+            self._require_execution_generation(clean=False)
             manager._validate_base(base_head)
             manager._validate_branch(base_head)
             registrations = manager._registrations()
@@ -13321,11 +13262,6 @@ class ServiceEngine:
     def recovery_ticket_title(self, ticket_id: str) -> str:
         return self._ticket_store().by_id[ticket_id].title
 
-    def recovery_publish_execution(
-        self, workspace, checkpoint: str, expected: str | None
-    ) -> None:
-        self._publish_execution_branch(workspace, checkpoint, expected)
-
     def recovery_execution_remote(self, branch: str) -> str | None:
         return self._execution_remote_head(branch)
 
@@ -13336,9 +13272,8 @@ class ServiceEngine:
         self,
         report: ExecutionReport,
         product: dict[str, object],
-        execution_remote: object,
     ) -> None:
-        self._persist_product_reconciliation(report, product, execution_remote)
+        self._persist_product_reconciliation(report, product)
 
     def recovery_report_from_store(
         self, ticket_id: str, execution_id: str
@@ -13447,9 +13382,6 @@ class ServiceEngine:
         was_resolving = reconciliation["status"] == "resolving"
         if not isinstance(reconciliation.get("execution_report"), dict):
             raise DevlegateError("retained reconciliation report is missing")
-        if "execution_remote_head" not in reconciliation:
-            raise DevlegateError("reconciliation lacks execution predecessor")
-        expected_remote = reconciliation["execution_remote_head"]
         report = ExecutionReport.from_dict(reconciliation["execution_report"])
         binding = self._execution_generation_binding()
         self._require_report_generation_identity(report)
@@ -13474,10 +13406,6 @@ class ServiceEngine:
             "location": "local", "ref": reconciliation["evidence_ref"],
             "head": checkpoint,
         })
-        if expected_remote is not None:
-            source = self._runtime_store.execution_source(report.execution_id)
-            if source is None or expected_remote != source.checkpoint:
-                raise DevlegateError("reconciliation source attribution differs")
         if self._execution_remote_head(manager.branch) is not None:
             raise DevlegateError("unowned remote workspace ref; preserve occupant")
         product = self._observe_product_generation(original_base)
@@ -13518,7 +13446,6 @@ class ServiceEngine:
             remote_head=original_base,
             changed_paths="",
             control_head=recorded_control,
-            execution_remote_head=None,
             execution_start_head=start_head,
             execution_stage="post-checkpoint",
             pending_execution_report=report.as_dict(),
@@ -13553,7 +13480,7 @@ class ServiceEngine:
                     f"unsafe execution stage {stage or 'unknown'} requires explicit "
                     "recovery"
                 )
-            self._require_execution_generation(clean=False, remote=False)
+            self._require_execution_generation(clean=False)
             self._execution_generation_binding().operation_receipt("worker")
             return recover_stranded_execution(self, self._state)
         except (
@@ -13591,7 +13518,7 @@ class ServiceEngine:
     def _normalize_stranded_execution(self, interruption_kind: str) -> None:
         state = self._state
         try:
-            self._require_execution_generation(clean=False, remote=False)
+            self._require_execution_generation(clean=False)
             binding = self._execution_generation_binding()
             receipt = binding.operation_receipt("worker")
             if state.get("execution_stage") == "post-worker":
@@ -13626,32 +13553,9 @@ class ServiceEngine:
             raise DevlegateError(
                 "persisted interrupted execution binding is incomplete"
             )
-        expected_execution_remote = state.get("execution_remote_head")
-        if (
-            "execution_remote_head" not in state
-            or (
-                expected_execution_remote is not None
-                and (
-                    not isinstance(expected_execution_remote, str)
-                    or not expected_execution_remote
-                )
-            )
-        ):
-            raise DevlegateError("persisted execution remote identity is incomplete")
-        try:
-            authority_remote = binding.latest_remote(binding.intent["prior_remote"])
-        except (ExecutionWorkspaceError, OSError) as error:
-            raise DevlegateError(str(error)) from error
-        if expected_execution_remote != authority_remote:
+        if self._execution_remote_head(str(state["execution_branch"])) is not None:
             raise DevlegateError(
-                "bound execution remote generation changed during recovery"
-            )
-        observed_execution_remote = self._execution_remote_head(
-            str(state["execution_branch"])
-        )
-        if observed_execution_remote != authority_remote:
-            raise DevlegateError(
-                "bound execution remote generation changed during recovery"
+                "foreign remote work branch; preserve occupant"
             )
         self._assert_product_checkout_unchanged(
             self.current_branch, str(state["local_head"])

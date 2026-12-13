@@ -366,11 +366,6 @@ def validate_state_invariant(state: dict[str, object]) -> None:
             "retry_authorized"
         ] is not True:
             raise DevlegateError("invalid retained execution retry authorization")
-        if "execution_remote_head" in reconciliation and not (
-            reconciliation["execution_remote_head"] is None
-            or _is_git_identity(reconciliation["execution_remote_head"])
-        ):
-            raise DevlegateError("invalid reconciliation execution remote identity")
         resumed = reconciliation.get("resumed_execution_id")
         if resumed is not None and (
             not isinstance(resumed, str) or not re.fullmatch(r"[0-9a-f]{32}", resumed)
@@ -684,32 +679,15 @@ def validate_state_invariant(state: dict[str, object]) -> None:
     )
     if phase in {"agent_pending", "agent_running"} and (
         not all(
-            field in state for field in (*execution_fields, "execution_remote_head")
+            field in state for field in execution_fields
         )
         or not all(
             isinstance(state.get(field), str) and state[field]
             for field in execution_fields
         )
-        or not (
-            state.get("execution_remote_head") is None
-            or (
-                isinstance(state.get("execution_remote_head"), str)
-                and bool(state["execution_remote_head"])
-            )
-        )
     ):
         raise DevlegateError(
             "invalid state: execution workspace binding is incomplete"
-        )
-    if "execution_remote_head" in state and not (
-        state["execution_remote_head"] is None
-        or (
-            isinstance(state["execution_remote_head"], str)
-            and bool(state["execution_remote_head"])
-        )
-    ):
-        raise DevlegateError(
-            "invalid state: execution remote revision identity is invalid"
         )
     if phase == "agent_pending" and "worker_identity" not in state:
         raise DevlegateError(

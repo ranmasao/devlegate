@@ -132,7 +132,7 @@ class TransferTransaction:
             )
             or source.intent["base"] != base
             or any(source.intent[key] != binding.intent[key] for key in (
-                "path", "ref", "common", "remote", "remote_ref", "remote_urls",
+                "path", "ref", "common", "remote", "remote_urls",
                 "push_urls",
             ))
         ):
@@ -174,10 +174,6 @@ class TransferTransaction:
             self.source.transfer_source_absent(
                 identity.original_base, identity.checkpoint,
             )
-            if self.owner._execution_remote_head(self.manager.branch) != (
-                self.binding.intent["prior_remote"]
-            ):
-                raise ExecutionWorkspaceError("execution upstream predecessor changed")
 
     def require_pin(self):
         require_pin(self.source, self.pin)
@@ -227,9 +223,6 @@ class TransferTransaction:
             self.require_pin()
             self.require_published_pin()
             workspace = binding.require_local(clean=False)
-            remote = binding.latest_remote(binding.intent["prior_remote"])
-            if owner._execution_remote_head(self.manager.branch) != remote:
-                raise ExecutionWorkspaceError("installed transfer upstream changed")
             final = self.progress["candidate"]
             self.release(TransferReady(
                 identity, Path(final["path"]) if final["path"] else None,
@@ -323,10 +316,8 @@ class TransferTransaction:
 
     def require_before_install(self):
         self.require_assignment()
-        if self.owner._execution_remote_head(self.manager.branch) != (
-            self.binding.intent["prior_remote"]
-        ):
-            raise ExecutionWorkspaceError("remote changed before installation")
+        if self.owner._execution_remote_head(self.manager.branch) is not None:
+            raise ExecutionWorkspaceError("foreign remote work branch; preserve occupant")
         if self.installation_started:
             self.require_published_pin()
 
@@ -428,7 +419,6 @@ class ReworkTransfer(TransferTransaction):
                          "resolution_error": None, "candidate": candidate}
         self.owner._save_state(
             "agent_pending", transfer_progress=self.progress,
-            execution_remote_head=self.binding.latest_remote(self.binding.intent["prior_remote"]),
         )
 
     def advance_stale(self, provenance, product):
@@ -455,7 +445,6 @@ class ReworkTransfer(TransferTransaction):
                     f"before choosing devlegate reset {identity.ticket}"
                 )
             binding.require_unlaunched_install(workspace.head)
-            remote = binding.latest_remote(binding.intent["prior_remote"])
             evidence = owner._workspace_recovery_ref(
                 identity.ticket, binding.intent["execution_id"],
             )
@@ -468,7 +457,6 @@ class ReworkTransfer(TransferTransaction):
             }
         else:
             self.require_supersedable()
-            remote = binding.intent["prior_remote"]
         synchronize_target(owner, product, target)
         provenance = {**provenance, "admitted_base_head": target}
         if installed:
@@ -477,7 +465,7 @@ class ReworkTransfer(TransferTransaction):
             self.manager, execution_id=new_execution_id(), base=target,
             control=binding.intent["control"],
             ticket_blob=binding.intent["ticket_blob"],
-            remote=owner.remote_name, remote_head=remote,
+            remote=owner.remote_name,
         )
         intent = successor.intent
         intent["transfer_origin"] = origin_digest(provenance)
@@ -494,6 +482,5 @@ class ReworkTransfer(TransferTransaction):
             rework_provenance=provenance, execution_id=intent["execution_id"],
             execution_base_head=target,
             execution_resource_generation=intent["generation"],
-            execution_remote_head=remote,
             worker_identity=None,
         )

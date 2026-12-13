@@ -345,12 +345,9 @@ def admit(owner, ticket_id):
         installed = owner._execution_generation_binding()
         checkpoint = reconciliation["worker_checkpoint"]
         installed.require_unlaunched_install(checkpoint)
-        if installed.require_local(clean=True).head != checkpoint or (
-            owner._execution_remote_head(installed.manager.branch)
-            != reconciliation["execution_remote_head"]
-        ):
+        if installed.require_local(clean=True).head != checkpoint:
             raise ValueError(
-                "reset installed resolution checkpoint or upstream changed"
+                "reset installed resolution checkpoint changed"
             )
     elif reconciliation is not None:
         active_binding = transfer.get("active_generation")
@@ -374,10 +371,6 @@ def admit(owner, ticket_id):
                 "reset blocked while active transfer installation is settling"
             )
         transaction.require_source(transaction.identity)
-        if transaction.binding.intent["prior_remote"] not in {
-            None, transaction.identity.checkpoint,
-        }:
-            raise ValueError("reset remote ref does not match the exact generation")
     reports = ExecutionReportStore(owner.control_worktree).list(ticket_id)
     current = owner._bound_ticket_id() == ticket_id
     reopening = owner._ticket_reopening(head, ticket_id)
