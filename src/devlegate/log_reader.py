@@ -575,6 +575,24 @@ def _observe_ticket_lifecycle(
         state, reports = observation.state, observation.reports
     else:
         state, reports = observation.observe()
+    if state in {"done", "abandoned"}:
+        # Control was sampled after SQL. A publication/settlement can straddle
+        # those reads, hiding even whole reportless attempts from the first
+        # sample. Revalidate only at this completion boundary, never per byte or
+        # during healthy nonterminal observation. A changed revision defers the
+        # terminal decision until the next bounded observation.
+        try:
+            settled = SQLiteRuntimeStore(state_dir, state_key).observe_ticket_logs(
+                ticket_id, after=after,
+            )
+        except RuntimeStoreError as error:
+            raise LogReaderError(str(error)) from error
+        if settled.revision != runtime.revision:
+            state = None
+        runtime = settled
+        admission = _active_admission(runtime)
+        active = (admission.execution_id if admission is not None
+                  and admission.ticket_id == ticket_id else None)
     return active, state, reports, runtime.ticket_admissions
 
 
@@ -608,6 +626,22 @@ def _ticket_selection(
         reports = _ordered_ticket_reports(control_worktree, ticket_id, active)
     else:
         state, reports = observation.observe()
+        if runtime is not None and state in {"done", "abandoned"}:
+            try:
+                settled = SQLiteRuntimeStore(state_dir, state_key).observe_ticket_logs(
+                    ticket_id,
+                )
+            except RuntimeStoreError as error:
+                raise LogReaderError(str(error)) from error
+            if settled.revision != runtime.revision:
+                # Selection is still the pre-control admission boundary. Newly
+                # admitted publications belong to continuation, alongside any
+                # reportless intermediate admissions; do not print them ahead
+                # of the old active cursor. The first terminal loop revalidates
+                # and discovers that complete continuation before it can exit.
+                known = {a.execution_id for a in runtime.ticket_admissions}
+                fresh = {a.execution_id for a in settled.ticket_admissions} - known
+                reports = tuple(r for r in reports if r.execution_id not in fresh)
     entries = [(r.execution_id, r.result.conclusion) for r in reports]
     if active is not None and active not in {item[0] for item in entries}:
         entries.append((active, None))
@@ -792,6 +826,14 @@ def _follow_ticket(
     next_observation = _monotonic()
     retry = _ObservationRetry()
     conclusions = {}
+    missing_since = {}
+    omitted = set()
+
+    # Admission precedes preparation and worker launch. There is no retained
+    # universal log-creation receipt: even worker WAL can be reset_not_launched.
+    # Allow five lifecycle intervals for a departed reportless log, then continue
+    # truthfully without claiming that the attempt ran or concluded.
+    missing_grace = 5 * _OBSERVATION_INTERVAL
 
     def observe_next():
         predecessors = {a.predecessor_id for a in known.values()}
@@ -840,6 +882,9 @@ def _follow_ticket(
             if initial_observation is not None:
                 result, initial_observation = initial_observation, None
                 fresh = []
+                if result[1] in terminal_states:
+                    sampled = retry.attempt(observe_next, established=True)
+                    result, fresh = sampled if sampled is not None else (None, [])
             else:
                 sampled = retry.attempt(observe_next, established=True)
                 result, fresh = sampled if sampled is not None else (None, [])
@@ -850,6 +895,11 @@ def _follow_ticket(
             active, state, reports, admissions = result
             terminal = state in terminal_states
             conclusions = {r.execution_id: r.result.conclusion for r in reports}
+            if terminal:
+                for execution in omitted & conclusions.keys():
+                    path = execution_log_path(state_dir, state_key, execution)
+                    if not _log_exists(path):
+                        raise LogReaderError(f"execution log not found: {path}")
             known.update((a.execution_id, a) for a in admissions)
             report_order = [e for e in conclusions if e not in printed and e != current]
             admission_order = [e for e in fresh if e not in printed and e != current]
@@ -860,13 +910,29 @@ def _follow_ticket(
             while True:
                 drain_current(conclusions, ended=terminal)
                 if current is not None:
-                    # Preserve ordering while an admitted log is delayed. Never
-                    # silently skip it to print a later attempt or completion.
+                    # Preserve ordering during a bounded delayed-log grace. A
+                    # published report promises a log; admission alone does not.
                     if cursor is None:
-                        if terminal:
-                            raise LogReaderError("execution log not found: " + str(
-                                execution_log_path(state_dir, state_key, current)))
-                        break
+                        if current in conclusions:
+                            break  # Delayed published log; terminal drain is fatal.
+                        if current == active and not terminal:
+                            break
+                        since = missing_since.setdefault(current, _monotonic())
+                        if _monotonic() - since < missing_grace:
+                            break
+                        print(
+                            f"devlegate: no log observed for departed reportless "
+                            f"admission {current} after {missing_grace:g}s; "
+                            "continuing without an execution conclusion",
+                            file=sys.stderr,
+                        )
+                        printed.add(current)
+                        omitted.add(current)
+                        current = None
+                        if not queue:
+                            break
+                        current = queue.pop(0)
+                        continue
                     if not queue or current == active:
                         break
                     cursor.close()
@@ -876,7 +942,7 @@ def _follow_ticket(
                     break
                 current = queue.pop(0)
 
-            if terminal and not queue:
+            if terminal and not queue and (current is None or cursor is not None):
                 if markers and final_marker:
                     print(f"\n===== ticket {ticket_id}: {terminal_states[state]} =====")
                 return 0

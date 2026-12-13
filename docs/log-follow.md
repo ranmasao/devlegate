@@ -85,10 +85,37 @@ ordering or mutable-checkout rematerialization can supply publication chronology
 Outgoing cursors remain open through reportless departure and idle/review. The
 follower drains outgoing bytes before handoff, opens the exact next log once,
 and waits for delayed log/report creation. A delayed intermediate log holds back
-later logs to preserve order; a still-missing attributable log at terminal
-settlement fails rather than silently dropping it. Retry/reset/rework and owner restart
+later logs to preserve order. Admission, however, precedes preparation and launch
+(`runtime.py` saves `agent_pending` before `_prepare_execution_workspace` and
+`_workers.run`). `ticket_reset.advance` can retire a prepared pre-worker attempt
+using `reset_not_launched`; even a worker WAL receipt alone is not a log promise.
+`worker_supervisor` opens the log later. The retained admission relation does not
+universally prove which reportless departures reached that boundary, and the
+reader does not reconstruct physical retirement proofs per lifecycle sample.
+
+A departed **reportless** admission with no file gets five observation intervals
+(10 monotonic seconds from its first missing departed observation) for delayed
+creation. Within that grace its exact file is still discovered and ordered before
+successors. On expiry the reader continues, emitting one stderr diagnostic:
+
+```text
+devlegate: no log observed for departed reportless admission aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa after 10s; continuing without an execution conclusion
+```
+
+There is no execution header or invented outcome for that absent log. This is a
+bounded observation policy, not proof that no worker ran: creation later than
+that grace is outside this continuation's coverage. A still-active nonterminal
+attempt retains its delayed-log wait. A published report still requires its log;
+its missing file remains fatal at terminal settlement, never omitted by this
+policy. Retry/reset/rework and owner restart
 do not reset byte positions. Terminal state is taken only from verified committed
 evidence; stale samples are never used to declare completion after a failed read.
+At a terminal control observation only, SQL is re-read after control/IPC: a changed
+runtime revision defers completion until the next lifecycle deadline and includes
+the newer admissions. Initial terminal selection likewise checks the revision,
+keeping newly admitted reports in continuation alongside reportless intermediate
+attempts instead of printing them ahead of the old active log. This adds bounded
+completion-boundary reads, not routine nonterminal SQL or Git polling.
 
 ## Observation outages and operator output
 
@@ -210,28 +237,29 @@ latencies; do not treat short intervals as sustained host performance traces.
 
 | Phase / route | Seconds | Git | SQL connections | SELECT / PRAGMA / statements | IPC | Other effects |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Startup / stopped | .042 | 8 | 1 | 8 / 3 / 12 | 0 | 1 inventory, 1 history, 2 parses, 3 opens |
-| Startup / owner | .036 | 8 | 1 | 8 / 3 / 12 | 0 | 1 inventory, 1 history, 2 parses, 3 opens |
+| Startup / stopped | .067 | 8 | 1 | 8 / 3 / 12 | 0 | 1 inventory, 1 history, 2 parses, 3 opens |
+| Startup / owner | .059 | 8 | 1 | 8 / 3 / 12 | 0 | 1 inventory, 1 history, 2 parses, 3 opens |
 | Active + appends / stopped | 2.212 | 1 | 1 | 8 / 3 / 12 | 0 | none |
-| Active + appends / owner | 2.255 | 0 | 2 | 13 / 5 / 21 | 1 | none |
-| Review transition / stopped | 2.220 | 3 | 1 | 6 / 3 / 10 | 0 | 1 inventory |
-| Review transition / owner | 2.221 | 3 | 2 | 11 / 5 / 19 | 1 | 1 inventory |
-| Unchanged review / stopped | 2.212 | 1 | 1 | 6 / 3 / 10 | 0 | none |
-| Unchanged review / owner | 2.207 | 0 | 2 | 11 / 5 / 19 | 1 | none |
-| Required launch outage / stopped | 4.418 | 2 attempts | 2 | 12 / 6 / 20 | 0 | none |
+| Active + appends / owner | 2.216 | 0 | 2 | 13 / 5 / 21 | 1 | none |
+| Review transition / stopped | 2.219 | 3 | 1 | 6 / 3 / 10 | 0 | 1 inventory |
+| Review transition / owner | 2.217 | 3 | 2 | 11 / 5 / 19 | 1 | 1 inventory |
+| Unchanged review / stopped | 2.211 | 1 | 1 | 6 / 3 / 10 | 0 | none |
+| Unchanged review / owner | 2.209 | 0 | 2 | 11 / 5 / 19 | 1 | none |
+| Required launch outage / stopped | 4.415 | 2 attempts | 2 | 12 / 6 / 20 | 0 | none |
 | Required launch outage / owner endpoint stopped | 4.413 | 2 attempts | 2 | 12 / 6 / 20 | 0 | none |
-| Three admissions after recovery / stopped | 2.214 | 2 | 2 | 16 / 6 / 24 | 0 | 3 log opens |
-| Three admissions after recovery / owner | 2.215 | 0 | 4 | 26 / 10 / 42 | 2 | 3 log opens |
-| New report / stopped | 2.216 | 5 | 1 | 6 / 3 / 10 | 0 | 1 inventory, 1 history, 1 parse |
-| New report / owner | 2.219 | 5 | 2 | 11 / 5 / 19 | 1 | 1 inventory, 1 history, 1 parse |
-| Done transition / stopped | 1.611 | 3 | 1 | 6 / 3 / 10 | 0 | 1 inventory |
-| Done transition / owner | 1.415 | 3 | 2 | 11 / 5 / 19 | 1 | 1 inventory |
+| Three admissions after recovery / stopped | 2.208 | 1 | 1 | 8 / 3 / 12 | 0 | 3 log opens |
+| Three admissions after recovery / owner | 2.209 | 0 | 2 | 13 / 5 / 21 | 1 | 3 log opens |
+| New report / stopped | 2.223 | 5 | 1 | 6 / 3 / 10 | 0 | 1 inventory, 1 history, 1 parse |
+| New report / owner | 2.230 | 5 | 4 | 22 / 10 / 38 | 2 | 1 inventory, 1 history, 1 parse |
+| Done transition / stopped | .217 | 3 | 2 | 12 / 6 / 20 | 0 | 1 inventory |
+| Done transition / owner | 1.825 | 3 | 3 | 17 / 8 / 29 | 1 | 1 inventory |
 
 These updated measurements include intermediate admission discovery. The retained
 BASE evidence above used only one recovery successor; its healthy startup,
 active/review and report fixture shapes remain equivalent. The new three-attempt
-transition has extra log opens and, in this sample, straddled two observation
-deadlines. Neither those extra observations nor producer work are hidden in the
+transition has extra log opens; the owner report phase in this sample straddled
+two observation deadlines. Terminal samples include one additional runtime
+connection for revalidation. Neither those observations nor producer work are hidden in the
 healthy steady-state rates.
 
 Outage entries count failed launch **attempts**; no Git child was created for
@@ -239,9 +267,9 @@ those two `ENOENT` failures. Each produced one degraded diagnostic. Ordered outp
 was exactly the three initial records, five appends, `outage bytes`,
 `intermediate one`, `intermediate two`, and `next`.
 No outgoing log was reopened and no old report was reparsed. Maximum observed
-byte latency was .100 s stopped / .110 s owner; the final new execution appeared
-.105 / .115 s after admission and restoration, after both intermediate logs.
-Done discovery was 1.611 / 1.415 s after
+byte latency was .100 s stopped / .111 s owner; the final new execution appeared
+.606 / .515 s after admission and restoration, after both intermediate logs.
+Done discovery was .217 / 1.825 s after
 publication. Sampling phase affects transition latency; these are observations,
 not strict microbenchmark thresholds.
 
@@ -271,11 +299,19 @@ New real-SQLite/log deterministic cases admit and end multiple reportless and
 reported attempts with no intervening follower sample, with and without Git/SQL
 outages, delayed intermediate log creation, old-cursor departure, reset across
 cycles and terminal settlement. They assert the actual `sqlite3.connect` calls
-occur at 0, 2, 4, 6, 8 and 10 seconds, each exact log opens once, old reportless
+occur at 0, 2, 4, 6, 8 and 10 seconds, with a second terminal read at 10;
+each exact log opens once, old reportless
 history and arbitrary filenames are not adopted, and ordered raw output has no
 duplicates. Empty-ticket tests cover both recovery to a first admission and
 sustained unavailable failure. Cross-cycle tests cover proved first-parent order
 and truthful refusal where the retained facts cannot distinguish cycles.
+Real owner/reset regressions stop after actual preparation but before worker
+launch, reset that exact durable admission with no log, and publish a successful
+successor report. Attachment before and during the never-launched attempt covers
+intermediate discovery. Deterministic transitions between SQL and committed
+observation cover both initial and later terminal samples, including the real
+reset path. The absent admission emits no execution conclusion; successor bytes
+and the truthful abandoned marker remain observable after the bounded grace.
 
 Install matching CLI and owner artifacts only under the existing quiescent
 upgrade procedure in [Development](DEVELOPMENT.md#lifecycle-outcomes-and-quiescent-upgrade).

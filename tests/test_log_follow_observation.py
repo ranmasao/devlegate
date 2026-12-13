@@ -287,7 +287,10 @@ def test_established_follower_observation_outage(
     assert len([stamp for stamp in attempts if 1 <= stamp < 6]) == (
         2 if failure == "git" else 0)
     assert reads[:3] == [0, 2, 4]
-    assert all(b - a >= 2 for a, b in zip(reads, reads[1:]))
+    routine = reads[:-1] if recover else reads
+    assert all(b - a >= 2 for a, b in zip(routine, routine[1:]))
+    if recover:
+        assert reads[-2:] == [8, 8]  # Terminal-boundary revalidation only.
     assert clock >= (8 if recover else 62)
 
 
@@ -521,7 +524,7 @@ def test_unsampled_admissions_preserve_order_and_delayed_logs(
     assert captured.err.count("log observation unavailable;") == int(
         failure is not None)
     assert opens == [digit * 32 for digit in "abcde"]
-    assert reads == [0, 2, 4, 6, 8, 10]
+    assert reads == [0, 2, 4, 6, 8, 10, 10]  # Final read closes SQL/control race.
     assert all(stamp % 2 == 0 for stamp in launches)
 
 
@@ -637,3 +640,150 @@ def test_unsampled_cycles_ordered_by_distinct_committed_boundaries(
     assert reader.follow_ticket(state, "key", control, "T-1", None,
                                 _WORKFLOW, markers=False) == 0
     assert capsys.readouterr().out == "initial\nf\nb\n"
+
+
+@pytest.mark.parametrize("attached", ["before", "during"])
+@pytest.mark.parametrize("straddle", [False, True])
+def test_real_pre_worker_reset_without_log(
+    tmp_path, monkeypatch, capsys, attached, straddle,
+):
+    from _control_support import Devlegate, control_fixture, invoke
+    from runtime_helpers import run_test_iteration
+
+    from devlegate.ticket_reset import admit, advance
+    from devlegate.worker_egress import WorkerClaim, WorkerRunResult
+
+    repo, config, state = control_fixture(tmp_path)
+    assert invoke(repo, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(repo)
+    owner = Devlegate(config)
+    prepare = owner._prepare_execution_workspace
+    clock = 0.0
+    missing = None
+
+    class BeforePreparation(Exception):
+        pass
+
+    def interrupt(_plan):
+        prepare(_plan)
+        raise BeforePreparation
+
+    def admit_pending():
+        nonlocal missing
+        monkeypatch.setattr(owner, "_prepare_execution_workspace", interrupt)
+        with pytest.raises(BeforePreparation):
+            run_test_iteration(owner)
+        assert owner._state["phase"] == "agent_pending"
+        missing = owner._state["execution_id"]
+        assert owner._state.get("execution_stage") is None
+        assert not reader.execution_log_path(state, owner._state_key, missing).exists()
+        monkeypatch.setattr(owner, "_prepare_execution_workspace", prepare)
+
+    if attached == "during":
+        admit_pending()
+
+    def worker(workspace, _prompt, **kwargs):
+        path = reader.execution_log_path(
+            state, owner._state_key, kwargs["execution_id"],
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("later worker bytes\n")
+        (workspace.path / "implementation.txt").write_text("implemented\n")
+        return WorkerRunResult(0, None, WorkerClaim("completed", "implemented", (), ()),
+                               None)
+
+    monkeypatch.setattr(owner._workers, "run", worker)
+
+    def produce():
+        if attached == "before":
+            admit_pending()
+        admit(owner, "T-1")
+        advance(owner)
+        assert owner._runtime_store.open_cycle("T-1") is None
+        assert run_test_iteration(owner) == 0
+        assert owner._state["execution_id"] != missing
+
+    observe = reader._TicketControlObservation.observe
+    transitioned = False
+
+    def sample(self):
+        nonlocal transitioned
+        if straddle and not transitioned and (attached == "during" or clock >= 2):
+            transitioned = True
+            produce()
+            _move(owner.control_worktree, "review", "abandoned")
+        return observe(self)
+
+    monkeypatch.setattr(reader._TicketControlObservation, "observe", sample)
+
+    def advance_clock(seconds):
+        nonlocal clock
+        clock = round(clock + seconds, 6)
+        if clock == 1 and not straddle:
+            produce()
+        if clock == 13 and not straddle:
+            captured = capsys.readouterr()
+            output.append(captured.out)
+            errors.append(captured.err)
+            assert "later worker bytes\n" in captured.out
+            assert owner._state["phase"] == "idle"
+        if clock == 15 and not straddle:
+            # Canonical operator workflow publication after the completed report.
+            _move(owner.control_worktree, "review", "abandoned")
+        assert clock <= 16
+
+    output, errors = [], []
+    monkeypatch.setattr(reader, "_monotonic", lambda: clock)
+    monkeypatch.setattr(reader, "_sleep", advance_clock)
+    assert reader.follow_ticket(state, owner._state_key, owner.control_worktree,
+                                "T-1", None, owner._workflow_paths(),
+                                final_marker=True) == 0
+    captured = capsys.readouterr()
+    text = "".join(output) + captured.out
+    diagnostic = "".join(errors) + captured.err
+    assert text.count("later worker bytes\n") == 1
+    assert missing not in text
+    assert "ticket T-1: abandoned" in text
+    assert diagnostic.count("no log observed for departed reportless admission") == 1
+    assert "without an execution conclusion" in diagnostic
+    assert not reader.execution_log_path(state, owner._state_key, missing).exists()
+
+
+@pytest.mark.parametrize("initial", [False, True])
+def test_terminal_control_sample_revalidates_runtime(
+    tmp_path, monkeypatch, capsys, initial,
+):
+    """The owner publishes after admissions, between follower SQL and control."""
+    state, control = tmp_path / "state", tmp_path / "control"
+    _ticket(control, "T-1", "todo")
+    _admit_log(state, "a" * 32).write_text("first\n")
+    store = SQLiteRuntimeStore(state, "key")
+    clock, transitioned = 0.0, False
+    observe = reader._TicketControlObservation.observe
+
+    def sample(self):
+        nonlocal transitioned
+        if not transitioned and (initial or clock >= 2):
+            transitioned = True
+            # Same-cycle producer order is admitted b, admitted c, then report
+            # publication and settlement, before canonical workflow terminality.
+            _admit_log(state, "b" * 32).write_text("intermediate reportless\n")
+            _admit_log(state, "c" * 32).write_text("completed\n")
+            _report(control, "c" * 32, "T-1")
+            _commit_reports(control)
+            store.settle({"phase": "idle"}, ("c" * 32,),
+                         expected_revision=store.observe()[1])
+            _move(control, "todo", "abandoned")
+        return observe(self)
+
+    def advance(seconds):
+        nonlocal clock
+        clock = round(clock + seconds, 6)
+        assert clock <= 6
+
+    monkeypatch.setattr(reader._TicketControlObservation, "observe", sample)
+    monkeypatch.setattr(reader, "_monotonic", lambda: clock)
+    monkeypatch.setattr(reader, "_sleep", advance)
+    assert reader.follow_ticket(state, "key", control, "T-1", None, _WORKFLOW,
+                                markers=False, final_marker=True) == 0
+    assert capsys.readouterr().out == "first\nintermediate reportless\ncompleted\n"
