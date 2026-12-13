@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Native immutable review-source identities, separate from workspace custody.
 
-TODO: replace the runtime's publication/retirement consumers together before
-enabling this protocol in ServiceEngine. These relations do not adapt old WALs.
+These relations do not adapt old publication WALs or historical reports.
 """
 
 from dataclasses import dataclass

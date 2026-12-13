@@ -57,6 +57,8 @@ class ExecutionReport:
     report_artifact: str | None = None
     report_sha256: str | None = None
     resource_generation: str | None = None
+    publication_remote: str | None = None
+    publication_ref: str | None = None
 
     @property
     def schema(self) -> str:
@@ -99,6 +101,9 @@ class ExecutionReport:
         }
         if self.resource_generation is not None:
             payload["resource_generation"] = self.resource_generation
+        if self.publication_ref is not None:
+            payload["publication_remote"] = self.publication_remote
+            payload["publication_ref"] = self.publication_ref
         return payload
 
     def to_json(self) -> str:
@@ -130,7 +135,7 @@ class ExecutionReport:
         }
         optional = {
             "report_artifact", "report_sha256", "process_started",
-            "resource_generation",
+            "resource_generation", "publication_remote", "publication_ref",
         }
         if not required.issubset(payload) or set(payload) - required - optional:
             raise ExecutionReportError("execution report fields are invalid")
@@ -157,6 +162,19 @@ class ExecutionReport:
         report_artifact = payload.get("report_artifact")
         report_sha256 = payload.get("report_sha256")
         resource_generation = payload.get("resource_generation")
+        publication_remote = payload.get("publication_remote")
+        publication_ref = payload.get("publication_ref")
+        if (publication_remote is None) != (publication_ref is None) or (
+            publication_ref is not None and (
+                not isinstance(publication_remote, str) or not publication_remote
+                or not isinstance(publication_ref, str)
+                or not publication_ref.startswith("refs/heads/")
+                or any(c.isspace() or ord(c) < 32 for c in publication_ref)
+            )
+        ):
+            raise ExecutionReportError(
+                "execution report publication locator is invalid",
+            )
         if resource_generation is not None and (
             not isinstance(resource_generation, str)
             or not re.fullmatch(r"[0-9a-f]{64}", resource_generation)
@@ -258,6 +276,8 @@ class ExecutionReport:
             report_artifact,
             report_sha256,
             resource_generation,
+            publication_remote,
+            publication_ref,
         )
 
 

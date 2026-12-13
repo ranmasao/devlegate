@@ -52,7 +52,6 @@ from devlegate.abandonment_publication import (
 from devlegate.abandonment_refs import (
     create_pin,
     inventory,
-    publish_checkpoint,
     publish_pin,
     require_pin,
 )
@@ -5548,6 +5547,7 @@ class ServiceEngine:
                 checkpoint.after_head,
                 self._state.get("execution_remote_head"),
             )
+            report = ExecutionReport.from_dict(self._state["pending_execution_report"])
         except (DevlegateError, OSError) as error:
             raise DevlegateError(
                 f"execution branch publication failed: {error}"
@@ -6133,6 +6133,8 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "published report differs from its execution admission"
             )
+        if report.publication_ref is not None:
+            self._require_report_source(report)
         try:
             return report_publication_facts(
                 self.control_worktree, report, publication.commit,
@@ -6691,6 +6693,9 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 str(error)
             ) from error
+        if (publication.publication_kind == "review"
+                or report.publication_ref is not None):
+            self._require_report_source(report)
         return publication, report
 
     def _latest_reviewed_rework_report(
@@ -6847,6 +6852,148 @@ class ServiceEngine:
             except Exception:
                 self._state_write_uncertain = True
                 raise
+
+    def _retain_candidate_progress(self, update, source) -> None:
+        """Commit native publication boundaries through the actual owner CAS."""
+        self._assert_repository_owner()
+        with self._state_write_lock:
+            if self._state_write_uncertain:
+                raise RuntimeStoreError(
+                    "runtime state write outcome uncertain; restart required"
+                )
+            try:
+                persisted, revision = self._runtime_store.observe()
+                if persisted != self._state:
+                    raise RuntimeStoreError(
+                        "runtime state changed before candidate settlement"
+                    )
+                self._runtime_store.advance_candidate(
+                    self._state, update, source=source, expected_revision=revision,
+                )
+            except Exception:
+                self._state_write_uncertain = True
+                raise
+
+    def _checkpoint_candidates(self):
+        from devlegate.checkpoint_candidate import CheckpointCandidate
+
+        return CheckpointCandidate(
+            self.repo, self._runtime_store, runner=self._git_runtime,
+            require_owner=self._assert_repository_owner,
+            commit=self._retain_candidate_progress,
+        )
+
+    def _require_report_source(self, report, *, available=False):
+        """Bind committed locator to native attribution, never a work-ref fallback."""
+        source = self._runtime_store.execution_source(report.execution_id)
+        if (source is None or source.checkpoint != report.workspace_head
+                or source.effective_base != report.code_base_head):
+            raise WorkflowBlockedError(
+                "report has no exact retained publication source",
+            )
+        resource = self._runtime_store.resource_for_execution(
+            report.execution_id,
+        ).authorization
+        if source.candidate_execution is not None:
+            candidate = self._runtime_store.candidate(source.candidate_execution)
+            if candidate is None or not candidate.confirmed:
+                raise WorkflowBlockedError("report candidate creation is unconfirmed")
+            ref = candidate.ref
+            if available:
+                try:
+                    self._checkpoint_candidates().require_available(
+                        source.candidate_execution,
+                    )
+                except (RuntimeStoreError, GitObservationError) as error:
+                    raise WorkflowBlockedError(str(error)) from error
+        else:
+            ref = source.product_ref
+            if available:
+                tip = remote_ref(
+                    self.repo, resource.remote_name, ref, runner=self._git_runtime,
+                )
+                if tip is None or (tip != source.checkpoint and not is_ancestor(
+                    self.repo, source.checkpoint, tip, runner=self._git_runtime,
+                )):
+                    raise WorkflowBlockedError("exact product source is unavailable")
+        if (report.publication_remote != resource.remote_endpoint
+                or report.publication_ref != ref):
+            raise WorkflowBlockedError(
+                "report publication locator differs from admission",
+            )
+        return source
+
+    def _publish_checkpoint_report(self, report: ExecutionReport) -> ExecutionReport:
+        """One publication authority for normal execution and observe-first replay."""
+        binding = self._require_checkpoint_authority(report)
+        head = report.workspace_head
+        assert head is not None
+        candidates = self._checkpoint_candidates()
+
+        def require_checkpoint():
+            self._require_checkpoint_authority(report)
+
+        source = self._runtime_store.execution_source(report.execution_id)
+        product_ref = f"refs/heads/{self.remote_branch}"
+        # Record availability, never a successful project-validation verdict.
+        product = remote_ref(
+            self.repo, self.remote_name, product_ref, runner=self._git_runtime,
+        )
+        in_product = product is not None and (head == product or is_ancestor(
+            self.repo, head, product, runner=self._git_runtime,
+        ))
+        if ((source is None and in_product)
+                or (source is not None and source.product_ref is not None)):
+            candidates.product_source(
+                report.execution_id, head, report.code_base_head, product_ref,
+                require_checkpoint=require_checkpoint,
+                require_validation=lambda: None,
+            )
+            ref = product_ref
+        else:
+            # Reuse only an exact already-published review source in this cycle.
+            # It remains a distinct execution/report/review subject, and offers
+            # the prior validation attribution for independent reviewer assessment.
+            if source is None:
+                previous = self._runtime_store.live_publications(
+                    report.ticket_id, newest_only=True,
+                )
+                if previous and (
+                    previous[0].publication_kind == "review"
+                    and previous[0].checkpoint == head
+                    and previous[0].code_base_head == report.code_base_head
+                ):
+                    publication, prior_report = self._published_report(
+                        previous[0].execution_id,
+                    )
+                    prior_source = self._require_report_source(prior_report)
+                    if prior_source.candidate_execution is not None:
+                        source = candidates.reuse(
+                            report.execution_id, prior_source.candidate_execution,
+                            head, report.code_base_head,
+                            validation_execution=publication.execution_id,
+                            require_validation=lambda: self._require_report_source(
+                                prior_report, available=True,
+                            ),
+                            require_checkpoint=require_checkpoint,
+                        )
+            if source is None or source.candidate_execution == report.execution_id:
+                candidate = candidates.publish(
+                    report.execution_id, head, report.code_base_head,
+                    require_checkpoint=require_checkpoint,
+                    require_local_source=lambda: (
+                        binding.require_checkpoint_for_publication(head)
+                    ),
+                )
+            else:
+                candidate = candidates.require_available(source.candidate_execution)
+            ref = candidate.ref
+        report = dataclasses.replace(
+            report, publication_remote=binding.intent["remote_urls"][0],
+            publication_ref=ref,
+        )
+        self._require_report_source(report, available=True)
+        return report
 
     def _acquire_review_disposition(
         self, ticket_id: str, publication: ReportPublication, control_head: str,
@@ -7066,39 +7213,17 @@ class ServiceEngine:
                 or state.get("execution_branch") != workspace.branch
             ):
                 raise ShutdownInterrupted
+        report = ExecutionReport.from_dict(self._state["pending_execution_report"])
+        if (report.execution_branch != workspace.branch
+                or report.workspace_head != checkpoint_head):
+            raise DevlegateError("publication workspace/checkpoint differs from report")
         try:
-            binding = self._require_checkpoint_authority(
-                checkpoint_head=checkpoint_head
-            )
-            binding.require_publication_predecessor(expected_remote_head)
-            if workspace.branch != binding.manager.branch:
-                raise ExecutionWorkspaceError("publication branch differs")
-        except (ExecutionWorkspaceError, OSError) as error:
-            raise DevlegateError(str(error)) from error
-        observed = self._resolve_commit_runtime(workspace.path, "HEAD")
-        if observed != checkpoint_head:
-            raise DevlegateError("execution HEAD changed before branch publication")
-        if expected_remote_head is not None:
-            try:
-                predecessor_is_ancestor = is_ancestor(
-                    workspace.path,
-                    expected_remote_head,
-                    checkpoint_head,
-                    runner=self._git_runtime,
-                )
-            except GitAncestryError as error:
-                raise DevlegateError(
-                    "execution predecessor history could not be observed"
-                ) from error
-            if not predecessor_is_ancestor:
-                raise DevlegateError(
-                    "execution predecessor is not an ancestor of checkpoint"
-                )
-        try:
-            publish_checkpoint(binding, checkpoint_head, expected_remote_head)
-        except (EvidenceError, ExecutionWorkspaceError,
-                GitObservationError) as error:
-            raise DevlegateError(str(error)) from error
+            report = self._publish_checkpoint_report(report)
+        except (RuntimeStoreError, GitObservationError) as error:
+            raise WorkflowBlockedError(str(error)) from error
+        self._save_state(
+            "agent_running", pending_execution_report=report.as_dict(),
+        )
 
     def _execution_remote_head(self, branch: str) -> str | None:
         ref = branch if branch.startswith("refs/") else f"refs/heads/{branch}"
@@ -7373,6 +7498,11 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "accepted disposition names another execution branch"
             )
+        if report.publication_ref is not None:
+            self._require_report_source(report)
+            if cleanup_head is not None:
+                self._prove_published_product_checkpoint(report.workspace_head)
+            return
         remote_head = self._execution_remote_head(expected_branch)
         if remote_head is None:
             remote_head = resolve_ref_commit(
@@ -7469,10 +7599,7 @@ class ServiceEngine:
                     "accepted report differs from independently admitted generation"
                 )
             binding.require_checkpoint_result(report.workspace_head)
-            if binding.latest_remote(None) != report.workspace_head:
-                raise WorkflowBlockedError(
-                    "accepted checkpoint has no exact independent publication receipt"
-                )
+        self._require_report_source(report)
         checkpoint = report.workspace_head
         assert checkpoint is not None
         persisted, product_revision = self._runtime_store.observe()
@@ -7558,14 +7685,7 @@ class ServiceEngine:
                 )
             # Availability at a coincidental local ref cannot replace the
             # independently admitted checkpoint publication contract.
-            candidate = remote_ref(
-                self.repo, self.remote_name, f"refs/heads/{report.execution_branch}",
-                runner=self._git_runtime,
-            )
-            if candidate != checkpoint:
-                raise WorkflowBlockedError(
-                    "exact published accepted checkpoint is unavailable upstream"
-                )
+            self._require_report_source(report, available=True)
             self._save_state("idle", delivery_update=DeliveryUpdate(
                 report.execution_id, product_expected_old=product_head,
             ), expected_store_revision=product_revision)
@@ -7828,6 +7948,7 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     "accepted execution workspace registration is ambiguous"
                 )
+            self._retire_done_candidates(report, integration_head, reopening=reopening)
             self._retire_execution_refs(
                 report.execution_branch, report.workspace_head, report=report,
                 reopening=reopening,
@@ -7841,10 +7962,33 @@ class ServiceEngine:
             report, manager, registration, reopening=reopening,
         )
         manager.retire(workspace, report.workspace_head)
+        self._retire_done_candidates(report, integration_head, reopening=reopening)
         self._retire_execution_refs(
             report.execution_branch, report.workspace_head, report=report,
             reopening=reopening,
         )
+
+    def _retire_done_candidates(self, report, control, *, reopening=None):
+        """Release exact cycle sources after DONE and independent dependency proof."""
+        def require_finished():
+            self._assert_cleanup_has_no_execution_dependency(
+                report, reopening=reopening,
+            )
+            self._prove_published_product_checkpoint(
+                report.workspace_head, integration=control,
+            )
+
+        require_finished()
+        try:
+            for creating_execution in self._runtime_store.cycle_candidates(
+                report.execution_id,
+            ):
+                self._checkpoint_candidates().retire(
+                    creating_execution, kind="done", control=control,
+                    require_consumers_finished=require_finished,
+                )
+        except RuntimeStoreError as error:
+            raise WorkflowBlockedError(str(error)) from error
 
     def _cleanup_resource_status(self, ticket_id: str, branch: str) -> dict[str, str]:
         """Best-effort observations after a failed retirement; never infer deletion."""
@@ -8072,66 +8216,9 @@ class ServiceEngine:
         if remote_head is None:
             custody.retire_custody(settled=True)
             return
-        if remote_head != expected_head:
-            raise WorkflowBlockedError("remote execution ref changed before removal")
-        if report is not None:
-            self._revalidate_cleanup_retirement(report, reopening=reopening)
-            remote_head = remote_ref(
-                self.repo,
-                self.remote_name,
-                f"refs/heads/{branch}",
-                runner=self._git_runtime,
-            )
-            if remote_head != expected_head:
-                raise WorkflowBlockedError(
-                    "remote execution ref changed before removal"
-                )
-        elif candidate is not None:
-            # Repeat the unified current-state proof after local-ref retirement;
-            # the upstream lease alone cannot establish lifecycle safety.
-            self._observe_cleanup_candidate(
-                candidate, manager._registrations(), completed_only=completed_only,
-                screen_workflow=cleanup_workflow,
-            )
-            remote_head = remote_ref(
-                self.repo,
-                self.remote_name,
-                f"refs/heads/{branch}",
-                runner=self._git_runtime,
-            )
-            if remote_head != expected_head:
-                raise WorkflowBlockedError(
-                    "remote execution ref changed before removal"
-                )
-        removed = push_refs(
-            self.repo,
-            self.remote_name,
-            f":refs/heads/{branch}",
-            options=(f"--force-with-lease=refs/heads/{branch}:{expected_head}",),
-            runner=self._git_runtime,
-        )
-        if removed.returncode:
-            observed = remote_ref(
-                self.repo,
-                self.remote_name,
-                f"refs/heads/{branch}",
-                runner=self._git_runtime,
-            )
-            if observed is not None:
-                raise WorkflowBlockedError(
-                    removed.stderr.strip() or "cannot retire remote execution ref"
-                )
-        if (
-            remote_ref(
-                self.repo,
-                self.remote_name,
-                f"refs/heads/{branch}",
-                runner=self._git_runtime,
-            )
-            is not None
-        ):
-            raise WorkflowBlockedError("remote execution ref remains after removal")
-        custody.retire_custody(settled=True)
+        # No production operation creates a remote workspace branch. A same-H
+        # occupant is consequently foreign too; candidate identity cannot own it.
+        raise WorkflowBlockedError("unowned remote workspace ref; preserve occupant")
 
     def _validate_execution_ref_heads(self, branch: str, expected_head: str) -> None:
         """Require every observed disposable ref to name the proven checkpoint."""
@@ -9638,6 +9725,8 @@ class ServiceEngine:
         binding._validate_intent()
         self._require_report_generation_identity(report, binding)
         binding.require_worker_retirement()
+        # TODO: replace DROP's workspace-upstream contract with exact native
+        # source/disposition retirement, including observe-first cleanup replay.
         if binding.abandonment_remote_authority() != report.workspace_head:
             raise DevlegateError("drop remote generation authority is unproven")
         existing = self._read_drop_disposition(ticket_id, execution_id)
@@ -9989,11 +10078,7 @@ class ServiceEngine:
         self._report_matches_execution_binding(report)
         if not isinstance(report.workspace_head, str) or not report.workspace_head:
             raise WorkflowBlockedError("execution checkpoint identity is missing")
-        observed = self._execution_remote_head(report.execution_branch)
-        if observed != report.workspace_head:
-            raise WorkflowBlockedError(
-                "published execution checkpoint does not match the execution branch"
-            )
+        self._require_report_source(report, available=True)
 
     def _require_report_generation_identity(
         self, report: ExecutionReport, binding: ResourceBinding | None = None
@@ -10199,20 +10284,7 @@ class ServiceEngine:
                 raise ExecutionWorkspaceError(
                     "pre-checkpoint report has an asserted checkpoint"
                 )
-            predecessor = binding.abandonment_remote_authority()
-            if self._state.get("execution_remote_head") != predecessor:
-                raise ExecutionWorkspaceError("execution predecessor is unproven")
-            if observe_remote:
-                proof = binding.prove(
-                    runner=self._git_runtime,
-                    expected_remote=predecessor,
-                    clean=False,
-                    read_only=False,
-                )
-                if proof.local_state != "proved" or not proof.upstream_exact:
-                    raise ExecutionWorkspaceError(proof.reason)
-            else:
-                binding.require_local(clean=False)
+            binding.require_local(clean=False)
             return binding
         if checkpoint_head is None:
             checkpoint_head = report.workspace_head
@@ -10229,26 +10301,6 @@ class ServiceEngine:
                 "publication checkpoint differs from the bound report"
             )
         binding.require_checkpoint_result(checkpoint_head, before=start_head)
-        if self.recovery_has_pending_publication():
-            binding.require_checkpoint_for_publication(checkpoint_head)
-            binding.require_publication_predecessor(
-                self._state.get("execution_remote_head")
-            )
-            return binding
-        if self.recovery_has_recorded_publication():
-            if binding.abandonment_remote_authority() != checkpoint_head:
-                raise ExecutionWorkspaceError(
-                    "recorded publication differs from the bound report"
-                )
-            self.recovery_publication_proved(checkpoint_head)
-            binding.require_local(clean=False)
-            binding.require_checkpoint_for_publication(checkpoint_head)
-            return binding
-        predecessor = binding.abandonment_remote_authority()
-        if self._state.get("execution_remote_head") != predecessor:
-            raise ExecutionWorkspaceError("execution predecessor is unproven")
-        binding.require_local(clean=False)
-        binding.require_checkpoint_for_publication(checkpoint_head)
         return binding
 
     def _recover_checkpoint_publication(self) -> None:
@@ -10280,11 +10332,10 @@ class ServiceEngine:
         return checkpoint
 
     def recovery_publication_proved(self, checkpoint: str) -> None:
-        receipt = self._execution_generation_binding().operation_receipt("publication")
-        if receipt.get("after") != checkpoint:
-            raise WorkflowBlockedError(
-                "publication receipt differs from checkpoint"
-            )
+        report = ExecutionReport.from_dict(self._state["pending_execution_report"])
+        if report.workspace_head != checkpoint:
+            raise WorkflowBlockedError("publication differs from checkpoint")
+        self._require_report_source(report, available=True)
 
     def _recover_lifecycle_report(self) -> ExecutionReport:
         try:
@@ -13117,21 +13168,22 @@ class ServiceEngine:
         self._report_matches_execution_state(report)
 
     def recovery_workspace(self):
-        if self.recovery_has_pending_publication():
-            report = ExecutionReport.from_dict(self._state["pending_execution_report"])
-            binding = self._execution_generation_binding()
-            return binding.require_checkpoint_for_publication(report.workspace_head)
         return self._execution_workspace_for_recovery()
 
     def recovery_has_pending_publication(self) -> bool:
-        return (
-            self._state.get("execution_stage") == "publishing"
-            and self._execution_generation_binding().operation_pending("publication")
-        )
+        candidate = self._runtime_store.candidate(str(self._state.get("execution_id")))
+        return candidate is not None and not candidate.confirmed
 
     def recovery_has_recorded_publication(self) -> bool:
-        binding = self._execution_generation_binding()
-        return any(name == "publication" for _, name, _ in binding._attempts())
+        return self._runtime_store.execution_source(
+            str(self._state.get("execution_id")),
+        ) is not None
+
+    def recovery_publish_report(self, report: ExecutionReport) -> ExecutionReport:
+        try:
+            return self._publish_checkpoint_report(report)
+        except (RuntimeStoreError, GitObservationError) as error:
+            raise WorkflowBlockedError(str(error)) from error
 
     def recovery_product(self, base: str) -> dict[str, object]:
         return self._observe_product_generation(base)
@@ -13307,25 +13359,12 @@ class ServiceEngine:
             "location": "local", "ref": reconciliation["evidence_ref"],
             "head": checkpoint,
         })
-        published = self.recovery_has_recorded_publication()
-        if published:
-            receipt = binding.operation_receipt("publication")
-            if receipt.get("after") != checkpoint or not (
-                expected_remote == checkpoint
-                or (was_resolving and receipt.get("before") == expected_remote)
-            ):
-                raise DevlegateError("retained checkpoint publication receipt differs")
-        predecessor = checkpoint if published else expected_remote
-        if binding.abandonment_remote_authority() != predecessor:
-            raise DevlegateError("reconciliation execution predecessor is unproven")
-        if self._execution_remote_head(manager.branch) != predecessor:
-            raise DevlegateError("execution remote changed or has divergent lineage")
-        if expected_remote is not None and not self._is_ancestor_runtime(
-            self.repo, expected_remote, checkpoint,
-        ):
-            raise DevlegateError(
-                "execution predecessor is not an ancestor of checkpoint"
-            )
+        if expected_remote is not None:
+            source = self._runtime_store.execution_source(report.execution_id)
+            if source is None or expected_remote != source.checkpoint:
+                raise DevlegateError("reconciliation source attribution differs")
+        if self._execution_remote_head(manager.branch) is not None:
+            raise DevlegateError("unowned remote workspace ref; preserve occupant")
         product = self._observe_product_generation(original_base)
         if not product["stable"]:
             if not was_resolving:
@@ -13356,17 +13395,17 @@ class ServiceEngine:
         product = self._observe_product_generation(original_base)
         if not product["stable"]:
             automatic_target(self, original_base, product)
-        if self._execution_remote_head(manager.branch) != predecessor:
-            raise DevlegateError("execution remote changed before publication")
+        if self._execution_remote_head(manager.branch) is not None:
+            raise DevlegateError("unowned remote workspace ref; preserve occupant")
         self._save_state(
             "agent_running",
             local_head=original_base,
             remote_head=original_base,
             changed_paths="",
             control_head=recorded_control,
-            execution_remote_head=predecessor,
+            execution_remote_head=None,
             execution_start_head=start_head,
-            execution_stage="post-publication" if published else "post-checkpoint",
+            execution_stage="post-checkpoint",
             pending_execution_report=report.as_dict(),
             worker_identity=None,
             execution_interruption_kind=reconciliation.get("interruption_kind"),

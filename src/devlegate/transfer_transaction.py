@@ -18,7 +18,6 @@ from devlegate.git import (
     commit_parents,
     commit_range,
     is_ancestor,
-    push_refs,
     resolve_ref_commit,
 )
 from devlegate.implementation_transfer import (
@@ -30,7 +29,7 @@ from devlegate.implementation_transfer import (
     TransferReady,
     source_resolution_digest,
 )
-from devlegate.resource_binding import ResourceBinding, _read
+from devlegate.resource_binding import ResourceBinding
 from devlegate.runtime_state_validation import DevlegateError
 
 
@@ -297,7 +296,6 @@ class TransferTransaction:
         )
         require_current()
         self.require_published_pin()
-        self.publish_predecessor(workspace, require_current)
         self.require_assignment()
         self.save_installed({
             "path": str(result.path) if result.path else None,
@@ -331,47 +329,6 @@ class TransferTransaction:
             raise ExecutionWorkspaceError("remote changed before installation")
         if self.installation_started:
             self.require_published_pin()
-
-    def publish_predecessor(self, workspace, require_current):
-        owner, binding = self.owner, self.binding
-        before = binding.intent["prior_remote"]
-        after = workspace.head
-        remote = owner._execution_remote_head(self.manager.branch)
-        if before is None or before == after:
-            if remote != before:
-                raise ExecutionWorkspaceError("execution remote predecessor changed")
-            return
-        op = "predecessor-publication"
-        details = {"before": before, "after": after}
-        intent = binding.directory / f"{op}-intent.json"
-        if (binding.directory / f"{op}-receipt.json").exists():
-            receipt = binding.operation_receipt(op)
-            if remote != after or any(receipt.get(k) != v for k, v in details.items()):
-                raise ExecutionWorkspaceError("transfer publication receipt differs")
-            return
-        if intent.exists():
-            journal = _read(intent)
-            if journal != {**details, "operation": op, "sequence": 1,
-                           "generation": binding.intent["generation"]}:
-                raise ExecutionWorkspaceError("transfer publication intent differs")
-        else:
-            if remote != before:
-                raise ExecutionWorkspaceError("remote replaced without transfer intent")
-            binding.require_local(clean=True)
-            binding.begin_operation(op, details)
-        if remote == before:
-            require_current(publishing=True)
-            if binding._observe_local(clean=True).head != after:
-                raise ExecutionWorkspaceError("transfer checkout changed before push")
-            ref = binding.intent["remote_ref"]
-            push_refs(
-                owner.repo, owner.remote_name, f"{after}:{ref}",
-                options=(f"--force-with-lease={ref}:{before}",),
-                runner=owner._git_runtime,
-            )
-        if owner._execution_remote_head(self.manager.branch) != after:
-            raise ExecutionWorkspaceError("predecessor publication is unproved")
-        binding.finish_operation(op, details)
 
     def _resolve(self, conflict, digest):
         if source_resolution_digest(conflict.path) != digest:
@@ -454,18 +411,16 @@ class ReworkTransfer(TransferTransaction):
             super().require_source_retirement()
 
     def require_source(self, identity):
-        before = self.binding.intent["prior_remote"]
-        latest = self.source.latest_remote(self.source.intent["prior_remote"])
-        noop = identity.checkpoint == identity.original_base
-        retired_noop = noop and self.binding.intent["prior_local"] is None
-        if (
-            before != latest and not (retired_noop and before is None)
-            or (not self.installed_source and before != identity.checkpoint
-                and not (noop and before is None))
-        ):
-            raise ExecutionWorkspaceError("reviewed upstream predecessor is unproven")
         if self.installed_source:
             self.require_pin()
+        else:
+            _publication, report = self.owner._published_report(
+                self.source.intent["execution_id"],
+            )
+            if (report.workspace_head != identity.checkpoint
+                    or report.code_base_head != identity.original_base):
+                raise ExecutionWorkspaceError("reviewed source differs from transfer")
+            self.owner._require_report_source(report, available=True)
         super().require_source(identity)
 
     def save_installed(self, candidate):

@@ -742,7 +742,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 10
+    schema_version = 11
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -1505,6 +1505,21 @@ class SQLiteRuntimeStore:
                 "WHERE execution_id = ?", (execution_id,),
             ).fetchone()
             return None if row is None else ExecutionSource(*row)
+        finally:
+            connection.close()
+
+    def cycle_candidates(self, execution_id: str) -> tuple[str, ...]:
+        """Retained candidates consumed by one exact cycle, including intermediates."""
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            return tuple(row[0] for row in connection.execute(
+                "SELECT DISTINCT s.candidate_execution FROM execution_source s "
+                "JOIN execution e ON e.execution_id = s.execution_id "
+                "WHERE e.cycle_id = (SELECT cycle_id FROM execution "
+                "WHERE execution_id = ?) AND s.candidate_execution IS NOT NULL "
+                "ORDER BY s.candidate_execution", (execution_id,),
+            ))
         finally:
             connection.close()
 

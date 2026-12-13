@@ -198,7 +198,7 @@ def test_same_tree_is_not_exact_accepted_checkpoint(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "evidence",
-    ["intact", "checkpoint-missing", "publication-missing", "wrong-generation"],
+    ["intact", "checkpoint-missing", "candidate-unavailable", "wrong-generation"],
 )
 def test_disposable_checkout_is_not_delivery_authority(tmp_path, monkeypatch, evidence):
     engine, working, state, _path, _original, report, _between = accepted_execution(
@@ -211,15 +211,20 @@ def test_disposable_checkout_is_not_delivery_authority(tmp_path, monkeypatch, ev
     # operation receipts, candidate publication and control evidence remain.
     git(working, "worktree", "remove", binding.manager.path)
     if evidence != "intact":
-        operation = "checkpoint" if evidence == "checkpoint-missing" else "publication"
-        receipt_path = next(binding.directory.glob(f"{operation}*-receipt.json"))
-        if evidence == "wrong-generation":
-            receipt = json.loads(receipt_path.read_text())
-            receipt["generation"] = "0" * 64
-            receipt_path.write_text(json.dumps(receipt))
+        if evidence == "candidate-unavailable":
+            git(working, "push", "origin", f":{report['publication_ref']}")
         else:
-            receipt_path.unlink()
-        with pytest.raises(DevlegateError, match="receipt missing|mismatched identity"):
+            operation = "checkpoint" if evidence == "checkpoint-missing" else "worker"
+            receipt_path = next(binding.directory.glob(f"{operation}*-receipt.json"))
+            if evidence == "wrong-generation":
+                receipt = json.loads(receipt_path.read_text())
+                receipt["generation"] = "0" * 64
+                receipt_path.write_text(json.dumps(receipt))
+            else:
+                receipt_path.unlink()
+        with pytest.raises(
+            DevlegateError, match="receipt missing|mismatched identity|disappeared",
+        ):
             run_test_iteration(engine)
         observed = git(
             working, "ls-remote", "origin", "refs/heads/main",
@@ -308,18 +313,19 @@ def test_local_ref_cannot_substitute_for_candidate_publication(
     head = report["workspace_head"]
     if already_in_product:
         git(working, "push", "origin", f"{head}:refs/heads/main")
-    candidate_ref = f"refs/heads/{report['execution_branch']}"
+    candidate_ref = report["publication_ref"]
     git(
         working, "push", "origin", f":{candidate_ref}",
         f"--force-with-lease={candidate_ref}:{head}",
     )
-    assert git(working, "rev-parse", candidate_ref).stdout.strip() == head
+    local_ref = f"refs/heads/{report['execution_branch']}"
+    assert git(working, "rev-parse", local_ref).stdout.strip() == head
     if disposable_resources == "absent":
         binding = ResourceBinding.for_execution(
             engine.recovery_workspace_manager("T-1"), report["execution_id"],
         )
         git(working, "worktree", "remove", binding.manager.path)
-        git(working, "update-ref", "-d", candidate_ref, head)
+        git(working, "update-ref", "-d", local_ref, head)
     original_push = runtime.push_refs
 
     def control_only(repo, remote, refspec, **kwargs):
@@ -333,7 +339,7 @@ def test_local_ref_cannot_substitute_for_candidate_publication(
         assert run_test_iteration(engine) == 0
         assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
     else:
-        with pytest.raises(DevlegateError, match="unavailable upstream"):
+        with pytest.raises(DevlegateError, match="disappeared or was replaced"):
             run_test_iteration(engine)
         assert state_payload(state)["delivery"]["execution_id"] == (
             report["execution_id"]

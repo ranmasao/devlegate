@@ -9,6 +9,9 @@ create/replace/delete/reassign, malicious host owners and mixed-time component
 restores are outside this contract. Detected conflicting topology or unavailable
 observations still refuse. Product checkout/index/branch independence and
 permitted execution-workspace edits remain supported.
+This reservation includes ordinary remote branches under
+`devlegate/candidate/<ticket>/<creating-execution>`; their identities are never
+reassigned, including after authorized deletion.
 
 A coherent stopped copy can change device, inode and hardlink topology and need
 not preserve reflogs. It must preserve SQLite/WAL, actual WIP, Git objects/refs,
@@ -17,6 +20,14 @@ absolute paths and the path-derived project key still apply: whole-instance path
 relocation is a separate obligation.
 
 ## Authority and effect boundaries
+
+The immutable candidate cutover is in progress; see
+[candidate publication](candidate-publication-work.md) for connected production
+paths and outstanding consumers. Fresh schema 11 refuses older/provisional state
+without conversion. Candidate source availability is distinct from workspace
+custody: ordinary checkpoint publication creates no mutable remote work branch
+and no acknowledgement ref. The frozen upstream-slot columns below are remaining
+transitional admission/disposition projections, not publication authority.
 
 Immutable `resource_intent` authorizes an exact generation/ticket/execution and
 resource address. `resource_admission` records actual execution admission; an
@@ -56,10 +67,10 @@ rewrite, hardlink or workspace snapshot establishes identity. An interrupted
 switch is classified by reading the exact subjects.
 
 Transfer retains candidate validation, exact pins, source cleanliness, worker
-retirement, conflict confirmation and conditional ref/publication policies.
+retirement, conflict confirmation and conditional local-ref policies.
 Installation intent, source removal, target materialization, exclusive switch
-and actual execution admission remain distinct cuts. A current installed target
-may finish its pending predecessor-publication receipt before launch. Historical
+and actual execution admission remain distinct cuts. Installation no longer
+publishes a remote workspace predecessor. Historical
 unlaunched-install proof reads the retained installed head and released candidate
 claim plus the monotonic worker-admission flag; it never consults today's
 mutable branch as historical evidence.
@@ -81,9 +92,10 @@ outstanding logical claim by itself.
 ## Retained evidence and limitations
 
 Generation directories retain worker launch/process/containment, retirement and
-stall receipts; checkpoint and publication attempts/results; and generation-
+stall receipts; checkpoint attempts/results; and generation-
 specific pin intent/publication receipts. These are independent effect journals,
-not a second current pointer. Missing/partial operation receipts still refuse
+not a second current pointer. Candidate create/retirement progress lives in native
+relations, not resource journal files. Missing/partial operation receipts still refuse
 or enter the operation's observe-first recovery. Directory existence grants no
 authority. Historical report/review/prompt reads do not require live custody.
 Read-only inspection never writes or repairs subjects. Source export selects

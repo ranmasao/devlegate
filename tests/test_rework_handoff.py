@@ -99,7 +99,7 @@ def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rewo
     )
     with owner._lock():
         current = owner._execution_generation_binding()
-        assert current.intent["prior_remote"] is not None
+        assert current.intent["prior_remote"] is None
         assert current.custody()[0] == "current"
         assert not (current.directory / "transfer-started.json").exists()
     restarted = Devlegate(config)
@@ -107,7 +107,9 @@ def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rewo
         binding = restarted._execution_generation_binding()
         workspace = binding.require_local(clean=True, read_only=True)
         assert workspace.head == report.workspace_head
-        assert binding.abandonment_remote_authority() == report.workspace_head
+        source = restarted._runtime_store.execution_source(report.execution_id)
+        candidate = restarted._runtime_store.candidate(source.candidate_execution)
+        assert candidate.confirmed and candidate.checkpoint == report.workspace_head
         assert binding.intent.get("transfer_origin")
         assert binding.store(binding.manager).worker_admitted(
             binding.intent["generation"],
@@ -166,18 +168,19 @@ def test_same_base_retained_rework_keeps_independent_worker_start(
     settled = owner._execution_generation_binding()
     operations = [name for _sequence, name, _path in settled._attempts()]
     assert operations.count("checkpoint") == 1
-    assert operations.count("publication") == 1
+    assert "publication" not in operations
     assert owner._state["reconciliation"]["status"] == "resolved"
     review = owner.control_worktree / "kanban/review/T-1.md"
     assert review.is_file()
-    branch = f"refs/heads/{reconciliation['execution_branch']}"
-    assert git(repo, "ls-remote", "origin", branch).stdout.split()[0] == checkpoint
     published = ExecutionReportStore(owner.control_worktree).list("T-1")
     assert len(published) == len(reports) + 1
     settled_report = ExecutionReportStore(owner.control_worktree).read(
         "T-1", current.execution_id
     )
     assert settled_report.workspace_head == checkpoint
+    assert git(
+        repo, "ls-remote", "origin", settled_report.publication_ref,
+    ).stdout.split()[0] == checkpoint
 
 
 @pytest.mark.parametrize("retirement", ["missing", "contradictory"])

@@ -45,6 +45,7 @@ class WorkflowRecoveryCapabilities(Protocol):
     def recovery_publish_execution(
         self, workspace: Any, checkpoint: str, expected: str | None
     ) -> None: ...
+    def recovery_publish_report(self, report: ExecutionReport) -> ExecutionReport: ...
     def recovery_checkpoint_exact(
         self, workspace: Any, checkpoint: str, start: str
     ) -> bool: ...
@@ -87,20 +88,14 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
         ) from error
     owner.recovery_report_matches_binding(report)
     owner.recovery_require_checkpoint_authority(report)
-    workspace = owner.recovery_workspace()
     expected = state.get("execution_remote_head")
     if expected is not None and not isinstance(expected, str):
         raise WorkflowRecoveryError("execution remote identity is invalid")
     start_head = state.get("execution_start_head")
     if not isinstance(start_head, str) or not start_head:
         raise WorkflowRecoveryError("execution start HEAD is unavailable")
-    if owner.recovery_has_pending_publication():
-        if not report.workspace_head:
-            raise WorkflowRecoveryError("pending publication checkpoint is missing")
-        owner.recovery_publish_execution(workspace, report.workspace_head, expected)
-        owner.recovery_save_state("agent_running", execution_stage="post-publication")
-        stage = "post-publication"
     if stage == "checkpointing":
+        workspace = owner.recovery_workspace()
         if workspace.head == start_head and not workspace.dirty:
             product = owner.recovery_product(report.code_base_head)
             if owner.recovery_zero_delta(report, product):
@@ -141,6 +136,15 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
             pending_execution_report=report.as_dict(),
         )
         stage = "post-checkpoint"
+    # A committed create intent owns an outstanding exact effect. Settle that
+    # result before product drift can redirect the execution to reconciliation.
+    if stage == "publishing" and owner.recovery_has_recorded_publication():
+        report = owner.recovery_publish_report(report)
+        owner.recovery_save_state(
+            "agent_running", execution_stage="post-publication",
+            pending_execution_report=report.as_dict(),
+        )
+        stage = "post-publication"
     product = owner.recovery_product(report.code_base_head)
     classification = product["classification"]
     if classification == "unobservable":
@@ -161,14 +165,8 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
         return
     if classification != "stable":
         remote = expected
-        if stage == "post-publication" or (
-            stage == "publishing"
-            and owner.recovery_has_recorded_publication()
-            and owner.recovery_execution_remote(report.execution_branch)
-            == report.workspace_head
-        ):
+        if stage == "post-publication":
             owner.recovery_publication_proved(str(report.workspace_head))
-            remote = report.workspace_head
         owner.recovery_persist_reconciliation(
             report, product, remote,
         )
@@ -176,27 +174,9 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
             "product generation changed; reconciliation required"
         )
     if stage in {"post-checkpoint", "publishing"}:
-        if report.workspace_head is None or workspace.head != report.workspace_head:
-            raise WorkflowRecoveryError(
-                "execution worktree HEAD does not match the proven checkpoint"
-            )
-        if workspace.dirty:
-            raise WorkflowRecoveryError(
-                "execution worktree is dirty after the proven checkpoint"
-            )
-        remote = owner.recovery_execution_remote(report.execution_branch)
-        if remote == expected and not (
-            stage == "publishing" and owner.recovery_has_recorded_publication()
-        ):
-            if stage == "post-checkpoint":
-                owner.recovery_save_state("agent_running", execution_stage="publishing")
-            owner.recovery_publish_execution(workspace, report.workspace_head, expected)
-            remote = owner.recovery_execution_remote(report.execution_branch)
-        if remote != report.workspace_head:
-            raise WorkflowRecoveryError(
-                "execution remote does not match the proven checkpoint"
-            )
-        owner.recovery_publication_proved(report.workspace_head)
+        if stage == "post-checkpoint":
+            owner.recovery_save_state("agent_running", execution_stage="publishing")
+        report = owner.recovery_publish_report(report)
         owner.recovery_save_state(
             "agent_running",
             execution_stage="post-publication",
@@ -205,17 +185,6 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
         stage = "post-publication"
     if stage == "post-publication":
         owner.recovery_publication_proved(str(report.workspace_head))
-        if report.workspace_head is None or workspace.head != report.workspace_head:
-            raise WorkflowRecoveryError(
-                "execution worktree HEAD changed after publication"
-            )
-        if (
-            owner.recovery_execution_remote(report.execution_branch)
-            != report.workspace_head
-        ):
-            raise WorkflowRecoveryError(
-                "published execution checkpoint is no longer exact"
-            )
         owner.recovery_save_state(
             "agent_running",
             execution_stage="lifecycle",

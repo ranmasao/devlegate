@@ -1,17 +1,21 @@
 # Immutable candidate publication — transitional implementation
 
-**This is incomplete implementation work.** The candidate Git boundary and
-native relations exist, but `ServiceEngine` does not call them. Ordinary service
-runs still use the admitted mutable work-branch/ACK protocol. This document does
-not describe a completed replacement or authorize enabling both protocols.
-The local TODOs in the new modules end when the coordinated production consumer
-replacement is complete.
+**This is incomplete production cutover work.** `ServiceEngine` now publishes
+immutable candidates through its actual owner state-write lock and revision CAS.
+Normal/restart publication, committed source attribution, immediate G3 delivery,
+same-base REWORK and DONE candidate retirement use the native relations. The
+mutable work-branch/ACK producer and transfer predecessor-push producer are
+removed. Remaining disposition/admission/inspection consumers and obsolete test
+fixtures still need coordinated replacement; this is not a completed milestone.
 
 ## Implemented native boundary
 
-Fresh schema 10 adds `candidate` and `execution_source` alongside the existing
+Fresh schema 11 retains `candidate` and `execution_source` alongside the existing
 admission, custody, report/review and delivery relations. Older databases refuse;
 there is no importer, historical row synthesis, or state conversion.
+The cutover refuses provisional schema 10 as well: its resource-operation journal
+could still contain mutable publication obligations. No decoder ignores those
+obligations and then admits a new candidate operation.
 
 | Relation/field | Meaning and writer | Reader/retention |
 | --- | --- | --- |
@@ -73,10 +77,52 @@ Product-source association similarly requires policy assessment and fresh remote
 A→H, A→P and H→P proof, with Git replacement objects disabled. Tracking refs are
 not canonical observations. Neither case publishes another report or decision.
 
-## Admitted producer/consumer audit and remaining substitution
+## Connected production paths
 
-The following paths are still live. **None of these old fields, refs, receipt
-families or tests has been retired by this transitional work.**
+- `_retain_candidate_progress` asserts repository ownership, holds the existing
+  state-write lock, checks the exact persisted coordinator, and advances native
+  source/intent/confirmation/retirement using the observed revision. Failed or
+  ambiguous writes fence further owner writes until restart.
+- `_publish_checkpoint_report` proves exact admission, generation, worker start,
+  worker retirement and checkpoint receipt. Before create it additionally proves
+  the clean current local source. Replay of a committed create intent observes
+  and settles the remote result without requiring the disposable checkout.
+- Reports retain the existing v1 schema with two optional scalar locator fields,
+  `publication_remote` (admitted exact endpoint) and `publication_ref` (ordinary
+  candidate or canonical product ref). H and A remain `workspace_head` and
+  `code_base_head`; `execution_branch` remains the local work address. New live
+  publication/read paths bind this locator to `execution_source`; historical
+  report parsing neither adds fields nor synthesizes native authority.
+- Exact canonical H reachability uses a product locator without a candidate push.
+  An unchanged same-base REWORK can bind the prior confirmed candidate and exact
+  review publication as validation attribution. It still publishes a separate
+  report for its own admission. Neither source availability nor reused attribution
+  asserts project validation success: the reviewer assesses actual SHA/evidence
+  under the existing policy.
+- G3 retains checkpoint/worker proofs and observes the candidate afresh before
+  a new product effect. Already-canonical H and canonical DONE acknowledgement
+  remain independent of missing disposable source availability. Optional cleanup
+  contradiction cannot undo completed delivery.
+- DONE cleanup enumerates native candidate associations of the exact cycle,
+  including intermediates. Existing dependency and canonical-product proofs
+  precede native retirement authorization and leased deletion. Lost delete result
+  re-enters the actual cleanup proof and settles absence without another delete.
+  Open cycles remain SQL blockers. Mixed DONE/discard consumers and disposition
+  cleanup are unfinished; the current conservative DONE guard can retain refs.
+- `ReworkTransfer.require_source` checks the exact retained report/candidate as
+  well as independent local source, worker-retirement and source-pin proofs.
+  Installed transfer C remains an installation fact, not a review candidate.
+  Installation no longer pushes a mutable upstream predecessor.
+- Resource operation journals accept only worker/checkpoint/force-checkpoint
+  effects. The old publication/predecessor receipt reader chain and ACK pin
+  namespace are removed. Frozen upstream-slot projections remain transitional
+  admission/disposition consumers, not permission to publish a mutable ref.
+
+## Historical admitted producer/consumer audit
+
+This table was the pre-cutover inventory. Its producer/receipt rows are historical;
+the connected replacements above supersede them. The outstanding consumer list
+below describes remaining work.
 
 | Existing authority/effect | Actual production path | Necessary replacement |
 | --- | --- | --- |
@@ -102,7 +148,7 @@ families or tests has been retired by this transitional work.**
   remote authority substitution. Review candidate immutability cannot replace them.
 - Active reconciliation and reportless/unlaunched installed transfers can have
   required source H/C with no review candidate. Keep their specifically owned
-  source pins and independent publication receipts until their consumers finish.
+  source pins and independent pin-publication receipts until their consumers finish.
 - RESET/DROP/abandonment execution pins have their own disposition/source readers;
   they are not generation ACKs. Their retirement must be decided by those actual
   readers, not by namespace-wide deletion or ACCEPT alone.
@@ -113,19 +159,34 @@ families or tests has been retired by this transitional work.**
   Terminal product ancestry can retain sufficient endpoints after exact DONE;
   it does not prove availability of every older intermediate source.
 
-The inspected transfer implementation does not establish a need to change
-workspace formation. It establishes a coordinated substitution requirement:
-removing its remote predecessor push alone leaves live source, installed-transfer,
-retry, reset and cleanup readers expecting that receipt. The new boundary remains
-disconnected rather than creating duplicate live authority.
+Remaining work includes advanced-base active reconciliation and its admission
+fields, complete RESET/DROP/abandonment candidate retirement (including mixed
+consumer dispositions), removal of frozen upstream-slot columns/projections,
+cleanup cohort replay, independent export/inspection availability and retention,
+and replacement of obsolete mutable-publication test fixtures. No workspace
+formation change has been established as necessary. These consumers must be
+completed before claiming end-to-end replacement.
 
 ## Validation evidence and limits
 
-The candidate regression file exercises real bare-remote Git effects and real
+The candidate boundary regression file exercises real bare-remote Git effects and real
 SQLite admissions/CAS/constraints. It is intentionally a boundary test, **not**
 proof of actual worker admission/retirement, owner IPC, committed report integrity,
 service transfer/rework, or complete lifecycle integration. Callback substitutions
 in that file do not claim those independent proofs.
+
+`tests/test_candidate_owner.py` additionally runs real ordinary owner admission,
+worker retirement/checkpoint, committed report publication, restart, exact G3 and
+DONE cleanup. Its worker result is supplied by the fixture; SQLite, Git and owner
+CAS/effect operations are real. It covers candidate and H=A locators, exact lost
+create/confirmation cuts with missing disposable checkout, same-H REWORK reuse
+with distinct publication/validation attribution, intermediate-candidate release,
+missing candidate versus product no-op, and lost delete settlement through the
+actual DONE cleanup proof. Focused command outcomes are in the worker report.
+The owner regressions also exercise advanced-base active transfer with a
+report-only original source and its independent retained pin, plus lost candidate
+create settlement before product-drift reconciliation and a resumed successor.
+Pre-intent same-H, foreign and UNKNOWN observations refuse before native writes.
 
 Reproduce the candidate boundary and existing native relation checks with:
 
@@ -159,10 +220,11 @@ publication job remains limited to default/release branches. The disposable
 candidate regression verifies ordinary `ls-remote` branch visibility. No hosted
 CI run was requested, invoked or monitored.
 
-There is **no complete BASE-to-replacement cost comparison yet**. Counting this
-disconnected boundary as a replacement owner run would omit transfer, report,
-delivery, cleanup and indirect SQLite/Git effects. No whole-protocol speedup,
-metadata elimination, report-locator delivery, or end-to-end acceptance is claimed.
+There is **no complete BASE-to-replacement cost comparison yet**. Counting only
+the connected ordinary owner paths would omit remaining disposition/transfer
+consumers and indirect SQLite/Git effects. No whole-protocol speedup or end-to-end
+acceptance is claimed. Ordinary owner ref inventories do demonstrate elimination
+of mutable work upstream and ACK refs, and committed reports expose source locators.
 The final coordinated replacement still needs equivalent disposable publication,
 reuse/no-op, rework/transfer, delivery and retirement/replay traces counting actual
 Git/remote launches, SQL connections/reads/transactions/row effects, ref/file

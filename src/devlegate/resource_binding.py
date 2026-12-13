@@ -36,9 +36,7 @@ from devlegate.runtime_store import (
 )
 
 _OPERATIONS = (
-    "worker", "checkpoint", "publication",
-    "predecessor-publication",
-    "force-checkpoint",
+    "worker", "checkpoint", "force-checkpoint",
 )
 
 
@@ -647,17 +645,16 @@ class ResourceBinding:
         self.require_current()
         if operation not in _OPERATIONS:
             raise ValueError("invalid resource operation")
-        if operation != "predecessor-publication":
-            try:
-                subject = self.store(self.manager).resource_for_execution(
-                    self.intent["execution_id"],
-                )
-            except RuntimeStoreError as error:
-                raise ExecutionWorkspaceError(str(error)) from error
-            if subject.admission is None:
-                raise UnprovenResource(
-                    "implementation operation requires actual execution admission"
-                )
+        try:
+            subject = self.store(self.manager).resource_for_execution(
+                self.intent["execution_id"],
+            )
+        except RuntimeStoreError as error:
+            raise ExecutionWorkspaceError(str(error)) from error
+        if subject.admission is None:
+            raise UnprovenResource(
+                "implementation operation requires actual execution admission"
+            )
         self._effect_directory()
         self._require_settled()
         attempts = self._attempts()
@@ -674,9 +671,7 @@ class ResourceBinding:
                 )
             except RuntimeStoreError as error:
                 raise UnprovenResource(str(error)) from error
-        writer = (_publish_once if operation == "predecessor-publication"
-                  else _write_once)
-        writer(self.directory / f"{name}-intent.json", {
+        _write_once(self.directory / f"{name}-intent.json", {
             **details, "generation": self.intent["generation"],
             "sequence": sequence, "operation": operation,
         })
@@ -706,9 +701,7 @@ class ResourceBinding:
                 )
         if any(details[key] != intent[key] for key in details.keys() & intent.keys()):
             raise ExecutionWorkspaceError("operation result differs from its intent")
-        writer = (_publish_once if operation == "predecessor-publication"
-                  else _write_once)
-        writer(path.with_name(path.name.replace("-intent", "-receipt")), {
+        _write_once(path.with_name(path.name.replace("-intent", "-receipt")), {
             **intent, **details,
         })
 
@@ -744,13 +737,8 @@ class ResourceBinding:
             self._receipt(prior)
 
     def require_checkpoint_for_publication(self, head):
-        """A pending upstream effect does not relax the independent local proof."""
+        """Candidate creation requires the independently proved clean local root."""
         self.require_current()
-        if self.operation_pending("publication"):
-            workspace = self._observe_local(clean=True)
-            if workspace.head != head or self._expected_head() != head:
-                raise ExecutionWorkspaceError("checkpoint changed during publication")
-            return workspace
         workspace = self.require_local(clean=True)
         if workspace.head != head:
             raise ExecutionWorkspaceError("checkpoint changed before publication")
@@ -879,11 +867,7 @@ class ResourceBinding:
     ) -> dict[str, object]:
         """Prove the settled checkpoint outcome instead of inferring it from HEAD."""
         attempts = self._attempts()
-        if self.operation_pending("publication"):
-            for _sequence, _operation, path in attempts[:-1]:
-                self._receipt(path)
-        else:
-            self._require_settled()
+        self._require_settled()
         results = [
             self._receipt(path)
             for _sequence, operation, path in attempts
@@ -904,71 +888,23 @@ class ResourceBinding:
         return receipt
 
     def latest_remote(self, initial: str | None) -> str | None:
+        # TODO: remove the frozen upstream-slot projection when the remaining
+        # reset/abandonment/admission consumers use candidate attribution directly.
         self._require_settled()
-        for _sequence, operation, path in reversed(self._attempts()):
-            if operation in {"publication", "predecessor-publication"}:
-                value = self._receipt(path).get("after")
-                if not isinstance(value, str):
-                    raise ExecutionWorkspaceError(
-                        "invalid independent publication receipt"
-                    )
-                return value
         return initial
 
     def abandonment_remote_authority(self) -> str | None:
-        """Current operational authority, not absolute historical ABA continuity."""
-        return self._remote_authority(allow_pending_publication=False)
-
-    def require_publication_predecessor(self, predecessor: str | None) -> None:
-        """Prove the admitted remote position before any publication effect."""
-        self.require_current()
-        self.require_worker_retirement()
-        if self._remote_authority(allow_pending_publication=True) != predecessor:
-            raise ExecutionWorkspaceError("publication predecessor is unproven")
-
-    def _remote_authority(
-        self, *, allow_pending_publication: bool
-    ) -> str | None:
+        """No operation owns a mutable remote workspace slot after cutover."""
         self._validate_intent()
         self.require_current(retiring=True)
-        attempts = self._attempts()
         if self.is_unlaunched_transfer():
             self.require_unlaunched_install()
         else:
             self.require_worker_retirement()
-            if self.operation_pending("publication"):
-                for _sequence, _operation, path in attempts[:-1]:
-                    self._receipt(path)
-            else:
-                self._require_settled()
-        current = self.intent["prior_remote"]
-        attempts = self._attempts()
-        for index, (_sequence, operation, path) in enumerate(attempts):
-            receipt_path = path.with_name(path.name.replace("-intent", "-receipt"))
-            if not receipt_path.exists():
-                if (
-                    allow_pending_publication
-                    and operation == "publication"
-                    and index == len(attempts) - 1
-                ):
-                    pending = _read(path)
-                    if pending.get("before") != current:
-                        raise ExecutionWorkspaceError(
-                            "pending publication predecessor differs"
-                        )
-                    break
-                raise UnprovenResource(
-                    f"{operation} outcome is unknown: independent receipt missing",
-                    local_proved=True,
-                )
-            if operation in {"publication", "predecessor-publication"}:
-                receipt = self._receipt(path)
-                if receipt.get("before") != current or not isinstance(
-                    receipt.get("after"), str
-                ):
-                    raise ExecutionWorkspaceError("remote publication chain differs")
-                current = receipt["after"]
-        return current
+        self._require_settled()
+        if self.intent["prior_remote"] is not None:
+            raise UnprovenResource("mutable remote workspace authority is obsolete")
+        return None
 
     def prepare(self, *, remote_head: str | None) -> ExecutionWorkspace:
         """Settle only effects covered by the committed exclusive fresh claim."""

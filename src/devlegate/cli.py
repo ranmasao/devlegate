@@ -574,6 +574,8 @@ def _render_execution_inspection(result: dict) -> str:
                          ("Base HEAD", report.get("code_base_head")),
                          ("Admission control HEAD", report.get("control_head")),
                          ("Resource generation", report.get("resource_generation")),
+                         ("Publication remote", report.get("publication_remote")),
+                         ("Publication ref", report.get("publication_ref")),
                          ("Execution branch", report.get("execution_branch")),
                          ("Execution path", report.get("execution_path")),
                          ("Artifact state", artifact.get(

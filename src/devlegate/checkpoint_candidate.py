@@ -7,8 +7,8 @@ This boundary neither forms checkpoints nor authorizes review or resource
 disposal. The owner supplies those independent proofs and commits each scalar
 boundary through its existing state-write lock and revision CAS.
 
-TODO: enable only with the coordinated ServiceEngine/transfer/cleanup consumer
-replacement; it must never run alongside mutable execution publication.
+ServiceEngine commits these boundaries through its state-write lock and revision
+CAS. Local checkpoint/worker effects remain independently receipted.
 """
 
 from collections.abc import Callable

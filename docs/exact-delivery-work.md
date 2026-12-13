@@ -115,10 +115,12 @@ DONE can close its original subject despite a later product contradiction; this
 does not authorize new product/control publication. Optional cleanup still proves
 current product inclusion and independent custody before any retirement.
 
-Checkpoint formation, candidate-publication operation receipts and immutable
-report/review publication retain their existing formats. Missing disposable
+Checkpoint formation and immutable report/review publication retain their existing
+formats. The subsequent [candidate cutover](candidate-publication-work.md) replaces
+publication operation receipts with native source/intent/confirmation and adds
+explicit report source locators. Missing disposable
 refs and checkout cannot veto an independently included H, but missing or
-contradictory checkpoint/publication receipts still refuse. An unpublished H
+contradictory checkpoint/source evidence still refuses. An unpublished H
 requires current exact upstream candidate availability before product intent.
 G2 retirement still proves worker retirement, actual custody/occupancy and
 conditional release independently. These publication/retirement effects are the

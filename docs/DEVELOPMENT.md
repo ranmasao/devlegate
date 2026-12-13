@@ -261,6 +261,8 @@ Install matching CLI and daemon artifacts at a quiescent boundary:
    job. Confirm `service status` for the intended project, including any manual
    stop hold or recovery blocker, before enabling normal scheduling activity.
 
+The following measurements are historical, before immutable candidate publication;
+their mutable publication WAL and ACK references are not the current protocol.
 The held-worker IPC test measured force admission at roughly 0.09–0.10 s and
 owner exit at 1.6–1.8 s locally. A scheduler Git input barrier and a real
 `post-receive` barrier each admitted graceful plus force in about 3 ms, with
