@@ -600,7 +600,7 @@ def test_waiting_rework_refuses_stale_or_unowned_handoff(
     original = Path(source.execution_path)
     (path / "first.txt").write_text("resolved\n")
     digest = source_resolution_digest(path)
-    ref = f"refs/heads/{source.execution_branch}"
+    ref = source.publication_ref
     if change == "product":
         expected = "stale REWORK target"
     elif change == "control":
@@ -613,7 +613,7 @@ def test_waiting_rework_refuses_stale_or_unowned_handoff(
     elif change == "remote":
         git(repo, "push", f"--force-with-lease={ref}:{source.workspace_head}",
             "origin", f"HEAD:{ref}")
-        expected = "upstream predecessor changed"
+        expected = "confirmed candidate disappeared or was replaced"
     elif change == "unretired":
         # Missing independent group retirement must refuse even though the
         # successor's pending state has no worker identity of its own.
@@ -643,7 +643,7 @@ def test_waiting_rework_refuses_stale_or_unowned_handoff(
             restarted, restarted._execution_generation_binding(),
             restarted._state["rework_provenance"],
         )
-        with pytest.raises(ExecutionWorkspaceError, match=expected):
+        with pytest.raises((ExecutionWorkspaceError, DevlegateError), match=expected):
             transaction.prepare()
     assert (path / "first.txt").read_text() == "resolved\n"
     assert git(original, "rev-parse", "HEAD").stdout.strip() == source.workspace_head
@@ -777,6 +777,10 @@ def test_reset_discards_waiting_rework_without_using_candidate(
         run_test_iteration(owner)
     candidate = Path(owner._state["transfer_progress"]["conflict"]["path"])
     (candidate / "first.txt").write_text("unapproved edit\n")
+    retained = owner._runtime_store.cycle_candidates(source.execution_id)
+    assert retained and owner._discard_has_operation_consumer("T-1")
+    assert "ticket_id" not in owner._state["rework_provenance"]
+    assert all(not owner._runtime_store.candidate(item).absent for item in retained)
     with owner._lock():
         if confirmation_recorded:
             command = OperatorCommand(
@@ -808,6 +812,26 @@ def test_reset_discards_waiting_rework_without_using_candidate(
     assert not list(candidate.parent.glob("*.approval.json"))
     assert (candidate / "first.txt").read_text() == "unapproved edit\n"
     assert source in ExecutionReportStore(owner.control_worktree).list("T-1")
+    assert all(owner._runtime_store.candidate(item).absent for item in retained)
+    assert all(not git(owner.repo, "ls-remote", "origin",
+                       owner._runtime_store.candidate(item).ref).stdout
+               for item in retained)
+    current = restarted._state["execution_id"]
+    assert restarted._execution_admission(current).cycle_id != (
+        restarted._execution_admission(source.execution_id).cycle_id
+    )
+    control = restarted.control_worktree
+    git(control, "mv", "kanban/review/T-1.md", "kanban/accepted/T-1.md")
+    git(control, "commit", "-m", "accept fresh execution after reset")
+    git(control, "push", "origin", restarted.control_branch)
+    assert run_test_iteration(restarted) == 0
+    assert (control / "kanban/done/T-1.md").is_file()
+    assert restarted._runtime_store.open_cycle("T-1") is None
+    assert (candidate / "first.txt").read_text() == "unapproved edit\n"
+    assert not git(owner.repo, "ls-remote", "origin",
+                   "refs/heads/devlegate/candidate/*",
+                   "refs/heads/devlegate/work/*",
+                   "refs/devlegate/publication/*").stdout
 
 
 @pytest.mark.parametrize(("point", "timing"), [
@@ -817,11 +841,8 @@ def test_reset_discards_waiting_rework_without_using_candidate(
     ("cas", "before"), ("cas", "after"),
     ("register", "before"), ("register", "after"),
     ("custody", "before"), ("custody", "after"),
-    ("predecessor", "before"), ("predecessor", "after"), ("predecessor", "lost-ack"),
-    ("publication", "before"), ("publication", "after"),
 ])
 def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
-    import devlegate.resource_binding as resources
     import devlegate.runtime as runtime
     from devlegate.runtime_store import SQLiteRuntimeStore
 
@@ -831,7 +852,6 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
     ref = f"refs/heads/{source.execution_branch}"
     calls = []
     original_git = runtime._git
-    original_publish = resources._publish_once
     original_settle = SQLiteRuntimeStore.settle_custody
     fired = False
     state_at_fault = None
@@ -865,20 +885,10 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         elif args[0] == "push":
             if any(arg.endswith(f":{pin}") for arg in args):
                 name = "evidence"
-            elif f"--force-with-lease={ref}:{source.workspace_head}" in args:
-                name = "predecessor"
         def effect():
             return original_git(repo, *args, **kwargs)
 
         return boundary(name, effect) if name else effect()
-
-    def interrupt_record(path, value):
-        name = {
-            "predecessor-publication-receipt.json": "publication",
-        }.get(path.name)
-        if name:
-            return boundary(name, lambda: original_publish(path, value))
-        return original_publish(path, value)
 
     def interrupt_settle(store, *args, **kwargs):
         return boundary("custody", lambda: original_settle(store, *args, **kwargs))
@@ -898,7 +908,6 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         return completed()
 
     monkeypatch.setattr(runtime, "_git", interrupt_git)
-    monkeypatch.setattr(resources, "_publish_once", interrupt_record)
     monkeypatch.setattr(SQLiteRuntimeStore, "settle_custody", interrupt_settle)
     monkeypatch.setattr(owner._workers, "run", worker)
     if timing == "lost-ack":
@@ -912,7 +921,7 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         assert run_test_iteration(restarted) == 0
     assert state_at_fault is not None and launches == [state_at_fault["execution_id"]]
     assert calls.count(point) == (2 if timing == "before" else 1)
-    for effect in ("retire", "cas", "register", "predecessor"):
+    for effect in ("retire", "cas", "register"):
         expected = 2 if timing == "before" and effect == point else 1
         assert calls.count(effect) == expected
     reports = ExecutionReportStore(owner.control_worktree).list("T-1")
@@ -922,7 +931,10 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         state_at_fault["execution_resource_generation"]
     )
     assert new.resource_generation != source.resource_generation
-    for reference, head in ((ref, new.workspace_head), (pin, source.workspace_head)):
+    assert git(owner.repo, "ls-remote", "origin", ref).stdout == ""
+    for reference, head in ((new.publication_ref, new.workspace_head),
+                            (source.publication_ref, source.workspace_head),
+                            (pin, source.workspace_head)):
         remote = git(owner.repo, "ls-remote", "origin", reference).stdout.split()[0]
         assert remote == head
 

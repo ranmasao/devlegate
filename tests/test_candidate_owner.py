@@ -44,6 +44,235 @@ def read_report(owner):
     )
 
 
+def admit_source_consumer(owner, origin, *, failed=False, ticket="T-2",
+                          execution="independent-source", share=True):
+    """Admit an independent exact source at the real owner/SQL boundary."""
+    from _control_support import admit_unprepared_execution
+
+    from devlegate.execution_result import build_execution_report
+    with owner._lock():
+        admit_unprepared_execution(
+            owner, ticket, execution, origin.code_base_head,
+        )
+        git(owner.control_worktree, "push", "origin", owner.control_branch)
+        binding = owner._execution_generation_binding()
+        workspace = binding.prepare()
+        binding.begin_operation("worker", {"start": workspace.head})
+        git(workspace.path, "merge", "--ff-only", origin.workspace_head)
+        binding.finish_operation("worker", {"group_retired": True})
+        binding.record_worker_retirement()
+        binding.begin_operation("checkpoint", {"before": workspace.head})
+        binding.finish_operation("checkpoint", {
+            "before": workspace.head, "after": origin.workspace_head,
+        })
+        report = replace(build_execution_report(
+            execution_id=execution, ticket_id=ticket,
+            code_base_head=origin.code_base_head,
+            control_head=binding.intent["control"],
+            execution_branch=binding.manager.branch,
+            execution_path=str(binding.manager.path),
+            workspace_head=origin.workspace_head,
+            run=WorkerRunResult(
+                1 if failed else 0, None,
+                WorkerClaim("incomplete" if failed else "completed",
+                            "independent source consumer", (), ()),
+                None,
+            ),
+        ), resource_generation=binding.intent["generation"])
+        owner._save_state(
+            "agent_running", execution_stage="publishing", worker_identity=None,
+            execution_start_head=workspace.head,
+            pending_execution_report=report.as_dict(),
+        )
+        if share:
+            owner._checkpoint_candidates().reuse(
+                report.execution_id, origin.execution_id, origin.workspace_head,
+                origin.code_base_head, validation_execution=origin.execution_id,
+                require_checkpoint=lambda: owner._require_checkpoint_authority(report),
+                require_validation=lambda: owner._require_report_source(
+                    origin, available=True,
+                ),
+            )
+        else:
+            report = owner._publish_checkpoint_report(report)
+            owner._save_state(
+                "agent_running", pending_execution_report=report.as_dict(),
+            )
+    return report, binding
+
+
+@pytest.mark.parametrize("cut", [None, "settle-absence"])
+def test_owner_reset_retains_shared_source_until_independent_done(
+    tmp_path, monkeypatch, cut,
+):
+    """Real RESET/DONE effects share H across two native owner admissions.
+
+    The independent consumer is admitted at the owner transaction boundary; the
+    ordinary scheduler intentionally does not select past the first review.
+    This tests the supported association/effect contract, not parallel workers.
+    """
+    from devlegate.ticket_reset import admit, advance
+
+    owner, config = owner_fixture(tmp_path, monkeypatch)
+    assert run_test_iteration(owner) == 0
+    origin = read_report(owner)
+    candidate = owner._runtime_store.candidate(origin.execution_id)
+    report, _binding = admit_source_consumer(owner, origin)
+    with owner._lock():
+        admit(owner, "T-1")
+        advance(owner)
+    assert owner._runtime_store.open_cycle("T-1") is None
+    assert owner._runtime_store.open_cycle("T-2") is not None
+    assert owner._runtime_store.custody(origin.resource_generation)[0] == "released"
+    assert owner._runtime_store.candidate(origin.execution_id) == candidate
+    assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout
+    assert owner._runtime_store.pending_discard_candidates() == ()
+    # RESET has now removed the old review barrier. Publishing the independent
+    # report earlier is correctly refused by the existing serial policy.
+    assert run_test_iteration(owner) == 0
+    published = ExecutionReportStore(owner.control_worktree).read(
+        "T-2", report.execution_id,
+    )
+    assert published.publication_ref == origin.publication_ref
+    assert published.execution_id != origin.execution_id
+    control = owner.control_worktree
+    git(control, "mv", "kanban/review/T-2.md", "kanban/accepted/T-2.md")
+    git(control, "commit", "-m", "accept independent exact consumer")
+    git(control, "push", "origin", owner.control_branch)
+    owner = Devlegate(config)
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail("worker"))
+    if cut is not None:
+        commit = owner._retain_candidate_progress
+
+        def lose(update, source):
+            commit(update, source)
+            if update is not None and update.boundary == cut:
+                raise OwnerLoss("shared candidate absent before local cleanup")
+
+        monkeypatch.setattr(owner, "_retain_candidate_progress", lose)
+        with pytest.raises(OwnerLoss):
+            run_test_iteration(owner)
+        done = git(control, "rev-parse", "HEAD").stdout.strip()
+        owner = Devlegate(config)
+        with owner._lock():
+            owner._retire_integrated_workspace("T-2", published, done)
+    else:
+        assert run_test_iteration(owner) == 0
+    assert (control / "kanban/done/T-2.md").is_file()
+    assert owner._runtime_store.candidate(origin.execution_id).absent
+    assert owner._runtime_store.custody(report.resource_generation)[0] == "released"
+    assert not git(owner.repo, "ls-remote", "origin", candidate.ref).stdout
+
+
+def test_owner_abandonment_refreshes_retained_cleanup_after_shared_consumer_reset(
+    tmp_path_factory, monkeypatch,
+):
+    from test_abandonment import request
+    from test_abandonment_publication import review
+
+    from devlegate.evidence_worker import REPORT_SECTIONS
+
+    owner, config = owner_fixture(tmp_path_factory.mktemp("mixed-ab"), monkeypatch)
+    assert run_test_iteration(owner) == 0
+    origin = read_report(owner)
+    independent, _binding = admit_source_consumer(owner, origin, failed=True)
+    assert run_test_iteration(owner) == 1
+    failed_report = ExecutionReportStore(owner.control_worktree).read(
+        "T-2", independent.execution_id,
+    )
+    assert failed_report.publication_ref == origin.publication_ref
+    request(owner.control_worktree, target="T-1", start_head=origin.code_base_head)
+    git(owner.control_worktree, "add", "kanban")
+    git(owner.control_worktree, "commit", "-m", "request source abandonment")
+    git(owner.control_worktree, "push", "origin", owner.control_branch)
+
+    def analyst(_workspace, _prompt, **kwargs):
+        manifest = kwargs["evidence"].bundle.manifest()
+        text = "\n".join(f"## {name}\nObservations about {name}."
+                         for name in REPORT_SECTIONS)
+        text += "\n" + manifest["manifest_id"]
+        for execution in manifest["executions"]:
+            text += "\n" + execution.get("execution_id", "")
+            text += "\n" + (execution.get("checkpoint") or "")
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "exact source analysis", (), (), text),
+            None,
+        )
+
+    monkeypatch.setattr(owner._workers, "run", analyst)
+    assert run_test_iteration(owner) == 0
+    review(owner)
+    assert run_test_iteration(owner) == 0
+    assert ExecutionReportStore(owner.control_worktree).read(
+        "T-2", independent.execution_id,
+    ) == failed_report
+    assert owner._runtime_store.custody(origin.resource_generation)[0] == "released"
+    assert owner._state["abandonment_cleanup"]["status"] == "retained"
+    assert owner._state["abandonment_cleanup"]["candidates"] == "retained"
+    assert not owner._runtime_store.candidate(origin.execution_id).absent
+    # The failure's control observation became stale during abandonment. Use
+    # supported RESET rather than bypassing retry applicability or reconstituting
+    # an uncommitted report in idle state.
+    from devlegate.ticket_reset import admit, advance
+
+    owner = Devlegate(config)
+    with owner._lock():
+        admit(owner, "T-2")
+        advance(owner)
+    assert owner._runtime_store.candidate(origin.execution_id).absent
+    assert owner._runtime_store.pending_discard_candidates() == ()
+    assert owner._state["abandonment_cleanup"]["status"] == "retained"
+    # RESET settled absence; restart has no candidate callback to wake cleanup.
+    owner = Devlegate(config)
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail("worker"))
+    assert run_test_iteration(owner) == 0
+    assert owner._state["abandonment_cleanup"]["status"] == "retired"
+    assert owner._state["abandonment_cleanup"]["candidates"] == "absent"
+
+
+def test_owner_drop_retains_shared_review_source_and_independent_inspection_pin(
+    tmp_path, monkeypatch,
+):
+    from devlegate.runtime import DevlegateError
+
+    owner, config = owner_fixture(tmp_path, monkeypatch)
+    assert run_test_iteration(owner) == 0
+    origin = read_report(owner)
+    independent, _binding = admit_source_consumer(owner, origin)
+    with pytest.raises(DevlegateError, match="serial boundary"):
+        run_test_iteration(owner)
+    assert owner._state["execution_stage"] == "lifecycle"
+    candidate = owner._runtime_store.candidate(origin.execution_id)
+    with owner._lock():
+        owner._drop_owned("T-2", independent.execution_id)
+    assert owner._runtime_store.open_cycle("T-2") is None
+    assert owner._runtime_store.open_cycle("T-1") is not None
+    assert owner._runtime_store.custody(independent.resource_generation)[0] == (
+        "released"
+    )
+    assert owner._runtime_store.candidate(origin.execution_id) == candidate
+    assert owner._runtime_store.pending_discard_candidates() == ()
+    inspection_pin = owner._drop_evidence_ref("T-2", independent.execution_id)
+    assert git(owner.repo, "show", f"{inspection_pin}:implementation.txt").stdout == (
+        "exact H\n"
+    )
+    control = owner.control_worktree
+    git(control, "mv", "kanban/review/T-1.md", "kanban/accepted/T-1.md")
+    git(control, "commit", "-m", "accept creator after independent DROP")
+    git(control, "push", "origin", owner.control_branch)
+    owner = Devlegate(config)
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail("worker"))
+    assert run_test_iteration(owner) == 0
+    assert (control / "kanban/done/T-1.md").is_file()
+    assert owner._runtime_store.candidate(origin.execution_id).absent
+    assert not git(owner.repo, "ls-remote", "origin", candidate.ref).stdout
+    # DROP's independently receipted pin remains useful after candidate release;
+    # immutable candidate availability never replaced this inspection consumer.
+    assert git(owner.repo, "show", f"{inspection_pin}:implementation.txt").stdout == (
+        "exact H\n"
+    )
+
+
 @pytest.mark.parametrize("zero", [False, True])
 def test_owner_commits_exact_reviewable_source(tmp_path, monkeypatch, zero):
     owner, _config = owner_fixture(tmp_path, monkeypatch, zero=zero)
@@ -722,7 +951,7 @@ def test_reset_candidate_contradiction_preserves_workspace_wip(
     assert owner._runtime_store.open_cycle("T-1") is not None
 
 
-@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("deferred", [False, True, "absence-cut"])
 def test_abandonment_retires_actual_review_candidate_after_terminal_publication(
     tmp_path_factory, monkeypatch, deferred,
 ):
@@ -774,6 +1003,21 @@ def test_abandonment_retires_actual_review_candidate_after_terminal_publication(
         assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout
         owner = Devlegate(config)
         assert owner._state["abandonment_cleanup"]["candidates"] == "retained"
+        if deferred == "absence-cut":
+            commit = owner._retain_candidate_progress
+
+            def lost_refresh(update, source):
+                commit(update, source)
+                if update is not None and update.boundary == "settle-absence":
+                    raise OwnerLoss("absence settled before cleanup refresh")
+
+            monkeypatch.setattr(owner, "_retain_candidate_progress", lost_refresh)
+            with pytest.raises(OwnerLoss):
+                run_test_iteration(owner)
+            assert owner._runtime_store.candidate(report.execution_id).absent
+            owner = Devlegate(config)
+            assert owner._state["abandonment_cleanup"]["status"] == "retained"
+            assert owner._runtime_store.pending_discard_candidates() == ()
         # The real native consumer eligibility now permits idle restart replay.
         # It also refreshes the retained abandonment observation after settlement.
         monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail(

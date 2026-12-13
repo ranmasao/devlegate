@@ -542,7 +542,8 @@ def test_drop_pin_before_disposition_requires_present_authority(
         workspace.head, replay=True,
     )
     if missing == "remote":
-        git(engine.repo, "push", "origin", f":refs/heads/{workspace.branch}")
+        candidate = engine._runtime_store.candidate(command.execution_id)
+        git(engine.repo, "push", "origin", f":{candidate.ref}")
     elif missing == "workspace":
         ExecutionWorkspaceManager(
             engine.repo, engine.execution_worktree_root, command.ticket_id
@@ -591,7 +592,8 @@ def test_dropped_disposition_refuses_missing_settled_pin_receipt(tmp_path, monke
     ref = f"refs/heads/{workspace.branch}"
     assert git(engine.repo, "rev-parse", ref).stdout.strip() == workspace.head
     assert git(
-        engine.repo, "ls-remote", "origin", ref
+        engine.repo, "ls-remote", "origin",
+        engine._runtime_store.candidate(command.execution_id).ref,
     ).stdout.split()[0] == workspace.head
 
 
@@ -630,7 +632,8 @@ def test_drop_ipc_refuses_missing_retirement_and_owner_remains_usable(
         ref = f"refs/heads/{workspace.branch}"
         assert git(engine.repo, "rev-parse", ref).stdout.strip() == workspace.head
         assert git(
-            engine.repo, "ls-remote", "origin", ref
+            engine.repo, "ls-remote", "origin",
+            engine._runtime_store.candidate(command.execution_id).ref,
         ).stdout.split()[0] == workspace.head
     finally:
         stop_event.set()
@@ -681,7 +684,8 @@ def test_drop_owner_refuses_unproven_live_authority(tmp_path, monkeypatch, defec
     assert (disposition is None) == (defect != "disposition")
     assert workspace.path.exists()
     assert git(
-        engine.repo, "ls-remote", "origin", f"refs/heads/{workspace.branch}"
+        engine.repo, "ls-remote", "origin",
+        engine._runtime_store.candidate(command.execution_id).ref,
     ).stdout
 
 
@@ -691,6 +695,7 @@ def test_drop_preserves_ref_moved_at_delete(tmp_path, monkeypatch, location):
         tmp_path, monkeypatch
     )
     ref = f"refs/heads/{workspace.branch}"
+    remote_ref = engine._runtime_store.candidate(command.execution_id).ref
     remote = git(engine.repo, "config", "--get", "remote.origin.url").stdout.strip()
     original = engine._git_runtime
     moved = False
@@ -698,9 +703,10 @@ def test_drop_preserves_ref_moved_at_delete(tmp_path, monkeypatch, location):
     def race(repo, *args, **kwargs):
         nonlocal moved
         local_delete = args[:2] == ("update-ref", "-d") and ref in args
-        remote_delete = args[:1] == ("push",) and f":{ref}" in args
+        remote_delete = args[:1] == ("push",) and f":{remote_ref}" in args
         if not moved and (local_delete if location == "local" else remote_delete):
-            git(engine.repo if location == "local" else remote, "update-ref", ref,
+            git(engine.repo if location == "local" else remote, "update-ref",
+                ref if location == "local" else remote_ref,
                 workspace.base_head)
             moved = True
         return original(repo, *args, **kwargs)
@@ -709,7 +715,8 @@ def test_drop_preserves_ref_moved_at_delete(tmp_path, monkeypatch, location):
     with pytest.raises(DevlegateError):
         engine._drop_owned(command.ticket_id, command.execution_id)
     assert moved
-    observed = git(engine.repo if location == "local" else remote, "rev-parse", ref)
+    observed = git(engine.repo if location == "local" else remote, "rev-parse",
+                   ref if location == "local" else remote_ref)
     assert observed.stdout.strip() == workspace.base_head
 
 
@@ -722,7 +729,6 @@ def test_drop_replay_refuses_replaced_local_ref_after_worktree_removal(
     report, _ = engine._validate_drop_admission(command.ticket_id, command.execution_id)
     engine._persist_drop_intent(report)
     engine._pin_drop_evidence(report)
-    git(engine.repo, "push", "origin", f":refs/heads/{workspace.branch}")
     ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, command.ticket_id
     ).retire(workspace, workspace.head)

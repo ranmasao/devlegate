@@ -184,7 +184,7 @@ def bound_resources(case, *, owner=None):
     binding = ResourceBinding.plan(
         manager, execution_id="2" * 32, base=base, control=head,
         ticket_blob=git(control, "rev-parse", "HEAD:kanban/todo/A-TARGET.md"),
-        remote="origin", remote_head=None,
+        remote="origin",
     )
     if owner is not None:
         from _control_support import admit_binding
@@ -194,7 +194,7 @@ def bound_resources(case, *, owner=None):
         from resource_helpers import commit_resource_plan
 
         commit_resource_plan(binding)
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     binding.begin_operation("worker", {"start": base})
     binding.finish_operation("worker", {"start": base, "group_retired": True})
     binding.record_worker_retirement()
@@ -277,14 +277,14 @@ def test_historical_same_head_report_does_not_select_live_custody(admission_case
     binding = ResourceBinding.plan(
         previous.manager, execution_id="3" * 32, base=previous.intent["base"],
         control=admission_case[3], ticket_blob=previous.intent["ticket_blob"],
-        remote="origin", remote_head=None,
+        remote="origin",
     )
     binding.intent.update(
         predecessor_execution=previous.intent["execution_id"],
         predecessor_generation=previous.intent["generation"],
     )
     commit_resource_plan(binding)
-    binding.prepare_handoff(previous, remote_head=None)
+    binding.prepare_handoff(previous)
     binding.begin_operation("worker", {"start": binding.intent["base"]})
     binding.finish_operation("worker", {"group_retired": True})
     binding.record_worker_retirement()

@@ -998,7 +998,8 @@ def test_running_worker_revalidates_on_clean_product_descendant(
     execution = next((state / "worktrees").glob("*/work/T-1"))
     checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
     execution_remote = git(
-        working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+        working, "ls-remote", "origin",
+        devlegate._runtime_store.candidate(payload["execution_id"]).ref,
     ).stdout.split()[0]
     target = git(publisher, "rev-parse", "HEAD").stdout.strip()
     assert launches == [admitted_base, target]
@@ -1214,7 +1215,8 @@ def test_incompatible_product_holds_exact_checkpoint_without_transformation(
     local_head = git(working, "rev-parse", "HEAD").stdout.strip()
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == checkpoint
     assert (
-        git(working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1")
+        git(working, "ls-remote", "origin",
+            devlegate._runtime_store.candidate(payload["execution_id"]).ref)
         .stdout.split()[0]
         == checkpoint
     )

@@ -117,8 +117,8 @@ def main() -> int:
     if watchdog_fault == "changed-owner":
         original_require = engine._require_execution_generation
 
-        def require(*, clean, remote):
-            original_require(clean=clean, remote=remote)
+        def require(*, clean):
+            original_require(clean=clean)
             if engine._state.get("execution_stage") == "worker-running" and not remote:
                 engine._owned_execution_id = "changed-execution"
 

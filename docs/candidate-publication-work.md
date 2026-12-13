@@ -148,6 +148,8 @@ not canonical observations. Neither case publishes another report or decision.
 - DROP keeps its operation-specific disposition blob and independently receipted
   checkpoint pin. It retires only local workspace/ref custody, closes the exact
   cycle with that immutable disposition, then conditionally retires candidates.
+  Candidate contradictions are screened at admission, before the mutable request
+  receipt; an already-observed contradiction is a refusal, not an uncertain effect.
   A bounded native query resumes unfinished DROP candidate effects after an idle
   restart; completed disposal cannot delete a later occupant or touch a fresh
   execution's resources.
@@ -175,6 +177,31 @@ not canonical observations. Neither case publishes another report or decision.
   bound. Legitimate retention does not block the original discard's completion;
   settled absence does not become recurring idle remote proof work. Unknown or
   conflicting effects selected for retirement still report a hold.
+- Retained abandonment local cleanup has its own replay selection after operation
+  consumers finish, independently of whether a candidate deletion settles on that
+  pass. This covers no-candidate cycles and restart after committed absence but
+  before the cleanup projection refresh. It reuses the historical terminal
+  authorization and exact local receipts; it neither manufactures absence nor
+  releases already-released custody. Blocked contradictions still require explicit
+  retry. REWORK retention derives the source ticket from its admitted previous
+  execution: neither REWORK provenance nor transfer progress has a `ticket_id`
+  column. The same operation-ticket set gates bounded selection and effects.
+  The mixed RESET/DONE owner regression admits an independent exact source through
+  the owner transaction boundary while the creator's review is retained. RESET
+  releases the creator's custody without deleting the shared candidate; after
+  the review barrier is removed the independent execution publishes its own
+  immutable report/locator and reaches exact DONE. A committed-absence restart
+  cut finishes local cleanup with the original authorization. This proves native
+  association and real terminal effects, not concurrent scheduler admission: the
+  normal serial review barrier still refuses earlier independent publication.
+  Additional real owner regressions publish a failed independent consumer before
+  abandonment, retain the shared candidate after creator custody release, then
+  RESET that stale failed consumer. Restart refreshes abandonment cleanup even
+  though RESET already settled candidate absence. DROP/DONE instead disposes the
+  independent lifecycle-blocked consumer first, retains the creator's review
+  source until exact DONE, and proves DROP's separate inspection pin remains
+  readable after candidate release. No test bypasses the serial review barrier,
+  stale retry refusal or independent local source/worker/custody proofs.
 - DONE cleanup cohorts resume candidate retirement before releasing the last
   local ref/custody root, including after immediate cleanup lost a deletion or
   settlement acknowledgement. A prior exact retirement authorization remains

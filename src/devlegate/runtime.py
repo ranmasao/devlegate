@@ -1874,7 +1874,9 @@ class ServiceEngine:
                 "drop is unsafe while reconciliation or accepted integration is pending"
             )
         try:
-            return self._validate_drop_evidence(ticket_id, execution_id)
+            evidence = self._validate_drop_evidence(ticket_id, execution_id)
+            self._require_cycle_candidate_disposal(execution_id)
+            return evidence
         except (ExecutionWorkspaceError, EvidenceError, OSError) as error:
             raise DevlegateError(f"drop authority refused: {error}") from error
 
@@ -3888,13 +3890,7 @@ class ServiceEngine:
             return 0
         if self._state.get("phase") == "idle":
             settled_candidates = False
-            held_tickets = tuple({
-                dependency["ticket_id"]
-                for name in ("rework_provenance", "transfer_progress", "reconciliation",
-                             "automatic_retry", "delivery")
-                if isinstance(dependency := self._state.get(name), dict)
-                and isinstance(dependency.get("ticket_id"), str)
-            })
+            held_tickets = tuple(self._discard_operation_tickets())
             for execution, kind, authority in (
                 self._runtime_store.pending_discard_candidates(held_tickets=held_tickets)
             ):
@@ -4291,7 +4287,22 @@ class ServiceEngine:
             return 0
         retirements = self._state.get("abandonment_retirements") or {}
         for target_id, record in retirements.items():
-            if record["cleanup"]["status"] == "pending":
+            status = record["cleanup"]["status"]
+            if status == "retained":
+                # Local worktrees/pins can outlive the terminal decision even
+                # without a candidate, or after its absence was already settled.
+                # Replay that independent obligation when its actual consumers
+                # finish; a new remote deletion is not the wakeup authority.
+                if self._discard_has_operation_consumer(target_id):
+                    continue
+                execution = record["cycle_execution_id"]
+                if execution is not None and any(
+                    not self._runtime_store.candidate(creator).absent
+                    and not self._runtime_store.candidate_consumers_settled(creator)
+                    for creator in self._runtime_store.cycle_candidates(execution)
+                ):
+                    continue
+            if status in {"pending", "retained"}:
                 self._finish_abandonment(target_id=target_id)
                 return 0
         self._observe_abandonment_admission(ticket_store, control_head, local_head)
@@ -9915,18 +9926,30 @@ class ServiceEngine:
                     removed.stderr.strip() or "cannot retire local execution branch"
                 )
 
-    def _discard_has_operation_consumer(self, ticket_id):
-        if (self._bound_ticket_id() == ticket_id
-                and self._state.get("phase") in {"agent_pending", "agent_running"}):
-            return True
-        for name in ("rework_provenance", "transfer_progress", "reconciliation",
-                     "automatic_retry"):
+    def _discard_operation_tickets(self):
+        held = set()
+        if self._state.get("phase") in {"agent_pending", "agent_running"}:
+            ticket = self._bound_ticket_id()
+            if ticket is not None:
+                held.add(ticket)
+        # REWORK and transfer progress have no ticket_id slot. The admitted
+        # source execution, not a copied field or the current workspace name,
+        # identifies the retained source across installation/restart cuts.
+        rework = self._state.get("rework_provenance")
+        if isinstance(rework, dict):
+            held.add(self._execution_admission(
+                rework["previous_execution_id"],
+            ).ticket_id)
+        for name in ("reconciliation", "automatic_retry", "delivery"):
             dependency = self._state.get(name)
-            if (isinstance(dependency, dict)
-                    and dependency.get("ticket_id") == ticket_id):
-                return True
-        pending = snapshot_integration(self._state.get("delivery"))
-        return pending is not None and pending.ticket_id == ticket_id
+            if isinstance(dependency, dict) and isinstance(
+                dependency.get("ticket_id"), str,
+            ):
+                held.add(dependency["ticket_id"])
+        return held
+
+    def _discard_has_operation_consumer(self, ticket_id):
+        return ticket_id in self._discard_operation_tickets()
 
     def _retire_discard_candidates(self, execution_id, *, kind, authority):
         """Finish the native remote effect after an exact operation closes a cycle.
@@ -10014,7 +10037,6 @@ class ServiceEngine:
         validated = self._validate_drop_admission(ticket_id, execution_id)
         assert validated is not None
         report, workspace = validated
-        self._require_cycle_candidate_disposal(execution_id)
         self._persist_drop_intent(report)
         self._pin_drop_evidence(report)
         self._retire_drop_workspace(report, workspace)
@@ -13315,10 +13337,6 @@ class ServiceEngine:
 
     def recovery_workspace(self):
         return self._execution_workspace_for_recovery()
-
-    def recovery_has_pending_publication(self) -> bool:
-        candidate = self._runtime_store.candidate(str(self._state.get("execution_id")))
-        return candidate is not None and not candidate.confirmed
 
     def recovery_has_recorded_publication(self) -> bool:
         return self._runtime_store.execution_source(

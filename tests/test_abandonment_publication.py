@@ -90,6 +90,44 @@ def review(engine, disposition="accept", *, tamper=None):
     return head, path
 
 
+def test_retained_local_cleanup_replays_without_any_candidate(tmp_path, monkeypatch):
+    """The replay wakeup is independent of candidate effects or their callbacks.
+
+    This withholds the operation gate to exercise the cleanup projection; it is
+    not evidence of admitting another operation concurrently with abandonment.
+    """
+    engine, config, _calls, binding, _target = setup_analysis(
+        tmp_path, monkeypatch, owned=True,
+    )
+    assert run_test_iteration(engine) == 0
+    review(engine)
+    with monkeypatch.context() as held:
+        held.setattr(engine, "_discard_has_operation_consumer", lambda _ticket: True)
+        assert run_test_iteration(engine) == 0
+    record = engine._state["abandonment_retirements"]["A-TARGET"]
+    assert record["cleanup"]["status"] == "retained"
+    assert binding.manager.path.exists()
+    assert binding.custody()[0] == "current"
+    assert engine._runtime_store.cycle_candidates("2" * 32) == ()
+    assert engine._runtime_store.pending_discard_candidates() == ()
+
+    engine = ServiceEngine(config)
+    assert run_test_iteration(engine) == 0
+    record = engine._state["abandonment_retirements"]["A-TARGET"]
+    assert record["cleanup"]["status"] == "retired"
+    assert record["cleanup"]["candidates"] == "absent"
+    assert not binding.manager.path.exists()
+    assert binding.custody()[0] == "released"
+    # A later occupant is not part of the old terminal authorization. Settled
+    # replay neither re-releases custody nor removes that new local ref.
+    git(engine.repo, "update-ref", binding.intent["ref"], binding.intent["base"])
+    assert run_test_iteration(ServiceEngine(config)) == 0
+    assert git(engine.repo, "rev-parse", binding.intent["ref"]) == (
+        binding.intent["base"]
+    )
+    assert binding.custody()[0] == "released"
+
+
 @pytest.mark.parametrize("resource", [
     "absent", "dirty-owned", "unbound", "foreign", "remote", "pin",
 ])
@@ -366,7 +404,7 @@ def test_independent_pins_retire_with_local_custody_and_replay(
         successor = ResourceBinding.plan(
             manager, execution_id="3" * 32, base=advanced, control=control_head,
             ticket_blob=git(control, "rev-parse", "HEAD:kanban/todo/A-TARGET.md"),
-            remote="origin", remote_head=None,
+            remote="origin",
         )
         from _control_support import admit_binding
 

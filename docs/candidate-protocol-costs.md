@@ -49,6 +49,102 @@ SQLite pages, WAL bytes, lock occupancy or disk IO.
 
 ## Paired observations
 
+### Additional forward-product and refusal workloads
+
+`--scenarios forward` measures H=A publication followed by an independently
+advanced canonical product before acceptance. The utility asserts exact H
+ancestry, DONE, unchanged forward product tip and retired work/candidate refs;
+it allows the baseline's retained ACK refs and records them honestly. Run the
+same command against both source trees, using fresh fixture/output paths. The
+completed forward-product samples were:
+
+| Interval | Seconds BASE / replacement | Git | Remote calls | Connections / reads BASE → replacement | B/C/R BASE → replacement | Row effects |
+| --- | ---: | ---: | ---: | --- | --- | ---: |
+| Publication | 6.039 / 2.772 | 381 / 303 | 17 / 15 | 194/1543 → 191/1536 | 100/20/1 → 105/22/1 | 34 / 37 |
+| Forward-product delivery + retirement | 2.645 / 1.850 | 338 / 287 | 19 / 12 | 102/846 → 115/953 | 64/22/0 → 69/21/0 | 26 / 26 |
+| Settled replay | .245 / .165 | 31 / 31 | 2 / 2 | 7/60 → 8/67 | 7/4/0 → 7/4/0 | 6 / 6 |
+
+Publication created 11 metadata files on BASE and five on the replacement;
+later intervals created/changed/removed none. Trace2 Git/child starts were
+414/39 → 329/32, 344/30 → 290/22 and 33/6 on both sides. Remote command
+counts (fetch/ls-remote/push) were 4/11/2 → 4/10/1, 2/15/2 → 2/9/1 and
+2/0/0 on both sides. BASE retained its local and remote publication ACK after
+DONE; replacement retained neither candidate nor ACK. Both retained canonical
+product/control refs, with H available through forward product ancestry.
+Fixture setup and independent forward-product commit are outside these intervals.
+
+`--scenarios foreign unknown` are **replacement-only** reset/refusal workloads.
+Each starts from a real published candidate and dirty local worktree, admits
+RESET, attempts advancement three times, then restores exact availability and
+finishes RESET. Every attempt asserts unchanged candidate identity, open cycle,
+preserved WIP and a durable blocker; release asserts settled absence and queued
+reset. UNKNOWN is injected at the remote observation API, not an actual transport
+outage, so its counts omit a failed `ls-remote` launch. These are not equivalent
+baseline guarantees and no baseline result is fabricated.
+
+| Interval | Seconds foreign / UNKNOWN | Git | Remote calls | Connections/reads | B/C/R | Row effects |
+| --- | ---: | ---: | ---: | --- | --- | ---: |
+| Admission + first refusal | .389 / .358 | 45 / 44 | 3 / 2 | 30/249 | 18/5/0 | 3 |
+| Second refusal | .153 / .119 | 16 / 15 | 1 / 0 | 14/113 | 7/1/0 | 1 |
+| Third refusal | .162 / .141 | 16 / 15 | 1 / 0 | 14/113 | 7/1/0 | 1 |
+| Release after exact availability restored | 2.204 / 1.996 | 290 / 290 | 22 / 22 | 122/1006 | 63/16/0 | 20 |
+
+These intervals include assertion reads (one Git status plus native candidate
+and cycle reads; release also reads exact remote absence). Repeated foreign
+attempts therefore perform one actual remote observation apiece, rather than
+being relabeled retained or skipped as settled. Each refusal writes one blocker
+row effect; no metadata file changes and no Git mutation occur. Release creates
+two independent local reset pin files, retains exact disposition evidence, and
+removes the candidate with a lease; local/remote work refs and remote ACKs are
+absent afterward. The output's complete inventories and trace2 vectors retain
+the indirect calls. Restoring the remote ref in the foreign scenario is a fixture
+operator action outside measurement, not an automatic production repair.
+
+These observations reinforce the residual-cost conclusion below: fewer local
+Git launches/files do not establish a general remote-call or latency reduction.
+The protocol deliberately retains fresh failure-path observations and extra
+native reads. This slice does not redesign persistent connections.
+
+`--scenarios held-transfer` now exercises an actual admitted REWORK conflict,
+operation-held source selection, authorized RESET, restart into a fresh cycle,
+then ACCEPT/DONE and settled replay. It asserts the conflict really exists,
+keeps unapproved manual WIP through RESET/reopening, verifies distinct cycle
+attribution and final product ancestry/DONE/ref inventories. These paired owner
+measurements cover real operation-held roots and sequential RESET/DONE
+dispositions; they do **not** prove a candidate shared by simultaneous consumer
+cycles with mixed dispositions.
+
+| Interval | Seconds BASE / replacement | Git | Remote calls | Connections/reads BASE → replacement | B/C/R BASE → replacement | Row effects |
+| --- | ---: | ---: | ---: | --- | --- | ---: |
+| Initial publication | 2.617 / 3.407 | 382 / 342 | 17 / 17 | 194/1543 → 223/1777 | 100/20/1 → 113/23/1 | 34 / 40 |
+| Actual REWORK conflict | 1.099 / 1.274 | 141 / 146 | 7 / 7 | 53/437 → 73/587 | 30/8/1 → 35/8/1 | 15 / 15 |
+| Held selection (replacement only) | .003 | 0 | 0 | 3/21 | 0/0/0 | 0 |
+| RESET held transfer | 1.766 / 1.933 | 319 / 319 | 15 / 24 | 137/1188 → 170/1425 | 95/21/0 → 100/21/0 | 16 / 21 |
+| Reopened publication | 2.515 / 3.211 | 384 / 344 | 17 / 17 | 194/1543 → 223/1777 | 99/20/1 → 112/23/1 | 25 / 31 |
+| Exact delivery + retirement | 1.815 / 1.972 | 343 / 304 | 23 / 22 | 107/893 → 144/1186 | 68/23/0 → 80/24/0 | 28 / 32 |
+| Settled replay | .169 / .166 | 31 / 31 | 2 / 2 | 7/60 → 8/67 | 7/4/0 → 7/4/0 | 6 / 6 |
+
+The held-selection interval invokes the real owner's operation-ticket extraction
+and native pre-bound query, not an idle iteration or a 101-disposition fixture.
+It adds no Git, transaction or row effect. Conflict intervals include assertion
+reads of source availability. Both sides retain the actual source work ref and
+remote review source while the transfer is pending. RESET creates two local pin
+metadata files on both sides, removes the review source/work refs, and retains
+the independent execution pin plus manual conflict scratch. Reopening creates
+11 BASE / five replacement metadata files, and a distinct replacement candidate.
+DONE removes that candidate; the old RESET execution pin and scratch WIP survive.
+Remote work/ACK refs are absent in the replacement throughout. BASE retains its
+ordinary ACKs. No metadata file is changed/removed in these measured intervals.
+
+The inventory calls all retained non-work/control/abandonment files “metadata”;
+the 18 files created by the conflict include disposable clone index/object files,
+not 18 operational receipts. Trace2 Git/child starts for conflict, RESET,
+reopened publication, delivery and replay are respectively 150/13 → 155/13,
+250/19 → 280/31, 418/40 → 378/40, 361/42 → 326/41 and 33/6 on both sides.
+RESET's remote commands are 3/10/2 → 3/19/2 (fetch/ls-remote/push): the extra
+fresh candidate proofs are visible residual cost, not hidden by an asserted
+general performance improvement.
+
 Local paired fixture samples; the replacement candidate-bearing scenarios were
 repeated after adding the native DONE eligibility filter. Times include
 instrumentation and concurrent host load and are from those final observations.
@@ -177,14 +273,71 @@ Retirement monotonically updates its retained authorization/absence facts instea
 The table's row-effect counts include those updates and coordinator/index effects,
 not just INSERT row-count deltas.
 
-## Limits still requiring evidence
+## Retained dispositions and actual owner selection
 
-This comparison covers normal publication, H=A, reuse, advanced-base transfer,
-delivery, retirement and a real lost-delete restart. It does **not** yet measure
-mixed-disposition owner cohorts, a 101-retained-source owner idle workload,
-operation-held deferred consumers, or repeated foreign/UNKNOWN cleanup attempts.
-The SQL pre-bound filtering regression is not substituted for those owner costs.
-Nor does this sample measure canonical-forward H no-op separately from H=A,
-real worker process cost, hosted CI, network/provider latency, GC or packing cost.
-The script is retained to reproduce and extend these same proof boundaries;
-remaining cases and final whole-assignment validation are still required.
+`--scenarios retained-101` is a replacement-only workload. It uses the regression's
+lower-boundary native owner admission helper for independently attributed exact
+source consumers. These are not parallel scheduler admissions: the actual serial
+review barrier refuses their lifecycle publication while the creator is in review.
+Each then runs real owner DROP, including immutable disposition/report evidence,
+worker/custody/source/pin checks, local retirement and native cycle closure. No
+SQL row, trigger, custody release, terminal result or remote observation is faked.
+Supplied worker/checkpoint evidence belongs to fixture setup at the same native
+boundary as the owner regressions; this is not a measurement of worker process
+execution or ordinary workspace formation for 101 workers.
+
+The original review holds the candidate used by 101 closed DROP consumer cycles.
+An independently created same-H candidate is dropped with a real cut after native
+closure and before candidate release. Restart's ordinary owner iteration must
+select and remove only that eligible candidate, past the 101 retained dispositions.
+The utility asserts the native pending selection, both candidate outcomes and
+exact remote absence. Actual ACCEPT/DONE of the original creator then releases
+the last shared candidate. No candidate/work/ACK refs remain remotely; ordinary
+product/control ancestry and the independent DROP pins/dispositions remain.
+
+| Interval | Seconds | Git | Remote calls | Connections/reads | B/C/R | Row effects |
+| --- | ---: | ---: | ---: | --- | --- | ---: |
+| Original publication | 3.143 | 342 | 17 | 223/1777 | 113/23/1 | 40 |
+| Populate 101 real retained DROP dispositions | 266.596 | 24848 | 1818 | 15556/123539 | 7272/1111/101 | 1920 |
+| Eligible source and DROP closure cut | 2.740 | 300 | 21 | 196/1552 | 90/13/1 | 23 |
+| Restart owner selects eligible effect | .313 | 51 | 5 | 20/158 | 9/2/0 | 4 |
+| Creator exact delivery + final release | 2.696 | 357 | 24 | 127/1007 | 73/28/0 | 37 |
+
+Remote fetch/ls-remote/push counts respectively are 4/11/2, 404/1313/101,
+4/15/2, 0/4/1 and 3/18/3. Trace2 Git/child starts are 376/40, 28397/3044,
+349/44, 57/6 and 358/43. The population interval includes the lower-boundary
+fixture's control push launches and deliberate failed lifecycle attempts; its
+101 rollback statements are not 101 failed terminal effects. It inserts 101
+each of cycle, execution, execution-source, resource intent/admission/custody and
+cycle-discard, creates 707 independent worker/checkpoint/pin metadata files and
+202 local disposition/inspection refs. Eligible preparation creates seven more
+files and two local refs. Selection and delivery create/change/remove no metadata
+files. After final delivery there are 102 DROP disposition refs and 102 exact
+inspection pins, with neither disposable work ref; these have independent readers
+and are not remote publication ACKs. Full before/after inventories remain in JSON.
+Selection includes its explicit outcome/assertion reads; it is a complete owner
+iteration with an eligible effect, not the SQL-only filter's isolated cost.
+
+There is no equivalent BASE independent candidate-consumer guarantee, so this
+workload does not claim a baseline latency/remote-call comparison. The mixed owner
+regressions additionally cover RESET/DONE with committed-absence restart,
+ABANDONMENT retained by a real failed consumer then released by that consumer's
+RESET, and DROP/DONE with independently readable pin retention. The abandonment
+case settles candidate absence through RESET, restarts with no candidate pending
+work, and verifies that the retained local cleanup projection still becomes retired.
+
+### Fixture choice and limits
+
+An earlier attempted ordinary-loop 101-source workload fast-forwarded a worker's local
+work ref to old H after RESET. The owner correctly refused it at post-worker
+`require_local`: the ref differed from its independent generation receipt. This
+was not a successful measurement. Fresh RESET workspaces start at the
+product base; ordinary owner checkpoint formation also attributes newly created
+commits to their execution. Neither changing that formation nor forging resource
+receipts is an acceptable way to manufacture equal-H retained cycles for a cost
+fixture. That unsupported fixture was replaced by the explicit lower-boundary
+source-admission / actual DROP / ordinary owner-selection workload above.
+These samples do not measure real worker process cost, hosted CI,
+network/provider latency, GC or packing cost.
+The script is retained to reproduce these same proof boundaries. Hosted validation
+on the actual published checkpoint remains independently reviewer-owned.

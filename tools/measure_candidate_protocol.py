@@ -106,7 +106,8 @@ def main():
     parser.add_argument("--inventories", action="store_true")
     parser.add_argument("--scenarios", nargs="+", default=[
         "ordinary", "zero", "reuse", "transfer", "lost-delete",
-    ], choices=("ordinary", "zero", "reuse", "transfer", "lost-delete"))
+    ], choices=("ordinary", "zero", "forward", "reuse", "transfer", "lost-delete",
+                "foreign", "unknown", "held-transfer", "retained-101"))
     args = parser.parse_args()
     if args.summarize:
         for path in args.summarize:
@@ -177,7 +178,7 @@ def main():
             owner = Devlegate(config)
 
             def worker(workspace, _prompt, **_kwargs):
-                if scenario != "zero":
+                if scenario not in {"zero", "forward"}:
                     (workspace.path / "implementation.txt").write_text("exact H\n")
                 return WorkerRunResult(
                     0, None, WorkerClaim("completed", "measured candidate", (), ()),
@@ -206,7 +207,8 @@ def main():
                         words = words[2:] if words[0] in {"-c", "-C"} else words[1:]
                     commands[words[0]] += count
                 events = [json.loads(line)
-                          for line in trace_path.read_text().splitlines()]
+                          for line in (trace_path.read_text().splitlines()
+                                       if trace_path.exists() else [])]
                 results.append({
                     "scenario": scenario, "boundary": label, "outcome": outcome,
                     "seconds": elapsed, "git_launches": sum(trace.git.values()),
@@ -229,6 +231,206 @@ def main():
                 args.output.write_text(json.dumps(results, indent=2) + "\n")
 
             measure("publication", lambda: run_test_iteration(owner))
+            if scenario == "retained-101":
+                from test_candidate_owner import OwnerLoss, admit_source_consumer
+
+                from devlegate.runtime import DevlegateError
+
+                origin = ExecutionReportStore(owner.control_worktree).read(
+                    "T-1", owner._state["execution_id"],
+                )
+
+                def blocked_consumer(**kwargs):
+                    report, _binding = admit_source_consumer(owner, origin, **kwargs)
+                    try:
+                        run_test_iteration(owner)
+                    except DevlegateError as error:
+                        assert "serial boundary" in str(error)
+                    else:
+                        raise AssertionError(
+                            "independent review crossed serial barrier",
+                        )
+                    assert owner._state["execution_stage"] == "lifecycle"
+                    return report
+
+                def populate_dispositions():
+                    for index in range(101):
+                        report = blocked_consumer(execution=f"retained-{index:03d}")
+                        with owner._lock():
+                            owner._drop_owned("T-2", report.execution_id)
+                    assert owner._runtime_store.pending_discard_candidates() == ()
+                    assert not owner._runtime_store.candidate(
+                        origin.execution_id,
+                    ).absent
+                    return "101-real-DROP-dispositions-held-by-creator-review"
+
+                measure("populate-retained-dispositions", populate_dispositions)
+                eligible = None
+
+                def prepare_eligible():
+                    nonlocal eligible
+                    eligible = blocked_consumer(
+                        ticket="T-3", execution="zz-eligible", share=False,
+                    )
+
+                    def lost_release(*_args, **_kwargs):
+                        raise OwnerLoss("DROP closed before candidate release")
+
+                    with pytest.MonkeyPatch.context() as cut:
+                        cut.setattr(owner, "_retire_discard_candidates", lost_release)
+                        with owner._lock():
+                            try:
+                                owner._drop_owned("T-3", eligible.execution_id)
+                            except OwnerLoss:
+                                return "eligible-DROP-closed-before-remote-release"
+                    raise AssertionError("DROP release cut not reached")
+
+                measure("eligible-source-and-disposition-cut", prepare_eligible)
+                assert eligible is not None
+                pending = owner._runtime_store.pending_discard_candidates()
+                assert len(pending) == 1 and pending[0][:2] == ("zz-eligible", "drop")
+                owner = Devlegate(config)
+
+                def select_eligible():
+                    assert run_test_iteration(owner) == 0
+                    assert owner._runtime_store.candidate(eligible.execution_id).absent
+                    assert not owner._runtime_store.candidate(
+                        origin.execution_id,
+                    ).absent
+                    assert owner._runtime_store.pending_discard_candidates() == ()
+                    assert not git(repo, "ls-remote", "origin",
+                                   eligible.publication_ref).stdout
+                    return "eligible-DROP-released-beyond-101-retained-dispositions"
+
+                measure("owner-selects-eligible", select_eligible)
+            if scenario == "held-transfer":
+                from devlegate.runtime import WorkspacePreparationBlockedError
+                from devlegate.ticket_reset import admit, advance
+
+                report = ExecutionReportStore(owner.control_worktree).read(
+                    "T-1", owner._state["execution_id"],
+                )
+                candidate_protocol = hasattr(owner._runtime_store, "candidate")
+                review_ref = (report.publication_ref if candidate_protocol else
+                              f"refs/heads/{report.execution_branch}")
+                publish_rework(owner, report)
+                (repo / "implementation.txt").write_text("conflicting product\n")
+                git(repo, "add", "implementation.txt")
+                git(repo, "commit", "-m", "conflict with measured source")
+                git(repo, "push", "origin", "main")
+
+                def held_transfer():
+                    try:
+                        run_test_iteration(owner)
+                    except WorkspacePreparationBlockedError:
+                        pass
+                    else:
+                        raise AssertionError("transfer did not retain a conflict")
+                    assert owner._state["transfer_progress"]["conflict"]
+                    if candidate_protocol:
+                        assert owner._discard_has_operation_consumer("T-1")
+                        assert not owner._runtime_store.candidate(
+                            report.execution_id,
+                        ).absent
+                    assert git(repo, "ls-remote", "origin", review_ref).stdout
+                    return "operation-held-review-source"
+
+                measure("transfer-conflict", held_transfer)
+                conflict = Path(owner._state["transfer_progress"]["conflict"]["path"])
+                (conflict / "implementation.txt").write_text("unapproved manual WIP\n")
+
+                def held_selection():
+                    held = tuple(owner._discard_operation_tickets())
+                    assert held == ("T-1",)
+                    assert owner._runtime_store.pending_discard_candidates(
+                        held_tickets=held,
+                    ) == ()
+                    return "no-eligible-discard-effect"
+
+                if candidate_protocol:
+                    measure("operation-held-selection", held_selection)
+
+                def reset_conflict():
+                    with owner._lock():
+                        admit(owner, "T-1")
+                        advance(owner)
+                    if candidate_protocol:
+                        assert owner._runtime_store.candidate(
+                            report.execution_id,
+                        ).absent
+                    assert owner._runtime_store.open_cycle("T-1") is None
+                    assert owner._state["ticket_reset"]["status"] == "queued"
+                    assert (conflict / "implementation.txt").read_text() == (
+                        "unapproved manual WIP\n"
+                    )
+                    return "reset-retired-review-source-preserved-manual-WIP"
+
+                measure("reset-held-transfer", reset_conflict)
+                owner = Devlegate(config)
+                patch.setattr(owner._workers, "run", worker)
+                measure("reopened-publication", lambda: run_test_iteration(owner))
+                assert owner._execution_admission().cycle_id != (
+                    owner._execution_admission(report.execution_id).cycle_id
+                )
+                assert (conflict / "implementation.txt").read_text() == (
+                    "unapproved manual WIP\n"
+                )
+            if scenario in {"foreign", "unknown"}:
+                import devlegate.checkpoint_candidate as candidate_git
+                from devlegate.git import GitObservationError
+                from devlegate.runtime import DevlegateError
+                from devlegate.ticket_reset import admit, advance
+
+                execution = owner._state["execution_id"]
+                candidate = owner._runtime_store.candidate(execution)
+                binding = owner._execution_generation_binding()
+                (binding.manager.path / "unfinished.txt").write_text("retained WIP\n")
+                before_status = git(
+                    binding.manager.path, "status", "--porcelain",
+                ).stdout
+                if scenario == "foreign":
+                    git(repo, "push", "--force", "origin",
+                        f"{binding.intent['base']}:{candidate.ref}")
+                original_observe = candidate_git.remote_ref
+
+                def unknown(*_args, **_kwargs):
+                    raise GitObservationError("measurement UNKNOWN")
+
+                def refused_reset():
+                    with owner._lock():
+                        if owner._state.get("ticket_reset") is None:
+                            admit(owner, "T-1")
+                        try:
+                            advance(owner)
+                        except (DevlegateError, GitObservationError):
+                            pass
+                    assert owner._runtime_store.candidate(execution) == candidate
+                    assert owner._runtime_store.open_cycle("T-1") is not None
+                    assert git(binding.manager.path, "status",
+                               "--porcelain").stdout == before_status
+                    assert owner._state["ticket_reset"]["blocker"]
+                    return "refused-with-WIP-and-intent"
+
+                with pytest.MonkeyPatch.context() as observation:
+                    if scenario == "unknown":
+                        observation.setattr(candidate_git, "remote_ref", unknown)
+                    for attempt in range(3):
+                        measure(f"refusal-{attempt + 1}", refused_reset)
+                assert candidate_git.remote_ref is original_observe
+                if scenario == "foreign":
+                    git(repo, "push", "--force", "origin",
+                        f"{candidate.checkpoint}:{candidate.ref}")
+
+                def release_reset():
+                    with owner._lock():
+                        advance(owner)
+                    assert owner._runtime_store.candidate(execution).absent
+                    assert owner._state["ticket_reset"]["status"] == "queued"
+                    assert not git(repo, "ls-remote", "origin", candidate.ref).stdout
+                    return "reset-released"
+
+                measure("release-after-refusal", release_reset)
+                continue
             if scenario in {"reuse", "transfer"}:
                 report = ExecutionReportStore(owner.control_worktree).read(
                     "T-1", owner._state["execution_id"],
@@ -242,8 +444,13 @@ def main():
             git(control, "commit", "-m", "accept exact measured checkpoint")
             git(control, "push", "origin", "devlegate/control")
             exact_report = ExecutionReportStore(control).read(
-                "T-1", owner._state["execution_id"],
+                "T-1", (origin.execution_id if scenario == "retained-101"
+                        else owner._state["execution_id"]),
             )
+            if scenario == "forward":
+                advance_product(repo)
+                forward_tip = git(repo, "rev-parse", "HEAD").stdout.strip()
+                assert forward_tip != exact_report.workspace_head
             if scenario == "lost-delete":
                 import devlegate.runtime as runtime
 
@@ -282,7 +489,23 @@ def main():
                 measure("restart-retirement", restart_cleanup)
             else:
                 measure("delivery-and-retirement", lambda: run_test_iteration(owner))
-            measure("settled-replay", lambda: run_test_iteration(owner))
+            if scenario == "retained-101":
+                assert owner._runtime_store.candidate(origin.execution_id).absent
+            assert (control / "kanban/done/T-1.md").is_file()
+            product_tip = git(repo, "ls-remote", "origin",
+                              "refs/heads/main").stdout.split()[0]
+            assert git(repo, "merge-base", "--is-ancestor",
+                       exact_report.workspace_head, product_tip).returncode == 0
+            if scenario == "forward":
+                assert product_tip == forward_tip
+            assert not git(repo, "ls-remote", "origin",
+                           "refs/heads/devlegate/work/*",
+                           "refs/heads/devlegate/candidate/*").stdout
+            if hasattr(owner._runtime_store, "candidate"):
+                assert not git(repo, "ls-remote", "origin",
+                               "refs/devlegate/publication/*").stdout
+            if scenario != "retained-101":
+                measure("settled-replay", lambda: run_test_iteration(owner))
     return 0
 
 

@@ -167,11 +167,14 @@ def test_done_cleanup_recovery_after_process_loss_before_state_clear(
         run_test_iteration(engine)
 
     assert engine._state.get("delivery", {}).get("ticket_id") == "T-1"
+    candidate_ref = engine._runtime_store.candidate(
+        engine._state["execution_id"],
+    ).ref
     execution_path = engine.execution_worktree_root / "work" / "T-1"
     assert execution_path.is_dir()
     assert resolve_commit(engine.repo, "refs/heads/devlegate/work/T-1") is not None
     assert git(
-        working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+        working, "ls-remote", "origin", candidate_ref
     ).stdout
 
     # Synchronization may advance applicability past DONE before its local
@@ -194,7 +197,7 @@ def test_done_cleanup_recovery_after_process_loss_before_state_clear(
     assert not execution_path.exists()
     assert resolve_commit(engine.repo, "refs/heads/devlegate/work/T-1") is None
     assert (
-        git(working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1").stdout
+        git(working, "ls-remote", "origin", candidate_ref).stdout
         == ""
     )
 
@@ -239,8 +242,9 @@ def test_hosted_cleanup_recovers_after_published_done_before_retirement(
     execution_path = engine.execution_worktree_root / "work" / "T-1"
     assert execution_path.is_dir()
     assert resolve_commit(engine.repo, "refs/heads/devlegate/work/T-1") is not None
+    report = ExecutionReportStore(control).list("T-1")[0]
     assert git(
-        working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+        working, "ls-remote", "origin", report.publication_ref
     ).stdout
     assert (control / "kanban/done/T-1.md").is_file()
 
@@ -256,7 +260,7 @@ def test_hosted_cleanup_recovers_after_published_done_before_retirement(
                     working,
                     "ls-remote",
                     "origin",
-                    "refs/heads/devlegate/work/T-1",
+                    report.publication_ref,
                 ).stdout
             )
         )
@@ -654,7 +658,7 @@ def test_resolving_reconciliation_restart_recovers_retained_report(
             execution,
             "ls-remote",
             "origin",
-            f"refs/heads/{reconciliation['execution_branch']}",
+            restarted._runtime_store.candidate(reconciliation["execution_id"]).ref,
         ).stdout.split()[0]
         == checkpoint
     )
