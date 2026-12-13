@@ -12,6 +12,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from devlegate.candidate_identity import (
+    CANDIDATE_SCHEMA,
+    Candidate,
+    CandidateUpdate,
+    ExecutionSource,
+)
+
 # These declarations are also the fresh-schema boundary. No conversion of an
 # older operational database is permitted, including a partially created schema.
 _ADMISSION_SCHEMA = {
@@ -735,7 +742,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 9
+    schema_version = 10
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -790,7 +797,7 @@ class SQLiteRuntimeStore:
         ).fetchone()
         if authority is None:
             raise RuntimeStoreError("runtime database authority schema is incomplete")
-        declarations = _ADMISSION_SCHEMA | _RESOURCE_SCHEMA
+        declarations = _ADMISSION_SCHEMA | _RESOURCE_SCHEMA | CANDIDATE_SCHEMA
         observed = dict(connection.execute(
             "SELECT name, sql FROM sqlite_master WHERE name IN ("
             + ", ".join("?" for _ in declarations) + ")", tuple(declarations),
@@ -829,7 +836,9 @@ class SQLiteRuntimeStore:
                 "repository TEXT NOT NULL"
                 ")"
             )
-            for declaration in (_ADMISSION_SCHEMA | _RESOURCE_SCHEMA).values():
+            for declaration in (
+                _ADMISSION_SCHEMA | _RESOURCE_SCHEMA | CANDIDATE_SCHEMA
+            ).values():
                 connection.execute(declaration)
         if version != SQLiteRuntimeStore.schema_version:
             connection.execute(
@@ -1469,6 +1478,92 @@ class SQLiteRuntimeStore:
     def publication(self, execution_id: str) -> ReportPublication | None:
         return self._read_publication(execution_id)
 
+    def candidate(self, creating_execution: str) -> Candidate | None:
+        if not self.path.exists():
+            return None
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                "SELECT creating_execution, checkpoint, ref, confirmed, "
+                "retirement_kind, retirement_control, absent FROM candidate "
+                "WHERE creating_execution = ?", (creating_execution,),
+            ).fetchone()
+            return None if row is None else Candidate(*row)
+        finally:
+            connection.close()
+
+    def execution_source(self, execution_id: str) -> ExecutionSource | None:
+        if not self.path.exists():
+            return None
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                "SELECT execution_id, checkpoint, effective_base, candidate_execution, "
+                "product_ref, product_tip, validation_execution FROM execution_source "
+                "WHERE execution_id = ?", (execution_id,),
+            ).fetchone()
+            return None if row is None else ExecutionSource(*row)
+        finally:
+            connection.close()
+
+    def advance_candidate(
+        self, state: dict[str, object], update: CandidateUpdate | None, *,
+        expected_revision: str, source: ExecutionSource | None = None,
+    ) -> None:
+        """Commit exact source attribution/intent before its independent Git effect."""
+        if not expected_revision:
+            raise RuntimeStoreError("candidate requires owner revision CAS")
+        if update is not None and update.boundary == "create" and (
+            source is None or source.execution_id != update.creating_execution
+            or source.candidate_execution != update.creating_execution
+            or source.checkpoint != update.checkpoint
+        ):
+            raise RuntimeStoreError(
+                "candidate create requires its exact source association",
+            )
+        self._replace(
+            state, expected_revision=expected_revision, candidate=update, source=source,
+        )
+
+    @staticmethod
+    def _record_candidate(
+        connection: sqlite3.Connection, update: CandidateUpdate,
+    ) -> None:
+        if update.boundary == "create":
+            connection.execute(
+                "INSERT INTO candidate (creating_execution, checkpoint, ref, "
+                "absent_before_create) VALUES (?, ?, ?, 1)",
+                (update.creating_execution, update.checkpoint, update.ref),
+            )
+            return
+        if update.boundary == "confirm":
+            result = connection.execute(
+                "UPDATE candidate SET confirmed = 1 WHERE creating_execution = ? "
+                "AND retirement_kind IS NULL", (update.creating_execution,),
+            )
+        elif update.boundary == "authorize-retirement":
+            if update.retirement_kind is None or update.retirement_control is None:
+                raise RuntimeStoreError(
+                    "candidate retirement requires exact authorization",
+                )
+            result = connection.execute(
+                "UPDATE candidate SET retirement_kind = ?, retirement_control = ? "
+                "WHERE creating_execution = ? AND confirmed = 1",
+                (update.retirement_kind, update.retirement_control,
+                 update.creating_execution),
+            )
+        elif update.boundary == "settle-absence":
+            result = connection.execute(
+                "UPDATE candidate SET absent = 1 WHERE creating_execution = ? "
+                "AND retirement_kind IS NOT NULL", (update.creating_execution,),
+            )
+        else:
+            raise RuntimeStoreError("unknown candidate effect boundary")
+        if result.rowcount != 1:
+            raise RuntimeStoreError("candidate effect has no exact eligible subject")
+
     def _cycle_publications(
         self, connection: sqlite3.Connection, latest_execution_id: str,
         *, newest_only: bool = False,
@@ -1609,6 +1704,8 @@ class SQLiteRuntimeStore:
         release_resources: tuple[str, ...] = (),
         cancel_resources: tuple[str, ...] = (),
         delivery: DeliveryUpdate | None = None,
+        candidate: CandidateUpdate | None = None,
+        source: ExecutionSource | None = None,
     ) -> dict[str, object] | None:
         if "accepted_integration" in state:
             raise RuntimeStoreError("obsolete accepted integration aggregate")
@@ -1628,6 +1725,18 @@ class SQLiteRuntimeStore:
                     "runtime state generation changed before intent commit"
                 )
             revision = 1 if row is None else row[0] + 1
+            if candidate is not None or source is not None:
+                if expected_revision is None:
+                    raise RuntimeStoreError("candidate requires owner revision CAS")
+                if candidate is not None:
+                    self._record_candidate(connection, candidate)
+                if source is not None:
+                    connection.execute(
+                        "INSERT INTO execution_source VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (source.execution_id, source.checkpoint, source.effective_base,
+                         source.candidate_execution, source.product_ref,
+                         source.product_tip, source.validation_execution),
+                    )
             if delivery is not None:
                 if expected_revision is None:
                     raise RuntimeStoreError("delivery requires owner revision CAS")
