@@ -18,9 +18,32 @@ and exact-active-execution reads.
 
 Ticket follow starts with the existing coherent committed observer and immutable
 report/artifact checks. It selects active execution through
-`SQLiteRuntimeStore.observe_operation()`: the durable admission supplies ticket
+`SQLiteRuntimeStore.observe_ticket_logs()`: the durable admission supplies ticket
 and execution identity; only `agent_pending`/`agent_running` count as active.
 An immutable admission alone is not proof of a currently active worker.
+
+That read includes the ticket's retained admissions in the **same SQLite read
+transaction and connection** as the active binding. Initial selection pins an
+admission boundary before reading committed history; it does not replay older
+reportless logs. At subsequent deadlines one recursive relational query walks
+back from cycle latest executions to the previously observed cycle tips. It
+returns only new admissions, including attempts that ended without reports
+entirely between samples or during an observation outage. There is one extra
+read statement per lifecycle observation, no per-attempt connection/schema
+probe, and no new persistent state. The trace counts the recursive `WITH` read
+as a SELECT as well as a total statement.
+
+Immutable predecessor links order attempts within a cycle. The one-open-cycle
+constraint and irreversible closure put a continuing observed cycle before a
+new cycle. When several previously unseen cycles arrive together, distinct
+admitted control commits on the sampled first-parent history can establish their
+order (one transition-only `rev-list`, never periodic Git). SQLite has no
+cross-cycle predecessor. If their control observations are identical or not on
+that history, the reader refuses with `cannot establish chronology across
+unsampled admission cycles; no cross-cycle predecessor or distinct first-parent
+control boundary`. It does not sort IDs, timestamps, query rows or filenames.
+Admission order and committed report publication order must have a unique,
+consistent combined ordering; ambiguous or contradictory evidence fails.
 
 At subsequent lifecycle deadlines the follower requests ordinary ticket inspection
 over the existing project Unix socket. `dispatch_read_only` →
@@ -49,8 +72,9 @@ is only one Git process and no tree enumeration, parsing or history walk.
 The existing `report_publication`/review relations retain exact facts about
 admitted executions; `live_publications` traverses the **open cycle's admission
 order**. Ticket logs instead span cycles and use **first-parent publication
-order**, including historical reports outside relation coverage and reportless
-departures. Those relations neither prove coverage of that history nor detect
+order**, including historical reports outside relation coverage. Admission
+chains additionally establish newly observed reportless attempts. Those relations
+neither prove coverage of the entire historical publication inventory nor detect
 alteration/removal in a newer committed snapshot. They are consequently not a
 replacement inventory/chronology authority for this reader. Initial/history
 selection and changed control observations retain the coherent committed path.
@@ -60,13 +84,16 @@ ordering or mutable-checkout rematerialization can supply publication chronology
 
 Outgoing cursors remain open through reportless departure and idle/review. The
 follower drains outgoing bytes before handoff, opens the exact next log once,
-and waits for delayed log/report creation. Retry/reset/rework and owner restart
+and waits for delayed log/report creation. A delayed intermediate log holds back
+later logs to preserve order; a still-missing attributable log at terminal
+settlement fails rather than silently dropping it. Retry/reset/rework and owner restart
 do not reset byte positions. Terminal state is taken only from verified committed
 evidence; stale samples are never used to declare completion after a failed read.
 
 ## Observation outages and operator output
 
-After exact identity establishment, narrowly classified process/read availability
+After ticket identity establishment (including a resolved empty TODO/backlog
+ticket waiting for its first admission), narrowly classified process/read availability
 errors (including Git launch `ENOENT`, and SQLite busy/locked/cannot-open/I/O
 errors) retain the cursor and retry at the lifecycle cadence. SQLite extended
 error codes are classified by their primary code. IPC loss uses the independent
@@ -114,7 +141,8 @@ project resolution and `_logs_command`) with `--follow --all --suppress-markers`
 a disposable real Git/SQLite history containing two reports,
 an active third execution and five appended records. It measures startup,
 active, transition to review, unchanged review, a required Git-launch outage,
-recovery/new execution, new report and final done. The owner-backed variant uses
+recovery/two unsampled reportless attempts plus a new active execution, new report
+and final done. The owner-backed variant uses
 the real `ServiceEngine` inspection handler and real authenticated Unix IPC;
 the producer is gated rather than running the scheduler concurrently. The
 outage stops that endpoint and injects `ENOENT` at `subprocess.Popen` for Git.
@@ -182,29 +210,38 @@ latencies; do not treat short intervals as sustained host performance traces.
 
 | Phase / route | Seconds | Git | SQL connections | SELECT / PRAGMA / statements | IPC | Other effects |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Startup / stopped | .072 | 8 | 1 | 7 / 3 / 11 | 0 | 1 inventory, 1 history, 2 parses, 3 opens |
-| Startup / owner | .044 | 8 | 1 | 7 / 3 / 11 | 0 | 1 inventory, 1 history, 2 parses, 3 opens |
-| Active + appends / stopped | 2.211 | 1 | 1 | 7 / 3 / 11 | 0 | none |
-| Active + appends / owner | 2.217 | 0 | 2 | 12 / 5 / 20 | 1 | none |
-| Review transition / stopped | 2.215 | 3 | 1 | 5 / 3 / 9 | 0 | 1 inventory |
-| Review transition / owner | 2.220 | 3 | 2 | 10 / 5 / 18 | 1 | 1 inventory |
-| Unchanged review / stopped | 2.211 | 1 | 1 | 5 / 3 / 9 | 0 | none |
-| Unchanged review / owner | 2.208 | 0 | 2 | 10 / 5 / 18 | 1 | none |
-| Required launch outage / stopped | 4.414 | 2 attempts | 2 | 10 / 6 / 18 | 0 | none |
-| Required launch outage / owner endpoint stopped | 4.415 | 2 attempts | 2 | 10 / 6 / 18 | 0 | none |
-| New execution after recovery / stopped | 2.213 | 1 | 1 | 7 / 3 / 11 | 0 | 1 log open |
-| New execution after recovery / owner | 2.210 | 0 | 2 | 12 / 5 / 20 | 1 | 1 log open |
-| New report / stopped | 2.221 | 5 | 1 | 5 / 3 / 9 | 0 | 1 inventory, 1 history, 1 parse |
-| New report / owner | 2.224 | 5 | 2 | 10 / 5 / 18 | 1 | 1 inventory, 1 history, 1 parse |
-| Done transition / stopped | .412 | 3 | 1 | 5 / 3 / 9 | 0 | 1 inventory |
-| Done transition / owner | .215 | 3 | 2 | 10 / 5 / 18 | 1 | 1 inventory |
+| Startup / stopped | .042 | 8 | 1 | 8 / 3 / 12 | 0 | 1 inventory, 1 history, 2 parses, 3 opens |
+| Startup / owner | .036 | 8 | 1 | 8 / 3 / 12 | 0 | 1 inventory, 1 history, 2 parses, 3 opens |
+| Active + appends / stopped | 2.212 | 1 | 1 | 8 / 3 / 12 | 0 | none |
+| Active + appends / owner | 2.255 | 0 | 2 | 13 / 5 / 21 | 1 | none |
+| Review transition / stopped | 2.220 | 3 | 1 | 6 / 3 / 10 | 0 | 1 inventory |
+| Review transition / owner | 2.221 | 3 | 2 | 11 / 5 / 19 | 1 | 1 inventory |
+| Unchanged review / stopped | 2.212 | 1 | 1 | 6 / 3 / 10 | 0 | none |
+| Unchanged review / owner | 2.207 | 0 | 2 | 11 / 5 / 19 | 1 | none |
+| Required launch outage / stopped | 4.418 | 2 attempts | 2 | 12 / 6 / 20 | 0 | none |
+| Required launch outage / owner endpoint stopped | 4.413 | 2 attempts | 2 | 12 / 6 / 20 | 0 | none |
+| Three admissions after recovery / stopped | 2.214 | 2 | 2 | 16 / 6 / 24 | 0 | 3 log opens |
+| Three admissions after recovery / owner | 2.215 | 0 | 4 | 26 / 10 / 42 | 2 | 3 log opens |
+| New report / stopped | 2.216 | 5 | 1 | 6 / 3 / 10 | 0 | 1 inventory, 1 history, 1 parse |
+| New report / owner | 2.219 | 5 | 2 | 11 / 5 / 19 | 1 | 1 inventory, 1 history, 1 parse |
+| Done transition / stopped | 1.611 | 3 | 1 | 6 / 3 / 10 | 0 | 1 inventory |
+| Done transition / owner | 1.415 | 3 | 2 | 11 / 5 / 19 | 1 | 1 inventory |
+
+These updated measurements include intermediate admission discovery. The retained
+BASE evidence above used only one recovery successor; its healthy startup,
+active/review and report fixture shapes remain equivalent. The new three-attempt
+transition has extra log opens and, in this sample, straddled two observation
+deadlines. Neither those extra observations nor producer work are hidden in the
+healthy steady-state rates.
 
 Outage entries count failed launch **attempts**; no Git child was created for
 those two `ENOENT` failures. Each produced one degraded diagnostic. Ordered output
-was exactly the three initial records, five appends, `outage bytes`, and `next`.
+was exactly the three initial records, five appends, `outage bytes`,
+`intermediate one`, `intermediate two`, and `next`.
 No outgoing log was reopened and no old report was reparsed. Maximum observed
-byte latency was .100 s stopped / .112 s owner; next execution appeared .810 /
-.721 s after admission and restoration. Done discovery was .412 / .215 s after
+byte latency was .100 s stopped / .110 s owner; the final new execution appeared
+.105 / .115 s after admission and restoration, after both intermediate logs.
+Done discovery was 1.611 / 1.415 s after
 publication. Sampling phase affects transition latency; these are observations,
 not strict microbenchmark thresholds.
 
@@ -230,6 +267,15 @@ retention, recovery, execution-follow isolation, and the 60-second sustained
 failure outcome. Existing committed alteration/removal/chronology, malformed
 requested versus unrelated evidence, delayed-log/report, retry/reset/rework,
 terminal drain, snapshot-tail parity and interruption regressions remain active.
+New real-SQLite/log deterministic cases admit and end multiple reportless and
+reported attempts with no intervening follower sample, with and without Git/SQL
+outages, delayed intermediate log creation, old-cursor departure, reset across
+cycles and terminal settlement. They assert the actual `sqlite3.connect` calls
+occur at 0, 2, 4, 6, 8 and 10 seconds, each exact log opens once, old reportless
+history and arbitrary filenames are not adopted, and ordered raw output has no
+duplicates. Empty-ticket tests cover both recovery to a first admission and
+sustained unavailable failure. Cross-cycle tests cover proved first-parent order
+and truthful refusal where the retained facts cannot distinguish cycles.
 
 Install matching CLI and owner artifacts only under the existing quiescent
 upgrade procedure in [Development](DEVELOPMENT.md#lifecycle-outcomes-and-quiescent-upgrade).

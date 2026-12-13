@@ -648,6 +648,7 @@ class OperationalObservation:
     revision: str
     admission: ExecutionAdmission | None
     cycle_closed: bool | None
+    ticket_admissions: tuple[ExecutionAdmission, ...] = ()
 
 
 class RuntimeStore(Protocol):
@@ -852,7 +853,9 @@ class SQLiteRuntimeStore:
             if connection is not None:
                 connection.close()
 
-    def _read(self) -> OperationalObservation:
+    def _read(
+        self, *, ticket_id: str | None = None, after: tuple[str, ...] = (),
+    ) -> OperationalObservation:
         if not self._path.exists():
             return OperationalObservation({"phase": "idle"}, "missing", None, None)
         connection = None
@@ -898,6 +901,9 @@ class SQLiteRuntimeStore:
                     ).fetchone()[0])
             return OperationalObservation(
                 state, f"sqlite:{revision}", admission, closed,
+                () if ticket_id is None else self._ticket_log_admissions(
+                    connection, ticket_id, after,
+                ),
             )
         except RuntimeStoreError:
             raise
@@ -918,6 +924,33 @@ class SQLiteRuntimeStore:
 
     def observe_operation(self) -> OperationalObservation:
         return self._read()
+
+    @staticmethod
+    def _ticket_log_admissions(connection, ticket_id, after):
+        boundary = ("VALUES " + ", ".join("(?)" for _ in after)
+                    if after else "SELECT NULL WHERE 0")
+        return tuple(ExecutionAdmission(*row) for row in connection.execute(
+            "WITH RECURSIVE boundary(execution_id) AS (" + boundary + "), "
+            "new(execution_id) AS ("
+            "SELECT latest_execution_id FROM cycle WHERE ticket_id = ? "
+            "AND latest_execution_id NOT IN boundary UNION ALL "
+            "SELECT e.predecessor_id FROM execution e JOIN new n USING (execution_id) "
+            "WHERE e.predecessor_id IS NOT NULL AND e.predecessor_id NOT IN boundary) "
+            "SELECT e.execution_id, e.cycle_id, c.ticket_id, e.admitted_control, "
+            "e.admitted_spec_blob, e.admitted_base, e.predecessor_id "
+            "FROM new JOIN execution e USING (execution_id) "
+            "JOIN cycle c USING (cycle_id)", (*after, ticket_id),
+        ))
+
+    def observe_ticket_logs(
+        self, ticket_id: str, *, after: tuple[str, ...] = (),
+    ) -> OperationalObservation:
+        """Coherent active binding and retained admissions; no log/result inference.
+
+        Predecessors order attempts only within a cycle. Neither query row order
+        nor cycle IDs establish chronology between closed cycles.
+        """
+        return self._read(ticket_id=ticket_id, after=after)
 
     @staticmethod
     def pending_delivery(connection: sqlite3.Connection) -> dict[str, object] | None:

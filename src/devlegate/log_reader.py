@@ -68,7 +68,7 @@ def _temporarily_unavailable(error):
 
 
 class _ObservationRetry:
-    """Bounded recovery only after an exact log identity is established."""
+    """Bounded recovery after a ticket or exact log identity is established."""
 
     def __init__(self):
         self.since = None
@@ -118,9 +118,13 @@ def service_unit(state_dir: Path, state_key: str) -> str:
 def _active_state(state_dir: Path, state_key: str) -> ExecutionAdmission | None:
     try:
         observation = SQLiteRuntimeStore(state_dir, state_key).observe_operation()
-        state = observation.state
     except RuntimeStoreError as error:
         raise LogReaderError(str(error)) from error
+    return _active_admission(observation)
+
+
+def _active_admission(observation):
+    state = observation.state
     if not isinstance(state, dict) or state.get("phase") not in {
         "agent_pending",
         "agent_running",
@@ -530,7 +534,9 @@ class _TicketControlObservation:
         return report
 
 
-def _observe_ticket_lifecycle(observation, state_dir, state_key, ticket_id):
+def _observe_ticket_lifecycle(
+    observation, state_dir, state_key, ticket_id, *, after=(),
+):
     """Use a live owner's attributed generation, or an exact committed fallback.
 
     Inspection is handled outside the owner's repository slot and does no Git.
@@ -538,7 +544,15 @@ def _observe_ticket_lifecycle(observation, state_dir, state_key, ticket_id):
     verified by the committed observer. An unavailable/stale index cannot attest
     to HEAD, so stopped services and coverage gaps retain the bounded fallback.
     """
-    active = _active_ticket_execution(state_dir, state_key, ticket_id)
+    try:
+        runtime = SQLiteRuntimeStore(state_dir, state_key).observe_ticket_logs(
+            ticket_id, after=after,
+        )
+    except RuntimeStoreError as error:
+        raise LogReaderError(str(error)) from error
+    admission = _active_admission(runtime)
+    active = (admission.execution_id if admission is not None
+              and admission.ticket_id == ticket_id else None)
     socket = RuntimeLocator(observation.control, state_dir, state_key).socket_path
     owner_head = None
     if socket.exists():
@@ -561,7 +575,7 @@ def _observe_ticket_lifecycle(observation, state_dir, state_key, ticket_id):
         state, reports = observation.state, observation.reports
     else:
         state, reports = observation.observe()
-    return active, state, reports
+    return active, state, reports, runtime.ticket_admissions
 
 
 def _active_ticket_execution(
@@ -580,10 +594,15 @@ def _execution_header(execution: str, conclusion: str | None) -> str:
 
 def _ticket_selection(
     state_dir, state_key, control_worktree, ticket_id, lines, workflow_paths,
-    *, observation=None,
+    *, observation=None, runtime=None,
 ):
     """Select one chronological snapshot, with a single global line budget."""
-    active = _active_ticket_execution(state_dir, state_key, ticket_id)
+    if runtime is None:
+        active = _active_ticket_execution(state_dir, state_key, ticket_id)
+    else:
+        admission = _active_admission(runtime)
+        active = (admission.execution_id if admission is not None
+                  and admission.ticket_id == ticket_id else None)
     if observation is None:
         state = _ticket_observation(control_worktree, ticket_id, workflow_paths)
         reports = _ordered_ticket_reports(control_worktree, ticket_id, active)
@@ -681,22 +700,106 @@ def follow_ticket(
         return 130
 
 
+def _new_attempt_order(admissions, known, observation):
+    """Admission chains prove order, not IDs, query order or log names."""
+    fresh = {a.execution_id: a for a in admissions if a.execution_id not in known}
+    cycles = {}
+    for admission in fresh.values():
+        cycles.setdefault(admission.cycle_id, {})[admission.execution_id] = admission
+    previous_cycles = {a.cycle_id for a in known.values()}
+    continuing = [cycle for cycle in cycles if cycle in previous_cycles]
+    new = [cycle for cycle in cycles if cycle not in previous_cycles]
+    if len(continuing) > 1:
+        raise LogReaderError("contradictory admission cycle continuation")
+    if len(new) > 1:
+        # There is no cross-cycle predecessor in SQLite. Distinct committed
+        # admission observations on first-parent history can establish the order;
+        # identical observations cannot distinguish reportless reset cycles.
+        controls = {cycle: cycles[cycle][cycle].admitted_control for cycle in new}
+        try:
+            history = observe_git(observation.control, "rev-list", "--first-parent",
+                                  observation.head).stdout.splitlines()
+        except (OSError, subprocess.SubprocessError) as error:
+            raise LogReaderError("cannot observe admission cycle chronology") from error
+        positions = {commit: index for index, commit in enumerate(reversed(history))}
+        if (len(set(controls.values())) != len(new)
+                or not set(controls.values()) <= positions.keys()):
+            raise LogReaderError(
+                "cannot establish chronology across unsampled admission cycles; "
+                "no cross-cycle predecessor or distinct first-parent control boundary"
+            )
+        new.sort(key=lambda cycle: positions[controls[cycle]])
+    ordered = []
+    for cycle in continuing + new:
+        remaining = cycles[cycle].copy()
+        while remaining:
+            ready = [a for a in remaining.values()
+                     if a.predecessor_id is None or a.predecessor_id in known
+                     or a.predecessor_id in ordered]
+            if len(ready) != 1:
+                raise LogReaderError("incomplete or contradictory admission chronology")
+            admission = ready[0]
+            ordered.append(admission.execution_id)
+            del remaining[admission.execution_id]
+    return ordered
+
+
+def _merge_attempt_order(*sequences):
+    """Combine publication and admission order only when the result is provable."""
+    predecessors = {}
+    for sequence in sequences:
+        previous = None
+        for execution in sequence:
+            predecessors.setdefault(execution, set())
+            if previous is not None:
+                predecessors[execution].add(previous)
+            previous = execution
+    ordered = []
+    while predecessors:
+        ready = [execution for execution, before in predecessors.items() if not before]
+        if len(ready) != 1:
+            raise LogReaderError("inconsistent or ambiguous execution chronology")
+        execution = ready[0]
+        ordered.append(execution)
+        del predecessors[execution]
+        for before in predecessors.values():
+            before.discard(execution)
+    return ordered
+
+
 def _follow_ticket(
     state_dir, state_key, control_worktree, ticket_id, lines, workflow_paths,
     *, markers, final_marker, observation,
 ):
+    try:
+        runtime = SQLiteRuntimeStore(state_dir, state_key).observe_ticket_logs(
+            ticket_id,
+        )
+    except RuntimeStoreError as error:
+        raise LogReaderError(str(error)) from error
     state, active, selected, cursor = _ticket_selection(
         state_dir, state_key, control_worktree, ticket_id, lines, workflow_paths,
-        observation=observation,
+        observation=observation, runtime=runtime,
     )
     terminal_states = {"done": "done (integrated)", "abandoned": "abandoned"}
     printed: set[str] = set()
     current = active
-    pending: dict[str, None] = {}
-    initial_observation = (active, state, observation.reports)
+    known = {a.execution_id: a for a in runtime.ticket_admissions}
+    queue = []
+    initial_observation = (
+        active, state, observation.reports, runtime.ticket_admissions,
+    )
     next_observation = _monotonic()
     retry = _ObservationRetry()
     conclusions = {}
+
+    def observe_next():
+        predecessors = {a.predecessor_id for a in known.values()}
+        boundary = tuple(e for e in known if e not in predecessors)
+        result = _observe_ticket_lifecycle(
+            observation, state_dir, state_key, ticket_id, after=boundary,
+        )
+        return result, _new_attempt_order(result[3], known, observation)
 
     def emit(execution, conclusion, records):
         if markers:
@@ -736,59 +839,44 @@ def _follow_ticket(
                 continue
             if initial_observation is not None:
                 result, initial_observation = initial_observation, None
+                fresh = []
             else:
-                result = retry.attempt(
-                    lambda: _observe_ticket_lifecycle(
-                        observation, state_dir, state_key, ticket_id,
-                    ), established=current is not None or bool(printed),
-                )
+                sampled = retry.attempt(observe_next, established=True)
+                result, fresh = sampled if sampled is not None else (None, [])
             next_observation = _monotonic() + _OBSERVATION_INTERVAL
             if result is None:
                 _sleep(_POLL_INTERVAL)
                 continue
-            active, state, reports = result
+            active, state, reports, admissions = result
             terminal = state in terminal_states
             conclusions = {r.execution_id: r.result.conclusion for r in reports}
-            later_reports = [
-                execution for execution in conclusions
-                if execution not in printed and execution not in (current, active)
-            ]
-            if current is not None and current != active:
-                # Observe departure first, then drain the retiring log before
-                # emitting any newer header. Retain the cursor through idle so
-                # a restart or a late report cannot reopen it at the beginning.
+            known.update((a.execution_id, a) for a in admissions)
+            report_order = [e for e in conclusions if e not in printed and e != current]
+            admission_order = [e for e in fresh if e not in printed and e != current]
+            if active is not None and active not in printed and active != current:
+                if active not in admission_order and active not in queue:
+                    admission_order.append(active)
+            queue = _merge_attempt_order(queue + admission_order, report_order)
+            while True:
                 drain_current(conclusions, ended=terminal)
-                if active is not None or later_reports:
-                    if cursor is not None:
-                        cursor.close()
-                        cursor = None
-                        printed.add(current)
-                    else:
-                        pending[current] = None
-                    current = None
+                if current is not None:
+                    # Preserve ordering while an admitted log is delayed. Never
+                    # silently skip it to print a later attempt or completion.
+                    if cursor is None:
+                        if terminal:
+                            raise LogReaderError("execution log not found: " + str(
+                                execution_log_path(state_dir, state_key, current)))
+                        break
+                    if not queue or current == active:
+                        break
+                    cursor.close()
+                    cursor = None
+                    printed.add(current)
+                if not queue:
+                    break
+                current = queue.pop(0)
 
-            for execution in tuple(pending):
-                if execution == active or execution in later_reports:
-                    del pending[execution]
-                    continue
-                path = execution_log_path(state_dir, state_key, execution)
-                if _log_exists(path):
-                    emit(execution, None, _read_file(path, None))
-                    printed.add(execution)
-                    del pending[execution]
-
-            for execution in later_reports:
-                path = execution_log_path(state_dir, state_key, execution)
-                if not terminal and not _log_exists(path):
-                    continue
-                emit(execution, conclusions[execution], _read_file(path, None))
-                printed.add(execution)
-
-            if active is not None and active not in printed:
-                current = active
-                drain_current(conclusions, ended=terminal)
-
-            if terminal:
+            if terminal and not queue:
                 if markers and final_marker:
                     print(f"\n===== ticket {ticket_id}: {terminal_states[state]} =====")
                 return 0

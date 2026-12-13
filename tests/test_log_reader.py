@@ -43,7 +43,9 @@ def lifecycle_gates(monkeypatch):
     monkeypatch.setattr("devlegate.log_reader._monotonic", lambda: next(ticks))
 
 
-def _admit_execution(state, execution, ticket="ticket", key="key"):
+def _admit_execution(
+    state, execution, ticket="ticket", key="key", *, admitted_control="a" * 40,
+):
     store = SQLiteRuntimeStore(state, key)
     store.probe()
     cycle = store.open_cycle(ticket)
@@ -59,7 +61,7 @@ def _admit_execution(state, execution, ticket="ticket", key="key"):
         {"phase": "agent_running", "execution_id": execution,
          "execution_resource_generation": generation},
         AdmissionRequest(
-            execution, ticket, "a" * 40, "b" * 40, "c" * 40,
+            execution, ticket, admitted_control, "b" * 40, "c" * 40,
             cycle_id=cycle.cycle_id if cycle is not None else None,
         ), expected_revision=revision,
         resource=ResourceAuthorization(

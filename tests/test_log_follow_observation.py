@@ -18,6 +18,7 @@ import pytest
 from service_harness import LiveService
 from test_log_reader import (
     _WORKFLOW,
+    _admit_execution,
     _admit_log,
     _commit_reports,
     _git,
@@ -73,7 +74,7 @@ def test_real_follower_trace(tmp_path, monkeypatch, capsys, request, owner):
             effects["connections"] += 1
             def statement(sql):
                 effects["statements"] += 1
-                if sql.lstrip().upper().startswith("SELECT"):
+                if sql.lstrip().upper().startswith(("SELECT", "WITH")):
                     effects["selects"] += 1
                 if sql.lstrip().upper().startswith("PRAGMA"):
                     effects["pragmas"] += 1
@@ -149,6 +150,9 @@ def test_real_follower_trace(tmp_path, monkeypatch, capsys, request, owner):
                 pending_bytes["outage bytes\n"] = time.monotonic()
                 stage = "outage"
             elif stage == "outage":
+                # Both reportless attempts depart between lifecycle samples.
+                _admit_log(state, "e" * 32, key).write_text("intermediate one\n")
+                _admit_log(state, "f" * 32, key).write_text("intermediate two\n")
                 _admit_log(state, "d" * 32, key).write_text("next\n")
                 if engine is not None:
                     from devlegate.ipc_server import UnixIPCServer
@@ -186,7 +190,8 @@ def test_real_follower_trace(tmp_path, monkeypatch, capsys, request, owner):
     samples.append({"stage": stage, "seconds": round(time.monotonic() - started, 3),
                     "effects": dict(effects - previous)})
     assert "".join(output) == "a\nb\nc\n" + "".join(
-        f"append {i}\n" for i in range(5)) + "outage bytes\nnext\n"
+        f"append {i}\n" for i in range(5)
+    ) + "outage bytes\nintermediate one\nintermediate two\nnext\n"
     assert "".join(diagnostics).count("log observation unavailable;") == 1
     assert not pending_bytes
     for sample in samples:
@@ -434,3 +439,201 @@ def test_execution_follow_keeps_exact_cursor_during_sql_outage(
     assert captured.out == "initial\nduring outage\n"
     assert captured.err.count("log observation unavailable;") == 1
     assert reads == [0, 2, 4]
+
+
+@pytest.mark.parametrize("failure", [None, "git", "sqlite"])
+@pytest.mark.parametrize("reset", [False, True])
+def test_unsampled_admissions_preserve_order_and_delayed_logs(
+    tmp_path, monkeypatch, capsys, failure, reset,
+):
+    """All producer transitions occur without a follower observation between them."""
+    state, control = tmp_path / "state", tmp_path / "control"
+    _ticket(control, "T-1", "todo")
+    store = SQLiteRuntimeStore(state, "key")
+    # Prior reportless history must not be replayed by a tail continuation.
+    _admit_log(state, "f" * 32).write_text("prior history\n")
+    old = _admit_log(state, "a" * 32)
+    old.write_text("omit initial tail\n")
+    clock, producing = 0.0, False
+    launches, reads, opens = [], [], []
+    popen, connect, opened = subprocess.Popen, sqlite3.connect, Path.open
+
+    def launch(args, *a, **kw):
+        if not producing and args[0] == "git":
+            launches.append(clock)
+            if failure == "git" and 1 <= clock < 6:
+                raise FileNotFoundError(errno.ENOENT, "injected outage", "git")
+        return popen(args, *a, **kw)
+
+    def connection(*a, **kw):
+        if not producing:
+            reads.append(clock)
+            if failure == "sqlite" and 1 <= clock < 6:
+                error = sqlite3.OperationalError("database is locked")
+                error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise error
+        return connect(*a, **kw)
+
+    def opening(path, *a, **kw):
+        if not producing and path.parent == old.parent:
+            opens.append(path.stem)
+        return opened(path, *a, **kw)
+
+    def advance(seconds):
+        nonlocal clock, producing
+        clock = round(clock + seconds, 6)
+        producing = True
+        try:
+            if clock == 1:
+                with old.open("a") as stream:
+                    stream.write("outgoing final\n")
+                _admit_log(state, "b" * 32)  # Delayed, reportless intermediate log.
+                _admit_log(state, "c" * 32).write_text("reportless\n")
+                if reset:
+                    store.settle({"phase": "idle"}, ("c" * 32,),
+                                 expected_revision=store.observe()[1])
+                _admit_log(state, "d" * 32).write_text("reported\n")
+                _report(control, "d" * 32, "T-1")
+                _commit_reports(control)
+                _admit_log(state, "e" * 32).write_text("current\n")
+                # Arbitrary existing files never establish attribution.
+                path = reader.execution_log_path(state, "key", "9" * 32)
+                path.write_text("guessed\n")
+            if clock == 7:
+                path = reader.execution_log_path(state, "key", "b" * 32)
+                path.write_text("delayed\n")
+            if clock == 9:
+                store.replace({"phase": "idle"})
+                _move(control, "todo", "done")
+        finally:
+            producing = False
+        assert clock <= 11
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(sqlite3, "connect", connection)
+    monkeypatch.setattr(Path, "open", opening)
+    monkeypatch.setattr(reader, "_monotonic", lambda: clock)
+    monkeypatch.setattr(reader, "_sleep", advance)
+    assert reader.follow_ticket(state, "key", control, "T-1", 0, _WORKFLOW,
+                                markers=False, final_marker=True) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "outgoing final\ndelayed\nreportless\nreported\ncurrent\n"
+    assert captured.err.count("log observation unavailable;") == int(
+        failure is not None)
+    assert opens == [digit * 32 for digit in "abcde"]
+    assert reads == [0, 2, 4, 6, 8, 10]
+    assert all(stamp % 2 == 0 for stamp in launches)
+
+
+@pytest.mark.parametrize("failure", ["git", "sqlite"])
+@pytest.mark.parametrize("recover", [True, False])
+def test_resolved_empty_ticket_recovers_before_first_admission(
+    tmp_path, monkeypatch, capsys, failure, recover,
+):
+    state, control = tmp_path / "state", tmp_path / "control"
+    _ticket(control, "T-1", "backlog")
+    SQLiteRuntimeStore(state, "key").replace({"phase": "idle"})
+    clock, producing = 0.0, False
+    popen, connect = subprocess.Popen, sqlite3.connect
+
+    def launch(args, *a, **kw):
+        if (not producing and args[0] == "git" and failure == "git"
+                and clock >= 1 and (not recover or clock < 6)):
+            raise FileNotFoundError(errno.ENOENT, "injected outage", "git")
+        return popen(args, *a, **kw)
+
+    def connection(*a, **kw):
+        if (not producing and failure == "sqlite" and clock >= 1
+                and (not recover or clock < 6)):
+            error = sqlite3.OperationalError("database is locked")
+            error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise error
+        return connect(*a, **kw)
+
+    def advance(seconds):
+        nonlocal clock, producing
+        clock = round(clock + seconds, 6)
+        producing = True
+        try:
+            if clock == 5 and recover:
+                _admit_log(state, "a" * 32).write_text("first log\n")
+            if clock == 7 and recover:
+                _move(control, "backlog", "abandoned")
+        finally:
+            producing = False
+        assert clock < 65
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(sqlite3, "connect", connection)
+    monkeypatch.setattr(reader, "_monotonic", lambda: clock)
+    monkeypatch.setattr(reader, "_sleep", advance)
+    if recover:
+        assert reader.follow_ticket(state, "key", control, "T-1", None,
+                                    _WORKFLOW, final_marker=True) == 0
+    else:
+        with pytest.raises(reader.LogReaderError, match="cannot determine completion"):
+            reader.follow_ticket(state, "key", control, "T-1", None,
+                                 _WORKFLOW, final_marker=True)
+    captured = capsys.readouterr()
+    assert captured.err.count("log observation unavailable;") == 1
+    assert ("first log\n" in captured.out) == recover
+    assert ("ticket T-1: abandoned" in captured.out) == recover
+
+
+def test_unsampled_cycles_without_order_refuse_truthfully(
+    tmp_path, monkeypatch, capsys,
+):
+    state, control = tmp_path / "state", tmp_path / "control"
+    _ticket(control, "T-1", "todo")
+    _admit_log(state, "a" * 32).write_text("initial\n")
+    store = SQLiteRuntimeStore(state, "key")
+    clock = 0.0
+
+    def advance(seconds):
+        nonlocal clock
+        clock = round(clock + seconds, 6)
+        if clock == 1:
+            for digit in "ab":
+                store.settle({"phase": "idle"}, (digit * 32,),
+                             expected_revision=store.observe()[1])
+                _admit_log(state, chr(ord(digit) + 1) * 32).write_text("unordered\n")
+        assert clock <= 2
+
+    monkeypatch.setattr(reader, "_monotonic", lambda: clock)
+    monkeypatch.setattr(reader, "_sleep", advance)
+    with pytest.raises(reader.LogReaderError, match="unsampled admission cycles"):
+        reader.follow_ticket(state, "key", control, "T-1", None, _WORKFLOW,
+                             markers=False, final_marker=True)
+    assert capsys.readouterr().out == "initial\n"
+
+
+def test_unsampled_cycles_ordered_by_distinct_committed_boundaries(
+    tmp_path, monkeypatch, capsys,
+):
+    state, control = tmp_path / "state", tmp_path / "control"
+    _ticket(control, "T-1", "todo")
+    _admit_log(state, "a" * 32).write_text("initial\n")
+    store = SQLiteRuntimeStore(state, "key")
+    clock = 0.0
+
+    def advance(seconds):
+        nonlocal clock
+        clock = round(clock + seconds, 6)
+        if clock == 1:
+            for before, after in (("a", "f"), ("f", "b")):
+                store.settle({"phase": "idle"}, (before * 32,),
+                             expected_revision=store.observe()[1])
+                _git(control, "commit", "--allow-empty", "-qm", "Cycle boundary")
+                _admit_execution(state, after * 32, "T-1",
+                                 admitted_control=_git(control, "rev-parse", "HEAD"))
+                reader.execution_log_path(state, "key", after * 32).write_text(
+                    after + "\n")
+        if clock == 3:
+            _move(control, "todo", "done")
+        assert clock <= 4
+
+    monkeypatch.setattr(reader, "_monotonic", lambda: clock)
+    monkeypatch.setattr(reader, "_sleep", advance)
+    assert reader.follow_ticket(state, "key", control, "T-1", None,
+                                _WORKFLOW, markers=False) == 0
+    assert capsys.readouterr().out == "initial\nf\nb\n"
