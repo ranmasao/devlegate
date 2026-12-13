@@ -224,18 +224,29 @@ class CheckpointCandidate:
                 raise CandidateError("released candidate ref has a later occupant")
             return candidate
         if candidate.retirement_kind is None:
-            if not candidate.confirmed or observed != candidate.checkpoint:
+            if observed not in {None, candidate.checkpoint} or (
+                candidate.confirmed and observed is None
+            ):
                 raise CandidateError(
                     "candidate changed before retirement authorization",
                 )
             require_consumers_finished()
+            # A committed create intent may have no effect, or a lost create
+            # result. Resolve it without ever creating on a closed execution.
+            # Confirm an observed exact result before authorizing its deletion;
+            # absence instead retires an unexecuted intent as such.
+            if not candidate.confirmed and observed == candidate.checkpoint:
+                self.commit(CandidateUpdate(creating_execution, "confirm"), None)
             self.commit(CandidateUpdate(
                 creating_execution, "authorize-retirement", retirement_kind=kind,
                 retirement_control=control,
             ), None)
             candidate = self._candidate(creating_execution)
+            observed = self._observe(remote, candidate.ref)
         if (candidate.retirement_kind, candidate.retirement_control) != (kind, control):
             raise CandidateError("candidate retirement authorization was not committed")
+        if not candidate.confirmed and observed is not None:
+            raise CandidateError("unexecuted candidate retirement ref became occupied")
         if observed not in {None, candidate.checkpoint}:
             raise CandidateError("candidate retirement found a foreign ref")
         if observed is not None:

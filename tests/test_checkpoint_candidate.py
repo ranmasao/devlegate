@@ -15,8 +15,10 @@ from devlegate.checkpoint_candidate import CandidateError, CheckpointCandidate
 from devlegate.git import GitObservationError, remote_ref, resolve_ref_commit, run_git
 from devlegate.runtime_store import (
     AdmissionRequest,
+    DeliveryUpdate,
     ReportPublication,
     ResourceAuthorization,
+    ReviewDisposition,
     RuntimeStoreError,
     SQLiteRuntimeStore,
 )
@@ -586,3 +588,333 @@ def test_closed_execution_cannot_replay_an_unexecuted_create(subject):
     with pytest.raises(CandidateError, match="current open execution"):
         publish(subject)
     assert store.candidate("first") == pending and pushes(subject) == []
+
+
+@pytest.mark.parametrize("mode", ["INSERT", "INSERT OR IGNORE", "INSERT OR REPLACE"])
+@pytest.mark.parametrize("prior", ["product", "reused"])
+def test_native_creator_cannot_already_have_another_source(subject, mode, prior):
+    candidate, store, _repo, _bare, base, head, _commands, admit = subject
+    execution = "first"
+    if prior == "product":
+        candidate.product_source(
+            execution, base, base, "refs/heads/main",
+            require_validation=lambda: None, require_checkpoint=lambda: None,
+        )
+    else:
+        publish(subject)
+        publish_validation(subject)
+        execution = "second"
+        admit(execution, cycle="first")
+        candidate.reuse(
+            execution, "first", head, base, validation_execution="first",
+            require_validation=lambda: None, require_checkpoint=lambda: None,
+        )
+    source = store.execution_source(execution)
+    connection = store._connect(read_only=False)
+    try:
+        with pytest.raises(
+            sqlite3.IntegrityError, match="unique current create intent",
+        ):
+            connection.execute(
+                f"{mode} INTO candidate "
+                "(creating_execution, checkpoint, ref, absent_before_create) "
+                "VALUES (?, ?, ?, 1)",
+                (execution, head, f"refs/heads/devlegate/candidate/T-1/{execution}"),
+            )
+        connection.rollback()
+    finally:
+        connection.close()
+    assert store.candidate(execution) is None
+    assert store.execution_source(execution) == source
+
+
+@pytest.mark.parametrize("association", ["missing", "wrong-head", "product"])
+def test_native_creator_requires_exact_deferred_own_source(subject, association):
+    store, base, head = subject[1], subject[4], subject[5]
+    connection = store._connect(read_only=False)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO candidate "
+                "(creating_execution, checkpoint, ref, absent_before_create) "
+                "VALUES ('first', ?, 'refs/heads/devlegate/candidate/T-1/first', 1)",
+                (head,),
+            )
+            if association != "missing":
+                connection.execute(
+                    "INSERT INTO execution_source VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                    ("first", base, base,
+                     "first" if association == "wrong-head" else None,
+                     None if association == "wrong-head" else "refs/heads/main",
+                     None if association == "wrong-head" else base),
+                )
+            connection.commit()
+        connection.rollback()
+    finally:
+        connection.close()
+    assert store.candidate("first") is None
+    assert store.execution_source("first") is None
+
+
+def complete_delivery(subject, execution, head):
+    """Settle a real native final subject; Git delivery is proved elsewhere."""
+    store, base = subject[1], subject[4]
+    publication = ReportPublication(
+        execution, "e" * 40, "f" * 40, None, None, "review", "b" * 40,
+        head, base, "a" * 40, "completed",
+    )
+    disposition = ReviewDisposition(
+        execution, "accept", "c" * 40, "b" * 40, "b" * 40,
+        None, None, (), "applicable", "c" * 40,
+    )
+    store.replace(
+        store.load(), publications=(publication,), dispositions=(disposition,),
+    )
+    for fields in (
+        {"accepted_control": "c" * 40},
+        {"product_settled_tip": head},
+        {"control_parent": "c" * 40},
+        {"done_commit": "d" * 40},
+        {"completed": True},
+    ):
+        state, revision = store.observe()
+        state["phase"] = "idle"
+        store.advance_delivery(
+            state, DeliveryUpdate(execution, **fields), expected_revision=revision,
+        )
+
+
+@pytest.mark.parametrize("final_source", ["changed-candidate", "product"])
+def test_done_releases_intermediate_candidate_after_exact_cycle_completion(
+    subject, final_source,
+):
+    created = publish(subject)
+    candidate, store, repo, _bare, base, _head, _commands, admit = subject
+    admit("second", cycle="first")
+    final_head = base
+    if final_source == "changed-candidate":
+        (repo / "file").write_text("reworked checkpoint\n")
+        git(repo, "commit", "-am", "rework")
+        final_head = git(repo, "rev-parse", "HEAD").stdout.strip()
+        candidate.publish(
+            "second", final_head, base, require_checkpoint=lambda: None,
+            require_local_source=lambda: None,
+        )
+    else:
+        candidate.product_source(
+            "second", base, base, "refs/heads/main",
+            require_validation=lambda: None, require_checkpoint=lambda: None,
+        )
+
+    def done_retire(require=lambda: None):
+        return candidate.retire(
+            "first", kind="done", control="d" * 40,
+            require_consumers_finished=require,
+        )
+
+    with pytest.raises(RuntimeStoreError, match="completed consumer cycles"):
+        done_retire()
+    assert store.candidate("first") == created
+    complete_delivery(subject, "second", final_head)
+
+    def inspection_needs_source():
+        raise CandidateError("independent inspection needs intermediate H")
+
+    with pytest.raises(CandidateError, match="independent inspection"):
+        done_retire(inspection_needs_source)
+    assert store.candidate("first") == created
+    assert done_retire().absent
+    assert remote_ref(repo, "origin", created.ref) is None
+    assert store.execution_source("first").checkpoint == created.checkpoint
+    if final_source == "changed-candidate":
+        final = store.candidate("second")
+        assert remote_ref(repo, "origin", final.ref) == final_head
+
+
+def test_done_retirement_does_not_invent_delivery_for_a_closed_cycle(subject):
+    publish(subject)
+    close(subject)
+    with pytest.raises(RuntimeStoreError, match="completed consumer cycles"):
+        subject[0].retire(
+            "first", kind="done", control="d" * 40,
+            require_consumers_finished=lambda: None,
+        )
+    assert subject[1].candidate("first").retirement_kind is None
+
+
+@pytest.mark.parametrize("remote_effect", [False, True])
+@pytest.mark.parametrize("kind", ["reset", "abandonment"])
+@pytest.mark.parametrize("cut", ["authorize-retirement", "settle-absence"])
+def test_pending_creation_retirement_observes_without_creating(
+    subject, remote_effect, kind, cut,
+):
+    candidate, store, repo, _bare, _base, head, _commands, _admit = subject
+    commit, runner = candidate.commit, candidate.runner
+
+    def cut_intent(update, source):
+        commit(update, source)
+        raise OSError("after create intent")
+
+    def cut_push(cwd, *args, **kwargs):
+        result = runner(cwd, *args, **kwargs)
+        if args[0] == "push":
+            raise OSError("after remote create")
+        return result
+
+    if remote_effect:
+        candidate.runner = cut_push
+    else:
+        candidate.commit = cut_intent
+    with pytest.raises(OSError):
+        publish(subject)
+    assert not store.candidate("first").confirmed
+    close(subject)
+    candidate.runner = runner
+
+    def interrupt(update, source):
+        commit(update, source)
+        if update.boundary == cut:
+            raise OSError("retirement acknowledgement lost")
+
+    candidate.commit = interrupt
+
+    def retire_pending():
+        return candidate.retire(
+            "first", kind=kind, control="d" * 40,
+            require_consumers_finished=lambda: None,
+        )
+
+    with pytest.raises(OSError, match="acknowledgement lost"):
+        retire_pending()
+    candidate.commit = commit
+    retired = retire_pending()
+    assert retired.absent and retired.confirmed == remote_effect
+    assert remote_ref(repo, "origin", retired.ref) is None
+    assert len(pushes(subject)) == (2 if remote_effect else 0)
+    assert retire_pending() == retired
+    with pytest.raises(CandidateError, match="retired candidate"):
+        publish(subject)
+    assert len(pushes(subject)) == (2 if remote_effect else 0)
+    assert store.execution_source("first").checkpoint == head
+
+
+@pytest.mark.parametrize("observation", ["foreign", "unknown"])
+def test_pending_creation_retirement_preserves_unresolved_intent(subject, observation):
+    candidate, store, repo, _bare, base, _head, _commands, _admit = subject
+    commit, runner = candidate.commit, candidate.runner
+
+    def interrupt(update, source):
+        commit(update, source)
+        raise OSError("after create intent")
+
+    candidate.commit = interrupt
+    with pytest.raises(OSError):
+        publish(subject)
+    candidate.commit = commit
+    pending = store.candidate("first")
+    source = store.execution_source("first")
+    close(subject)
+    if observation == "foreign":
+        git(repo, "push", "origin", f"{base}:{pending.ref}")
+    else:
+        def unknown(cwd, *args, **kwargs):
+            if args[0] == "ls-remote":
+                return CompletedProcess(args, 128, "", "remote unknown")
+            return runner(cwd, *args, **kwargs)
+
+        candidate.runner = unknown
+    with pytest.raises((CandidateError, GitObservationError)):
+        retire(subject)
+    assert store.candidate("first") == pending
+    assert store.execution_source("first") == source
+    assert pushes(subject) == []
+
+
+def test_cancelled_unexecuted_intent_never_deletes_a_later_occupant(subject):
+    candidate, store, repo, _bare, _base, head, _commands, _admit = subject
+    commit = candidate.commit
+
+    def cut_create(update, source):
+        commit(update, source)
+        raise OSError("after create intent")
+
+    candidate.commit = cut_create
+    with pytest.raises(OSError):
+        publish(subject)
+    close(subject)
+
+    def cut_authorization(update, source):
+        commit(update, source)
+        raise OSError("after authorization")
+
+    candidate.commit = cut_authorization
+    with pytest.raises(OSError):
+        retire(subject)
+    authorized = store.candidate("first")
+    assert authorized.retirement_kind == "reset" and not authorized.confirmed
+    git(repo, "push", "origin", f"{head}:{authorized.ref}")
+    candidate.commit = commit
+    with pytest.raises(CandidateError, match="became occupied"):
+        retire(subject)
+    assert store.candidate("first") == authorized
+    assert remote_ref(repo, "origin", authorized.ref) == head
+    assert pushes(subject) == []
+    with pytest.raises(RuntimeStoreError, match="no exact eligible subject"):
+        store.advance_candidate(
+            store.load(), CandidateUpdate("first", "confirm"),
+            expected_revision=store.observe()[1],
+        )
+
+
+def test_retirement_reobserves_absence_after_authorizing_unexecuted_intent(subject):
+    candidate, store, repo, _bare, base, _head, _commands, _admit = subject
+    commit = candidate.commit
+
+    def cut_create(update, source):
+        commit(update, source)
+        raise OSError("after create intent")
+
+    candidate.commit = cut_create
+    with pytest.raises(OSError):
+        publish(subject)
+    close(subject)
+    ref = store.candidate("first").ref
+
+    def replace_after_authorization(update, source):
+        commit(update, source)
+        if update.boundary == "authorize-retirement":
+            git(repo, "push", "origin", f"{base}:{ref}")
+
+    candidate.commit = replace_after_authorization
+    with pytest.raises(CandidateError, match="became occupied"):
+        retire(subject)
+    assert not store.candidate("first").absent
+    assert remote_ref(repo, "origin", ref) == base
+    assert pushes(subject) == []
+
+
+def test_done_retains_candidate_for_a_reused_open_cycle(subject):
+    created = publish(subject)
+    candidate, store, repo, _bare, base, head, _commands, admit = subject
+    complete_delivery(subject, "first", head)
+    generation = store.resource_for_execution("first").authorization.generation
+    store.retire_custody(
+        generation, settled=True, expected_revision=store.observe()[1],
+    )
+    admit("second")
+    candidate.reuse(
+        "second", "first", head, base, validation_execution="first",
+        require_validation=lambda: None, require_checkpoint=lambda: None,
+    )
+    with pytest.raises(RuntimeStoreError, match="completed consumer cycles"):
+        candidate.retire(
+            "first", kind="done", control="d" * 40,
+            require_consumers_finished=lambda: None,
+        )
+    assert store.candidate("first") == created
+    complete_delivery(subject, "second", head)
+    assert candidate.retire(
+        "first", kind="done", control="d" * 40,
+        require_consumers_finished=lambda: None,
+    ).absent
+    assert remote_ref(repo, "origin", created.ref) is None

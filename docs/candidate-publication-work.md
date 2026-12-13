@@ -32,11 +32,17 @@ one admitted endpoint. Git validates the generated branch name before any intent
 
 `SQLiteRuntimeStore.advance_candidate` uses the existing `_replace` transaction
 and owner revision CAS. Creating the candidate and its source association is
-atomic; a deferred FK prevents a committed orphan identity. SQL rejects
+atomic; a deferred composite FK requires the creator's source to name its own
+candidate and exact H, not merely an existing execution ID. Admission also refuses
+a creator already bound to a product or reused source, including conflict-mode
+inserts. SQL rejects
 reassignment, regression, conflict replacement (including `INSERT OR REPLACE`
 with ordinary recursive-trigger settings), and deletion of retained identities.
 Open creator/consumer cycles block retirement. DONE retirement additionally
-requires completed native delivery. Reset/DROP/abandonment disposition and
+requires completed native delivery for every creator/consumer cycle. That final
+delivery can name a different candidate or a product-reachable source; it does
+not assert that an intermediate rejected H was itself integrated.
+Reset/DROP/abandonment disposition and
 non-cycle source dependencies must be proved by their actual operation owner.
 
 `CheckpointCandidate` receives the owner's lock assertion and scalar commit
@@ -50,9 +56,16 @@ callback. It does not create another owner or journal. Its effect algorithm is:
 5. On restart, an exact ref with committed intent can settle without another push
    or the original workspace. A pending absent create still needs its local root.
 6. Confirmed candidates are observed, never recreated. Retired ones cannot publish.
-7. Retirement proves consumer completion, records exact authorization, deletes only
-   with an H lease, then observes absence before local settlement. Recovery shares
-   this boundary and never deletes an occupant after settled absence.
+7. Retirement resolves a pending create intent by actual observation: an expected
+   H confirms the lost result before retirement, absence cancels an unexecuted
+   intent without creation, and foreign/UNKNOWN holds. Confirmed disappearance
+   before retirement authorization remains a contradiction.
+8. Retirement proves consumer completion, records exact authorization, deletes only
+   with an H lease, then observes absence before local settlement. Authorization
+   of an unexecuted intent is followed by another absence observation; it never
+   permits deleting a later occupant, even at H. Recovery shares this boundary
+   and never deletes an occupant after settled absence. Cancellation retains
+   `confirmed=0`, rather than inventing a creation result.
 
 Reuse requires current exact candidate availability, retained exact publication
 attribution and an independent policy callback; equal SHA is insufficient.
@@ -129,6 +142,15 @@ reuse attribution and H=A/forward-product no-push. Subsequent cases extend rollb
 retention, policy refusal, tracking-ref rewind and post-release identity coverage.
 The existing runtime-store file passed all 64 cases after the fresh schema change.
 Final command outcomes belong to the structured worker report.
+
+Rework adds direct fresh-schema tests for prior product/reused creator sources,
+`INSERT`, `INSERT OR IGNORE` and `INSERT OR REPLACE`, exact creator H/association
+and deferred orphan rollback. Multi-execution native delivery tests cover changed
+final H, product-reachable final H=A, retained independent inspection and a reused
+open cycle. Real bare-remote retirement cuts cover unexecuted and lost-result
+create intents, RESET/abandonment authorization, foreign/UNKNOWN observations and
+same-H occupancy after cancellation. These remain relation/effect-boundary tests;
+the callback proofs are not owner/CLI/reset/abandonment lifecycle integration.
 
 `.github/workflows/ci.yaml` has a branch-push `check` job with only `badges`
 excluded. It checks out recursive submodules and runs the configured coverage

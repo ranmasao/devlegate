@@ -1550,7 +1550,7 @@ class SQLiteRuntimeStore:
                 )
             result = connection.execute(
                 "UPDATE candidate SET retirement_kind = ?, retirement_control = ? "
-                "WHERE creating_execution = ? AND confirmed = 1",
+                "WHERE creating_execution = ?",
                 (update.retirement_kind, update.retirement_control,
                  update.creating_execution),
             )
