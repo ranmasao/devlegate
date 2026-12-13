@@ -5,11 +5,14 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import re
+import sqlite3
 import stat
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -22,7 +25,9 @@ from devlegate.execution_result import (
     ExecutionReportStore,
 )
 from devlegate.git import GitObservationError, file_history_commit, history_changes
+from devlegate.ipc_client import IPCClientError, request
 from devlegate.operational_log import OperationalLogError, execution_log_path
+from devlegate.runtime_locator import RuntimeLocator
 from devlegate.runtime_store import (
     ExecutionAdmission,
     RuntimeStoreError,
@@ -36,7 +41,58 @@ class LogReaderError(RuntimeError):
 
 _TICKET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 _POLL_INTERVAL = 0.1
+# Byte delivery is independent of these observation/recovery deadlines.
+_OBSERVATION_INTERVAL = 2.0
+_RECOVERY_WINDOW = 60.0
 _sleep = time.sleep
+_monotonic = time.monotonic
+
+
+def _temporarily_unavailable(error):
+    """Only transport/read availability, never invalid or absent Git evidence."""
+    while error is not None:
+        if isinstance(error, OSError) and error.errno in {
+            errno.ENOENT, errno.EAGAIN, errno.EINTR, errno.EIO, errno.ESTALE,
+            errno.ETIMEDOUT,
+        }:
+            return True
+        if isinstance(error, sqlite3.OperationalError):
+            code = getattr(error, "sqlite_errorcode", 0)
+            if code & 0xff in {
+                sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN,
+                sqlite3.SQLITE_IOERR,
+            }:
+                return True
+        error = error.__cause__
+    return False
+
+
+class _ObservationRetry:
+    """Bounded recovery only after an exact log identity is established."""
+
+    def __init__(self):
+        self.since = None
+
+    def attempt(self, observe, *, established):
+        try:
+            value = observe()
+        except LogReaderError as error:
+            if not established or not _temporarily_unavailable(error):
+                raise
+            now = _monotonic()
+            if self.since is None:
+                self.since = now
+                print(f"devlegate: log observation unavailable; continuing log bytes; "
+                      f"retrying for up to {_RECOVERY_WINDOW:g}s: {error}",
+                      file=sys.stderr, flush=True)
+            if now - self.since >= _RECOVERY_WINDOW:
+                raise LogReaderError(
+                    f"log observation unavailable for {_RECOVERY_WINDOW:g}s; "
+                    f"cannot determine completion: {error}"
+                ) from error
+            return None
+        self.since = None
+        return value
 
 
 def _lines(value: int | None) -> int | None:
@@ -474,6 +530,40 @@ class _TicketControlObservation:
         return report
 
 
+def _observe_ticket_lifecycle(observation, state_dir, state_key, ticket_id):
+    """Use a live owner's attributed generation, or an exact committed fallback.
+
+    Inspection is handled outside the owner's repository slot and does no Git.
+    Its current-only workflow index cannot cover historical reports; those stay
+    verified by the committed observer. An unavailable/stale index cannot attest
+    to HEAD, so stopped services and coverage gaps retain the bounded fallback.
+    """
+    active = _active_ticket_execution(state_dir, state_key, ticket_id)
+    socket = RuntimeLocator(observation.control, state_dir, state_key).socket_path
+    owner_head = None
+    if socket.exists():
+        try:
+            value = request(socket, "inspect", {
+                "object_type": "ticket", "object_id": ticket_id,
+            })
+        except IPCClientError:
+            # A transport failure does not invalidate retained facts, but neither
+            # does it make them fresh. Read committed evidence independently.
+            pass
+        else:
+            sample = value.get("observation", {})
+            if not isinstance(sample, dict):
+                raise LogReaderError("invalid owner ticket observation")
+            if (sample.get("freshness") == "current"
+                    and sample.get("resolution") == "resolved"):
+                owner_head = sample.get("control_head")
+    if owner_head is not None and owner_head == observation.head:
+        state, reports = observation.state, observation.reports
+    else:
+        state, reports = observation.observe()
+    return active, state, reports
+
+
 def _active_ticket_execution(
     state_dir: Path, state_key: str, ticket_id: str
 ) -> str | None:
@@ -595,7 +685,7 @@ def _follow_ticket(
     state_dir, state_key, control_worktree, ticket_id, lines, workflow_paths,
     *, markers, final_marker, observation,
 ):
-    _, active, selected, cursor = _ticket_selection(
+    state, active, selected, cursor = _ticket_selection(
         state_dir, state_key, control_worktree, ticket_id, lines, workflow_paths,
         observation=observation,
     )
@@ -603,6 +693,10 @@ def _follow_ticket(
     printed: set[str] = set()
     current = active
     pending: dict[str, None] = {}
+    initial_observation = (active, state, observation.reports)
+    next_observation = _monotonic()
+    retry = _ObservationRetry()
+    conclusions = {}
 
     def emit(execution, conclusion, records):
         if markers:
@@ -634,8 +728,25 @@ def _follow_ticket(
                 printed.add(execution)
 
         while True:
-            active = _active_ticket_execution(state_dir, state_key, ticket_id)
-            state, reports = observation.observe()
+            # Appends and EOF polls only drain the byte cursor. No SQL, IPC,
+            # report inventory or Git is coupled to this responsive cadence.
+            drain_current(conclusions)
+            if _monotonic() < next_observation:
+                _sleep(_POLL_INTERVAL)
+                continue
+            if initial_observation is not None:
+                result, initial_observation = initial_observation, None
+            else:
+                result = retry.attempt(
+                    lambda: _observe_ticket_lifecycle(
+                        observation, state_dir, state_key, ticket_id,
+                    ), established=current is not None or bool(printed),
+                )
+            next_observation = _monotonic() + _OBSERVATION_INTERVAL
+            if result is None:
+                _sleep(_POLL_INTERVAL)
+                continue
+            active, state, reports = result
             terminal = state in terminal_states
             conclusions = {r.execution_id: r.result.conclusion for r in reports}
             later_reports = [
@@ -836,11 +947,27 @@ def follow_execution(
                 print("".join(cursor.read_available()), end="", flush=True)
 
         departed = False
+        next_observation = _monotonic()
+        retry = _ObservationRetry()
+
+        def observe_execution():
+            report = _execution_report(control_worktree, execution, ticket_id)
+            active = (report is None
+                      and _execution_active(state_dir, state_key, execution))
+            return report, active
+
         while True:
             drain()
-            report = _execution_report(control_worktree, execution, ticket_id)
+            if _monotonic() < next_observation:
+                time.sleep(_POLL_INTERVAL)
+                continue
+            result = retry.attempt(observe_execution, established=cursor is not None)
+            next_observation = _monotonic() + _OBSERVATION_INTERVAL
+            if result is None:
+                time.sleep(_POLL_INTERVAL)
+                continue
+            report, active = result
             if report is None:
-                active = _execution_active(state_dir, state_key, execution)
                 if active or not departed:
                     # Allow one re-observation for a report racing departure.
                     departed = not active

@@ -551,7 +551,11 @@ interleaving.
 Ticket follow now reads location and report identities from one exact local
 control commit, using the existing Git tree and blob readers. A mutable checkout
 move, missing worktree file, or recreated inode cannot change that sample.
-Each idle poll resolves the commit once. A new control commit checks the ticket
+The byte tail polls independently at 100 ms. Lifecycle observation runs at a
+separate two-second monotonic cadence. A live owner's current attributed control
+revision avoids re-probing an unchanged HEAD; stopped/unavailable owners or
+incomplete observations use a coherent committed fallback at that slower cadence.
+A new control commit checks the ticket
 paths and the latest first-parent report publication; the report history is
 walked only when the evidence or its publication tip changes. Previously
 validated blobs are reused by identity. Removal, changed blob identities,
@@ -559,6 +563,10 @@ rewritten publication history, and malformed or unreadable newly referenced
 evidence still produce errors. Runtime SQLite and the local logs are read
 separately: a departure allows the reader to drain the old log without
 inventing a successful outcome or waiting on a report.
+
+See [log follow observation](log-follow.md) for the read-interface audit,
+bounded degraded-observation behavior, representative operator output and
+before/after measurements.
 
 ### Historical owner read-path measurement
 

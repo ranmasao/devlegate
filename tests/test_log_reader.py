@@ -30,8 +30,21 @@ from devlegate.runtime_store import (
 )
 
 
-def _admit_execution(state, execution, ticket="ticket"):
-    store = SQLiteRuntimeStore(state, "key")
+@pytest.fixture(autouse=True)
+def lifecycle_gates(monkeypatch):
+    """Existing step-based tests gate lifecycle observations, not wall time.
+
+    Byte/lifecycle cadence and elapsed-time costs are proved independently in
+    test_log_follow_observation.py.
+    """
+    import itertools
+
+    ticks = itertools.count(0, 3)
+    monkeypatch.setattr("devlegate.log_reader._monotonic", lambda: next(ticks))
+
+
+def _admit_execution(state, execution, ticket="ticket", key="key"):
+    store = SQLiteRuntimeStore(state, key)
     store.probe()
     cycle = store.open_cycle(ticket)
     _, revision = store.observe()
@@ -1100,9 +1113,9 @@ def _move(control, before, after):
     _commit_ticket_state(control)
 
 
-def _admit_log(state, execution):
-    _admit_execution(state, execution, "T-1")
-    path = execution_log_path(state, "key", execution)
+def _admit_log(state, execution, key="key"):
+    _admit_execution(state, execution, "T-1", key)
+    path = execution_log_path(state, key, execution)
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
