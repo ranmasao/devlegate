@@ -254,11 +254,15 @@ def validate_state_invariant(state: dict[str, object]) -> None:
             if not isinstance(cleanup, dict) or set(cleanup) != {
                 "status", "worktree", "local_ref", "candidates", "code_pins",
                 "reason", "receipts",
-            } or cleanup["status"] not in {"pending", "blocked", "retired"} or (
+            } or cleanup["status"] not in {
+                "pending", "blocked", "retained", "retired",
+            } or (
                 not isinstance(cleanup["reason"], str)
-            ) or any(cleanup[field] not in {"pending", "removing", "absent", "blocked"}
-                     for field in (
-                          "worktree", "local_ref", "candidates", "code_pins",
+            ) or cleanup["candidates"] not in {
+                "pending", "removing", "absent", "blocked", "retained",
+            } or any(cleanup[field] not in {"pending", "removing", "absent", "blocked"}
+                      for field in (
+                          "worktree", "local_ref", "code_pins",
             )):
                 raise DevlegateError("invalid abandonment cleanup progress")
             if not isinstance(cleanup["receipts"], dict) or any(
@@ -312,7 +316,7 @@ def validate_state_invariant(state: dict[str, object]) -> None:
     if cleanup_event is not None:
         if not isinstance(cleanup_event, dict) or cleanup_event.get(
             "status"
-        ) not in {"retired", "blocked", "skipped"}:
+        ) not in {"retired", "retained", "blocked", "skipped"}:
             raise DevlegateError("invalid workspace cleanup event")
         if not isinstance(cleanup_event.get("ticket_id"), str):
             raise DevlegateError("invalid workspace cleanup event identity")

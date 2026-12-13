@@ -51,7 +51,7 @@ def _bound_cleanup_workspace(manager, control, base, execution_id, *, owner=None
         control=git(control, "rev-parse", "HEAD").stdout.strip(),
         ticket_blob=git(
             control, "rev-parse", f"HEAD:kanban/todo/{manager.ticket_id}.md",
-        ).stdout.strip(), remote="origin", remote_head=None,
+        ).stdout.strip(), remote="origin",
     )
     if owner is not None:
         admit_binding(owner, binding)
@@ -59,7 +59,7 @@ def _bound_cleanup_workspace(manager, control, base, execution_id, *, owner=None
         from resource_helpers import commit_resource_plan
 
         commit_resource_plan(binding)
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     if owner is None:
         binding.begin_operation("worker", {"before": base})
         binding.finish_operation("worker", {"before": base})
@@ -110,7 +110,7 @@ def _publish_done_execution(
             "agent_pending", clear_execution=True,
             execution_id=execution_id, execution_base_head=checkpoint,
             execution_branch=workspace.branch, execution_path=str(workspace.path),
-            execution_resource_generation=generation, execution_remote_head=None,
+            execution_resource_generation=generation,
             local_head=checkpoint, remote_head=checkpoint, changed_paths="",
             control_head=admission.admitted_control, worker_identity=None,
         )
@@ -250,9 +250,6 @@ def test_cleanup_eligible_real_git_trace(tmp_path, monkeypatch, cleanup_workflow
     control = next((state / "worktrees").glob("*/control"))
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
     workspace = _settled_cleanup_workspace(engine, checkpoint, "trace-cleanup")
-    git(
-        working, "push", "origin", f"{workspace.branch}:refs/heads/{workspace.branch}"
-    )
     _publish_done_execution(control, workspace, "T-1", checkpoint, "trace-cleanup")
     git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
     for number in range(32):
@@ -282,18 +279,18 @@ def test_cleanup_eligible_real_git_trace(tmp_path, monkeypatch, cleanup_workflow
     dry_counts = Counter(x[0] for x in trace[:boundary])
     applied = trace[boundary:]
     apply_counts = Counter(x[0] for x in applied)
-    # One workflow sample for screening, then fresh samples before worktree,
-    # local-ref and upstream-ref deletion. No extra post-removal proof pass.
+    # Screening and independent proofs precede worktree and local-ref disposal.
+    # No operation owns or deletes a remote workspace ref.
     assert len(trace[:boundary]) == 55 and dry_counts["fetch"] == 1
     assert dry_counts["ls-remote"] == 3
-    assert len(applied) == 178
+    assert len(applied) == 159
     assert cleanup_workflow_trace == {
-        "projection Git": 5, "projection parse": 1, "working scan": 4,
+        "projection Git": 5, "projection parse": 1, "working scan": 3,
     }
     assert (
         apply_counts["fetch"], apply_counts["ls-remote"],
         apply_counts["update-ref"], apply_counts["push"],
-    ) == (4, 12, 1, 1)
+    ) == (3, 8, 1, 0)
     removal = next(
         i for i, args in enumerate(applied) if args[:2] == ("worktree", "remove")
     )
@@ -470,7 +467,7 @@ def test_validated_workspace_retirement_forces_removal_but_keeps_branch(
     )
 
 
-def test_proven_execution_resource_retirement_removes_local_and_remote_refs(tmp_path):
+def test_proven_execution_resource_retirement_removes_local_refs(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
@@ -479,13 +476,6 @@ def test_proven_execution_resource_retirement_removes_local_and_remote_refs(tmp_
         engine.repo, engine.execution_worktree_root, "T-1"
     )
     workspace = _settled_cleanup_workspace(engine, base)
-    pushed = git(
-        working,
-        "push",
-        "origin",
-        f"{manager.branch}:refs/heads/{manager.branch}",
-    )
-    assert pushed.returncode == 0
 
     manager.retire(workspace, base)
     engine._retire_execution_refs(manager.branch, base)
@@ -781,16 +771,16 @@ def test_remote_execution_ref_move_during_leased_delete_is_preserved(
         return original_runtime(repo, *args, **kwargs)
 
     monkeypatch.setattr(engine, "_git_runtime", interleave)
-    with pytest.raises(WorkflowBlockedError, match="stale info|cannot retire remote"):
+    with pytest.raises(WorkflowBlockedError, match="unowned remote workspace ref"):
         engine._retire_execution_refs(manager.branch, base)
 
-    assert moved_during_delete
+    assert not moved_during_delete
     assert resolve_commit(working, f"refs/heads/{manager.branch}") is None
     assert (
         git(
             working, "ls-remote", "origin", f"refs/heads/{manager.branch}"
         ).stdout.split()[0]
-        == moved
+        == base
     )
 
 
@@ -951,7 +941,6 @@ def test_done_unregistered_checkout_retains_all_resources(tmp_path, monkeypatch)
             "resources": {
                 "worktree": "present",
                 "local_ref": "present",
-                "upstream_ref": "present",
             },
         }
     ]
@@ -995,15 +984,6 @@ def test_done_clean_worktree_retires_without_historical_execution_report(
     engine = Devlegate(config)
     base = git(working, "rev-parse", "HEAD").stdout.strip()
     workspace = _settled_cleanup_workspace(engine, base)
-    assert (
-        git(
-            working,
-            "push",
-            "origin",
-            f"{workspace.branch}:refs/heads/{workspace.branch}",
-        ).returncode
-        == 0
-    )
     monkeypatch.setattr(
         engine,
         "_ticket_store",
@@ -1027,7 +1007,6 @@ def test_done_clean_worktree_retires_without_historical_execution_report(
             "resources": {
                 "worktree": "absent",
                 "local_ref": "absent",
-                "upstream_ref": "absent",
             },
         }
     ]
@@ -1055,12 +1034,6 @@ def test_done_published_changed_worktree_retires_without_historical_report(
     binding.finish_operation("checkpoint", {"before": base, "after": head})
     assert (
         git(
-            workspace.path, "push", "origin", f"{head}:refs/heads/{workspace.branch}"
-        ).returncode
-        == 0
-    )
-    assert (
-        git(
             workspace.path,
             "push",
             "origin",
@@ -1084,9 +1057,8 @@ def test_done_published_changed_worktree_retires_without_historical_report(
 @pytest.mark.parametrize(
     ("boundary", "resources"),
     [
-        ("worktree", {"worktree": False, "local": True, "remote": True}),
-        ("local", {"worktree": False, "local": False, "remote": True}),
-        ("remote", {"worktree": False, "local": False, "remote": False}),
+        ("worktree", {"worktree": False, "local": True, "remote": False}),
+        ("local", {"worktree": False, "local": False, "remote": False}),
     ],
 )
 def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
@@ -1099,15 +1071,6 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
     control = next((state / "worktrees").glob("*/control"))
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
     workspace = _settled_cleanup_workspace(engine, checkpoint)
-    assert (
-        git(
-            working,
-            "push",
-            "origin",
-            f"{workspace.branch}:refs/heads/{workspace.branch}",
-        ).returncode
-        == 0
-    )
     _publish_done_execution(control, workspace, "T-1", checkpoint, "boundary-crash")
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
@@ -1122,7 +1085,7 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
             raise RuntimeError("crash after worktree retirement")
 
         monkeypatch.setattr(ExecutionWorkspaceManager, "retire", crash_after_worktree)
-    elif boundary == "local":
+    else:
         original_delete = runtime_module.delete_branch_if_unoccupied
 
         def crash_after_local(*args, **kwargs):
@@ -1132,15 +1095,6 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
         monkeypatch.setattr(
             runtime_module, "delete_branch_if_unoccupied", crash_after_local
         )
-    else:
-        original_push = runtime_module.push_refs
-
-        def crash_after_remote(*args, **kwargs):
-            original_push(*args, **kwargs)
-            raise RuntimeError("crash after remote ref retirement")
-
-        monkeypatch.setattr(runtime_module, "push_refs", crash_after_remote)
-
     with pytest.raises(RuntimeError, match="crash after"):
         engine.cleanup_workspaces(apply=True, limit=1)
 
@@ -1444,9 +1398,12 @@ def test_hosted_cleanup_retires_later_proven_execution_after_blocked_first(tmp_p
         )
         assert workspaces["T-1"].path.joinpath("unsafe.txt").read_text() == "retain\n"
         assert resolve_commit(working, "refs/heads/devlegate/work/T-1") == base
-        service.restart()
-        service.wait_for(lambda: workspaces["T-1"].path.is_dir())
+        # Remove the WIP while stopped, before the restarted owner's first scan.
+        # A scan that already observed it dirty legitimately waits its 300s cadence.
+        service.stop()
+        assert workspaces["T-1"].path.is_dir()
         (workspaces["T-1"].path / "unsafe.txt").unlink()
+        service.start()
         service.wait_for(
             lambda: (
                 not workspaces["T-1"].path.exists()
@@ -1913,7 +1870,7 @@ def test_workspace_cleanup_reports_partial_apply_resources(tmp_path, monkeypatch
         engine,
         "_retire_execution_refs",
         lambda *_a, **_k: (_ for _ in ()).throw(
-            WorkflowBlockedError("upstream execution ref is unavailable")
+            WorkflowBlockedError("local execution ref could not be retired")
         ),
     )
 
@@ -1929,19 +1886,18 @@ def test_workspace_cleanup_reports_partial_apply_resources(tmp_path, monkeypatch
         {
             "ticket_id": "T-1",
             "status": "blocked",
-            "reason": "upstream execution ref is unavailable",
+            "reason": "local execution ref could not be retired",
             "resources": {
                 "worktree": "absent",
                 "local_ref": "present",
-                "upstream_ref": "absent",
             },
         }
     ]
     assert not workspace.path.exists()
     assert any(
         "status=blocked" in line
-        and "worktree=absent local_ref=present upstream_ref=absent" in line
-        and "upstream execution ref is unavailable" in line
+        and "worktree=absent local_ref=present" in line
+        and "local execution ref could not be retired" in line
         for line in logs
     )
     assert (
@@ -1966,7 +1922,7 @@ def test_cleanup_logs_immediate_success_and_refusal(tmp_path, monkeypatch):
     )
     assert any(
         "status=retired" in line
-        and "worktree=absent local_ref=absent upstream_ref=absent" in line
+        and "worktree=absent local_ref=absent" in line
         for line in logs
     )
     assert engine._state["workspace_cleanup_event"]["status"] == "retired"
@@ -1981,7 +1937,6 @@ def test_cleanup_logs_immediate_success_and_refusal(tmp_path, monkeypatch):
         lambda *_: {
             "worktree": "absent",
             "local_ref": "present",
-            "upstream_ref": "unknown",
         },
     )
     engine._pending_integrated_cleanup = (report, "head")
@@ -2109,7 +2064,6 @@ def test_cleanup_historical_success_logs_pass_and_confirmed_resources(
         "resources": {
             "worktree": "absent",
             "local_ref": "absent",
-            "upstream_ref": "absent",
         },
     }
     monkeypatch.setattr(engine, "_workspace_cleanup_cohort", lambda *_a, **_k: [target])
@@ -2127,7 +2081,7 @@ def test_cleanup_historical_success_logs_pass_and_confirmed_resources(
     engine._reconcile_workspace_backlog()
     assert any(
         "status=retired" in line
-        and "worktree=absent local_ref=absent upstream_ref=absent" in line
+        and "worktree=absent local_ref=absent" in line
         for line in logs
     )
     assert engine.workspace_cleanup_status()["last_pass"] == [decisions]
@@ -2159,15 +2113,6 @@ def test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution(tmp_p
     control = next((state / "worktrees").glob("*/control"))
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
     workspace = _settled_cleanup_workspace(engine, checkpoint)
-    assert (
-        git(
-            working,
-            "push",
-            "origin",
-            f"{workspace.branch}:refs/heads/{workspace.branch}",
-        ).returncode
-        == 0
-    )
     _publish_done_execution(control, workspace, "T-1", checkpoint, "done-execution")
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
@@ -2205,7 +2150,6 @@ def test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution(tmp_p
             "changed_paths": "",
             "execution_id": "live-execution",
             "execution_base_head": checkpoint,
-            "execution_remote_head": None,
             "execution_branch": "devlegate/work/T-2",
             "execution_path": str(engine.execution_worktree_root / "work/T-2"),
             "worker_identity": {
@@ -2363,7 +2307,6 @@ def test_workspace_cleanup_retains_matching_resolved_reconciliation(tmp_path):
             "resources": {
                 "worktree": "present",
                 "local_ref": "present",
-                "upstream_ref": "present",
             },
         }
     ]
@@ -2725,8 +2668,9 @@ def test_historical_integration_lookup_is_bound_to_execution_generation(
     assert engine._find_accepted_integration_commit("T-1", newer) is None
 
 
-def _publication_marker(binding):
-    return f"refs/devlegate/publication/T-1/{binding.intent['execution_id']}"
+def _candidate_ref(binding):
+    return (f"refs/heads/devlegate/candidate/{binding.manager.ticket_id}/"
+            f"{binding.intent['execution_id']}")
 
 
 def _trace_git(monkeypatch):
@@ -2741,7 +2685,7 @@ def _trace_git(monkeypatch):
     return trace
 
 
-def test_unexpected_execution_remote_creation_blocks_publication(tmp_path, monkeypatch):
+def test_foreign_remote_work_ref_is_not_publication_authority(tmp_path, monkeypatch):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
@@ -2753,22 +2697,22 @@ def test_unexpected_execution_remote_creation_blocks_publication(tmp_path, monke
         return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
-    with pytest.raises(DevlegateError, match="remote changed"):
-        run_test_iteration(devlegate)
+    assert run_test_iteration(devlegate) == 0
 
     execution = next((state / "worktrees").glob("*/work/T-1"))
     control = next((state / "worktrees").glob("*/control"))
     assert (execution / "implementation.txt").exists()
-    assert git(execution, "rev-parse", "HEAD").stdout == git(
-        working, "rev-parse", "HEAD"
-    ).stdout
-    assert "implementation.txt" in git(execution, "status", "--porcelain").stdout
-    message = git(execution, "log", "-1", "--format=%B").stdout
-    assert "Worker result:" not in message
-    assert "Devlegate-Execution:" not in message
-    assert (control / "kanban/todo/T-1.md").exists()
-    assert not (control / "kanban/review/T-1.md").exists()
-    assert not list((control / "executions").glob("T-1/*.json"))
+    report = ExecutionReportStore(control).read("T-1", devlegate._state["execution_id"])
+    assert git(execution, "rev-parse", "HEAD").stdout.strip() == report.workspace_head
+    assert report.workspace_head != report.code_base_head
+    assert not git(execution, "status", "--porcelain").stdout
+    assert git(working, "ls-remote", "origin",
+               "refs/heads/devlegate/work/T-1").stdout.split()[0] == (
+        report.code_base_head
+    )
+    assert git(working, "ls-remote", "origin",
+               report.publication_ref).stdout.split()[0] == report.workspace_head
+    assert (control / "kanban/review/T-1.md").exists()
 
 
 @pytest.mark.parametrize("predecessor_absent", [True, False])
@@ -2790,6 +2734,7 @@ def test_bound_publication_lease_rejects_intervening_remote_generation(
     (workspace.path / "implementation.txt").write_text("worker\n")
     git(workspace.path, "add", "implementation.txt")
     checkpoint = bind_checkpoint(devlegate, binding, workspace).after_head
+    ref = _candidate_ref(binding)
     raced_head = base
     if not predecessor_absent:
         tree = git(
@@ -2807,26 +2752,25 @@ def test_bound_publication_lease_rejects_intervening_remote_generation(
         if (
             not raced
             and args[:1] == ("push",)
-            and "--atomic" in args
-            and any(f"refs/heads/{binding.manager.branch}" in arg for arg in args)
+            and f"{checkpoint}:{ref}" in args
         ):
             raced = True
             git(
                 workspace.path,
                 "push",
                 "origin",
-                f"{raced_head}:refs/heads/{binding.manager.branch}",
+                f"{raced_head}:{ref}",
             )
         return original_git(repo, *args, check=check)
 
     monkeypatch.setattr(runtime, "_git", racing_git)
-    with pytest.raises(DevlegateError, match="remote changed during publication"):
-        devlegate._publish_execution_branch(workspace, checkpoint, predecessor)
+    with pytest.raises(DevlegateError, match="stale info|create result"):
+        devlegate._publish_execution_branch(workspace, checkpoint)
     assert raced
     assert (
         git(
             workspace.path, "ls-remote", "origin",
-            f"refs/heads/{binding.manager.branch}",
+            ref,
         ).stdout.split()[0]
         == raced_head
     )
@@ -2842,27 +2786,24 @@ def test_bound_publication_rejects_wrong_remote_identity(tmp_path, monkeypatch):
     (workspace.path / "change.txt").write_text("change\n")
     git(workspace.path, "add", "change.txt")
     checkpoint = bind_checkpoint(engine, binding, workspace).after_head
-    ref = f"refs/heads/{binding.manager.branch}"
-    marker = (
-        f"refs/devlegate/publication/T-1/{binding.intent['execution_id']}"
-    )
+    ref = _candidate_ref(binding)
     original = runtime_module._git
     calls = []
 
     def wrong_identity(repo, *args, check=True):
         calls.append(args)
-        if args == ("ls-remote", "origin", ref, marker):
+        if args == ("ls-remote", "origin", ref):
             return subprocess.CompletedProcess(
                 args, 0, f"{binding.intent['base']}\trefs/heads/other\n", ""
             )
         return original(repo, *args, check=check)
 
     monkeypatch.setattr(runtime_module, "_git", wrong_identity)
-    with pytest.raises(DevlegateError, match="malformed checkpoint publication refs"):
-        engine._publish_execution_branch(workspace, checkpoint, None)
+    with pytest.raises(DevlegateError, match="changed remote ref identity"):
+        engine._publish_execution_branch(workspace, checkpoint)
     assert not any(args[0] == "push" for args in calls)
     assert not git(
-        working, "ls-remote", "origin", marker
+        working, "ls-remote", "origin", ref
     ).stdout.strip()
 
 
@@ -2885,7 +2826,7 @@ def test_bound_publication_real_git_trace(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime_module, "_git", traced)
     trace_path = tmp_path / "publication-trace.jsonl"
     monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace_path))
-    engine._publish_execution_branch(workspace, checkpoint, None)
+    engine._publish_execution_branch(workspace, checkpoint)
     events = [json.loads(line) for line in trace_path.read_text().splitlines()]
     starts = [
         e for e in events if e.get("event") == "start" and "/" not in e["sid"]
@@ -2898,21 +2839,14 @@ def test_bound_publication_real_git_trace(tmp_path, monkeypatch):
     )
     pushes = [args for args in trace if args[0] == "push"]
     assert len(pushes) == 1
-    assert "--atomic" in pushes[0]
-    assert (
-        f"--force-with-lease=refs/heads/{binding.manager.branch}:"
-    ) in pushes[0]
-    marker = (
-        "refs/devlegate/publication/T-1/" + binding.intent["execution_id"]
+    ref = _candidate_ref(binding)
+    assert f"--force-with-lease={ref}:" in pushes[0]
+    assert f"{checkpoint}:{ref}" in pushes[0]
+    assert git(workspace.path, "ls-remote", "origin", ref).stdout.split()[0] == (
+        checkpoint
     )
-    assert f"--force-with-lease={marker}:" in pushes[0]
-    assert f"{checkpoint}:refs/heads/{binding.manager.branch}" in pushes[0]
-    assert f"{checkpoint}:{marker}" in pushes[0]
-    for ref in (f"refs/heads/{binding.manager.branch}", marker):
-        assert (
-            git(workspace.path, "ls-remote", "origin", ref).stdout.split()[0]
-            == checkpoint
-        )
+    assert not git(working, "ls-remote", "origin",
+                   "refs/heads/devlegate/work/*", "refs/devlegate/publication/*").stdout
 
 
 def test_bound_publication_requires_checkpoint_receipt_for_unchanged_head(
@@ -2925,20 +2859,20 @@ def test_bound_publication_requires_checkpoint_receipt_for_unchanged_head(
     checkpoint = workspace.head
     engine._save_state("agent_running", execution_stage="publishing")
     trace = _trace_git(monkeypatch)
-    marker = _publication_marker(binding)
+    ref = _candidate_ref(binding)
 
-    with pytest.raises(DevlegateError, match="checkpoint outcome is unproven"):
-        engine._publish_execution_branch(workspace, checkpoint, None)
+    with pytest.raises(ExecutionWorkspaceError, match="checkpoint outcome is unproven"):
+        engine._publish_execution_branch(workspace, checkpoint)
 
     assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
-    assert resolve_commit(engine.repo, marker) is None
-    assert not git(working, "ls-remote", "origin", marker).stdout.strip()
+    assert resolve_commit(engine.repo, ref) is None
+    assert not git(working, "ls-remote", "origin", ref).stdout.strip()
     directory = binding.directory
     assert not (directory / "publication-intent.json").exists()
     assert not (directory / "publication-receipt.json").exists()
-    assert not (
-        directory / "pins" / hashlib.sha256(marker.encode()).hexdigest()
-    ).exists()
+    assert engine._runtime_store.execution_source(
+        binding.intent["execution_id"],
+    ) is None
     control = next((state / "worktrees").glob("*/control"))
     assert not list((control / "executions").glob("T-1/*.json"))
 
@@ -2954,25 +2888,24 @@ def test_bound_publication_no_op_checkpoint_uses_receipt(tmp_path, monkeypatch):
     receipt = binding.operation_receipt("checkpoint")
     assert (receipt["before"], receipt["after"]) == (start, start)
     trace = _trace_git(monkeypatch)
-    marker = _publication_marker(binding)
+    engine._publish_execution_branch(workspace, checkpoint.after_head)
 
-    engine._publish_execution_branch(workspace, checkpoint.after_head, None)
-
-    publication = binding.operation_receipt("publication")
-    assert (publication["before"], publication["after"]) == (None, start)
-    assert publication["acknowledgement"] == marker
+    source = engine._runtime_store.execution_source(binding.intent["execution_id"])
+    assert source.checkpoint == source.effective_base == start
+    assert source.product_ref == "refs/heads/main"
+    assert source.candidate_execution is None
     pushes = [args for args in trace if args[0] == "push"]
-    assert len(pushes) == 1 and "--atomic" in pushes[0]
-    for ref in (f"refs/heads/{binding.manager.branch}", marker):
-        assert git(working, "ls-remote", "origin", ref).stdout.split()[0] == start
+    assert not pushes
+    assert not git(
+        working, "ls-remote", "origin", "refs/heads/devlegate/candidate/*",
+        "refs/devlegate/publication/*",
+    ).stdout
     assert binding.operation_receipt("worker")["identity"]["execution_id"] == (
         binding.intent["execution_id"]
     )
 
 
-def test_bound_publication_wrong_predecessor_refused_before_pin(
-    tmp_path, monkeypatch
-):
+def test_bound_candidate_pending_foreign_ref_preserves_intent(tmp_path, monkeypatch):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
@@ -2980,112 +2913,29 @@ def test_bound_publication_wrong_predecessor_refused_before_pin(
     (workspace.path / "change.txt").write_text("change\n")
     git(workspace.path, "add", "change.txt")
     checkpoint = bind_checkpoint(engine, binding, workspace).after_head
-    trace = _trace_git(monkeypatch)
-    marker = _publication_marker(binding)
-
-    with pytest.raises(DevlegateError, match="publication predecessor is unproven"):
-        engine._publish_execution_branch(workspace, checkpoint, binding.intent["base"])
-
-    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
-    assert resolve_commit(engine.repo, marker) is None
-    assert not git(working, "ls-remote", "origin", marker).stdout.strip()
-    assert not (binding.directory / "publication-intent.json").exists()
-    assert not (binding.directory / "publication-receipt.json").exists()
-    assert not (
-        binding.directory / "pins" / hashlib.sha256(marker.encode()).hexdigest()
-    ).exists()
-    control = next((state / "worktrees").glob("*/control"))
-    assert not list((control / "executions").glob("T-1/*.json"))
-
-
-@pytest.mark.parametrize("contradiction", ["intent", "marker"])
-def test_bound_publication_pending_contradiction_refused_before_pin(
-    tmp_path, monkeypatch, contradiction
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    engine = Devlegate(config)
-    binding, workspace = prepare_bound_publication(engine)
-    (workspace.path / "change.txt").write_text("change\n")
-    git(workspace.path, "add", "change.txt")
-    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
-    marker = _publication_marker(binding)
-    if contradiction == "intent":
-        binding.begin_operation("publication", {
-            "before": "1" * 40, "after": checkpoint, "acknowledgement": marker,
-        })
-    else:
-        binding.begin_operation("publication", {
-            "before": None, "after": checkpoint, "acknowledgement": marker,
-        })
-        directory = binding.directory / "pins" / hashlib.sha256(
-            marker.encode()
-        ).hexdigest()
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "remote-intent.json").write_text(json.dumps({
-            "generation": binding.intent["generation"], "ref": marker,
-            "before": None, "after": "1" * 40,
-        }))
+    candidate = prepare_candidate_intent(engine, binding, checkpoint)
+    git(workspace.path, "push", "origin",
+        f"{binding.intent['base']}:{candidate.ref}")
     evidence = {
         path.relative_to(binding.directory).as_posix(): path.read_bytes()
         for path in binding.directory.rglob("*") if path.is_file()
-    }
-    trace = _trace_git(monkeypatch)
-
-    with pytest.raises(DevlegateError, match="publication|acknowledgement"):
-        engine._publish_execution_branch(workspace, checkpoint, None)
-
-    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
-    assert evidence == {
-        path.relative_to(binding.directory).as_posix(): path.read_bytes()
-        for path in binding.directory.rglob("*") if path.is_file()
-    }
-    assert resolve_commit(engine.repo, marker) is None
-    assert not git(working, "ls-remote", "origin", marker).stdout.strip()
-    assert not (binding.directory / "publication-receipt.json").exists()
-    control = next((state / "worktrees").glob("*/control"))
-    assert not list((control / "executions").glob("T-1/*.json"))
-
-
-@pytest.mark.parametrize("pair", ["ack-only", "branch-only", "foreign-branch"])
-def test_bound_publication_pending_remote_pair_refused_before_pin(
-    tmp_path, monkeypatch, pair
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    engine = Devlegate(config)
-    binding, workspace = prepare_bound_publication(engine)
-    (workspace.path / "change.txt").write_text("change\n")
-    git(workspace.path, "add", "change.txt")
-    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
-    marker, pin = prepare_pending_publication(engine, binding, workspace, checkpoint)
-    if pair == "ack-only":
-        git(workspace.path, "push", "origin", f"{checkpoint}:{marker}")
-    else:
-        target = binding.intent["base"] if pair == "foreign-branch" else checkpoint
-        git(
-            workspace.path, "push", "origin",
-            f"{target}:refs/heads/{binding.manager.branch}",
-        )
-    evidence = {
-        path.relative_to(pin).as_posix(): path.read_bytes()
-        for path in pin.rglob("*") if path.is_file()
     }
     trace = _trace_git(monkeypatch)
 
     with pytest.raises(
-        DevlegateError, match="pending publication remote state is contradictory"
+        DevlegateError, match="pending candidate ref is foreign; intent retained"
     ):
-        engine._publish_execution_branch(workspace, checkpoint, None)
+        engine._publish_execution_branch(workspace, checkpoint)
 
     assert not any(
         args[0] in {"fetch", "push", "update-ref"} for args in trace
     )
     assert evidence == {
-        path.relative_to(pin).as_posix(): path.read_bytes()
-        for path in pin.rglob("*") if path.is_file()
+        path.relative_to(binding.directory).as_posix(): path.read_bytes()
+        for path in binding.directory.rglob("*") if path.is_file()
     }
-    assert resolve_commit(engine.repo, marker) == checkpoint
+    assert engine._runtime_store.candidate(candidate.creating_execution) == candidate
+    assert resolve_commit(engine.repo, candidate.ref) is None
     assert not (binding.directory / "publication-receipt.json").exists()
     control = next((state / "worktrees").glob("*/control"))
     assert not list((control / "executions").glob("T-1/*.json"))
@@ -3102,107 +2952,29 @@ def test_bound_publication_pending_settles_exact_effect_once(
     (workspace.path / "change.txt").write_text("change\n")
     git(workspace.path, "add", "change.txt")
     checkpoint = bind_checkpoint(engine, binding, workspace).after_head
-    marker, pin = prepare_pending_publication(engine, binding, workspace, checkpoint)
+    candidate = prepare_candidate_intent(engine, binding, checkpoint)
     if after_effect:
         git(
-            workspace.path, "push", "--atomic", "origin",
-            f"{checkpoint}:refs/heads/{binding.manager.branch}",
-            f"{checkpoint}:{marker}",
+            workspace.path, "push", "origin", f"{checkpoint}:{candidate.ref}",
         )
     trace = _trace_git(monkeypatch)
 
-    engine._publish_execution_branch(workspace, checkpoint, None)
+    engine._publish_execution_branch(workspace, checkpoint)
 
-    publication = binding.operation_receipt("publication")
-    assert (publication["before"], publication["after"]) == (None, checkpoint)
-    assert publication["acknowledgement"] == marker
-    assert (pin / "remote.json").is_file()
+    assert engine._runtime_store.candidate(candidate.creating_execution).confirmed
+    assert not list(binding.directory.glob("publication-*.json"))
     pushes = [args for args in trace if args[0] == "push"]
     assert len(pushes) == (0 if after_effect else 1)
     if not after_effect:
-        assert "--atomic" in pushes[0]
-    for ref in (f"refs/heads/{binding.manager.branch}", marker):
-        assert git(working, "ls-remote", "origin", ref).stdout.split()[0] == checkpoint
+        assert f"--force-with-lease={candidate.ref}:" in pushes[0]
+    assert git(working, "ls-remote", "origin", candidate.ref).stdout.split()[0] == (
+        checkpoint
+    )
+    assert not git(working, "ls-remote", "origin",
+                   "refs/heads/devlegate/work/*", "refs/devlegate/publication/*").stdout
     assert git(
         workspace.path, "log", "--all", "--format=%s"
     ).stdout.splitlines().count("T-1: Control ticket") == 1
-
-
-def test_bound_publication_fresh_contradictory_marker_intent_refuses_before_pin(
-    tmp_path, monkeypatch
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    engine = Devlegate(config)
-    binding, workspace = prepare_bound_publication(engine)
-    (workspace.path / "change.txt").write_text("change\n")
-    git(workspace.path, "add", "change.txt")
-    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
-    marker = _publication_marker(binding)
-    pin = binding.directory / "pins" / hashlib.sha256(marker.encode()).hexdigest()
-    pin.mkdir(parents=True, exist_ok=True)
-    intent = pin / "remote-intent.json"
-    intent.write_text(json.dumps({
-        "generation": binding.intent["generation"], "ref": marker,
-        "before": None, "after": "1" * 40,
-    }) + "\n")
-    evidence = {path.name: path.read_bytes() for path in pin.iterdir()}
-    trace = _trace_git(monkeypatch)
-
-    with pytest.raises(DevlegateError, match="acknowledgement intent differs"):
-        engine._publish_execution_branch(workspace, checkpoint, None)
-
-    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
-    assert {path.name: path.read_bytes() for path in pin.iterdir()} == evidence
-    assert not (pin / "local.json").exists()
-    assert resolve_commit(engine.repo, marker) is None
-    assert not (binding.directory / "publication-intent.json").exists()
-    control = next((state / "worktrees").glob("*/control"))
-    assert not list((control / "executions").glob("T-1/*.json"))
-
-
-def test_bound_publication_requires_matching_acknowledgement(tmp_path, monkeypatch):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    engine = Devlegate(config)
-    binding, workspace = prepare_bound_publication(engine)
-    (workspace.path / "change.txt").write_text("change\n")
-    git(workspace.path, "add", "change.txt")
-    checkpoint = bind_checkpoint(engine, binding, workspace).after_head
-    ref = f"refs/heads/{binding.manager.branch}"
-    marker = _publication_marker(binding)
-    original = runtime_module._git
-
-    def contradictory_ack(repo, *args, check=True):
-        if tuple(args) == ("ls-remote", "origin", ref):
-            return subprocess.CompletedProcess(args, 0, "", "")
-        if tuple(args) == ("ls-remote", "origin", ref, marker):
-            return subprocess.CompletedProcess(
-                args, 0, f"1{'0' * 39}\t{marker}\n", ""
-            )
-        return original(repo, *args, check=check)
-
-    monkeypatch.setattr(runtime_module, "_git", contradictory_ack)
-    trace = []
-
-    def traced(repo, *args, check=True):
-        trace.append(tuple(args))
-        return contradictory_ack(repo, *args, check=check)
-
-    monkeypatch.setattr(runtime_module, "_git", traced)
-    with pytest.raises(
-        DevlegateError, match="execution remote changed before publication"
-    ):
-        engine._publish_execution_branch(workspace, checkpoint, None)
-
-    assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
-    assert resolve_commit(engine.repo, marker) is None
-    assert not (binding.directory / "publication-receipt.json").exists()
-    assert not (
-        binding.directory / "pins" / hashlib.sha256(marker.encode()).hexdigest()
-    ).exists()
-    control = next((state / "worktrees").glob("*/control"))
-    assert not list((control / "executions").glob("T-1/*.json"))
 
 
 @pytest.mark.parametrize("tamper", ["missing", "contradictory"])
@@ -3247,7 +3019,12 @@ def test_normal_handoff_authority_keeps_predecessor_retirement(
     prior.require_worker_retirement()
     trace = _trace_git(monkeypatch)
 
-    assert binding.abandonment_remote_authority() == predecessor
+    assert binding.require_local(clean=True, read_only=True).head == predecessor
+    source = engine._runtime_store.execution_source("publication-predecessor")
+    candidate = engine._checkpoint_candidates().require_available(
+        source.candidate_execution,
+    )
+    assert candidate.checkpoint == predecessor
     assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
 
 
@@ -4097,7 +3874,7 @@ def test_rework_remote_drift_after_evidence_preserves_old_workspace(
 
     with pytest.raises(
         runtime_module.WorkspacePreparationBlockedError,
-        match="remote changed before installation|upstream predecessor changed",
+        match="foreign remote work branch; preserve occupant",
     ):
         run_test_iteration(devlegate)
 
@@ -4149,7 +3926,7 @@ def test_restart_resumes_dirty_published_rework_workspace_once(tmp_path, monkeyp
     assert run_test_iteration(devlegate) == 0
 
     # The first hook creates the durable pending rework state. Allow the next
-    # iteration to execute preparation and crash at the publication boundary.
+    # iteration to execute preparation and crash after exact candidate retention.
     monkeypatch.setattr(devlegate, "_stop_before_admission", lambda: False)
 
     original_save = devlegate._save_state
@@ -4157,7 +3934,7 @@ def test_restart_resumes_dirty_published_rework_workspace_once(tmp_path, monkeyp
     def install_then_crash(*args, **kwargs):
         original_save(*args, **kwargs)
         if (kwargs.get("transfer_progress") or {}).get("candidate"):
-            raise RuntimeError("simulated process loss after predecessor publication")
+            raise RuntimeError("simulated process loss after candidate retention")
 
     monkeypatch.setattr(
         devlegate, "_save_state", install_then_crash
@@ -4165,10 +3942,10 @@ def test_restart_resumes_dirty_published_rework_workspace_once(tmp_path, monkeyp
     with pytest.raises(RuntimeError, match="simulated process loss"):
         run_test_iteration(devlegate)
     assert devlegate._state["transfer_progress"]["candidate"]["head"] == (
-        devlegate._state["execution_remote_head"]
+        report.workspace_head
     )
     execution = Path(devlegate._state["execution_path"])
-    predecessor = devlegate._state["execution_remote_head"]
+    predecessor = report.workspace_head
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == predecessor
     marker = execution / "interrupted-worker-edit.txt"
     marker.write_text("preserve\n")
@@ -4206,9 +3983,11 @@ def test_restart_resumes_dirty_published_rework_workspace_once(tmp_path, monkeyp
     assert git(execution, "merge-base", predecessor, resumed_head).stdout.strip() == (
         predecessor
     )
+    source = restarted._runtime_store.execution_source(restarted._state["execution_id"])
+    candidate = restarted._runtime_store.candidate(source.candidate_execution)
     assert (
         git(
-            working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+            working, "ls-remote", "origin", candidate.ref
         ).stdout.split()[0]
         == resumed_head
     )
@@ -4477,7 +4256,7 @@ def test_execution_leaf_symlink_fails_closed_without_following_target(tmp_path):
     with pytest.raises(ExecutionWorkspaceError, match="symlink"):
         ResourceBinding.plan(manager, execution_id="symlink", base="a" * 40,
                              control="b" * 40, ticket_blob="c" * 40,
-                             remote="origin", remote_head=None)
+                             remote="origin")
     assert target.is_dir()
 
 
@@ -4493,7 +4272,7 @@ def test_managed_execution_work_root_symlink_fails_closed(tmp_path):
     with pytest.raises(ExecutionWorkspaceError, match="symlink"):
         ResourceBinding.plan(manager, execution_id="symlink", base="a" * 40,
                              control="b" * 40, ticket_blob="c" * 40,
-                             remote="origin", remote_head=None)
+                             remote="origin")
 
 
 def test_existing_branch_and_worktree_are_rediscovered_after_finalization_boundary(

@@ -173,7 +173,9 @@ def main() -> int:
 
         def git(repo, *git_args, check=True):
             result = original_git(repo, *git_args, check=check)
-            if git_args[:2] == ("push", "--atomic") and result.returncode == 0:
+            if (git_args[:1] == ("push",) and result.returncode == 0
+                    and any(":refs/heads/devlegate/candidate/" in word
+                            and not word.startswith("--") for word in git_args)):
                 crash()
             return result
 
@@ -204,19 +206,6 @@ def main() -> int:
             return result
 
         setattr(SQLiteRuntimeStore, method, settle)
-    elif point == "transfer_receipt":
-        from devlegate import resource_binding
-
-        filename = "predecessor-publication-receipt.json"
-        original_record = resource_binding._publish_once
-
-        def record(path, value):
-            original_record(path, value)
-            progress = engine._state.get("transfer_progress") or {}
-            if path.name == filename and progress.get("active_generation"):
-                crash()
-
-        resource_binding._publish_once = record
     elif point == "publication_after_effect":
         original_publish = engine._publish_execution_branch
 

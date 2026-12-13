@@ -364,7 +364,7 @@ def _workspace_daemon(env_file: Path, args) -> int:
         args.output_format,
         (render_grid(
             "Workspace prune (apply)",
-            ("Ticket", "Status", "Worktree", "Local ref", "Upstream ref", "Reason"),
+            ("Ticket", "Status", "Worktree", "Local ref", "Reason"),
             [(item["ticket_id"], item["status"],
               *(item.get("resources", {}).get(resource, "-") for resource in (
                   "worktree", "local_ref",

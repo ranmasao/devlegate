@@ -2829,11 +2829,21 @@ def test_real_service_resumes_same_base_when_checkout_is_clean_again(
             assert original["status"] == "resolving"
             assert attempts.read_text().splitlines() == ["attempt"]
             branch = f"refs/heads/{original['execution_branch']}"
-            upstream = git(repo, "ls-remote", "origin", branch).stdout.split()
+            assert not git(repo, "ls-remote", "origin", branch).stdout
             if interruption == "publication_ack_lost":
-                assert upstream[0] == original["worker_checkpoint"]
-            else:
-                assert not upstream
+                from devlegate.runtime_store import SQLiteRuntimeStore
+
+                resources = SQLiteRuntimeStore(
+                    service.locator.state_dir, service.locator.state_key,
+                )
+                source = resources.execution_source(original["execution_id"])
+                candidate = resources.candidate(source.candidate_execution)
+                assert candidate.checkpoint == original["worker_checkpoint"]
+                assert not candidate.confirmed
+                observed = git(
+                    repo, "ls-remote", "origin", candidate.ref,
+                ).stdout.split()
+                assert observed[0] == original["worker_checkpoint"]
             _advance_product(git_fixture)
             monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
             service.restart()
@@ -2964,7 +2974,7 @@ def test_real_service_crash_during_mutable_response_reports_uncertain_delivery(
     ("reset-settled", None),
     ("unrelated", None), ("divergent", None), ("same-parent", None),
     ("published", "transfer_candidate"), ("published", "transfer_install_intent"),
-    ("published", "transfer_custody"), ("published", "transfer_receipt"),
+    ("published", "transfer_custody"),
 ])
 def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
     git_fixture, monkeypatch, case, transfer_fault,
@@ -3091,7 +3101,10 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
         execution = Path(pending_before["execution_path"])
         source = pending_before["worker_checkpoint"]
         if published:
-            assert pending_before["execution_remote_head"] == published.workspace_head
+            assert git(repo, "ls-remote", "origin",
+                       published.publication_ref).stdout.split()[0] == (
+                published.workspace_head
+            )
         predecessor = published.workspace_head if published else base
         assert git(execution, "rev-parse", f"{source}^").stdout.strip() == predecessor
         assert git(execution, "show", f"{source}:implementation.txt").stdout == (
@@ -3244,12 +3257,17 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
                     service.wait_for(lambda: "installed human resolution retained" in (
                         service.cli("status", "--json").stdout
                     ))
+                if case == "reset-ineligible":
+                    # The reviewed predecessor is immutable and is not today's
+                    # source checkpoint. Refusal must consume the actual source
+                    # pin, not the retired mutable-upstream predecessor protocol.
+                    git(repo, "update-ref", waiting["evidence_ref"], target, source)
                 result = service.cli("reset", "T-1", "--json")
                 if case in {"reset-foreign", "reset-ineligible"}:
                     assert result.returncode != 0
                     expected = {
-                        "reset-foreign": "upstream predecessor changed",
-                        "reset-ineligible": "does not match the exact generation",
+                        "reset-foreign": "foreign remote work branch",
+                        "reset-ineligible": "pin local direct ref differs",
                     }
                     assert expected[case] in result.stderr
                     assert _disk_state(config)["transfer_progress"] == progress

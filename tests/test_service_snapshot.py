@@ -354,7 +354,7 @@ def _persist_active_execution(
 
     binding = ResourceBinding.plan(
         engine.recovery_workspace_manager("T-1"), execution_id=execution_id,
-        base=base, control=control, ticket_blob=blob, remote="origin", remote_head=None,
+        base=base, control=control, ticket_blob=blob, remote="origin",
     )
     engine._save_state(
         phase,

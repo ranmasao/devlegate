@@ -93,7 +93,7 @@ def test_apply_retains_audit_and_replays_durable_result_after_restart(done):
     decision = result["decisions"][0]
     assert decision["status"] == "retired", decision["reason"]
     assert result["decisions"][0]["resources"] == {
-        "worktree": "absent", "local_ref": "absent", "upstream_ref": "absent",
+        "worktree": "absent", "local_ref": "absent",
     }
     assert snapshot(done.control_worktree / "executions") == audit
     restarted = Devlegate(done.env_file)
@@ -243,7 +243,7 @@ def test_dirty_nested_submodule_blocks_apply(done):
 
 def test_cli_table_reports_partial_effects(done, monkeypatch, capsys):
     def blocked(*_args, **_kwargs):
-        raise WorkflowBlockedError("upstream unavailable after worktree retirement")
+        raise WorkflowBlockedError("local ref retirement unavailable after removal")
 
     monkeypatch.setattr(done, "_retire_execution_refs", blocked)
 
@@ -259,6 +259,8 @@ def test_cli_table_reports_partial_effects(done, monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "Workspace prune (apply)" in output
     assert "blocked" in output and "absent" in output and "present" in output
+    assert "Upstream ref" not in output
+    assert "{" not in output
 
 
 def test_immediate_automatic_cleanup_also_preserves_unbound_history(done):

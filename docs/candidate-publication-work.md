@@ -5,9 +5,10 @@ immutable candidates through its actual owner state-write lock and revision CAS.
 Normal/restart publication, committed source attribution, immediate G3 delivery,
 same-base REWORK and DONE/RESET/DROP/abandonment candidate retirement use native
 relations. The
-mutable work-branch/ACK producer and transfer predecessor-push producer are
-removed. Remaining admission/transfer/inspection consumers and obsolete test
-fixtures still need coordinated replacement; this is not a completed milestone.
+mutable work-branch/ACK producer, upstream-slot readers and transfer predecessor-push
+producer are removed. Remaining lifecycle fixtures, mixed-disposition owner proof
+and final whole-assignment validation are not complete; this is not a completed
+milestone.
 
 ## Implemented native boundary
 
@@ -135,6 +136,9 @@ not canonical observations. Neither case publishes another report or decision.
   re-enters the actual cleanup proof and settles absence without another delete.
    Open cycles remain SQL blockers; closed mixed DONE/discard cycles require their
    actual independent settlements.
+   DONE and discard skip legitimately retained native consumers before remote IO.
+   Their cleanup observations distinguish `retained` from `absent` and `blocked`;
+   deferred abandonment replay does not release already-released local custody.
 - RESET preflights candidate contradictions before local disposal, preserves its
   independent execution pin, and atomically records native discard with exact
   requeue closure. A durable `releasing-candidates` stage settles conditional
@@ -222,11 +226,11 @@ below describes remaining work.
   Terminal product ancestry can retain sufficient endpoints after exact DONE;
   it does not prove availability of every older intermediate source.
 
-Remaining verification includes advanced-base active reconciliation,
-cleanup cohort replay, independent export/inspection availability and retention,
-and replacement of obsolete mutable-publication test fixtures. No workspace
-formation change has been established as necessary. These consumers must be
-completed before claiming end-to-end replacement.
+Advanced-base reconciliation, cleanup cohort replay and independent source export
+have connected real-owner regressions. Remaining verification includes mixed
+terminal consumers/reopening and independent inspection retention at the owner
+boundary, plus obsolete mutable-publication fixture conversion. No workspace
+formation change has been established as necessary.
 
 ## Validation evidence and limits
 
@@ -255,6 +259,14 @@ RESET create/delete/ACK cuts and WIP preservation, and actual reviewed-candidate
 abandonment. DROP uses the actual owner/SQLite/Git restart regressions, including
 local-resource cuts and candidate-delete response loss. The real-service CLI
 regression exercises DROP over IPC, restart and fresh execution admission.
+Obsolete workspace tests for mutable predecessor values, ACK pair matching and
+ACK-pin intents are retired. Their current replacements exercise create-only
+candidate leases, exact pending intent/result settlement, native SQL identity
+constraints, actual checkpoint/worker proofs and foreign-source containment.
+Owner cleanup projection tests with withheld native eligibility do not claim to
+admit a real mixed-disposition consumer; the remaining owner proof is still listed
+above. Existing snapshot and local retirement/WIP regressions retain their own
+current admission, custody and conditional-ref boundaries.
 
 Reproduce the candidate boundary and existing native relation checks with:
 
@@ -295,13 +307,10 @@ job on the exact reviewed SHA. Runtime never dispatches CI. The disposable
 candidate regression verifies ordinary `ls-remote` branch visibility. No hosted
 CI run was requested, invoked or monitored.
 
-There is **no complete BASE-to-replacement cost comparison yet**. Counting only
-the connected ordinary owner paths would omit remaining transfer/cohort/inspection
-consumers and indirect SQLite/Git effects. No whole-protocol speedup or end-to-end
-acceptance is claimed. Ordinary owner ref inventories do demonstrate elimination
-of mutable work upstream and ACK refs, and committed reports expose source locators.
-The final coordinated replacement still needs equivalent disposable publication,
-reuse/no-op, rework/transfer, delivery and retirement/replay traces counting actual
-Git/remote launches, SQL connections/reads/transactions/row effects, ref/file
-inventory and timings. Existing log-follow cadence and bounded-reader contracts
-have not been changed.
+The [disposable owner comparison](candidate-protocol-costs.md) now measures actual
+BASE/replacement publication, H=A, reuse, advanced-base transfer, exact delivery,
+retirement and lost-delete replay. It includes indirect Git launches, trace2 child
+events, SQLite reads/transactions/row effects and ref/metadata inventories. It
+distinguishes changed effects and remaining unmeasured consumer workloads; no
+whole-protocol speedup or end-to-end acceptance is claimed. Existing log-follow
+cadence and bounded-reader contracts have not been changed.

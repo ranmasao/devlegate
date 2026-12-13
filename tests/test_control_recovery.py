@@ -740,37 +740,41 @@ def test_worker_created_commit_cannot_reach_lifecycle_or_publication(
 def test_same_base_publication_race_stays_unresolved(tmp_path, monkeypatch):
     devlegate, working, state = _pending_resume_fixture(tmp_path, monkeypatch)
     reconciliation = devlegate._state["reconciliation"]
-    branch = reconciliation["execution_branch"]
     external = reconciliation["original_base"]
     control = next((state / "worktrees").glob("*/control"))
     original_git = runtime._git
     raced = False
+    raced_ref = None
 
     def racing_git(repo, *args, check=True):
-        nonlocal raced
+        nonlocal raced, raced_ref
         if (
             not raced
             and args[:1] == ("push",)
-            and any(f"refs/heads/{branch}" in arg for arg in args)
+            and any(":refs/heads/devlegate/candidate/" in arg
+                    and not arg.startswith("--") for arg in args)
         ):
             raced = True
+            raced_ref = next(arg.split(":", 1)[1] for arg in args
+                             if ":refs/heads/devlegate/candidate/" in arg
+                             and not arg.startswith("--"))
             git(
                 working,
                 "push",
                 "origin",
-                f"{external}:refs/heads/{branch}",
+                f"{external}:{raced_ref}",
             )
         return original_git(repo, *args, check=check)
 
     monkeypatch.setattr(runtime, "_git", racing_git)
-    with pytest.raises(DevlegateError, match="remote changed during publication"):
+    with pytest.raises(DevlegateError, match="stale info|foreign|create result"):
         run_test_iteration(devlegate)
     assert raced
     assert devlegate._state["reconciliation"]["status"] == "resolving"
     assert not (control / "kanban/review/T-1.md").exists()
     assert (
         git(
-            working, "ls-remote", "origin", f"refs/heads/{branch}"
+            working, "ls-remote", "origin", raced_ref
         ).stdout.split()[0]
         == external
     )
@@ -1256,9 +1260,11 @@ def test_checkpointing_recovery_recognizes_existing_exact_checkpoint(
     )
     assert run_test_iteration(recovered) == 0
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == checkpoint_head
-    assert git(
-        execution, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
-    ).stdout.split()[0] == checkpoint_head
+    source = recovered._runtime_store.execution_source(recovered._state["execution_id"])
+    candidate = recovered._runtime_store.candidate(source.candidate_execution)
+    assert git(execution, "ls-remote", "origin", candidate.ref).stdout.split()[0] == (
+        checkpoint_head
+    )
     assert git(execution, "log", "--all", "--format=%s").stdout.splitlines().count(
         "T-1: Control ticket"
     ) == 1
@@ -1312,7 +1318,7 @@ def test_publishing_recovery_pushes_checkpoint_without_worker(tmp_path, monkeypa
     assert {
         name: counts[name] for name in ("fetch", "ls-remote", "push", "add", "commit")
     } == {
-            "fetch": 4, "ls-remote": 7, "push": 2, "add": 1, "commit": 1,
+            "fetch": 4, "ls-remote": 9, "push": 2, "add": 1, "commit": 1,
 
     }
     assert any(
@@ -1321,6 +1327,7 @@ def test_publishing_recovery_pushes_checkpoint_without_worker(tmp_path, monkeypa
         for e in events
     )
     control = next((state / "worktrees").glob("*/control"))
+    report = ExecutionReportStore(control).read("T-1", recovered._state["execution_id"])
     assert (control / "kanban/review/T-1.md").is_file()
     execution = next((state / "worktrees").glob("*/work/T-1"))
     assert (
@@ -1328,7 +1335,7 @@ def test_publishing_recovery_pushes_checkpoint_without_worker(tmp_path, monkeypa
             execution,
             "ls-remote",
             "origin",
-            "refs/heads/devlegate/work/T-1",
+            report.publication_ref,
         ).stdout.split()[0]
         == git(execution, "rev-parse", "HEAD").stdout.strip()
     )
@@ -1345,7 +1352,7 @@ def test_pending_publication_refuses_invalid_start_before_effect(
     (workspace.path / "change.txt").write_text("worker\n")
     git(workspace.path, "add", "change.txt")
     checkpoint = bind_checkpoint(engine, binding, workspace).after_head
-    marker, pin = prepare_pending_publication(engine, binding, workspace, checkpoint)
+    candidate = prepare_candidate_intent(engine, binding, checkpoint)
     evidence = {
         path.relative_to(binding.directory).as_posix(): path.read_bytes()
         for path in binding.directory.rglob("*") if path.is_file()
@@ -1378,9 +1385,9 @@ def test_pending_publication_refuses_invalid_start_before_effect(
         path.relative_to(binding.directory).as_posix(): path.read_bytes()
         for path in binding.directory.rglob("*") if path.is_file()
     }
-    assert resolve_commit(engine.repo, marker) == checkpoint
-    assert pin.is_dir()
-    assert not git(working, "ls-remote", "origin", marker).stdout.strip()
+    assert engine._runtime_store.candidate(candidate.creating_execution) == candidate
+    assert resolve_commit(engine.repo, candidate.ref) is None
+    assert not git(working, "ls-remote", "origin", candidate.ref).stdout.strip()
     control = next((state / "worktrees").glob("*/control"))
     assert not (control / "kanban/review/T-1.md").exists()
     assert not list((control / "executions").glob("T-1/*.json"))
@@ -1405,7 +1412,7 @@ def test_service_recovers_publication_failure_without_rerunning_worker(
         (workspace.path / "partial.txt").write_text("preserve\n")
         return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
 
-    original_publish = devlegate._publish_execution_branch
+    original_publish = devlegate._publish_checkpoint_report
 
     def publish(*args):
         nonlocal publication_calls
@@ -1418,7 +1425,7 @@ def test_service_recovers_publication_failure_without_rerunning_worker(
         return original_publish(*args)
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
-    monkeypatch.setattr(devlegate, "_publish_execution_branch", publish)
+    monkeypatch.setattr(devlegate, "_publish_checkpoint_report", publish)
     stop_event = threading.Event()
     thread = threading.Thread(target=lambda: devlegate.serve(stop_event), daemon=True)
     thread.start()
@@ -1774,7 +1781,6 @@ def _capture_reconciliation_save(engine, monkeypatch):
                     else reconciliation["product_remote_head"]
                 ),
                 "worker_checkpoint": report["workspace_head"],
-                "execution_remote_head": engine._state["execution_remote_head"],
                 "product_remote_head": reconciliation["product_remote_head"],
                 "control_head": engine._execution_admission().admitted_control,
                 "execution_branch": report["execution_branch"],
@@ -2283,7 +2289,6 @@ def test_engine_reconciliation_resume_reuses_retained_report_without_worker(
         "missing report",
         "missing generation",
         "wrong report generation",
-        "missing predecessor",
         "unreceipted checkpoint during replay",
     ],
 )
@@ -2316,10 +2321,9 @@ def test_owner_refuses_unproven_same_base_checkpoint(tmp_path, monkeypatch, muta
         (control / "changed.txt").write_text("changed\n")
         git(control, "add", "changed.txt")
         git(control, "commit", "-m", "foreign change")
-    elif mutation in {"missing report", "missing predecessor"}:
+    elif mutation == "missing report":
         reconciliation = dict(reconciliation)
-        reconciliation.pop({"missing report": "execution_report",
-                            "missing predecessor": "execution_remote_head"}[mutation])
+        reconciliation.pop("execution_report")
         devlegate._save_state("idle", reconciliation=reconciliation)
     elif mutation == "missing generation":
         devlegate._state["execution_resource_generation"] = None
@@ -3056,7 +3060,9 @@ def test_explicit_retry_recovers_bound_published_worktree_at_remote_head(
         worker_identity=None,
     )
     assert devlegate._state["execution_start_head"] == start
-    assert devlegate._state["execution_remote_head"] == workspace.head
+    source = devlegate._runtime_store.execution_source(devlegate._state["execution_id"])
+    candidate = devlegate._runtime_store.candidate(source.candidate_execution)
+    assert candidate.checkpoint == workspace.head and candidate.confirmed
     monkeypatch.setattr(
         devlegate._workers,
         "run",
@@ -3088,7 +3094,7 @@ def test_explicit_retry_rejects_legacy_worktree_when_remote_advanced(
     )
 
     with pytest.raises(
-        DevlegateError, match="bound execution remote generation changed"
+        DevlegateError, match="foreign remote work branch; preserve occupant"
     ):
         devlegate.retry("T-1")
 
@@ -3104,7 +3110,9 @@ def test_explicit_retry_rejects_foreign_remote_when_generation_expected_absence(
     workspace, _control = persist_stranded_worker(
         devlegate, state, checkpointed=True, publish=False
     )
-    assert devlegate._state["execution_remote_head"] is None
+    assert devlegate._runtime_store.execution_source(
+        devlegate._state["execution_id"],
+    ) is None
     before = dict(devlegate._state)
     recorded_head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
     (workspace.path / "foreign.txt").write_text("foreign\n")
@@ -3117,7 +3125,7 @@ def test_explicit_retry_rejects_foreign_remote_when_generation_expected_absence(
     )
 
     with pytest.raises(
-        DevlegateError, match="bound execution remote generation changed"
+        DevlegateError, match="foreign remote work branch; preserve occupant"
     ):
         devlegate.retry("T-1")
 
@@ -3166,7 +3174,7 @@ def test_publication_failure_remains_ambiguous_not_retryable(tmp_path, monkeypat
     monkeypatch.setattr(devlegate._workers, "run", worker)
     monkeypatch.setattr(
         devlegate,
-        "_publish_execution_branch",
+        "_publish_checkpoint_report",
         lambda *_args: (_ for _ in ()).throw(
             DevlegateError("publication outcome is unknown")
         ),
@@ -3800,7 +3808,6 @@ def test_retry_cannot_replace_persisted_bound_execution(tmp_path, monkeypatch):
         execution_branch=persisted["execution_branch"],
         execution_path=persisted["execution_path"],
         execution_id=persisted["execution_id"],
-        execution_remote_head=persisted["execution_remote_head"],
     )
 
     with pytest.raises(DevlegateError, match="not currently retryable"):

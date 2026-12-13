@@ -146,6 +146,40 @@ def test_owner_done_retires_exact_cycle_candidates(tmp_path, monkeypatch):
                "refs/devlegate/publication/*").stdout == ""
 
 
+def test_done_retention_is_not_absence_or_failed_local_cleanup(tmp_path, monkeypatch):
+    from devlegate.execution_result import ExecutionReport
+
+    owner, repo, _state, path, original, report, _ = accepted_execution(
+        tmp_path, monkeypatch, multiple=True,
+    )
+    creators = owner._runtime_store.cycle_candidates(report["execution_id"])
+    # This gate tests the owner projection, not the separate mixed-cycle SQL
+    # eligibility proof. All admissions, reports, delivery and Git effects are real.
+    monkeypatch.setattr(owner._runtime_store, "candidate_consumers_settled",
+                        lambda _creator: False)
+    logs = []
+    monkeypatch.setattr("devlegate.runtime._log", logs.append)
+    assert run_test_iteration(owner) == 0
+    event = owner._state["workspace_cleanup_event"]
+    assert event["status"] == event["candidates"] == "retained"
+    assert event["resources"] == {"worktree": "absent", "local_ref": "absent"}
+    assert any("retained=1 blocked_skipped=0 remaining=0" in line for line in logs)
+    assert owner._runtime_store.open_cycle("T-1") is None
+    assert path.read_bytes() == original
+    for creator in creators:
+        candidate = owner._runtime_store.candidate(creator)
+        assert not candidate.absent and candidate.retirement_kind is None
+        assert git(repo, "ls-remote", "origin", candidate.ref).stdout
+    restarted = Devlegate(owner.env_file)
+    done = git(restarted.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    with restarted._lock():
+        assert not restarted._retire_done_candidates(
+            ExecutionReport.from_dict(report), done,
+        )
+    assert all(restarted._runtime_store.candidate(c).absent for c in creators)
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize("canonical", [False, True])
 def test_owner_missing_candidate_holds_new_effect_but_not_product_noop(
     tmp_path, monkeypatch, canonical,
@@ -688,15 +722,16 @@ def test_reset_candidate_contradiction_preserves_workspace_wip(
     assert owner._runtime_store.open_cycle("T-1") is not None
 
 
+@pytest.mark.parametrize("deferred", [False, True])
 def test_abandonment_retires_actual_review_candidate_after_terminal_publication(
-    tmp_path_factory, monkeypatch,
+    tmp_path_factory, monkeypatch, deferred,
 ):
     from test_abandonment import request
     from test_abandonment_publication import review
 
     from devlegate.evidence_worker import REPORT_SECTIONS
 
-    owner, _config = owner_fixture(tmp_path_factory.mktemp("ca"), monkeypatch)
+    owner, config = owner_fixture(tmp_path_factory.mktemp("ca"), monkeypatch)
     assert run_test_iteration(owner) == 0
     report = read_report(owner)
     candidate = owner._runtime_store.candidate(report.execution_id)
@@ -722,9 +757,31 @@ def test_abandonment_retires_actual_review_candidate_after_terminal_publication(
     assert run_test_iteration(owner) == 0
     assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout
     review(owner)
+    if deferred:
+        # Exercise the owner projection when native eligibility withholds the
+        # effect. Mixed consumer eligibility itself is proved at the SQL boundary;
+        # this callback does not claim another execution was admitted here.
+        monkeypatch.setattr(owner._runtime_store, "candidate_consumers_settled",
+                            lambda _creator: False)
     assert run_test_iteration(owner) == 0
     assert owner._runtime_store.open_cycle("T-1") is None
+    if deferred:
+        cleanup = owner._state["abandonment_cleanup"]
+        assert cleanup["status"] == "retained"
+        assert cleanup["candidates"] == "retained"
+        assert cleanup["local_ref"] == cleanup["worktree"] == "absent"
+        assert owner._runtime_store.candidate(report.execution_id) == candidate
+        assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout
+        owner = Devlegate(config)
+        assert owner._state["abandonment_cleanup"]["candidates"] == "retained"
+        # The real native consumer eligibility now permits idle restart replay.
+        # It also refreshes the retained abandonment observation after settlement.
+        monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail(
+            "deferred release launched a worker",
+        ))
+        assert run_test_iteration(owner) == 0
     assert owner._state["abandonment_cleanup"]["status"] == "retired"
+    assert owner._state["abandonment_cleanup"]["candidates"] == "absent"
     retired = owner._runtime_store.candidate(report.execution_id)
     assert retired.absent and retired.retirement_kind == "abandonment"
     assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout == ""

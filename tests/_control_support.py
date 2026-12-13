@@ -394,22 +394,19 @@ def bind_checkpoint(engine, binding, workspace):
     )
     return checkpoint
 
-def prepare_pending_publication(engine, binding, workspace, checkpoint):
-    """Model the WAL and pin durable before an atomic publication effect."""
-    from devlegate.abandonment_refs import create_pin
-    from devlegate.resource_binding import _publish_once
+def prepare_candidate_intent(engine, binding, checkpoint):
+    """Retain an absent exact candidate intent at the real owner/SQL boundary."""
+    from devlegate.candidate_identity import CandidateUpdate, ExecutionSource
 
-    marker = f"refs/devlegate/publication/T-1/{binding.intent['execution_id']}"
-    pin = binding.directory / "pins" / hashlib.sha256(marker.encode()).hexdigest()
-    create_pin(binding, marker, checkpoint, replay=True)
-    _publish_once(pin / "remote-intent.json", {
-        "generation": binding.intent["generation"], "ref": marker,
-        "before": None, "after": checkpoint,
-    })
-    binding.begin_operation("publication", {
-        "before": None, "after": checkpoint, "acknowledgement": marker,
-    })
-    return marker, pin
+    execution = binding.intent["execution_id"]
+    ref = f"refs/heads/devlegate/candidate/{binding.manager.ticket_id}/{execution}"
+    assert not git(engine.repo, "ls-remote", "origin", ref).stdout
+    with engine._lock():
+        engine._retain_candidate_progress(
+            CandidateUpdate(execution, "create", checkpoint, ref),
+            ExecutionSource(execution, checkpoint, binding.intent["base"], execution),
+        )
+    return engine._runtime_store.candidate(execution)
 
 
 def control_fixture(tmp_path):

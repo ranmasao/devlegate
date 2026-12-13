@@ -3899,9 +3899,15 @@ class ServiceEngine:
                 self._runtime_store.pending_discard_candidates(held_tickets=held_tickets)
             ):
                 try:
-                    settled_candidates |= self._retire_discard_candidates(
+                    settled = self._retire_discard_candidates(
                         execution, kind=kind, authority=authority,
                     )
+                    settled_candidates |= settled
+                    if settled and kind == "abandonment":
+                        self._finish_abandonment(
+                            target_id=self._execution_admission(execution).ticket_id,
+                            retry=True,
+                        )
                 except (RuntimeStoreError, WorkflowBlockedError,
                         GitObservationError) as error:
                     _log(f"{kind.upper()} candidate cleanup retained: {error}")
@@ -6938,10 +6944,20 @@ class ServiceEngine:
             if previous and previous[0].publication_kind == "review" else None
         )
         # Record availability, never a successful project-validation verdict.
-        product = candidates.product_tip(report.execution_id, product_ref)
-        in_product = product is not None and (head == product or is_ancestor(
-            self.repo, head, product, runner=candidates._history,
-        ))
+        in_product = False
+        if source is None or source.product_ref is not None:
+            product = candidates.product_tip(report.execution_id, product_ref)
+            try:
+                in_product = product is not None and (head == product or is_ancestor(
+                    self.repo, head, product, runner=candidates._history,
+                ))
+            except GitAncestryError as error:
+                raise WorkflowBlockedError(
+                    "canonical product ancestry is UNKNOWN",
+                ) from error
+        # A committed candidate intent already fixes this execution's source.
+        # Settle that effect before product-drift reconciliation, even when the
+        # independently advanced product tip is not present in the local ODB yet.
         if ((source is None and in_product and (
             previous_product_source is None
             or previous_product_source.product_ref is None
@@ -7837,7 +7853,12 @@ class ServiceEngine:
             "reason": "accepted integration proven",
         }
         try:
-            self._retire_integrated_workspace(report.ticket_id, report, control_head)
+            retained = self._retire_integrated_workspace(
+                report.ticket_id, report, control_head,
+            )
+            if retained:
+                cleanup.update(status="retained", candidates="retained",
+                               reason="candidate retained for unfinished consumers")
         except (
             ExecutionWorkspaceError,
             ExecutionReportError,
@@ -7865,16 +7886,19 @@ class ServiceEngine:
                 f"{reason}"
             )
             raise
-        if cleanup["status"] == "retired":
+        if cleanup["status"] in {"retired", "retained"}:
             cleanup["resources"] = {
                 "worktree": "absent",
                 "local_ref": "absent",
             }
         _log_cleanup_decision("immediate", cleanup)
         retired = int(cleanup["status"] == "retired")
+        retained = int(cleanup["status"] == "retained")
+        unfinished = 1 - retired - retained
+        retention = "retained=1 " if retained else ""
         _log(
             f"workspace cleanup immediate pass finish examined=1 retired={retired} "
-            f"blocked_skipped={1 - retired} remaining={1 - retired}"
+            f"{retention}blocked_skipped={unfinished} remaining={unfinished}"
         )
         # Keep this per-ticket event separate from the aggregate inventory
         # consumed by `devlegate clean`; the next owner pass may still have a
@@ -7902,7 +7926,7 @@ class ServiceEngine:
     def _retire_integrated_workspace(
         self, ticket_id: str, report: ExecutionReport, integration_head: str, *,
         reopening: Reopening | None = None,
-    ) -> None:
+    ) -> bool:
         """Retire only the checkout proven by the accepted-to-done commit."""
         if report.resource_generation is None:
             raise WorkflowBlockedError("execution resource generation is unproven")
@@ -7948,12 +7972,14 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     "accepted execution workspace registration is ambiguous"
                 )
-            self._retire_done_candidates(report, integration_head, reopening=reopening)
+            retained = self._retire_done_candidates(
+                report, integration_head, reopening=reopening,
+            )
             self._retire_execution_refs(
                 report.execution_branch, report.workspace_head, report=report,
                 reopening=reopening,
             )
-            return
+            return retained
         workspace = manager._validate_existing(registration, report.workspace_head)
         # Workspace validation can take time (notably with submodules). Check
         # durable ownership and the exact Git observations again immediately
@@ -7962,11 +7988,14 @@ class ServiceEngine:
             report, manager, registration, reopening=reopening,
         )
         manager.retire(workspace, report.workspace_head)
-        self._retire_done_candidates(report, integration_head, reopening=reopening)
+        retained = self._retire_done_candidates(
+            report, integration_head, reopening=reopening,
+        )
         self._retire_execution_refs(
             report.execution_branch, report.workspace_head, report=report,
             reopening=reopening,
         )
+        return retained
 
     def _retire_done_candidates(self, report, control, *, reopening=None):
         """Release exact cycle sources after DONE and independent dependency proof."""
@@ -7979,12 +8008,18 @@ class ServiceEngine:
             )
 
         require_finished()
+        retained = False
         try:
             for creating_execution in self._runtime_store.cycle_candidates(
                 report.execution_id,
             ):
                 candidate = self._runtime_store.candidate(creating_execution)
                 if candidate.absent:
+                    continue
+                if not self._runtime_store.candidate_consumers_settled(
+                    creating_execution,
+                ):
+                    retained = True
                     continue
                 self._checkpoint_candidates().retire(
                     creating_execution, kind=candidate.retirement_kind or "done",
@@ -7993,6 +8028,7 @@ class ServiceEngine:
                 )
         except RuntimeStoreError as error:
             raise WorkflowBlockedError(str(error)) from error
+        return retained
 
     def _cleanup_resource_status(self, ticket_id: str, branch: str) -> dict[str, str]:
         """Best-effort observations after a failed retirement; never infer deletion."""
@@ -8832,9 +8868,18 @@ class ServiceEngine:
                                 "released cleanup subject has conflicting "
                                 "current resources"
                             )
+                        retained = any(
+                            not self._runtime_store.candidate(creator).absent
+                            for creator in self._runtime_store.cycle_candidates(
+                                resource.intent["execution_id"],
+                            )
+                        )
                         decisions.append({
-                            "ticket_id": ticket_id, "status": "retired",
-                            "reason": "admitted cleanup effects already settled",
+                            "ticket_id": ticket_id,
+                            "status": "retained" if retained else "retired",
+                            "reason": ("candidate retained after local cleanup"
+                                       if retained else
+                                       "admitted cleanup effects already settled"),
                             "resources": {"worktree": "absent", "local_ref": "absent"},
                         })
                         continue
@@ -8848,6 +8893,7 @@ class ServiceEngine:
                     "reason": "done execution is published and disposable",
                 }
                 if apply:
+                    retained = False
                     # The cohort sample is not authority to remove a checkout.
                     manager, current, _binding = self._observe_cleanup_candidate(
                         target, manager._registrations(), completed_only=completed_only,
@@ -8874,7 +8920,7 @@ class ServiceEngine:
                             raise WorkflowBlockedError(
                                 "candidate cleanup lacks exact DONE attribution",
                             )
-                        self._retire_done_candidates(report, integration)
+                        retained = self._retire_done_candidates(report, integration)
                     # Ref retirement independently re-observes the candidate
                     # before each deletion, including on interrupted re-entry.
                     self._retire_execution_refs(
@@ -8886,8 +8932,13 @@ class ServiceEngine:
                         "worktree": "absent",
                         "local_ref": "absent",
                     }
-                    decision["status"] = "retired"
-                    if completed_only:
+                    decision["status"] = "retained" if retained else "retired"
+                    if retained:
+                        decision["candidates"] = "retained"
+                        decision["reason"] = (
+                            "candidate retained for unfinished consumers"
+                        )
+                    elif completed_only:
                         decision["reason"] = "proven done execution resources retired"
                 decisions.append(decision)
             except (
@@ -9864,6 +9915,19 @@ class ServiceEngine:
                     removed.stderr.strip() or "cannot retire local execution branch"
                 )
 
+    def _discard_has_operation_consumer(self, ticket_id):
+        if (self._bound_ticket_id() == ticket_id
+                and self._state.get("phase") in {"agent_pending", "agent_running"}):
+            return True
+        for name in ("rework_provenance", "transfer_progress", "reconciliation",
+                     "automatic_retry"):
+            dependency = self._state.get(name)
+            if (isinstance(dependency, dict)
+                    and dependency.get("ticket_id") == ticket_id):
+                return True
+        pending = snapshot_integration(self._state.get("delivery"))
+        return pending is not None and pending.ticket_id == ticket_id
+
     def _retire_discard_candidates(self, execution_id, *, kind, authority):
         """Finish the native remote effect after an exact operation closes a cycle.
 
@@ -9875,18 +9939,7 @@ class ServiceEngine:
         admission = self._execution_admission(execution_id)
 
         def has_operation_consumer():
-            if (self._bound_ticket_id() == admission.ticket_id
-                    and self._state.get("phase") in {"agent_pending", "agent_running"}):
-                return True
-            for name in ("rework_provenance", "transfer_progress", "reconciliation",
-                         "automatic_retry"):
-                dependency = self._state.get(name)
-                if isinstance(dependency, dict) and dependency.get("ticket_id") == (
-                    admission.ticket_id
-                ):
-                    return True
-            pending = snapshot_integration(self._state.get("delivery"))
-            return pending is not None and pending.ticket_id == admission.ticket_id
+            return self._discard_has_operation_consumer(admission.ticket_id)
 
         def require_finished():
             self._assert_repository_owner()
@@ -9941,7 +9994,8 @@ class ServiceEngine:
     def _require_cycle_candidate_disposal(self, execution_id):
         try:
             for creator in self._runtime_store.cycle_candidates(execution_id):
-                self._checkpoint_candidates().require_disposable(creator)
+                if not self._runtime_store.candidate(creator).absent:
+                    self._checkpoint_candidates().require_disposable(creator)
         except RuntimeStoreError as error:
             raise WorkflowBlockedError(str(error)) from error
 
@@ -12257,6 +12311,14 @@ class ServiceEngine:
                 save(status="blocked", reason=str(error),
                      after={"error": str(error)})
 
+        # An operation can need the source's local worktree or technical pins,
+        # independently of candidate availability. Terminal disposition is already
+        # settled; retention is neither an absence observation nor a Git failure.
+        if self._discard_has_operation_consumer(target_id):
+            persist(status="retained",
+                    reason="source retained for an operation consumer")
+            return
+
         persist(status="pending", reason="")
 
         def worktree_observation():
@@ -12310,7 +12372,11 @@ class ServiceEngine:
                     execution, kind="abandonment",
                     authority=record["publication"]["terminal"]["commit"],
                 )
-            persist(candidates="absent")
+            retained = execution is not None and any(
+                not self._runtime_store.candidate(creator).absent
+                for creator in self._runtime_store.cycle_candidates(execution)
+            )
+            persist(candidates="retained" if retained else "absent")
         except (*errors, RuntimeStoreError) as error:
             persist(candidates="blocked", reason=str(error))
 
@@ -12391,11 +12457,16 @@ class ServiceEngine:
                    if item["status"] != "absent"]
         if cleanup["code_pins"] != "absent":
             blocked.append(cleanup["reason"])
-        if cleanup["candidates"] != "absent":
+        if cleanup["candidates"] == "blocked":
             blocked.append(cleanup["reason"])
-        persist(status="blocked" if blocked else "retired", reason="; ".join(blocked),
+        persist(status=("blocked" if blocked else "retained"
+                        if cleanup["candidates"] == "retained" else "retired"),
+                reason="; ".join(blocked),
                 release_resources=((resources["generation"],)
-                                   if not blocked and resources["generation"] else ()),
+                                   if not blocked and resources["generation"]
+                                   and self._runtime_store.custody(
+                                       resources["generation"],
+                                   )[0] != "released" else ()),
                 **{key: receipts[key]["status"] for key in
                    ("worktree", "local_ref")})
 

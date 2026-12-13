@@ -103,6 +103,14 @@ source. Idle candidate replay filters unsettled attributed cycles before its
 bounded selection and checks operation dependencies before remote IO. Once those
 consumers finish, replay uses the retained exact discard authority. Confirmed
 absence is not repeatedly probed as idle cleanup work.
+Abandonment cleanup records a deliberately retained candidate as `retained`, not
+`absent` or a failed deletion. Operation-held sources also retain their local
+worktree/ref and technical pins. Terminal disposition remains settled. Once native
+replay settles the last candidate, the owner refreshes that cleanup observation
+without releasing already-released custody a second time.
+DONE uses the same native consumer eligibility before remote IO. Local cleanup can
+finish with a `retained` candidate observation and no outstanding Git action for
+that pass. It does not describe the candidate as absent or a failed deletion.
 
 ## Retained evidence and limitations
 

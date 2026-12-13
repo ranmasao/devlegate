@@ -450,6 +450,10 @@ def admit(owner, ticket_id):
         ):
             raise ValueError("reset resource differs from the target cycle admission")
         _prove_lineage(owner, binding, head, ticket_id)
+        # A remote workspace branch has no owner publication authority. Preserve
+        # a foreign occupant and the source before admitting destructive reset.
+        if owner._observe_remote_head(binding["ref"]) is not None:
+            raise ValueError("foreign remote work branch; preserve occupant")
     if current and owner._state["phase"] not in {
         "idle", "agent_pending", "agent_running",
     }:
