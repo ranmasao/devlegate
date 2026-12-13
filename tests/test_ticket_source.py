@@ -133,12 +133,12 @@ def ticket(tmp_path, monkeypatch, isolated_git):
     binding = ResourceBinding.plan(
         manager, execution_id="execution-one", base=base, control=base,
         ticket_blob=source.text(repo, "rev-parse", "HEAD:kanban/todo/TASK-001.md"),
-        remote="origin", remote_head=None,
+        remote="origin",
     )
     from resource_helpers import commit_resource_plan
 
     commit_resource_plan(binding)
-    binding.prepare(remote_head=None)
+    binding.prepare()
     binding.begin_operation("worker", {})
     binding.finish_operation("worker", {"identity": {"execution_id": "execution-one"}})
     binding.record_worker_retirement()
@@ -185,7 +185,7 @@ def test_packaging_cannot_release_pending_custody_by_clearing_progress(ticket):
     target = ResourceBinding.plan(
         binding.manager, execution_id="reserved-target", base=binding.intent["base"],
         control=binding.intent["control"], ticket_blob=binding.intent["ticket_blob"],
-        remote="origin", remote_head=None,
+        remote="origin",
     )
     target.intent.update(
         transfer_origin="e" * 64, predecessor_generation=binding.intent["generation"],
@@ -364,7 +364,7 @@ def test_resolution_rejects_unproved_resources_without_mutation(ticket, fault):
     if fault == "active":
         next(binding.directory.glob("worker-retired.*.json")).unlink()
     elif fault == "uncertain":
-        binding.begin_operation("publication", {"before": None})
+        binding.begin_operation("checkpoint", {"before": binding._expected_head()})
     elif fault == "foreign":
         run_git(binding.manager.path, "switch", "-c", "foreign")
     else:
@@ -632,8 +632,10 @@ def test_cli_ticket_refusal_is_visible_on_stderr(tty):
         "t.package_ticket=refuse\n"
         "raise SystemExit(b.main())\n"
     )
-    result = subprocess.run([sys.executable, "-c", program],
-                            capture_output=True, text=True)
+    result = subprocess.run(
+        [sys.executable, "-c", program], capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+    )
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == (
@@ -827,6 +829,46 @@ def test_owner_authority_prevents_capture(ticket):
         with pytest.raises(RuntimeAuthorityPresent):
             source.package_ticket(args, repo)
     assert unchanged(binding) == before
+
+
+def test_published_candidate_export_without_disposable_workspace(tmp_path, monkeypatch):
+    from runtime_helpers import run_test_iteration
+    from test_candidate_owner import owner_fixture, read_report
+
+    owner, config_path = owner_fixture(tmp_path, monkeypatch)
+    worker = owner._workers.run
+
+    def buildable_source(workspace, prompt, **kwargs):
+        (workspace.path / "pyproject.toml").write_text(
+            '[project]\nversion="0.5.8.dev0"\n',
+        )
+        return worker(workspace, prompt, **kwargs)
+
+    monkeypatch.setattr(owner._workers, "run", buildable_source)
+    assert run_test_iteration(owner) == 0
+    report = read_report(owner)
+    binding = owner._execution_generation_binding()
+    candidate = owner._runtime_store.candidate(report.execution_id)
+    assert candidate.confirmed and not candidate.absent
+    run_git(owner.repo, "worktree", "remove", str(binding.manager.path))
+    run_git(
+        owner.repo, "update-ref", "-d", binding.intent["ref"], report.workspace_head,
+    )
+    config = source.read_env(config_path)
+    locator = RuntimeLocator.from_config(config_path, owner.repo, config)
+    selected = source.resolve(owner.repo, config, locator, "T-1")
+    assert selected.live is None
+    assert selected.head == report.workspace_head
+    assert selected.execution == report.execution_id
+    captured = tmp_path / "captured"
+    provenance = source.capture(selected, captured)
+    assert provenance["source_head"] == report.workspace_head
+    assert (captured / "implementation.txt").read_text() == "exact H\n"
+    assert source.git(
+        owner.repo, "ls-remote", "origin", candidate.ref,
+    ).stdout.split()[0] == report.workspace_head
+    assert binding.custody()[0] == "current"
+    assert not owner._runtime_store.candidate(report.execution_id).absent
 
 
 def test_incompatible_selected_toolchain_has_actionable_refusal(ticket):

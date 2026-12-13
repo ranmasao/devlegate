@@ -11,7 +11,7 @@ fixtures still need coordinated replacement; this is not a completed milestone.
 
 ## Implemented native boundary
 
-Fresh schema 12 retains `candidate`, `execution_source` and `cycle_discard` alongside
+Fresh schema 13 retains `candidate`, `execution_source` and `cycle_discard` alongside
 the existing
 admission, custody, report/review and delivery relations. Older databases refuse;
 there is no importer, historical row synthesis, or state conversion.
@@ -158,8 +158,28 @@ not canonical observations. Neither case publishes another report or decision.
   Installation no longer pushes a mutable upstream predecessor.
 - Resource operation journals accept only worker/checkpoint/force-checkpoint
   effects. The old publication/predecessor receipt reader chain and ACK pin
-  namespace are removed. Frozen upstream-slot projections remain transitional
-  admission/disposition consumers, not permission to publish a mutable ref.
+  namespace are removed. Resource authorization has no upstream-slot columns or
+  predecessor-remote projections. Configured remote endpoints, local custody,
+  source pins and worker/checkpoint evidence remain independent.
+- Cleanup output lists the owned worktree and local ref, without a synthetic
+  upstream slot. Fresh foreign work-branch screening is separate from candidate
+  availability and never grants deletion ownership. The shared remote observer
+  also serves canonical product/control and independently published source pins;
+  it does not project an execution publication head.
+- Deferred discard replay covers RESET, DROP and abandonment. Native unsettled
+  consumers and owner-held operation tickets are excluded before the 100-row
+  bound. Legitimate retention does not block the original discard's completion;
+  settled absence does not become recurring idle remote proof work. Unknown or
+  conflicting effects selected for retirement still report a hold.
+- DONE cleanup cohorts resume candidate retirement before releasing the last
+  local ref/custody root, including after immediate cleanup lost a deletion or
+  settlement acknowledgement. A prior exact retirement authorization remains
+  authoritative across mixed terminal dispositions; settled candidate absence is
+  skipped rather than reprobed as a new remote obligation.
+- Read-only source export uses exact independently receipted local objects or
+  committed report history. It can capture an exact published candidate after
+  disposable workspace/ref removal without asserting a fresh remote observation.
+  Missing commit/tree objects still refuse; no historical association is created.
 
 ## Historical admitted producer/consumer audit
 
@@ -202,8 +222,7 @@ below describes remaining work.
   Terminal product ancestry can retain sufficient endpoints after exact DONE;
   it does not prove availability of every older intermediate source.
 
-Remaining work includes advanced-base active reconciliation and its admission
-fields, removal of frozen upstream-slot columns/projections,
+Remaining verification includes advanced-base active reconciliation,
 cleanup cohort replay, independent export/inspection availability and retention,
 and replacement of obsolete mutable-publication test fixtures. No workspace
 formation change has been established as necessary. These consumers must be
@@ -269,7 +288,10 @@ excluded. It checks out recursive submodules and runs the configured coverage
 suite plus Ruff. Candidate branches match this trigger; the separate coverage
 publication job remains limited to default/release branch pushes. Manual dispatch
 runs the same job on a retained candidate ref; it does not waive validation or
-enable coverage publication on that candidate. The disposable
+enable coverage publication on that candidate. GitHub only exposes this trigger
+after the workflow containing it is present on the default branch. Dispatch is
+not successful validation: the reviewer still assesses the completed required
+job on the exact reviewed SHA. Runtime never dispatches CI. The disposable
 candidate regression verifies ordinary `ls-remote` branch visibility. No hosted
 CI run was requested, invoked or monitored.
 

@@ -600,8 +600,7 @@ def test_advance_review_disposition_tracks_legal_moves_and_damage(tmp_path):
         expected_revision="missing",
         resource=ResourceAuthorization(
             "1" * 64, "execution", "TASK-1", "a" * 40, "/repo/.git", "/work/TASK-1",
-            "refs/heads/work/TASK-1", "origin", "/remote", "refs/heads/work/TASK-1",
-            None, None, False,
+            "refs/heads/work/TASK-1", "origin", "/remote", None, False,
         ),
     )
     store.replace(

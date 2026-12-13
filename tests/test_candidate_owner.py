@@ -173,8 +173,9 @@ def test_owner_missing_candidate_holds_new_effect_but_not_product_noop(
     assert git(repo, "ls-remote", "origin", candidate.ref).stdout == ""
 
 
+@pytest.mark.parametrize("replay", ["immediate", "cohort"])
 def test_owner_lost_candidate_delete_keeps_done_and_settles_without_repeat(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, replay,
 ):
     owner, repo, _state, _path, _original, report, _ = accepted_execution(
         tmp_path, monkeypatch,
@@ -204,10 +205,47 @@ def test_owner_lost_candidate_delete_keeps_done_and_settles_without_repeat(
 
     exact_report = ExecutionReport.from_dict(report)
     done = git(owner.control_worktree, "rev-parse", "HEAD").stdout.strip()
-    with owner._lock():
-        owner._retire_integrated_workspace("T-1", exact_report, done)
+    if replay == "immediate":
+        with owner._lock():
+            owner._retire_integrated_workspace("T-1", exact_report, done)
+    else:
+        restarted = Devlegate(owner.env_file)
+        with restarted._lock():
+            result = restarted.cleanup_workspaces(apply=True, completed_only=True)
+        assert result["decisions"][0]["status"] == "retired"
     assert owner._runtime_store.candidate(report["execution_id"]).absent
     assert len(deletions) == 1
+
+
+def test_cohort_finishes_local_release_without_reprobing_settled_candidate(
+    tmp_path, monkeypatch,
+):
+    owner, repo, _state, _path, _original, report, _ = accepted_execution(
+        tmp_path, monkeypatch,
+    )
+    commit = owner._retain_candidate_progress
+
+    def lose_settlement(update, source):
+        commit(update, source)
+        if update is not None and update.boundary == "settle-absence":
+            raise OwnerLoss("lost ACK after candidate absence settlement")
+
+    monkeypatch.setattr(owner, "_retain_candidate_progress", lose_settlement)
+    with pytest.raises(OwnerLoss):
+        run_test_iteration(owner)
+    assert owner._runtime_store.candidate(report["execution_id"]).absent
+    assert git(repo, "show-ref", "--verify", f"refs/heads/{report['execution_branch']}")
+    restarted = Devlegate(owner.env_file)
+    monkeypatch.setattr(
+        candidate_git.CheckpointCandidate, "_observe",
+        lambda *_a: pytest.fail("settled candidate is not a pending remote effect"),
+    )
+    with restarted._lock():
+        result = restarted.cleanup_workspaces(apply=True, completed_only=True)
+    assert result["decisions"][0]["status"] == "retired"
+    assert restarted._runtime_store.custody(
+        report["resource_generation"],
+    )[0] == "released"
 
 
 def test_owner_same_sha_rework_retains_distinct_report_and_source_attribution(

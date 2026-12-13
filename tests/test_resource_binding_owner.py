@@ -279,7 +279,7 @@ def test_owner_admission_proof_and_restart_are_read_only(engine, monkeypatch):
     before = owner._runtime_store.observe()
     proof = owner.execution_resource_proof()
     assert proof.local_state == "proved"
-    assert proof.upstream_exact and proof.state == "proved"
+    assert proof.state == "proved"
     assert owner._runtime_store.observe() == before
     restarted = Devlegate(config)
     assert restarted.execution_resource_proof() == proof
@@ -449,7 +449,7 @@ def test_done_ack_failure_recovers_exact_cycle_and_reopen_is_fresh(
     assert restarted._runtime_store.execution(admitted.execution_id) == admitted
 
 
-@pytest.mark.parametrize("operation", ["worker", "checkpoint", "publication"])
+@pytest.mark.parametrize("operation", ["worker", "checkpoint"])
 @pytest.mark.parametrize("receipt_written", [False, True])
 def test_effect_receipt_crashes_recover_exactly_or_block(
     engine, monkeypatch, operation, receipt_written
@@ -474,7 +474,7 @@ def test_effect_receipt_crashes_recover_exactly_or_block(
     before_head = git(owner.repo, "rev-parse", "HEAD").stdout
     result = restarted.execution_resource_proof()
     if not receipt_written:
-        assert not result.upstream_exact
+        assert result.state != "proved"
         assert operation in result.reason or (
             operation == "worker" and "dirty" in result.reason
         )

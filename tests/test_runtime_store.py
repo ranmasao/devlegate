@@ -45,7 +45,7 @@ def test_sqlite_store_configures_schema_and_pragmas(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = store._connect(read_only=False)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 12
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 13
     assert connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_state'"
     ).fetchone() == ("runtime_state",)
@@ -204,7 +204,7 @@ def admit(store, request, *, revision=None):
         generation, request.execution_id, request.ticket_id, request.admitted_base,
         "/repo/.git", f"/work/{request.ticket_id}",
         f"refs/heads/work/{request.ticket_id}", "origin", "/remote.git",
-        f"refs/heads/work/{request.ticket_id}", None, None, False,
+        None, False,
         predecessor_generation=predecessor,
     )
     store.admit(

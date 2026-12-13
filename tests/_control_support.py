@@ -114,7 +114,6 @@ def admit_binding(engine, binding, *, preceding_execution=None):
         execution_id=intent["execution_id"], execution_base_head=intent["base"],
         execution_branch=manager.branch, execution_path=str(manager.path),
         execution_resource_generation=intent["generation"],
-        execution_remote_head=intent["prior_remote"],
         local_head=intent["base"], remote_head=intent["base"], changed_paths="",
         control_head=intent["control"], worker_identity=None,
     )
@@ -157,7 +156,7 @@ def admit_unprepared_execution(engine, ticket_id, execution_id, base):
             engine.repo, engine.execution_worktree_root, ticket_id,
         ),
         execution_id=execution_id, base=base, control=head, ticket_blob=blob,
-        remote=engine.remote_name, remote_head=None,
+        remote=engine.remote_name,
     )
     admit_binding(engine, binding)
 
@@ -186,10 +185,10 @@ def persist_agent_running(
         ticket_blob=git(
             control, "rev-parse", f"HEAD:kanban/todo/{ticket_id}.md"
         ).stdout.strip(),
-        remote="origin", remote_head=None,
+        remote="origin",
     )
     admit_binding(devlegate, binding)
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     if checkpointed:
         binding.begin_operation("checkpoint", {"before": workspace.head})
         (workspace.path / "prior-checkpoint.txt").write_text("prior checkpoint\n")
@@ -198,14 +197,13 @@ def persist_agent_running(
         head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
         binding.finish_operation("checkpoint", {"after": head})
         if publish:
-            binding.begin_operation("publication", {"before": None, "after": head})
-            git(
-                workspace.path,
-                "push",
-                "origin",
-                f"HEAD:refs/heads/{workspace.branch}",
+            devlegate._checkpoint_candidates().publish(
+                execution_id, head, code_head,
+                require_checkpoint=lambda: (
+                    binding.require_checkpoint_for_publication(head)
+                ),
+                require_local_source=lambda: binding.require_local(clean=True),
             )
-            binding.finish_operation("publication", {})
         workspace = binding.require_local(clean=True)
     execution_start_head = workspace.head if record_start else None
     devlegate._save_state(
@@ -222,7 +220,6 @@ def persist_agent_running(
         execution_path=str(workspace.path),
         execution_id=execution_id,
         execution_resource_generation=binding.intent["generation"],
-        execution_remote_head=workspace.head if publish else None,
         worker_identity={
             "execution_id": execution_id,
             "pid": 1,
@@ -252,9 +249,7 @@ def persist_stranded_worker(
     devlegate._save_state("agent_running", execution_stage=stage)
     return workspace, control
 
-def prepare_bound_publication(
-    engine, *, execution_id="publication-proof", remote_head=None
-):
+def prepare_bound_publication(engine, *, execution_id="publication-proof"):
     """Create a live, retired-worker generation ready for one checkpoint publication."""
     from devlegate.resource_binding import ResourceBinding
 
@@ -268,10 +263,10 @@ def prepare_bound_publication(
     ).stdout.strip()
     binding = ResourceBinding.plan(
         manager, execution_id=execution_id, base=base, control=control_head,
-        ticket_blob=ticket_blob, remote="origin", remote_head=remote_head,
+        ticket_blob=ticket_blob, remote="origin",
     )
     admit_binding(engine, binding)
-    workspace = binding.prepare(remote_head=remote_head)
+    workspace = binding.prepare()
     binding.begin_operation("worker", {"start": workspace.head})
     identity = {
         "execution_id": execution_id, "pid": 1, "pgid": 1, "sid": 1,
@@ -297,7 +292,6 @@ def prepare_bound_publication(
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
         execution_resource_generation=binding.intent["generation"],
-        execution_remote_head=remote_head,
         execution_start_head=workspace.head,
         local_head=workspace.head,
         remote_head=base,
@@ -310,7 +304,6 @@ def prepare_bound_publication(
 
 
 def prepare_bound_publication_with_predecessor(engine):
-    from devlegate.abandonment_refs import publish_checkpoint
     from devlegate.resource_binding import ResourceBinding
 
     prior, workspace = prepare_bound_publication(
@@ -319,7 +312,7 @@ def prepare_bound_publication_with_predecessor(engine):
     (workspace.path / "prior-change.txt").write_text("prior generation\n")
     git(workspace.path, "add", "prior-change.txt")
     predecessor = bind_checkpoint(engine, prior, workspace).after_head
-    publish_checkpoint(prior, predecessor, None)
+    engine._publish_execution_branch(workspace, predecessor)
 
     manager = prior.manager
     base = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
@@ -330,14 +323,13 @@ def prepare_bound_publication_with_predecessor(engine):
     binding = ResourceBinding.plan(
         manager, execution_id="publication-successor", base=base,
         control=control_head, ticket_blob=ticket_blob, remote="origin",
-        remote_head=predecessor,
     )
     binding.intent.update({
         "predecessor_execution": prior.intent["execution_id"],
         "predecessor_generation": prior.intent["generation"],
     })
     admit_binding(engine, binding, preceding_execution=prior.intent["execution_id"])
-    workspace = binding.prepare_handoff(prior, remote_head=predecessor)
+    workspace = binding.prepare_handoff(prior)
     binding.begin_operation("worker", {"start": workspace.head})
     identity = {
         "execution_id": binding.intent["execution_id"], "pid": 1, "pgid": 1,
@@ -364,7 +356,6 @@ def prepare_bound_publication_with_predecessor(engine):
         execution_branch=workspace.branch,
         execution_path=str(workspace.path),
         execution_resource_generation=binding.intent["generation"],
-        execution_remote_head=predecessor,
         execution_start_head=workspace.head,
         local_head=workspace.head,
         remote_head=base,
@@ -544,14 +535,15 @@ def _pending_resume_fixture(tmp_path, monkeypatch):
 
 
 def fixture_publication(engine, path, head):
-    """Model an acknowledged owner publication, rather than SHA-only adoption."""
+    """Publish the exact checkpoint through native candidate attribution."""
     with engine._lock():
         binding = engine._execution_generation_binding()
         binding.require_local(clean=True)
-        before = engine._execution_remote_head(binding.manager.branch)
-        binding.begin_operation("publication", {"before": before, "after": head})
-        git(path, "push", "origin", f"{head}:{binding.intent['remote_ref']}")
-        binding.finish_operation("publication", {})
+        engine._checkpoint_candidates().publish(
+            binding.intent["execution_id"], head, binding.intent["base"],
+            require_checkpoint=lambda: binding.require_checkpoint_for_publication(head),
+            require_local_source=lambda: binding.require_local(clean=True),
+        )
 
 
 def fixture_workspace(engine, base, execution_id):
@@ -566,10 +558,10 @@ def fixture_workspace(engine, base, execution_id):
         manager, execution_id=execution_id, base=base,
         control=git(control, "rev-parse", "HEAD").stdout.strip(),
         ticket_blob=git(control, "rev-parse", "HEAD:kanban/todo/T-1.md").stdout.strip(),
-        remote="origin", remote_head=None,
+        remote="origin",
     )
     admit_binding(engine, binding)
-    return binding.prepare(remote_head=None)
+    return binding.prepare()
 
 
 def _persist_pending_execution(
@@ -591,7 +583,7 @@ def _persist_pending_execution(
             ticket_blob=git(
                 control, "rev-parse", "HEAD:kanban/todo/T-1.md",
             ).stdout.strip(),
-            remote=devlegate.remote_name, remote_head=None,
+            remote=devlegate.remote_name,
         )
     try:
         devlegate._runtime_store.execution(execution_id)
@@ -620,7 +612,6 @@ def _persist_pending_execution(
         execution_id=execution_id,
         execution_resource_generation=binding.intent["generation"],
         execution_start_head=start_head or getattr(workspace, "head", base_head),
-        execution_remote_head=None,
         worker_identity=None,
     )
 

@@ -231,7 +231,7 @@ def test_reset_deferred_cycle_does_not_close_or_retire_bound_other_work(owner):
         source.candidate_execution,
     )
     assert candidate.checkpoint == before
-    assert owner._execution_remote_head(binding.manager.branch) is None
+    assert owner._observe_remote_head(binding.manager.branch) is None
 
 
 def test_reset_stopped_dirty_generation_restarts_without_old_content(

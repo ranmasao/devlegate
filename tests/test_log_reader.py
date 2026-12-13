@@ -66,8 +66,8 @@ def _admit_execution(
         ), expected_revision=revision,
         resource=ResourceAuthorization(
             generation, execution, ticket, "c" * 40, "/repo/.git", "/work/ticket",
-            "refs/heads/work/ticket", "origin", "/remote.git", "refs/heads/work/ticket",
-            None, None, False, predecessor_generation=predecessor,
+            "refs/heads/work/ticket", "origin", "/remote.git", None, False,
+            predecessor_generation=predecessor,
         ),
     )
     # Model the completed native effect boundary; logs do not themselves grant

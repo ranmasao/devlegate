@@ -649,7 +649,7 @@ def _log_cleanup_decision(scope: str, decision: dict[str, object]) -> None:
     if isinstance(resources, dict):
         detail = " " + " ".join(
             f"{name}={_cleanup_log_text(resources.get(name, 'unknown'))}"
-            for name in ("worktree", "local_ref", "upstream_ref")
+            for name in ("worktree", "local_ref")
         )
     ticket = _cleanup_log_text(decision.get("ticket_id", "<unknown>"))
     _log(
@@ -3887,17 +3887,25 @@ class ServiceEngine:
         if self._stop_requested() and self._state.get("phase") != "merge_pending":
             return 0
         if self._state.get("phase") == "idle":
-            settled_drop = False
-            for execution, authority in self._runtime_store.pending_drop_candidates():
+            settled_candidates = False
+            held_tickets = tuple({
+                dependency["ticket_id"]
+                for name in ("rework_provenance", "transfer_progress", "reconciliation",
+                             "automatic_retry", "delivery")
+                if isinstance(dependency := self._state.get(name), dict)
+                and isinstance(dependency.get("ticket_id"), str)
+            })
+            for execution, kind, authority in (
+                self._runtime_store.pending_discard_candidates(held_tickets=held_tickets)
+            ):
                 try:
-                    self._retire_discard_candidates(
-                        execution, kind="drop", authority=authority,
+                    settled_candidates |= self._retire_discard_candidates(
+                        execution, kind=kind, authority=authority,
                     )
-                    settled_drop = True
                 except (RuntimeStoreError, WorkflowBlockedError,
                         GitObservationError) as error:
-                    _log(f"DROP candidate cleanup retained: {error}")
-            if settled_drop:
+                    _log(f"{kind.upper()} candidate cleanup retained: {error}")
+            if settled_candidates:
                 return 0
         self._workflow_validation_succeeded = False
         if self._state.get("phase") == "agent_pending":
@@ -5851,7 +5859,7 @@ class ServiceEngine:
         execution_branch = self._state.get("execution_branch")
         if not isinstance(execution_branch, str) or not execution_branch:
             return False
-        if self._execution_remote_head(execution_branch) is not None:
+        if self._observe_remote_head(execution_branch) is not None:
             return False
         return self._is_ancestor_runtime(self.repo, admitted_base, remote_head)
 
@@ -6589,7 +6597,7 @@ class ServiceEngine:
             or any(item.get("branch") == manager.branch
                    for item in registrations.values())
             or self._resolve_commit_runtime(self.repo, f"refs/heads/{manager.branch}")
-            is not None or self._execution_remote_head(manager.branch) is not None
+            is not None or self._observe_remote_head(manager.branch) is not None
             or (isinstance(retirement, dict)
                 and retirement.get("branch") == manager.branch)
         )
@@ -7195,6 +7203,7 @@ class ServiceEngine:
         workspace: ExecutionWorkspace,
         checkpoint_head: str,
     ) -> None:
+        self._assert_repository_owner()
         # An already admitted execution must drain its checkpoint publication.
         # Other callers must not begin publication after shutdown is requested.
         if self._stop_requested():
@@ -7204,7 +7213,12 @@ class ServiceEngine:
                 or state.get("execution_branch") != workspace.branch
             ):
                 raise ShutdownInterrupted
-        report = ExecutionReport.from_dict(self._state["pending_execution_report"])
+        pending = self._state.get("pending_execution_report")
+        if not isinstance(pending, dict):
+            raise WorkflowBlockedError(
+                "checkpoint publication lacks exact pending report",
+            )
+        report = ExecutionReport.from_dict(pending)
         if (report.execution_branch != workspace.branch
                 or report.workspace_head != checkpoint_head):
             raise DevlegateError("publication workspace/checkpoint differs from report")
@@ -7216,7 +7230,11 @@ class ServiceEngine:
             "agent_running", pending_execution_report=report.as_dict(),
         )
 
-    def _execution_remote_head(self, branch: str) -> str | None:
+    def _observe_remote_head(self, branch: str) -> str | None:
+        """Fresh canonical/pin observation or foreign work-branch screening.
+
+        A remote work branch is never a publication subject or owned resource.
+        """
         ref = branch if branch.startswith("refs/") else f"refs/heads/{branch}"
         try:
             return remote_ref(
@@ -7851,7 +7869,6 @@ class ServiceEngine:
             cleanup["resources"] = {
                 "worktree": "absent",
                 "local_ref": "absent",
-                "upstream_ref": "absent",
             }
         _log_cleanup_decision("immediate", cleanup)
         retired = int(cleanup["status"] == "retired")
@@ -7966,8 +7983,12 @@ class ServiceEngine:
             for creating_execution in self._runtime_store.cycle_candidates(
                 report.execution_id,
             ):
+                candidate = self._runtime_store.candidate(creating_execution)
+                if candidate.absent:
+                    continue
                 self._checkpoint_candidates().retire(
-                    creating_execution, kind="done", control=control,
+                    creating_execution, kind=candidate.retirement_kind or "done",
+                    control=candidate.retirement_control or control,
                     require_consumers_finished=require_finished,
                 )
         except RuntimeStoreError as error:
@@ -7978,7 +7999,6 @@ class ServiceEngine:
         resources = {
             "worktree": "unknown",
             "local_ref": "unknown",
-            "upstream_ref": "unknown",
         }
         try:
             manager = ExecutionWorkspaceManager(
@@ -8008,20 +8028,6 @@ class ServiceEngine:
                 else "absent"
             )
         except (OSError, subprocess.SubprocessError, DevlegateError):
-            pass
-        try:
-            resources["upstream_ref"] = (
-                "present"
-                if remote_ref(
-                    self.repo,
-                    self.remote_name,
-                    f"refs/heads/{branch}",
-                    runner=self._git_runtime,
-                )
-                is not None
-                else "absent"
-            )
-        except (GitObservationError, OSError, subprocess.SubprocessError):
             pass
         return resources
 
@@ -8482,7 +8488,7 @@ class ServiceEngine:
             binding.require_ref(report.workspace_head)
             if reopening is not None:
                 binding.require_worker_retirement()
-                if self._execution_remote_head(report.execution_branch) is not None:
+                if self._observe_remote_head(report.execution_branch) is not None:
                     raise WorkflowBlockedError(
                         "foreign remote work branch; preserve occupant"
                     )
@@ -8829,8 +8835,7 @@ class ServiceEngine:
                         decisions.append({
                             "ticket_id": ticket_id, "status": "retired",
                             "reason": "admitted cleanup effects already settled",
-                            "resources": {"worktree": "absent", "local_ref": "absent",
-                                          "upstream_ref": "absent"},
+                            "resources": {"worktree": "absent", "local_ref": "absent"},
                         })
                         continue
                 manager, _workspace, _binding = self._observe_cleanup_candidate(
@@ -8850,6 +8855,26 @@ class ServiceEngine:
                     )
                     if current is not None:
                         manager.retire(current, target["head"])
+                    # A cohort may be resuming failed immediate DONE cleanup.
+                    # Settle candidate effects before releasing the last local
+                    # resource/custody root; workspace absence alone does not
+                    # imply that immutable remote sources were retired.
+                    if self._runtime_store.cycle_candidates(_binding.execution_id):
+                        report = self._accepted_execution_report(
+                            ticket_id, cleanup_head=target["head"], historical=True,
+                        )
+                        if report.execution_id != _binding.execution_id:
+                            raise WorkflowBlockedError(
+                                "candidate cleanup differs from integrated execution",
+                            )
+                        integration = self._find_accepted_integration_commit(
+                            ticket_id, report,
+                        )
+                        if integration is None:
+                            raise WorkflowBlockedError(
+                                "candidate cleanup lacks exact DONE attribution",
+                            )
+                        self._retire_done_candidates(report, integration)
                     # Ref retirement independently re-observes the candidate
                     # before each deletion, including on interrupted re-entry.
                     self._retire_execution_refs(
@@ -8860,7 +8885,6 @@ class ServiceEngine:
                     decision["resources"] = {
                         "worktree": "absent",
                         "local_ref": "absent",
-                        "upstream_ref": "absent",
                     }
                     decision["status"] = "retired"
                     if completed_only:
@@ -8881,7 +8905,6 @@ class ServiceEngine:
                     resources: dict[str, str] = {
                         "worktree": "pending",
                         "local_ref": "pending",
-                        "upstream_ref": "pending",
                     }
                     try:
                         current_registrations = manager._registrations()
@@ -8908,24 +8931,6 @@ class ServiceEngine:
                         DevlegateError,
                     ):
                         resources["local_ref"] = "unknown"
-                    try:
-                        resources["upstream_ref"] = (
-                            "present"
-                            if remote_ref(
-                                self.repo,
-                                self.remote_name,
-                                f"refs/heads/{target['branch']}",
-                                runner=self._git_runtime,
-                            )
-                            is not None
-                            else "absent"
-                        )
-                    except (
-                        GitObservationError,
-                        OSError,
-                        subprocess.SubprocessError,
-                    ):
-                        resources["upstream_ref"] = "unknown"
                     decisions.append(
                         {
                             "ticket_id": ticket_id,
@@ -9714,7 +9719,7 @@ class ServiceEngine:
             or source.effective_base != report.code_base_head
         ):
             raise DevlegateError("drop source attribution differs from checkpoint")
-        if self._execution_remote_head(report.execution_branch) is not None:
+        if self._observe_remote_head(report.execution_branch) is not None:
             raise DevlegateError(
                 "foreign remote work branch requires operator disposition",
             )
@@ -9828,7 +9833,7 @@ class ServiceEngine:
         self._require_report_generation_identity(report, binding)
         binding.require_ref(expected)
         binding.require_worker_retirement()
-        if self._execution_remote_head(report.execution_branch) is not None:
+        if self._observe_remote_head(report.execution_branch) is not None:
             raise DevlegateError(
                 "foreign remote work branch requires operator disposition",
             )
@@ -9869,6 +9874,20 @@ class ServiceEngine:
         """
         admission = self._execution_admission(execution_id)
 
+        def has_operation_consumer():
+            if (self._bound_ticket_id() == admission.ticket_id
+                    and self._state.get("phase") in {"agent_pending", "agent_running"}):
+                return True
+            for name in ("rework_provenance", "transfer_progress", "reconciliation",
+                         "automatic_retry"):
+                dependency = self._state.get(name)
+                if isinstance(dependency, dict) and dependency.get("ticket_id") == (
+                    admission.ticket_id
+                ):
+                    return True
+            pending = snapshot_integration(self._state.get("delivery"))
+            return pending is not None and pending.ticket_id == admission.ticket_id
+
         def require_finished():
             self._assert_repository_owner()
             if kind == "drop":
@@ -9892,22 +9911,20 @@ class ServiceEngine:
                     "ref": self._drop_evidence_ref(admission.ticket_id, execution_id),
                     "head": report.workspace_head,
                 })
-            if (self._bound_ticket_id() == admission.ticket_id
-                    and self._state.get("phase") in {"agent_pending", "agent_running"}):
-                raise WorkflowBlockedError("candidate has a bound execution consumer")
-            for name in ("rework_provenance", "transfer_progress", "reconciliation",
-                         "automatic_retry"):
-                dependency = self._state.get(name)
-                if isinstance(dependency, dict) and dependency.get("ticket_id") == (
-                    admission.ticket_id
-                ):
-                    raise WorkflowBlockedError(f"candidate has a {name} consumer")
-            pending = snapshot_integration(self._state.get("delivery"))
-            if pending is not None and pending.ticket_id == admission.ticket_id:
-                raise WorkflowBlockedError("candidate has a pending delivery consumer")
+            if has_operation_consumer():
+                raise WorkflowBlockedError("candidate has an operation consumer")
 
+        settled = False
         for creator in self._runtime_store.cycle_candidates(execution_id):
             candidate = self._runtime_store.candidate(creator)
+            if candidate.absent:
+                continue
+            # Legitimate retention must not block the operation's own disposition,
+            # trigger remote observations on every idle tick, or become delete
+            # authority. Native replay selects this source once consumers finish.
+            if (has_operation_consumer()
+                    or not self._runtime_store.candidate_consumers_settled(creator)):
+                continue
             # A prior operation may already have authorized this exact ref. Its
             # authority remains immutable across later cleanup/reopen attempts.
             try:
@@ -9916,8 +9933,10 @@ class ServiceEngine:
                     control=candidate.retirement_control or authority,
                     require_consumers_finished=require_finished,
                 )
+                settled = True
             except RuntimeStoreError as error:
                 raise WorkflowBlockedError(str(error)) from error
+        return settled
 
     def _require_cycle_candidate_disposal(self, execution_id):
         try:
@@ -12147,7 +12166,7 @@ class ServiceEngine:
                 raise EvidenceError("another abandonment worker ownership is uncertain")
             if str(manager.path) != resources["path"]:
                 raise EvidenceError("abandoned resource path differs from admission")
-            if self._execution_remote_head(manager.branch) is not None:
+            if self._observe_remote_head(manager.branch) is not None:
                 raise EvidenceError(
                     "foreign remote work branch requires operator disposition",
                 )
@@ -13263,7 +13282,7 @@ class ServiceEngine:
         return self._ticket_store().by_id[ticket_id].title
 
     def recovery_execution_remote(self, branch: str) -> str | None:
-        return self._execution_remote_head(branch)
+        return self._observe_remote_head(branch)
 
     def recovery_checkpoint_exact(self, workspace, checkpoint: str, start: str) -> bool:
         return self._checkpoint_commit_is_exact(workspace, checkpoint, start)
@@ -13406,7 +13425,7 @@ class ServiceEngine:
             "location": "local", "ref": reconciliation["evidence_ref"],
             "head": checkpoint,
         })
-        if self._execution_remote_head(manager.branch) is not None:
+        if self._observe_remote_head(manager.branch) is not None:
             raise DevlegateError("unowned remote workspace ref; preserve occupant")
         product = self._observe_product_generation(original_base)
         if not product["stable"]:
@@ -13423,7 +13442,7 @@ class ServiceEngine:
         control_head = resolve_commit(
             self.control_worktree, "HEAD", runner=self._git_runtime
         )
-        control_remote = self._execution_remote_head(self.control_branch)
+        control_remote = self._observe_remote_head(self.control_branch)
         if control_head != recorded_control or control_remote != recorded_control:
             raise DevlegateError("control revision changed during reconciliation")
         store = self._ticket_store(head=control_head, require_clean=True)
@@ -13438,7 +13457,7 @@ class ServiceEngine:
         product = self._observe_product_generation(original_base)
         if not product["stable"]:
             automatic_target(self, original_base, product)
-        if self._execution_remote_head(manager.branch) is not None:
+        if self._observe_remote_head(manager.branch) is not None:
             raise DevlegateError("unowned remote workspace ref; preserve occupant")
         self._save_state(
             "agent_running",
@@ -13553,7 +13572,7 @@ class ServiceEngine:
             raise DevlegateError(
                 "persisted interrupted execution binding is incomplete"
             )
-        if self._execution_remote_head(str(state["execution_branch"])) is not None:
+        if self._observe_remote_head(str(state["execution_branch"])) is not None:
             raise DevlegateError(
                 "foreign remote work branch; preserve occupant"
             )

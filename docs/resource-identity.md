@@ -23,11 +23,11 @@ relocation is a separate obligation.
 
 The immutable candidate cutover is in progress; see
 [candidate publication](candidate-publication-work.md) for connected production
-paths and outstanding consumers. Fresh schema 12 refuses older/provisional state
+paths and outstanding consumers. Fresh schema 13 refuses older/provisional state
 without conversion. Candidate source availability is distinct from workspace
 custody: ordinary checkpoint publication creates no mutable remote work branch
-and no acknowledgement ref. The frozen upstream-slot columns below are remaining
-transitional admission/disposition projections, not publication authority.
+and no acknowledgement ref. Resource authorization retains the configured remote
+name and endpoint, but no remote workspace slot or predecessor head.
 
 Immutable `resource_intent` authorizes an exact generation/ticket/execution and
 resource address. `resource_admission` records actual execution admission; an
@@ -61,7 +61,7 @@ cleanliness and submodule observations. An ambiguous unregistered path or partia
 checkout is preserved without resetting files or launching a worker.
 
 Retry proves predecessor worker retirement and its surviving native workspace,
-expected HEAD and known upstream before the transactional switch. Staged,
+expected HEAD before the transactional switch. Staged,
 unstaged, untracked and ignored content stays in the same workspace. No marker
 rewrite, hardlink or workspace snapshot establishes identity. An interrupted
 switch is classified by reading the exact subjects.
@@ -93,9 +93,16 @@ RESET, DROP and abandonment no longer delete remote workspace refs. Candidate
 retirement instead requires exact native cycle discard/delivery settlement and
 operation authorization, followed by expected-H deletion and observed absence.
 An observed remote workspace ref in abandonment is foreign evidence requiring
-operator disposition. The remaining upstream projections in transfer, resource
-proof and cohort cleanup are transitional and still need removal as a connected
-cut; they are not candidate publication effects.
+operator disposition. Foreign remote workspace observations are screening only;
+cleanup resource output describes the owned local worktree and ref, never a
+remote workspace publication slot.
+
+A closed discarded cycle can still share a candidate with another consumer.
+RESET/DROP/abandonment can settle their own disposition while retaining that
+source. Idle candidate replay filters unsettled attributed cycles before its
+bounded selection and checks operation dependencies before remote IO. Once those
+consumers finish, replay uses the retained exact discard authority. Confirmed
+absence is not repeatedly probed as idle cleanup work.
 
 ## Retained evidence and limitations
 

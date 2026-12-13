@@ -51,20 +51,21 @@ def subject(tmp_path):
             state, update, source=source, expected_revision=revision,
         )
 
-    def admit(execution="first", *, cycle=None):
+    def admit(execution="first", *, cycle=None, ticket="T-1"):
         generation = sha256(execution.encode()).hexdigest()
         predecessor = (store.resource_for_execution(cycle).authorization.generation
                        if cycle else None)
         resource = ResourceAuthorization(
-            generation, execution, "T-1", base, str(repo / ".git"), str(repo / "work"),
-            "refs/heads/devlegate/work/T-1", "origin", str(bare),
-            "refs/heads/devlegate/work/T-1", None, None, False,
+            generation, execution, ticket, base, str(repo / ".git"),
+            str(repo / "work" / ticket),
+            f"refs/heads/devlegate/work/{ticket}", "origin", str(bare),
+            None, False,
             predecessor_generation=predecessor,
         )
         store.admit(
             {"phase": "agent_pending", "execution_id": execution,
              "execution_resource_generation": generation},
-            AdmissionRequest(execution, "T-1", "a" * 40, "b" * 40, base, cycle),
+            AdmissionRequest(execution, ticket, "a" * 40, "b" * 40, base, cycle),
             expected_revision=store.observe()[1], resource=resource,
         )
         store.settle_custody(
@@ -473,11 +474,53 @@ def test_reused_candidate_is_held_for_later_cycle(subject):
         "second", "first", subject[5], subject[4], validation_execution="first",
         require_validation=lambda: None, require_checkpoint=lambda: None,
     )
+    assert not store.candidate_consumers_settled("first")
+    # This is retained evidence, not an outstanding deletion to probe on idle.
+    assert store.pending_discard_candidates() == ()
     with pytest.raises(RuntimeStoreError, match="open-cycle consumer"):
         retire(subject)
     assert subject[1].candidate("first") == created
     close(subject, "second")
+    assert store.candidate_consumers_settled("first")
+    assert store.pending_discard_candidates() == (
+        ("first", "reset", "d" * 40), ("second", "reset", "d" * 40),
+    )
+    assert store.pending_discard_candidates(held_tickets=("T-1",)) == ()
     assert retire(subject).absent
+    assert store.pending_discard_candidates() == ()
+
+
+def test_retained_history_cannot_starve_bounded_discard_replay(subject):
+    publish(subject)
+    publish_validation(subject)
+    candidate, store, _repo, _bare, base, head, commands, admit = subject
+    execution = "first"
+    # More retained dispositions than the replay bound, all sharing a source
+    # still required by the last open cycle. Each association is admitted through
+    # the real SQL CAS/identity gates; no trigger or relation is bypassed.
+    for index in range(101):
+        close(subject, execution)
+        generation = store.resource_for_execution(execution).authorization.generation
+        store.retire_custody(
+            generation, settled=True, expected_revision=store.observe()[1],
+        )
+        execution = f"old-{index:03d}"
+        admit(execution)
+        candidate.reuse(
+            execution, "first", head, base, validation_execution="first",
+            require_validation=lambda: None, require_checkpoint=lambda: None,
+        )
+    admit("zz-eligible", ticket="T-2")
+    publish(subject, "zz-eligible")
+    close(subject, "zz-eligible")
+    commands.clear()
+    assert store.pending_discard_candidates() == (
+        ("zz-eligible", "reset", "d" * 40),
+    )
+    # SQL-only selection: ordinary retained history causes no remote proof IO.
+    assert commands == []
+    assert not store.candidate_consumers_settled("first")
+    assert store.candidate_consumers_settled("zz-eligible")
 
 
 @pytest.mark.parametrize("first_done", [False, True])
@@ -506,15 +549,23 @@ def test_candidate_release_with_mixed_delivered_and_discarded_consumer_cycles(
             require_consumers_finished=lambda: None,
         )
     assert store.candidate("first") == created
+    assert not store.candidate_consumers_settled("first")
+    assert store.pending_discard_candidates() == ()
     if first_done:
         close(subject, "second", kind="reset")
     else:
         complete_delivery(subject, "second", head)
+    assert store.candidate_consumers_settled("first")
+    assert store.pending_discard_candidates() == (
+        (("second", "reset", "d" * 40),) if first_done
+        else (("first", "drop", "d" * 40),)
+    )
     retired = subject[0].retire(
         "first", kind="reset" if first_done else "done", control="d" * 40,
         require_consumers_finished=lambda: None,
     )
     assert retired.absent
+    assert store.pending_discard_candidates() == ()
     assert remote_ref(subject[2], "origin", created.ref) is None
     connection = store._connect(read_only=True)
     try:

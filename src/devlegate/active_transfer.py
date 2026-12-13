@@ -156,7 +156,7 @@ class ActiveTransfer(TransferTransaction):
         source = self.reconciliation
         evidence = rewritten_evidence_ref(identity.ticket, source["execution_id"])
         # Pin installed C separately; the original report and H retain the
-        # source execution identity even when an upstream predecessor moved.
+        # source execution identity independently of remote publication.
         create_pin(self.source, evidence, checkpoint, replay=True)
         if self.automatic and not self.progress["candidate"]["resolved"]:
             create_pin(binding, reconciliation_evidence_ref(
@@ -193,7 +193,7 @@ def require_control(owner, control, ticket_id):
     owner._validate_control_worktree()
     if (
         owner._resolve_commit_runtime(owner.control_worktree, "HEAD") != control
-        or owner._execution_remote_head(owner.control_branch) != control
+        or owner._observe_remote_head(owner.control_branch) != control
     ):
         raise ExecutionWorkspaceError("control revision changed during reconciliation")
     store = owner._ticket_store(head=control, require_clean=True)
@@ -379,7 +379,7 @@ def plan_transfer(owner, value, target, *, automatic):
             )
     control = value["control_head"]
     require_control(owner, control, ticket_id)
-    if owner._execution_remote_head(manager.branch) is not None:
+    if owner._observe_remote_head(manager.branch) is not None:
         raise ExecutionWorkspaceError(
             "foreign remote work branch requires operator disposition",
         )

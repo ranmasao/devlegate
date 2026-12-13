@@ -282,7 +282,9 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
             run_test_iteration(owner)
         assert git(path, "rev-parse", "HEAD").stdout.strip() == head
         assert not git(repo, "ls-remote", "origin", ref).stdout
-        assert git(repo, "ls-remote", "origin", published.publication_ref).stdout.split()[0] == published.workspace_head
+        assert git(
+            repo, "ls-remote", "origin", published.publication_ref,
+        ).stdout.split()[0] == published.workspace_head
         assert owner._state["reconciliation"] == source
         return
 
@@ -1467,10 +1469,6 @@ def test_rework_process_loss_replays_same_admitted_handoff(
 
     monkeypatch.setattr(final._workers, "run", worker)
     monkeypatch.setattr(
-        ReworkTransfer, "publish_predecessor",
-        lambda *_a: pytest.fail("duplicate reviewed predecessor publication"),
-    )
-    monkeypatch.setattr(
         ReworkTransfer, "prepare",
         lambda *_a: pytest.fail("duplicate review evidence publication"),
     )
@@ -1483,8 +1481,15 @@ def test_rework_process_loss_replays_same_admitted_handoff(
     assert git(prior.manager.path, "merge-base", old_head, head).stdout.strip() == (
         old_head
     )
-    remote = git(owner.repo, "ls-remote", "origin", admitted["remote_ref"])
+    report = ExecutionReportStore(final.control_worktree).read(
+        "T-1", admitted["execution_id"],
+    )
+    remote = git(owner.repo, "ls-remote", "origin", report.publication_ref)
     assert remote.stdout.split()[0] == head
+    assert not git(
+        owner.repo, "ls-remote", "origin", f"refs/heads/{prior.manager.branch}",
+        "refs/devlegate/publication/*",
+    ).stdout
     # Completed lifecycle replay cannot launch a duplicate worker.
     again = Devlegate(config)
     monkeypatch.setattr(
@@ -1531,10 +1536,6 @@ def test_repeated_rework_process_loss_uses_immediate_resource_predecessor(
     for _ in range(2):
         resumed = Devlegate(config)
         monkeypatch.setattr(resumed._workers, "run", owner._workers.run)
-        monkeypatch.setattr(
-            ReworkTransfer, "publish_predecessor",
-            lambda *_a: pytest.fail("duplicate predecessor publication"),
-        )
         with pytest.raises(ProcessLoss):
             run_test_iteration(resumed)
         current = resumed._resource_intent()

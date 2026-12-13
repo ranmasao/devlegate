@@ -102,7 +102,7 @@ def synchronize_target(owner, product, target):
         return
     if owner._stop_before_admission():
         raise ExecutionWorkspaceError("product fast-forward paused for shutdown")
-    if owner._execution_remote_head(owner.remote_branch) != target:
+    if owner._observe_remote_head(owner.remote_branch) != target:
         raise ExecutionWorkspaceError("product target changed before fast-forward")
     owner._assert_product_checkout_unchanged(owner.current_branch, local)
     merge = owner._merge_fast_forward_runtime(
@@ -183,7 +183,7 @@ class TransferTransaction:
             raise ExecutionWorkspaceError("preserved checkpoint evidence changed")
 
     def require_published_pin(self):
-        if self.owner._execution_remote_head(self.evidence) != self.identity.checkpoint:
+        if self.owner._observe_remote_head(self.evidence) != self.identity.checkpoint:
             raise ExecutionWorkspaceError("remote transfer evidence changed")
 
     def require_supersedable(self):
@@ -316,8 +316,10 @@ class TransferTransaction:
 
     def require_before_install(self):
         self.require_assignment()
-        if self.owner._execution_remote_head(self.manager.branch) is not None:
-            raise ExecutionWorkspaceError("foreign remote work branch; preserve occupant")
+        if self.owner._observe_remote_head(self.manager.branch) is not None:
+            raise ExecutionWorkspaceError(
+                "foreign remote work branch; preserve occupant",
+            )
         if self.installation_started:
             self.require_published_pin()
 
@@ -379,7 +381,7 @@ class ReworkTransfer(TransferTransaction):
         control = self.binding.intent["control"]
         current = owner._resolve_commit_runtime(owner.control_worktree, "HEAD")
         if current is None or (
-            owner._execution_remote_head(owner.control_branch) != current
+            owner._observe_remote_head(owner.control_branch) != current
         ):
             raise ExecutionWorkspaceError("stale REWORK control; candidate retained")
         if current != control:

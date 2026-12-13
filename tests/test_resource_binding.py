@@ -43,20 +43,18 @@ def resources(tmp_path):
     binding = ResourceBinding.plan(
         manager, execution_id="execution-one", base=base, control=base,
         ticket_blob=run_git(repo, "rev-parse", "HEAD:source").stdout.strip(),
-        remote="origin", remote_head=None,
+        remote="origin",
     )
     commit_resource_plan(binding)
     return binding
 
 
-def proof(binding, expected=None):
+def proof(binding):
     manager = ExecutionWorkspaceManager(
         binding.manager.repo, binding.manager.root, binding.manager.ticket_id,
         runner=read_only,
     )
-    return ResourceBinding(manager, binding.intent).prove(
-        runner=read_only, expected_remote=expected,
-    )
+    return ResourceBinding(manager, binding.intent).prove()
 
 
 def snapshot(root):
@@ -77,7 +75,6 @@ def retry_binding(previous):
         previous.manager, execution_id="retry-two", base=str(previous.intent["base"]),
         control=str(previous.intent["control"]),
         ticket_blob=str(previous.intent["ticket_blob"]), remote="origin",
-        remote_head=None,
     )
     binding.intent.update(
         predecessor_execution=previous.intent["execution_id"],
@@ -88,17 +85,17 @@ def retry_binding(previous):
 
 def test_fresh_restart_and_read_only_proof(resources):
     binding = resources
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     assert binding.custody() == ("current", workspace.head)
     assert not (binding._admin() / "devlegate-generation.json").exists()
     assert not (binding.directory / "receipt.json").exists()
     before = snapshot(binding.manager.root.parent)
     first, second = proof(binding), proof(binding)
     assert dataclasses.asdict(first) == dataclasses.asdict(second)
-    assert first.state == "proved" and first.upstream_exact
+    assert first.state == "proved" and first.local_state == "proved"
     assert snapshot(binding.manager.root.parent) == before
     restarted = ResourceBinding.for_execution(binding.manager, "execution-one")
-    assert restarted.prepare(remote_head=None) == workspace
+    assert restarted.prepare() == workspace
     assert snapshot(binding.manager.root.parent) == before
 
 
@@ -121,26 +118,37 @@ def test_preclaim_foreign_resource_is_never_adopted(resources, foreign):
         run_git(manager.repo, "worktree", "add", "-b", manager.branch, str(elsewhere))
     else:
         run_git(manager.repo, "push", "origin", f"{base}:{ref}")
+    before = snapshot(manager.root.parent)
+    if foreign == "upstream":
+        with pytest.raises(ExecutionWorkspaceError, match="foreign remote work branch"):
+            ResourceBinding.plan(
+                manager, execution_id="foreign", base=base, control=base,
+                ticket_blob=str(previous.intent["ticket_blob"]), remote="origin",
+            )
+        assert snapshot(manager.root.parent) == before
+        assert run_git(
+            manager.repo, "ls-remote", "origin", ref,
+        ).stdout.split()[0] == base
+        return
     binding = ResourceBinding.plan(
         manager, execution_id="foreign", base=base, control=base,
         ticket_blob=str(previous.intent["ticket_blob"]), remote="origin",
-        remote_head=base if foreign == "upstream" else None,
     )
     commit_resource_plan(binding)
     before = snapshot(manager.root.parent)
     with pytest.raises(ExecutionWorkspaceError, match="foreign"):
-        binding.prepare(remote_head=base if foreign == "upstream" else None)
+        binding.prepare()
     assert snapshot(manager.root.parent) == before
 
 
 def test_duplicate_current_claim_is_rejected_atomically(resources):
     binding = resources
-    binding.prepare(remote_head=None)
+    binding.prepare()
     duplicate = ResourceBinding.plan(
         binding.manager, execution_id="duplicate", base=str(binding.intent["base"]),
         control=str(binding.intent["control"]),
         ticket_blob=str(binding.intent["ticket_blob"]),
-        remote="origin", remote_head=None,
+        remote="origin",
     )
     store = ResourceBinding.store(binding.manager)
     before = store.observe()
@@ -164,7 +172,7 @@ def test_archived_worktree_reports_and_evidence_refs_are_untouched(resources):
     (reports / "TASK-134-report.json").write_text('{"archived": true}\n')
     before = snapshot(archived), snapshot(reports)
     refs = run_git(repo, "show-ref").stdout
-    binding.prepare(remote_head=None)
+    binding.prepare()
     assert proof(binding).local_state == "proved"
     assert (snapshot(archived), snapshot(reports)) == before
     for line in refs.splitlines():
@@ -190,10 +198,10 @@ def test_submodule_changes_are_not_a_valid_generation(resources, monkeypatch, ch
     binding = ResourceBinding.plan(
         manager, execution_id="with-submodule", base=base, control=base,
         ticket_blob=str(resources.intent["ticket_blob"]),
-        remote="origin", remote_head=None,
+        remote="origin",
     )
     commit_resource_plan(binding)
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     checkout = workspace.path / "dependency"
     (checkout / "library").write_text("changed\n")
     if changed == "head":
@@ -209,7 +217,7 @@ def test_submodule_changes_are_not_a_valid_generation(resources, monkeypatch, ch
 @pytest.mark.parametrize("change", ["dirty", "locked", "symlink"])
 def test_dirty_lock_and_symlink_fail_closed(resources, change):
     binding = resources
-    binding.prepare(remote_head=None)
+    binding.prepare()
     manager = binding.manager
     if change == "dirty":
         (manager.path / "source").write_text("dirty\n")
@@ -222,20 +230,23 @@ def test_dirty_lock_and_symlink_fail_closed(resources, change):
     before = snapshot(manager.root.parent)
     assert proof(binding).local_state != "proved"
     with pytest.raises((ExecutionWorkspaceError, OSError)):
-        binding.prepare(remote_head=None)
+        binding.prepare()
     assert snapshot(manager.root.parent) == before
 
 
-def test_remote_drift_and_unavailable_observation(resources):
+def test_local_custody_is_not_remote_work_branch_publication_authority(resources):
     binding = resources
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     manager = binding.manager
     run_git(manager.repo, "push", "origin", f"{workspace.head}:{binding.intent['ref']}")
-    assert proof(binding).state == "conflict"
-    assert proof(binding, workspace.head).state == "proved"
+    assert proof(binding).state == "proved"
     remote = Path(run_git(manager.repo, "remote", "get-url", "origin").stdout.strip())
     remote.rename(remote.with_name("offline.git"))
-    assert "unavailable" in proof(binding, workspace.head).reason
+    assert proof(binding).state == "proved"
+    assert run_git(
+        manager.repo, "--git-dir", str(remote.with_name("offline.git")),
+        "rev-parse", binding.intent["ref"],
+    ).stdout.strip() == workspace.head
 
 
 @pytest.mark.parametrize("after", [False, True])
@@ -243,7 +254,7 @@ def test_retry_custody_transaction_replays_without_touching_wip(
     resources, monkeypatch, after,
 ):
     previous = resources
-    workspace = previous.prepare(remote_head=None)
+    workspace = previous.prepare()
     retire_worker(previous, workspace.head)
     (workspace.path / "source").write_text("staged WIP\n")
     run_git(workspace.path, "add", "source")
@@ -264,10 +275,10 @@ def test_retry_custody_transaction_replays_without_touching_wip(
     with monkeypatch.context() as patch:
         patch.setattr(SQLiteRuntimeStore, "_commit", interrupt)
         with pytest.raises(OSError, match="custody commit interruption"):
-            binding.prepare_handoff(previous, remote_head=None)
+            binding.prepare_handoff(previous)
     assert previous.custody()[0] == ("released" if after else "current")
     reopened = ResourceBinding.for_execution(previous.manager, "retry-two")
-    assert reopened.prepare_handoff(previous, remote_head=None).head == workspace.head
+    assert reopened.prepare_handoff(previous).head == workspace.head
     assert snapshot(workspace.path) == before
     assert run_git(workspace.path, "show", ":source").stdout == "staged WIP\n"
     for action in (lambda: previous.require_local(clean=False),
@@ -282,13 +293,13 @@ def test_retry_custody_transaction_replays_without_touching_wip(
 
 def test_retry_requires_retirement_and_stale_cas_preserves_claims(resources):
     previous = resources
-    workspace = previous.prepare(remote_head=None)
+    workspace = previous.prepare()
     previous.begin_operation("worker", {"start": workspace.head})
     previous.finish_operation("worker", {})
     binding = retry_binding(previous)
     commit_resource_plan(binding)
     with pytest.raises(ExecutionWorkspaceError, match="retirement is unproven"):
-        binding.prepare_handoff(previous, remote_head=None)
+        binding.prepare_handoff(previous)
     store = ResourceBinding.store(previous.manager)
     stale = store.observe()[1]
     store.replace(store.load())
@@ -303,7 +314,7 @@ def test_retry_requires_retirement_and_stale_cas_preserves_claims(resources):
 @pytest.mark.parametrize("change", ["branch", "moved", "git-lock", "endpoint"])
 def test_real_topology_substitution_is_not_a_valid_binding(resources, change):
     binding = resources
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     manager = binding.manager
     if change == "branch":
         run_git(workspace.path, "switch", "-c", "foreign")
@@ -317,13 +328,13 @@ def test_real_topology_substitution_is_not_a_valid_binding(resources, change):
     before = snapshot(manager.root.parent)
     assert proof(binding).local_state != "proved"
     with pytest.raises((ExecutionWorkspaceError, OSError)):
-        binding.prepare(remote_head=None)
+        binding.prepare()
     assert snapshot(manager.root.parent) == before
 
 
 def test_changed_local_ref_requires_a_new_owner_receipt(resources):
     binding = resources
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     (workspace.path / "source").write_text("foreign commit\n")
     run_git(workspace.path, "commit", "-am", "foreign ref change")
     result = proof(binding)
@@ -333,7 +344,7 @@ def test_changed_local_ref_requires_a_new_owner_receipt(resources):
 
 def test_wrong_generation_and_common_directory(resources):
     binding = resources
-    binding.prepare(remote_head=None)
+    binding.prepare()
     for field, value in (
         ("generation", "a" * 64), ("path", "/wrong"), ("common", "/wrong"),
         ("ref", "refs/heads/wrong"), ("execution_id", "wrong"),
@@ -345,7 +356,7 @@ def test_wrong_generation_and_common_directory(resources):
 
 def test_read_only_proof_does_not_run_configured_clean_filters(resources):
     binding = resources
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     output = workspace.path / "filter-side-effect"
     run_git(workspace.path, "config", "filter.effect.clean", f"touch {output}; cat")
     (workspace.path / ".gitattributes").write_text("source filter=effect\n")
@@ -362,7 +373,7 @@ def test_symlinked_administrative_path_is_not_hidden_by_resolving_paths(
     resources, target,
 ):
     binding = resources
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     admin = binding._admin()
     alias = binding.manager.repo.parent / "alias"
     if target == "registration":
@@ -378,7 +389,7 @@ def test_symlinked_administrative_path_is_not_hidden_by_resolving_paths(
 
 def test_unavailable_local_observation_is_unproven(resources):
     binding = resources
-    binding.prepare(remote_head=None)
+    binding.prepare()
 
     def unavailable(repo, *args, **kwargs):
         if "worktree" in args:
@@ -389,15 +400,13 @@ def test_unavailable_local_observation_is_unproven(resources):
         binding.manager.repo, binding.manager.root, binding.manager.ticket_id,
         runner=unavailable,
     )
-    result = ResourceBinding(manager, binding.intent).prove(
-        runner=unavailable, expected_remote=None,
-    )
+    result = ResourceBinding(manager, binding.intent).prove()
     assert result.state == "unproven" and result.local_state == "unproven"
 
 
 def test_repeatable_operations_do_not_reuse_uncertain_attempts(resources):
     binding = resources
-    workspace = binding.prepare(remote_head=None)
+    workspace = binding.prepare()
     for _ in range(3):
         binding.begin_operation("checkpoint", {"before": workspace.head})
         binding.finish_operation("checkpoint", {"after": workspace.head})

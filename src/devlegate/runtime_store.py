@@ -1229,24 +1229,68 @@ class SQLiteRuntimeStore:
         finally:
             connection.close()
 
-    def pending_drop_candidates(self) -> tuple[tuple[str, str], ...]:
-        """Bounded replay of candidate effects after an exact DROP cycle closure."""
+    # Match the candidate retirement triggers before selecting bounded replay work.
+    # A retained source is not an outstanding external effect. In particular it
+    # must not occupy the first page forever while later eligible effects wait.
+    _UNSETTLED_CANDIDATE_CONSUMERS = (
+        "SELECT 1 FROM execution consumer JOIN cycle c USING (cycle_id) WHERE "
+        "(consumer.execution_id = k.creating_execution OR EXISTS ("
+        "SELECT 1 FROM execution_source source "
+        "WHERE source.execution_id = consumer.execution_id "
+        "AND source.candidate_execution = k.creating_execution)) AND "
+        "(c.closed = 0 OR (NOT EXISTS (SELECT 1 FROM delivery d "
+        "WHERE d.cycle_id = c.cycle_id AND d.completed = 1) "
+        "AND NOT EXISTS (SELECT 1 FROM cycle_discard disposition "
+        "WHERE disposition.cycle_id = c.cycle_id)))"
+    )
+
+    def candidate_consumers_settled(self, creating_execution: str) -> bool:
+        """Native cycle eligibility; operation-specific dependencies still gate IO."""
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            return connection.execute(
+                "SELECT 1 FROM candidate k WHERE k.creating_execution = ? "
+                "AND NOT EXISTS (" + self._UNSETTLED_CANDIDATE_CONSUMERS + ")",
+                (creating_execution,),
+            ).fetchone() is not None
+        except sqlite3.Error as error:
+            raise RuntimeStoreError(
+                f"cannot read candidate consumers: {error}",
+            ) from error
+        finally:
+            connection.close()
+
+    def pending_discard_candidates(
+        self, *, held_tickets: tuple[str, ...] = (),
+    ) -> tuple[tuple[str, str, str], ...]:
+        """Bounded eligible effects, including deferred RESET/ABANDONMENT release."""
         if not self._path.exists():
             return ()
         connection = self._connect(read_only=True)
         try:
             self._validate_schema(connection)
+            held = (
+                "AND discarded.ticket_id NOT IN ("
+                + ", ".join("?" for _ in held_tickets) + ") "
+                if held_tickets else ""
+            )
             return tuple(connection.execute(
-                "SELECT DISTINCT x.execution_id, x.authority FROM cycle_discard x "
+                "SELECT DISTINCT x.execution_id, x.kind, x.authority "
+                "FROM cycle_discard x "
+                "JOIN cycle discarded ON discarded.cycle_id = x.cycle_id "
                 "JOIN execution e USING (cycle_id) "
                 "JOIN execution_source s ON s.execution_id = e.execution_id "
                 "JOIN candidate k ON k.creating_execution = s.candidate_execution "
-                "WHERE x.kind = 'drop' AND k.absent = 0 "
+                "WHERE k.absent = 0 AND NOT EXISTS ("
+                + self._UNSETTLED_CANDIDATE_CONSUMERS + ") "
+                + held +
                 "ORDER BY x.execution_id LIMIT 100",
+                held_tickets,
             ))
         except sqlite3.Error as error:
             raise RuntimeStoreError(
-                f"cannot read pending DROP candidates: {error}",
+                f"cannot read pending discarded candidates: {error}",
             ) from error
         finally:
             connection.close()

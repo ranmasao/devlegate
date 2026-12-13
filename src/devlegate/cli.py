@@ -367,7 +367,7 @@ def _workspace_daemon(env_file: Path, args) -> int:
             ("Ticket", "Status", "Worktree", "Local ref", "Upstream ref", "Reason"),
             [(item["ticket_id"], item["status"],
               *(item.get("resources", {}).get(resource, "-") for resource in (
-                  "worktree", "local_ref", "upstream_ref",
+                  "worktree", "local_ref",
               )), item["reason"])
              for item in result.get("decisions", [])],
         ) if apply else _render_workspace_inventory(result))

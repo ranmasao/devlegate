@@ -227,14 +227,16 @@ def test_scheduler_refuses_advance_after_selection(engine, monkeypatch):
     control = engine.control_worktree
     first = git(control, "rev-parse", "HEAD").stdout.strip()
     assert engine._sync_control()[0] == first
-    lookup = engine._execution_remote_head
+    from devlegate.resource_binding import ResourceBinding
 
-    def advance(branch):
-        result = lookup(branch)
+    plan = ResourceBinding.plan
+
+    def advance(cls, *args, **kwargs):
+        result = plan(*args, **kwargs)
         git(control, "commit", "--allow-empty", "-m", "changed after selection")
         return result
 
-    monkeypatch.setattr(engine, "_execution_remote_head", advance)
+    monkeypatch.setattr(ResourceBinding, "plan", classmethod(advance))
     with pytest.raises(WorkflowBlockedError, match="canonical control changed"):
         run_test_iteration(engine)
     assert engine._state["phase"] == "idle"

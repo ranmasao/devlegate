@@ -22,8 +22,7 @@ def resource(execution="first", generation="1" * 64, **changes):
         generation=generation, execution_id=execution, ticket_id="TASK-1",
         effective_base="c" * 40, common_dir="/repo/.git", worktree_path="/work/TASK-1",
         local_ref="refs/heads/devlegate/work/TASK-1", remote_name="origin",
-        remote_endpoint="/remote", upstream_ref="refs/heads/devlegate/work/TASK-1",
-        prior_local=None, prior_upstream=None, prior_path_exists=False,
+        remote_endpoint="/remote", prior_local=None, prior_path_exists=False,
     ), **changes)
 
 
@@ -307,7 +306,7 @@ def test_relation_constraints_and_read_only_missing_lookup(tmp_path):
     {"generation": "x" * 64}, {"effective_base": "bad"},
     {"common_dir": "relative"}, {"worktree_path": "relative"},
     {"local_ref": "HEAD"}, {"remote_endpoint": ""},
-    {"prior_local": "bad"}, {"prior_upstream": "bad"},
+    {"prior_local": "bad"},
     {"transfer_origin": "bad"}, {"prior_path_exists": 2},
 ])
 def test_invalid_resource_rolls_back_ordinary_admission(tmp_path, changes):
@@ -459,7 +458,7 @@ def test_registration_sql_rejects_incomplete_or_conflicting_records(
             connection.execute(
                 "INSERT INTO resource_intent VALUES ("
                 + ", ".join("?" for _ in columns) + ")",
-                (*columns[:13], *registration, *columns[20:]),
+                (*columns[:11], *registration, *columns[18:]),
             )
     with pytest.raises(RuntimeStoreError, match="missing resource authorization"):
         store.resource_for_generation(intent.generation)

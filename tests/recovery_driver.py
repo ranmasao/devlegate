@@ -27,7 +27,7 @@ def main() -> int:
     resolution_gate = os.environ.get("DEVLEGATE_TEST_RESOLUTION_GATE")
     if resolution_gate:
         gate = Path(resolution_gate)
-        original_remote = engine._execution_remote_head
+        original_remote = engine._observe_remote_head
 
         def remote(branch):
             progress = engine._state.get("transfer_progress") or {}
@@ -39,7 +39,7 @@ def main() -> int:
                     time.sleep(.02)
             return original_remote(branch)
 
-        engine._execution_remote_head = remote
+        engine._observe_remote_head = remote
     original_ready = engine.mark_service_ready
 
     def mark_ready():

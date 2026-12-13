@@ -2454,17 +2454,9 @@ def test_engine_reconcile_update_base_conflict_preserves_original_checkpoint(
     restarted = Devlegate(config)
     reports = ExecutionReportStore(restarted.control_worktree).list("T-1")
     if disposition == "reset":
-        # A foreign upstream is not disposal authority even before installation.
+        # A foreign work branch is screened at disposal, never adopted as a
+        # predecessor or deleted by the reset's admitted local-resource claim.
         ref = f"refs/heads/{reconciliation['execution_branch']}"
-        git(working, "push", "origin", f"{original_head}:{ref}")
-        with restarted._lock(), pytest.raises(
-            ExecutionWorkspaceError, match="upstream predecessor changed",
-        ):
-            admit(restarted, "T-1")
-        assert not restarted._state.get("ticket_reset")
-        assert git(execution, "rev-parse", "HEAD").stdout.strip() == original_head
-        assert (candidate / "shared.txt").read_text() == "explicit resolution\n"
-        git(working, "push", "origin", f":{ref}")
 
     with restarted._lock():
         restarted._admit_operator_command(OperatorCommand(

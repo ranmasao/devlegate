@@ -138,7 +138,7 @@ def test_product_evidence_rejects_unowned_or_stopped_git(
 
     monkeypatch.setattr("devlegate.runtime._git", unexpected_git)
     with pytest.raises(ShutdownInterrupted if shutdown else DevlegateError):
-        engine._persist_product_reconciliation(report, product, "checkpoint")
+        engine._persist_product_reconciliation(report, product)
 
 
 @pytest.fixture
@@ -182,7 +182,7 @@ def product_evidence(tmp_path):
         resource=ResourceAuthorization(
             "d" * 64, "exec", "T-1", base, str(tmp_path / ".git"),
             str(tmp_path / "work"), "refs/heads/work", "origin", "/remote.git",
-            "refs/heads/work", None, None, False,
+            None, False,
         ),
     )
     report = SimpleNamespace(
@@ -212,11 +212,11 @@ def test_product_evidence_existing_refs(product_evidence, existing):
         git("update-ref", ref, checkpoint if existing == "equal" else base)
     if existing == "conflict":
         with pytest.raises(runtime.WorkflowBlockedError, match="inconsistent"):
-            engine._persist_product_reconciliation(report, product, checkpoint)
+            engine._persist_product_reconciliation(report, product)
         assert git("rev-parse", ref) == base
         assert not saved
     else:
-        observed = engine._persist_product_reconciliation(report, product, checkpoint)
+        observed = engine._persist_product_reconciliation(report, product)
         assert observed == checkpoint
         assert git("rev-parse", ref) == checkpoint
         assert saved[0][0] == "idle"
@@ -238,7 +238,7 @@ def test_product_evidence_pin_complete_git_trace(
         return original(repo, *args, **kwargs)
 
     monkeypatch.setattr(runtime, "_git", traced)
-    engine._persist_product_reconciliation(report, product, checkpoint)
+    engine._persist_product_reconciliation(report, product)
     observation = [
         ("show-ref", "--verify", "--quiet", ref),
         ("show-ref", "--verify", ref),
@@ -265,12 +265,12 @@ def test_product_evidence_create_race_reobserves(product_evidence, monkeypatch, 
 
     monkeypatch.setattr(runtime, "create_ref_if_absent", race)
     if racer == "equal":
-        engine._persist_product_reconciliation(report, product, checkpoint)
+        engine._persist_product_reconciliation(report, product)
         assert saved
         assert git("rev-parse", ref) == checkpoint
     else:
         with pytest.raises(runtime.WorkflowBlockedError):
-            engine._persist_product_reconciliation(report, product, checkpoint)
+            engine._persist_product_reconciliation(report, product)
         assert not saved
         if racer == "conflict":
             assert git("rev-parse", ref) == base
@@ -290,11 +290,11 @@ def test_product_evidence_interrupted_after_pin_restarts(product_evidence, monke
 
     monkeypatch.setattr(runtime, "create_ref_if_absent", interrupted)
     with pytest.raises(ShutdownInterrupted):
-        engine._persist_product_reconciliation(report, product, checkpoint)
+        engine._persist_product_reconciliation(report, product)
     assert git("rev-parse", ref) == checkpoint
     assert not saved
     monkeypatch.setattr(runtime, "create_ref_if_absent", create)
-    engine.recovery_persist_reconciliation(report, product, checkpoint)
+    engine.recovery_persist_reconciliation(report, product)
     assert saved[0][1]["reconciliation"]["worker_checkpoint"] == checkpoint
 
 
@@ -302,10 +302,10 @@ def test_product_evidence_normal_fallback_and_replay_requirement(product_evidenc
     engine, report, product, ref, base, checkpoint, saved, git = product_evidence
     product.update(remote_head=None, local_head=base)
     with pytest.raises(runtime.WorkflowBlockedError, match="remote identity"):
-        engine.recovery_persist_reconciliation(report, product, checkpoint)
+        engine.recovery_persist_reconciliation(report, product)
     assert not saved
     assert engine._persist_product_reconciliation(
-        report, product, checkpoint, allow_base_fallback=True
+        report, product, allow_base_fallback=True
     ) == base
     assert git("rev-parse", ref) == checkpoint
 
@@ -323,13 +323,13 @@ def test_checkpoint_push_rejects_unowned_or_stopped_git(
         engine._stop_event.set()
     workspace = SimpleNamespace(path=tmp_path, branch="work")
     monkeypatch.setattr(engine, "_resolve_commit_runtime", lambda *_: "checkpoint")
-    monkeypatch.setattr(engine, "_execution_remote_head", lambda *_: None)
+    monkeypatch.setattr(engine, "_observe_remote_head", lambda *_: None)
     monkeypatch.setattr(
         "devlegate.runtime._git", lambda *args, **kwargs: pytest.fail("Git spawned")
     )
 
     with pytest.raises(ShutdownInterrupted if shutdown else DevlegateError):
-        engine._publish_execution_branch(workspace, "checkpoint", None)
+        engine._publish_execution_branch(workspace, "checkpoint")
 
 
 def test_stopped_execution_cannot_publish_another_branch(tmp_path, monkeypatch):
@@ -342,7 +342,7 @@ def test_stopped_execution_cannot_publish_another_branch(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "_git", lambda *a, **k: pytest.fail("Git spawned"))
 
     with pytest.raises(ShutdownInterrupted):
-        engine._publish_execution_branch(workspace, "checkpoint", None)
+        engine._publish_execution_branch(workspace, "checkpoint")
 
 
 def test_legacy_checkpoint_publication_without_generation_refuses(
@@ -357,7 +357,7 @@ def test_legacy_checkpoint_publication_without_generation_refuses(
     workspace = SimpleNamespace(path=tmp_path, branch="work")
     monkeypatch.setattr(engine, "_resolve_commit_runtime", lambda *_: "checkpoint")
     monkeypatch.setattr(
-        engine, "_execution_remote_head", lambda *_: pytest.fail("remote observed")
+        engine, "_observe_remote_head", lambda *_: pytest.fail("remote observed")
     )
     calls = []
 
@@ -366,8 +366,8 @@ def test_legacy_checkpoint_publication_without_generation_refuses(
         return subprocess.CompletedProcess(args, 1, "", "connection lost")
 
     monkeypatch.setattr("devlegate.runtime._git", failed_push)
-    with pytest.raises(DevlegateError, match="no committed resource authorization"):
-        engine._publish_execution_branch(workspace, "checkpoint", None)
+    with pytest.raises(DevlegateError, match="lacks exact pending report"):
+        engine._publish_execution_branch(workspace, "checkpoint")
     assert calls == []
 
 
@@ -383,7 +383,7 @@ def test_admitted_checkpoint_stop_refuses_legacy_without_generation(
     workspace = SimpleNamespace(path=tmp_path, branch="work")
     monkeypatch.setattr(engine, "_resolve_commit_runtime", lambda *_: "checkpoint")
     monkeypatch.setattr(
-        engine, "_execution_remote_head", lambda *_: pytest.fail("remote observed")
+        engine, "_observe_remote_head", lambda *_: pytest.fail("remote observed")
     )
     calls = []
 
@@ -393,8 +393,8 @@ def test_admitted_checkpoint_stop_refuses_legacy_without_generation(
         return subprocess.CompletedProcess(args, 1, "", "connection lost")
 
     monkeypatch.setattr(runtime, "_git", interrupted_push)
-    with pytest.raises(DevlegateError, match="no committed resource authorization"):
-        engine._publish_execution_branch(workspace, "checkpoint", None)
+    with pytest.raises(DevlegateError, match="lacks exact pending report"):
+        engine._publish_execution_branch(workspace, "checkpoint")
     assert calls == []
 
 
@@ -414,5 +414,5 @@ def test_checkpoint_initial_observation_rejects_unowned_or_stopped_git(
     )
     with pytest.raises(ShutdownInterrupted if shutdown else DevlegateError):
         engine._publish_execution_branch(
-            SimpleNamespace(path=tmp_path, branch="work"), "checkpoint", None
+            SimpleNamespace(path=tmp_path, branch="work"), "checkpoint"
         )

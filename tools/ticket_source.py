@@ -268,6 +268,10 @@ def resolve(
             if any(item.get("branch") == manager.branch
                    for item in registration.values()):
                 raise TicketSourceError("execution ref has a foreign worktree")
+            # Local checkpoint receipts remain independent read-only source
+            # attribution. An absent disposable ref is permitted; final exact
+            # commit/tree object reads below must still succeed. This neither
+            # asserts remote availability nor grants publication authority.
             binding.require_ref(head)
         selection = Selection(
             repo, ticket, str(intent["execution_id"]), str(intent["generation"]),
