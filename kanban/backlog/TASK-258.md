@@ -1,0 +1,35 @@
+---
+"type": "devlegate.ticket"
+"title": "Eliminate standalone filesystem persistence of operational facts"
+---
+
+## Milestone
+
+Mandatory post-audit architecture conformance. BACKLOG only; explicitly rebaseline and scope after G5 workspace/checkpoint/reconciliation replacement is integrated. Do not repair mechanisms that G5 will retire. No automatic promotion.
+
+## Goal
+
+Eliminate unjustified standalone filesystem persistence of durable local operational facts owned by Devlegate. Git remains authoritative for committed product/control evidence and object reachability; the native SQLite relational model is the canonical local operational authority. Independent effect evidence does not require independent physical storage.
+
+## Context
+
+The immutable candidate publication replacement removes publication intent/result and ACK-pin metadata files, but its measurement inventory identifies retained worker intent/result/retirement, checkpoint intent/result, source-pin intent/local/remote-intent/remote receipts and transfer/release records. These are starting points, not a complete or immutable inventory. G5 may remove some of their underlying responsibilities. Examine the actual integrated baseline, docs/sqlite-representation.md, docs/candidate-publication-work.md and docs/candidate-protocol-costs.md, plus actual writers/readers and process boundaries.
+
+## Required behavior
+
+- Inventory remaining durable operational filesystem records, their producers, consumers, lifetime, authority and necessary independent effect observations. For each fact, first eliminate unnecessary facts, then eliminate duplicates of Git or SQLite facts, then represent necessary unique local facts through native relational data and existing owner transactions. Do not mechanically mirror JSON files into columns or introduce a generic journal, serialized blob store or second authority.
+- Replace actual writers, readers, recovery, inspection, retirement and tests together. Preserve intent-before-effect, independently observed outcomes, conditional Git/OS effects, exact attribution, WIP, worker containment and single mutation owner. SQLite records are not proof of current external effects; retain necessary Git refs/objects and current observations.
+- Preserve justified filesystem resources: working trees, logs, actual content artifacts, sockets/locks, SQLite internals and ephemeral technical files. A separate durable interprocess/external record requires a concrete technical justification, explicit authority/lifetime and a bounded handoff; do not grant an untrusted worker database write access to eliminate a file. Distinguish handoff transport from enduring operational storage.
+- Remove superseded file serialization, directory discovery, atomic-write/receipt validation machinery and obsolete tests where no independent consumer remains. Reuse existing relations and constraints where sufficient. No production migration, historical synthetic authority, compatibility layer, new runtime dependencies or unrelated optimization. If remaining responsibilities require multiple coherent slices, obtain explicit architect/curator scope disposition before admission or expansion.
+
+## Acceptance criteria
+
+- Actual post-G5 inventory maps every remaining durable operational file family to removal, deduplication, relational replacement or specifically justified exception. No unjustified standalone operational file persistence remains in the selected complete scope; any necessary follow-up slice is explicitly tracked for epic acceptance.
+- Native relations and actual external observations provide the required guarantees without parallel legacy authority. Demonstrate ordinary and recovery paths, including relevant process boundaries. Document removed/retained facts, files, consumers and measured metadata/Git/SQLite effects on equivalent applicable scenarios; distinguish changed outcomes.
+- Applicable focused behavioral tests, lint and complete cumulative whitespace/conflict check pass. Independent hosted exact-checkpoint validation remains reviewer-owned.
+
+## Required regressions
+
+- For each retained effect contract whose persistence changes, exercise real intent-before-effect and interruption before/after effect and before settlement; recover from committed facts and current observations, refusing foreign/unknown outcomes without losing WIP or repeating unauthorized effects.
+- Verify ordinary launch/checkpoint/publication, continuation/transfer and terminal cleanup paths affected by the replacement do not create or read retired metadata families. Retain independently required source reachability and exact committed evidence.
+- Verify untrusted worker/process handoff cannot mutate owner authority and supported restart/read-only inspection remains truthful. Test actual relational constraints and transaction rollback where changed; retain distinct meaningful safety regressions, remove obsolete format-only tests.
