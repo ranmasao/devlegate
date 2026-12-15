@@ -340,30 +340,39 @@ class ReworkTransfer(TransferTransaction):
         previous = provenance["previous_execution_id"]
         installed = provenance.get("installed_source")
         execution = installed["execution"] if installed else previous
-        source = ResourceBinding.for_execution(binding.manager, execution)
+        source = (ResourceBinding.for_execution(binding.manager, execution)
+                  if installed else ResourceBinding.from_subject(
+                      binding.manager,
+                      binding.store(binding.manager).resource_for_generation(
+                          binding.intent["predecessor_generation"],
+                      ),
+                  ))
         super().__init__(
             owner, binding, source,
             installed["base"] if installed else provenance["previous_base_head"],
             installed["checkpoint"] if installed
             else provenance["previous_report_checkpoint"],
-            owner._workspace_recovery_ref(binding.manager.ticket_id, execution),
+            owner._workspace_recovery_ref(
+                binding.manager.ticket_id, source.intent["execution_id"],
+            ),
         )
         self.installed_source = installed
         self.replaying_stale_install = False
+        if self.identity.original_base == self.identity.target:
+            raise ExecutionWorkspaceError("same-base REWORK requires logical handoff")
         if (
             binding.intent.get("transfer_origin") != origin_digest(provenance)
-            or source.intent["generation"] != (
-                installed["generation"] if installed
-                else provenance.get("previous_generation")
-            )
-            or source.intent["control"] != (
-                provenance["admitted_control_head"] if installed
-                else provenance["previous_control_head"]
-            )
+            or (installed and (source.intent["generation"] != installed["generation"]
+                or source.intent["control"] != provenance["admitted_control_head"]))
             or binding.intent["base"] != provenance["admitted_base_head"]
             or binding.intent["control"] != provenance["admitted_control_head"]
         ):
             raise ExecutionWorkspaceError("reviewed source or admission differs")
+        reviewed = owner._execution_admission(previous)
+        actual = owner._execution_admission(source.intent["execution_id"])
+        if reviewed.cycle_id != actual.cycle_id:
+            raise ExecutionWorkspaceError("review and resource source cycles differ")
+        self.provenance = provenance
 
     def require_assignment(self):
         super().require_assignment()
@@ -400,6 +409,10 @@ class ReworkTransfer(TransferTransaction):
     def require_source_retirement(self):
         if self.installed_source:
             self.source.require_unlaunched_install(self.identity.checkpoint)
+        elif not self.source.store(self.manager).worker_admitted(
+            self.source.intent["generation"],
+        ):
+            self.source.require_unlaunched_handoff(self.identity.checkpoint)
         else:
             super().require_source_retirement()
 
@@ -407,13 +420,9 @@ class ReworkTransfer(TransferTransaction):
         if self.installed_source:
             self.require_pin()
         else:
-            _publication, report = self.owner._published_report(
-                self.source.intent["execution_id"],
-            )
-            if (report.workspace_head != identity.checkpoint
-                    or report.code_base_head != identity.original_base):
-                raise ExecutionWorkspaceError("reviewed source differs from transfer")
-            self.owner._require_report_source(report, available=True)
+            from devlegate.reviewed_continuation import reviewed_source
+
+            reviewed_source(self.owner, self.manager, self.provenance)
         super().require_source(identity)
 
     def save_installed(self, candidate):

@@ -410,6 +410,17 @@ def admit(owner, ticket_id):
         current
     ) else None
     rework = owner._state.get("rework_provenance")
+    if (binding is not None and binding.get("predecessor_execution") is not None
+            and owner._state["phase"] == "agent_pending"
+            and owner._state.get("worker_identity") is None):
+        target = ResourceBinding(_manager(owner, ticket_id), binding)
+        if target.custody()[0] == "pending":
+            predecessor = ResourceBinding.for_execution(
+                target.manager, binding["predecessor_execution"],
+            )
+            predecessor.require_worker_retirement()
+            predecessor.require_local(clean=False)
+            binding = copy.deepcopy(predecessor.intent)
     if (isinstance(rework, dict) and binding is not None
             and binding.get("transfer_origin") is not None
             and owner._state["phase"] == "agent_pending"
@@ -654,6 +665,9 @@ def advance(owner):
                     unlaunched = binding.is_unlaunched_transfer()
                     if unlaunched:
                         binding.require_unlaunched_install()
+                    elif binding.is_unlaunched_handoff():
+                        binding.require_unlaunched_handoff(binding._expected_head())
+                        unlaunched = True
                     elif binding.intent["execution_id"] != execution_id:
                         # Waiting REWORK targets the retired reviewed generation.
                         # Its own pending execution never reached worker admission.

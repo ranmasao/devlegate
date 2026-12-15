@@ -48,8 +48,9 @@ handles worker retirement, target freshness, and publication authorization.
 ## Representation and progress
 
 `commit_range`, `commit_parents`, and `prove_linear_lineage` verify the ordered
-single-parent A..H contribution. Same base returns H exactly. If A/H have the
-same tree, classify `source-empty` and return B (or H for same base). If H is
+single-parent A..H contribution. An unchanged base is refused: ordinary reviewed
+continuation uses logical custody instead. If A/H have the
+same tree, classify `source-empty` and return B. If H is
 already in B's ancestry, return B as `already-ancestor`. These cases need Git
 observations and one immutable intent, with no checkout, object copy or ref.
 
@@ -95,7 +96,7 @@ prevent a fresh private computation or the downstream handoff of a proved C.
 
 ## Shared lifecycle transaction
 
-Both active update-base and reviewed REWORK use `TransferTransaction` and
+Both active update-base and **advanced-base** reviewed REWORK use `TransferTransaction` and
 `ResourceBinding.install_transfer`. The new execution's resource generation is
 its transfer attempt. SQLite `transfer_progress` owns the pending decision and
 the installed result used for release; the candidate and binding journals prove
@@ -104,6 +105,10 @@ REWORK, review binding remain origin evidence. The owner retains the original
 worktree and work ref until a candidate is ready. The candidate location, A/B/H
 and conflict step appear in the service's blocked status and logs. Restart
 reopens the same candidate and installation generation.
+
+Same-base reviewed REWORK uses the shared retry custody mechanism instead; see
+[persistent same-base workspaces](same-base-workspaces.md). It creates no transfer
+intent, installation receipt or handoff recovery pin.
 
 Edit the source files at the displayed candidate path, including any necessary
 new files. Do not stage, commit or change Git administration. To confirm the

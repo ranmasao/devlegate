@@ -3987,6 +3987,21 @@ class ServiceEngine:
         rework = self._state.get("rework_provenance")
         intent = self._resource_intent() or {}
         if (self._state.get("phase") == "agent_pending" and isinstance(rework, dict)
+                and not intent.get("transfer_origin") and queued_reset is None):
+            from devlegate.reviewed_continuation import advance_stale, applies
+
+            binding = self._execution_generation_binding()
+            if applies(self, binding, rework):
+                try:
+                    product = self._observe_product_generation(intent["base"])
+                    if not product["stable"]:
+                        advance_stale(self, binding, rework, product)
+                        return 0
+                except (DevlegateError, ExecutionWorkspaceError, EvidenceError,
+                        GitObservationError, GitAncestryError, OSError,
+                        subprocess.CalledProcessError) as error:
+                    raise WorkspacePreparationBlockedError(str(error)) from error
+        if (self._state.get("phase") == "agent_pending" and isinstance(rework, dict)
                 and intent.get("transfer_origin") and queued_reset is None
                 and not intent.get("predecessor_execution")):
             try:
@@ -4893,15 +4908,21 @@ class ServiceEngine:
                         "predecessor_generation": predecessor.intent["generation"],
                     })
                 elif rework_provenance is not None:
-                    resource_binding.intent["transfer_origin"] = origin_digest(
-                        rework_provenance,
-                    )
-                    resource_binding.intent["predecessor_generation"] = (
-                        (rework_provenance.get("installed_source") or {}).get(
-                            "generation",
+                    if (rework_provenance["previous_base_head"]
+                            == execution_base_head):
+                        from devlegate.reviewed_continuation import select
+
+                        select(self, resource_binding, rework_provenance)
+                    else:
+                        resource_binding.intent["transfer_origin"] = origin_digest(
+                            rework_provenance,
                         )
-                        or rework_provenance["previous_generation"]
-                    )
+                        resource_binding.intent["predecessor_generation"] = (
+                            (rework_provenance.get("installed_source") or {}).get(
+                                "generation",
+                            )
+                            or rework_provenance["previous_generation"]
+                        )
             self._ticket_store(head=control_head, require_clean=True)
             reset_fields = {}
             if queued_reset is not None and queued_reset["ticket_id"] == (
@@ -5031,6 +5052,12 @@ class ServiceEngine:
         )
         retrying_interrupted = False
         resource_intent = self._resource_intent()
+        from devlegate.reviewed_continuation import applies
+
+        reviewed_handoff = applies(
+            self, self._execution_generation_binding(),
+            self._state.get("rework_provenance"),
+        )
         if authorization is not None and authorization.is_explicit_retry:
             failures = self._state.get("failed_executions", {})
             failure = (
@@ -5042,7 +5069,8 @@ class ServiceEngine:
         if (
             (bound_execution and (
                 directive != WorkDirective.REWORK
-                or resource_intent.get("predecessor_execution")
+                or (resource_intent.get("predecessor_execution")
+                    and not reviewed_handoff)
             ))
             or resume_required
             or (self._state.get("reconciliation") or {}).get("resumed_execution_id")
@@ -5164,10 +5192,13 @@ class ServiceEngine:
             return 0
         if directive == WorkDirective.REWORK:
             try:
-                transfer = ReworkTransfer(
-                    self, self._execution_generation_binding(), rework,
-                )
-                transfer.require_assignment()
+                binding = self._execution_generation_binding()
+                if binding.intent.get("transfer_origin"):
+                    ReworkTransfer(self, binding, rework).require_assignment()
+                else:
+                    from devlegate.reviewed_continuation import require_assignment
+
+                    require_assignment(self, binding, rework)
             except ExecutionWorkspaceError as error:
                 raise WorkspacePreparationBlockedError(str(error)) from error
         elif (self._state.get("reconciliation") or {}).get(
@@ -6370,11 +6401,15 @@ class ServiceEngine:
                 )
                 if identity is None or self._workers.observe(identity) != "absent":
                     raise ExecutionWorkspaceError(
-                        "retry predecessor worker absence is unproven; "
+                        "handoff predecessor worker absence is unproven; "
                         "preserve the worktree and resolve worker ownership"
                     ) from None
                 predecessor.record_worker_retirement()
-        if predecessor is not None:
+        from devlegate.reviewed_continuation import applies, prepare
+
+        if applies(self, binding, rework):
+            workspace = prepare(self, binding, rework)
+        elif predecessor is not None:
             # Review origin is immutable context, not this generation's progress.
             # An admitted resource predecessor names the last worker generation,
             # which may be much newer than the reviewed execution.

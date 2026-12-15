@@ -9,6 +9,8 @@ import os
 import signal
 import subprocess
 import sys
+import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -88,6 +90,160 @@ def advance_product(repo):
     return git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
+def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
+    """Count actual owner commands and SQLite statements for a reviewed attempt."""
+    from devlegate import runtime
+    from devlegate.runtime_store import SQLiteRuntimeStore
+
+    owner, _config, report = multi_commit_rework
+    commands, statements = [], []
+    original_git = runtime._git
+    original_connect = SQLiteRuntimeStore._connect
+
+    def observed_git(repo, *args, **kwargs):
+        commands.append(args)
+        return original_git(repo, *args, **kwargs)
+
+    def connected(store, *args, **kwargs):
+        connection = original_connect(store, *args, **kwargs)
+        connection.set_trace_callback(lambda sql: statements.append(sql.split()[0]))
+        return connection
+
+    root = owner.execution_worktree_root
+    before = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()}
+    monkeypatch.setattr(runtime, "_git", observed_git)
+    monkeypatch.setattr(SQLiteRuntimeStore, "_connect", connected)
+    monkeypatch.setattr(owner._workers, "run", lambda *_args, **_kwargs: completed())
+    started = time.monotonic()
+    assert run_test_iteration(owner) == 0
+    elapsed = time.monotonic() - started
+    after = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()}
+    current = ExecutionReportStore(owner.control_worktree).read(
+        "T-1", owner._state["execution_id"],
+    )
+    assert current.execution_id != report.execution_id
+    assert current.workspace_head == report.workspace_head
+    assert not any("worktree" in args and any(
+        op in args for op in ("add", "remove")) for args in commands)
+    assert not any("update-ref" in args or "checkout" in args or "reset" in args
+                   or ("submodule" in args and "update" in args) for args in commands)
+    assert not any("recovery/" in arg for args in commands for arg in args)
+    assert not any(path.startswith("transfers/") or "/pins/" in path
+                   for path in after - before)
+    print({"elapsed": elapsed, "git": len(commands),
+           "remote": [args for args in commands if any(
+               arg in {"fetch", "push", "ls-remote"} for arg in args)],
+           "worktree": [args for args in commands if "worktree" in args],
+           "refs": [args for args in commands if "update-ref" in args],
+           "metadata_added": sorted(after - before),
+           "metadata_removed": sorted(before - after),
+           "sqlite": dict(Counter(statements))})
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_real_reviewed_worker_preserves_workspace_and_submodule(
+    tmp_path, monkeypatch, changed,
+):
+    from devlegate import runtime
+
+    repo, config, _state = control_fixture(tmp_path)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    dependency = tmp_path / "dependency"
+    dependency.mkdir()
+    git(dependency, "init")
+    git(dependency, "config", "user.name", "Test")
+    git(dependency, "config", "user.email", "test@example.test")
+    (dependency / "content.txt").write_text("dependency\n")
+    (dependency / ".gitignore").write_text("ignored-cache\n")
+    git(dependency, "add", ".")
+    git(dependency, "commit", "-m", "dependency")
+    git(repo, "submodule", "add", str(dependency), "dependency")
+    (repo / ".gitignore").write_text("ignored-cache\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "product with dependency")
+    git(repo, "push", "origin", "HEAD:main")
+    worker = tmp_path / "worker.py"
+    observed = tmp_path / "observed.json"
+    worker.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, subprocess, sys\n"
+        "root = pathlib.Path(sys.argv[sys.argv.index('--dir') + 1])\n"
+        "prompt = sys.stdin.read()\n"
+        "implementation = root / 'implementation.txt'\n"
+        "if implementation.exists():\n"
+        "    assert 'Keep both implementation commits.' in prompt\n"
+        "    assert (root / 'ignored-cache').read_text() == 'retain me'\n"
+        "    assert (root / 'dependency/ignored-cache').read_text() == (\n"
+        "        'submodule cache')\n"
+        f"    pathlib.Path({str(observed)!r}).write_text(json.dumps({{\n"
+        "        'inode': root.stat().st_ino,\n"
+        "        'submodule_inode': (root / 'dependency/content.txt').stat().st_ino,\n"
+        "        'head': subprocess.check_output(['git', 'rev-parse', 'HEAD'],\n"
+        "             cwd=root, text=True).strip()}))\n"
+        f"    if {changed!r}: implementation.write_text('reworked\\n')\n"
+        "else: implementation.write_text('original\\n')\n"
+        "print(json.dumps({'type': 'tool_use', 'part': {'type': 'tool',\n"
+        " 'tool': 'devlegate_report', 'state': {'status': 'completed',\n"
+        " 'input': {'outcome': 'completed', 'summary': 'implemented',\n"
+        " 'remaining': [], 'questions': []}}}}), flush=True)\n"
+    )
+    worker.chmod(0o755)
+    config.write_text(config.read_text().replace("OPENCODE_BIN=true",
+                                                f"OPENCODE_BIN={worker}"))
+    assert invoke(repo, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(repo)
+    owner = Devlegate(config)
+    assert run_test_iteration(owner) == 0
+    first = owner._published_report(owner._state["execution_id"])[1]
+    path = Path(first.execution_path)
+    inode = path.stat().st_ino
+    submodule_inode = (path / "dependency/content.txt").stat().st_ino
+    (path / "ignored-cache").write_text("retain me")
+    (path / "dependency/ignored-cache").write_text("submodule cache")
+    original = owner._execution_generation_binding()
+    original.require_worker_retirement()
+    publish_rework(owner, first)
+    commands = []
+    original_git = runtime._git
+
+    def observed_git(repo, *args, **kwargs):
+        commands.append(args)
+        return original_git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(runtime, "_git", observed_git)
+    assert run_test_iteration(owner) == 0
+    assert json.loads(observed.read_text()) == {
+        "inode": inode, "submodule_inode": submodule_inode,
+        "head": first.workspace_head,
+    }
+    second = owner._published_report(owner._state["execution_id"])[1]
+    assert second.execution_id != first.execution_id
+    assert (second.workspace_head != first.workspace_head) == changed
+    source = owner._runtime_store.execution_source(second.execution_id)
+    assert source.candidate_execution == (
+        second.execution_id if changed else first.execution_id
+    )
+    if not changed:
+        assert source.validation_execution == first.execution_id
+    assert owner._execution_generation_binding().intent["predecessor_execution"] == (
+        first.execution_id
+    )
+    assert not any("worktree" in args and any(op in args for op in ("add", "remove"))
+                   for args in commands)
+    assert not any("checkout" in args or "reset" in args or "update-ref" in args
+                   or ("submodule" in args and "update" in args) for args in commands)
+    assert not any("recovery/" in arg for args in commands for arg in args)
+    control = owner.control_worktree
+    git(control, "mv", "kanban/review/T-1.md", "kanban/accepted/T-1.md")
+    git(control, "commit", "-m", "accept exact reviewed implementation")
+    git(control, "push", "origin", "devlegate/control")
+    assert run_test_iteration(owner) == 0
+    assert (control / "kanban/done/T-1.md").is_file()
+    assert git(repo, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == (
+        second.workspace_head
+    )
+
+
 def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rework):
     owner, config, report = multi_commit_rework
     retained = [
@@ -110,7 +266,8 @@ def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rewo
         source = restarted._runtime_store.execution_source(report.execution_id)
         candidate = restarted._runtime_store.candidate(source.candidate_execution)
         assert candidate.confirmed and candidate.checkpoint == report.workspace_head
-        assert binding.intent.get("transfer_origin")
+        assert not binding.intent.get("transfer_origin")
+        assert binding.intent.get("predecessor_execution")
         assert binding.store(binding.manager).worker_admitted(
             binding.intent["generation"],
         )
@@ -532,8 +689,13 @@ def test_owner_active_transfer_transaction_rollback(
         assert store.resource_for_generation(generation).admission == admitted
 
 
-@pytest.mark.parametrize("source_kind", ["no-op", "retired-no-op", "incorporated"])
-def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind):
+@pytest.mark.parametrize(("source_kind", "advanced"), [
+    ("no-op", False), ("retired-no-op", False),
+    ("no-op", True), ("retired-no-op", True), ("incorporated", True),
+])
+def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind, advanced):
+    from devlegate import runtime
+
     repo, config, _ = control_fixture(tmp_path)
     assert invoke(repo, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(repo)
@@ -554,7 +716,7 @@ def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind):
         assert not Path(source.execution_path).exists()
     if source_kind == "incorporated":
         git(repo, "merge", "--ff-only", source.workspace_head)
-    target = advance_product(repo)
+    target = (advance_product(repo) if advanced else source.code_base_head)
     publish_rework(owner, source)
     launches = []
 
@@ -566,6 +728,14 @@ def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind):
         return completed()
 
     monkeypatch.setattr(owner._workers, "run", second)
+    commands = []
+    original_git = runtime._git
+
+    def observed_git(repo, *args, **kwargs):
+        commands.append(args)
+        return original_git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(runtime, "_git", observed_git)
     assert run_test_iteration(owner) == 0
     assert launches == [target]
     reports = ExecutionReportStore(control).list("T-1")
@@ -573,6 +743,221 @@ def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind):
     new = next(item for item in reports if item != source)
     assert new.resource_generation != source.resource_generation
     assert new.workspace_head == new.code_base_head == target
+    if not advanced:
+        assert not owner._resource_intent().get("transfer_origin")
+        assert not list((owner.execution_worktree_root / "transfers").glob("*.json"))
+        previous_source = owner._runtime_store.execution_source(source.execution_id)
+        current_source = owner._runtime_store.execution_source(new.execution_id)
+        assert previous_source.product_ref == "refs/heads/main"
+        assert current_source.candidate_execution == new.execution_id
+        assert not any("recovery/" in arg for args in commands for arg in args)
+        assert not any("worktree" in args and "remove" in args for args in commands)
+        assert sum("worktree" in args and "add" in args for args in commands) == (
+            source_kind == "retired-no-op"
+        )
+
+
+@pytest.mark.parametrize("missing_nonzero", [False, True])
+def test_absent_reviewed_source_cannot_adopt_foreign_or_missing_implementation(
+    tmp_path, monkeypatch, missing_nonzero,
+):
+    repo, config, _state = control_fixture(tmp_path)
+    assert invoke(repo, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(repo)
+    owner = Devlegate(config)
+
+    def first(workspace, _prompt, **_kwargs):
+        if missing_nonzero:
+            (workspace.path / "implementation.txt").write_text("nonzero\n")
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", first)
+    assert run_test_iteration(owner) == 0
+    report = owner._published_report(owner._state["execution_id"])[1]
+    path = Path(report.execution_path)
+    if missing_nonzero:
+        git(repo, "worktree", "remove", str(path))
+        git(repo, "branch", "-D", report.execution_branch)
+    else:
+        with owner._lock():
+            owner._retire_zero_delta_execution(report)
+        path.mkdir()
+        (path / "later-occupant").write_text("foreign\n")
+    publish_rework(owner, report)
+    original_execution = owner._state["execution_id"]
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail("launch"))
+    with pytest.raises((DevlegateError, ExecutionWorkspaceError)):
+        run_test_iteration(owner)
+    assert owner._state["execution_id"] == original_execution
+    if missing_nonzero:
+        assert not path.exists()
+    else:
+        assert (path / "later-occupant").read_text() == "foreign\n"
+
+
+@pytest.mark.parametrize("settled", [False, True])
+@pytest.mark.parametrize("advance", [False, True])
+def test_ordinary_logical_handoff_restart(
+    multi_commit_rework, monkeypatch, settled, advance,
+):
+    owner, config, report = multi_commit_rework
+    original = ResourceBinding.prepare_handoff
+
+    def interrupted(binding, predecessor, **kwargs):
+        if settled:
+            original(binding, predecessor, **kwargs)
+        raise ProcessLoss()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ResourceBinding, "prepare_handoff", interrupted)
+        with pytest.raises(ProcessLoss):
+            run_test_iteration(owner)
+    admitted = owner._execution_admission()
+    binding = owner._execution_generation_binding()
+    assert binding.custody()[0] == ("current" if settled else "pending")
+    assert not binding.intent.get("transfer_origin")
+    if advance:
+        target = advance_product(owner.repo)
+    final = Devlegate(config)
+    launches = []
+
+    def worker(workspace, prompt, **_kwargs):
+        launches.append(final._state["execution_id"])
+        assert "Keep both implementation commits." in prompt
+        assert (workspace.path / "first.txt").read_text() == "first.txt\n"
+        assert (workspace.path / "second.txt").read_text() == "second.txt\n"
+        if advance:
+            assert workspace.base_head == target
+        else:
+            assert workspace.head == report.workspace_head
+        return completed()
+
+    monkeypatch.setattr(final._workers, "run", worker)
+    if advance:
+        assert run_test_iteration(final) == 0
+        assert not launches
+        successor = final._execution_admission()
+        assert successor.execution_id != admitted.execution_id
+        assert successor.cycle_id == admitted.cycle_id
+    assert run_test_iteration(final) == 0
+    assert launches == [final._state["execution_id"]]
+    if not advance:
+        assert launches == [admitted.execution_id]
+
+
+@pytest.mark.parametrize("change", [
+    "unretired", "checkpoint", "foreign", "dirty", "unknown", "control", "candidate",
+])
+def test_same_base_pending_refuses_changed_source(
+    multi_commit_rework, monkeypatch, change,
+):
+    from devlegate import runtime
+
+    owner, config, report = multi_commit_rework
+    source = owner._execution_generation_binding()
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, "_stop_before_admission",
+                      lambda: owner._state["phase"] == "agent_pending")
+        assert run_test_iteration(owner) == 0
+    admission = owner._execution_admission()
+    path = source.manager.path
+    if change == "unretired":
+        next(source.directory.glob("worker-retired.*.json")).unlink()
+    elif change == "checkpoint":
+        (path / "second.txt").write_text("unauthorized checkpoint\n")
+        git(path, "add", "second.txt")
+        git(path, "commit", "-m", "unauthorized source checkpoint")
+    elif change == "foreign":
+        path.rename(path.with_name("preserved-source"))
+        path.mkdir()
+        (path / "later-occupant").write_text("preserve\n")
+    elif change == "dirty":
+        (path / "second.txt").write_text("unreviewed WIP\n")
+        git(path, "add", "second.txt")
+    elif change == "control":
+        ticket = owner.control_worktree / "kanban/todo/T-1.md"
+        ticket.write_text(ticket.read_text() + "\nnew unadmitted requirement\n")
+        git(owner.control_worktree, "add", ".")
+        git(owner.control_worktree, "commit", "-m", "change pending specification")
+        git(owner.control_worktree, "push", "origin", "devlegate/control")
+    elif change == "candidate":
+        git(owner.repo, "push", "origin", f":{report.publication_ref}")
+    final = Devlegate(config)
+    if change == "unknown":
+        monkeypatch.setattr(final, "_observe_product_generation", lambda *_args: {
+            "stable": False, "target_eligible": False, "reason": "UNKNOWN",
+        })
+    commands = []
+    original_git = runtime._git
+
+    def observed_git(repo, *args, **kwargs):
+        commands.append(args)
+        return original_git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(runtime, "_git", observed_git)
+    monkeypatch.setattr(final._workers, "run", lambda *_a, **_k: pytest.fail("launch"))
+    with pytest.raises((DevlegateError, ExecutionWorkspaceError)):
+        run_test_iteration(final)
+    assert final._execution_admission() == admission
+    assert not any("worktree" in args and any(op in args for op in ("add", "remove"))
+                   for args in commands)
+    assert not any("update-ref" in args or "checkout" in args or "reset" in args
+                   for args in commands)
+    if change == "foreign":
+        assert (path / "later-occupant").read_text() == "preserve\n"
+    if change == "dirty":
+        assert (path / "second.txt").read_text() == "unreviewed WIP\n"
+
+
+@pytest.mark.parametrize("settled", [False, True])
+@pytest.mark.parametrize("drift", [False, True])
+def test_reset_releases_ordinary_handoff_owner(
+    multi_commit_rework, monkeypatch, settled, drift,
+):
+    from devlegate.ticket_reset import admit, advance
+
+    owner, config, _report = multi_commit_rework
+    original = ResourceBinding.prepare_handoff
+
+    def interrupted(binding, predecessor, **kwargs):
+        if settled:
+            original(binding, predecessor, **kwargs)
+        raise ProcessLoss()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ResourceBinding, "prepare_handoff", interrupted)
+        with pytest.raises(ProcessLoss):
+            run_test_iteration(owner)
+    pending = owner._execution_generation_binding()
+    old_cycle = owner._execution_admission().cycle_id
+    if drift:
+        (owner.repo / "first.txt").write_text("conflicting product\n")
+        git(owner.repo, "add", "first.txt")
+        git(owner.repo, "commit", "-m", "advance to conflicting product")
+        git(owner.repo, "push", "origin", "HEAD:main")
+        assert run_test_iteration(owner) == 0
+        with pytest.raises(WorkspacePreparationBlockedError, match="source resolution"):
+            run_test_iteration(owner)
+    with owner._lock():
+        admit(owner, "T-1")
+        advance(owner)
+    assert owner._state["ticket_reset"]["status"] == "queued"
+    assert pending.custody()[0] == "released"
+    assert owner._runtime_store.open_cycle("T-1") is None
+    final = Devlegate(config)
+
+    def fresh(workspace, prompt, **_kwargs):
+        assert not (workspace.path / "second.txt").exists()
+        if drift:
+            assert (workspace.path / "first.txt").read_text() == "conflicting product\n"
+        else:
+            assert not (workspace.path / "first.txt").exists()
+        assert "Keep both implementation commits." not in prompt
+        assert final._execution_admission().cycle_id != old_cycle
+        return completed()
+
+    monkeypatch.setattr(final._workers, "run", fresh)
+    assert run_test_iteration(final) == 0
 
 
 @pytest.mark.parametrize("change", [
@@ -1412,6 +1797,12 @@ def interrupted_rework(tmp_path, monkeypatch):
             identity_handler(_capture_worker_identity(helper, execution_id))
             (workspace.path / "implementation.txt").write_text("dirty tracked WIP\n")
             (workspace.path / "untracked.txt").write_text("dirty untracked WIP\n")
+            (workspace.path / "staged.txt").write_text("staged WIP\n")
+            git(workspace.path, "add", "staged.txt")
+            (workspace.path / "staged.txt").write_text("unstaged WIP\n")
+            with (owner.repo / ".git/info/exclude").open("a") as exclude:
+                exclude.write("\nignored-cache\n")
+            (workspace.path / "ignored-cache").write_text("ignored WIP\n")
         finally:
             os.killpg(helper.pid, signal.SIGKILL)
             helper.wait(timeout=10)
@@ -1476,6 +1867,9 @@ def test_rework_process_loss_replays_same_admitted_handoff(
             "dirty tracked WIP\n"
         )
         assert (workspace.path / "untracked.txt").read_text() == "dirty untracked WIP\n"
+        assert git(workspace.path, "show", ":staged.txt").stdout == "staged WIP\n"
+        assert (workspace.path / "staged.txt").read_text() == "unstaged WIP\n"
+        assert (workspace.path / "ignored-cache").read_text() == "ignored WIP\n"
         assert git(workspace.path, "rev-parse", "HEAD").stdout.strip() == old_head
         return completed()
 

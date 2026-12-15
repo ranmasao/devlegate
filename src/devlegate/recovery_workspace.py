@@ -72,7 +72,8 @@ def inspect_bound_workspace(
                 and state.get("worker_identity") is None
                 and isinstance(rework, dict)
                 and not (state.get("transfer_progress") or {}).get("candidate")
-                and not intent.get("predecessor_execution")
+                and (intent.get("transfer_origin")
+                     or binding.custody()[0] in {"pending", "preparing"})
             ):
                 # Only the REWORK transaction can prove and complete its effects.
                 # This is permission to route to preparation, not to launch.

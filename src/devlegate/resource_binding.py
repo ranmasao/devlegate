@@ -1009,24 +1009,61 @@ class ResourceBinding:
         return absent
 
     def prepare_handoff(
-        self, predecessor: ResourceBinding,
+        self, predecessor: ResourceBinding, *, clean: bool = False,
     ) -> ExecutionWorkspace:
-        """Rebind proven resources only after the owner admits an explicit retry."""
+        """Settle the admitted logical handoff with the caller's source policy."""
         self._validate_intent()
         self._validate_handoff_predecessor(predecessor)
         if self.custody()[0] == "current":
-            return self.require_local(clean=False)
+            return self.require_local(clean=clean)
         if self.custody()[0] != "pending":
-            raise UnprovenResource("retry has no exact pending custody claim")
+            raise UnprovenResource("handoff has no exact pending custody claim")
         revision = self.store(self.manager).observe()[1]
         predecessor.require_worker_retirement()
-        workspace = predecessor.require_local(clean=False)
+        workspace = predecessor.require_local(clean=clean)
         if workspace.head != self.intent["prior_local"]:
             raise ExecutionWorkspaceError(
-                "explicit retry generation precondition differs"
+                "logical handoff generation precondition differs"
             )
         self._settle_custody(workspace.head, revision)
         return dataclasses.replace(workspace, base_head=str(self.intent["base"]))
+
+    def is_unlaunched_handoff(self) -> bool:
+        # Classification only; require_unlaunched_handoff proves the lineage.
+        return (
+            not self.intent.get("transfer_origin")
+            and self.custody()[0] in {"current", "retiring", "released"}
+            and self.custody()[1] is not None
+            and not self.store(self.manager).worker_admitted(self.intent["generation"])
+            and not any(name == "worker" for _, name, _ in self._attempts())
+        )
+
+    def require_unlaunched_handoff(self, checkpoint: str) -> None:
+        """Prove logical/fresh materialization never admitted a worker launch.
+
+        This is for forward-drift supersession, not a worker retirement receipt.
+        Physical installations keep their independent installation proof.
+        """
+        self._validate_intent()
+        self._require_settled()
+        if (not self.is_unlaunched_handoff()
+                or self.custody()[1] != checkpoint
+                or self._expected_head() != checkpoint):
+            raise UnprovenResource("unlaunched logical handoff is unproven")
+        previous = self.intent.get("predecessor_execution")
+        if previous is not None:
+            source = self.for_execution(self.manager, previous)
+            self._validate_handoff_predecessor(source)
+            source.require_worker_retirement()
+            if (source.custody()[0] != "released"
+                    or source._expected_head() != checkpoint
+                    or source.intent["base"] != self.intent["base"]):
+                raise UnprovenResource("logical handoff source differs")
+        elif (checkpoint != self.intent["base"]
+                or self.intent["prior_local"] is not None
+                or self.intent["prior_path_exists"]
+                or self.intent["prior_registration"] is not None):
+            raise UnprovenResource("unlaunched fresh materialization differs")
 
     def _validate_handoff_predecessor(self, predecessor: ResourceBinding) -> None:
         predecessor._validate_intent()
@@ -1045,7 +1082,9 @@ class ResourceBinding:
                 )
             )
         ):
-            raise ExecutionWorkspaceError("explicit retry predecessor identity differs")
+            raise ExecutionWorkspaceError(
+                "logical handoff predecessor identity differs"
+            )
 
     def _admin(self) -> Path:
         result = self.manager._runner(

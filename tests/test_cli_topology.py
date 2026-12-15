@@ -1986,9 +1986,16 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
         assert reworked.resource_generation != report.resource_generation
         assert "Re-run the recovered generation" in prompts.read_text()
         pin = f"refs/devlegate/recovery/workspace/T-1/{report.execution_id}"
-        assert git(product, "ls-remote", "origin", pin).stdout.split()[0] == (
-            report.workspace_head
-        )
+        if rework == "same-base":
+            assert not git(product, "ls-remote", "origin", pin).stdout
+            assert subprocess.run(
+                ["git", "show-ref", "--verify", pin], cwd=product,
+                capture_output=True,
+            ).returncode != 0
+        else:
+            assert git(product, "ls-remote", "origin", pin).stdout.split()[0] == (
+                report.workspace_head
+            )
         assert "## Work Directive\nREWORK:" in prompts.read_text()
         if conflicting:
             assert reworked.execution_id == attempt

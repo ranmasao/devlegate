@@ -126,7 +126,6 @@ def test_multicommit_transfer_preserves_trees_sources_and_remote(repo, owner, tm
 
 
 @pytest.mark.parametrize(("case", "effect"), [
-    ("same", TransferEffect.CHANGED),
     ("empty", TransferEffect.SOURCE_EMPTY),
     ("canceled", TransferEffect.SOURCE_EMPTY),
     ("ancestor", TransferEffect.ALREADY_ANCESTOR),
@@ -152,7 +151,7 @@ def test_classifies_incorporation_and_retains_exact_history(repo, owner, case, e
         (product / "base-fix").write_text("replacement\n")
         git(product, "add", "base-fix")
         git(product, "commit", "--amend", "--no-edit")
-    elif case != "same":
+    else:
         (product / "upstream").write_text("target\n")
         if case in {"equivalent", "partial"}:
             (product / "worker").write_text("worker\n")
@@ -162,9 +161,7 @@ def test_classifies_incorporation_and_retains_exact_history(repo, owner, case, e
     result = transfer.prepare()
     assert isinstance(result, TransferReady), result
     assert result.effect == effect
-    if case == "same":
-        assert result.head == h
-    elif case in {"empty", "canceled", "ancestor"}:
+    if case in {"empty", "canceled", "ancestor"}:
         assert result.head == b
     elif case == "equivalent":
         assert result.head != b
@@ -172,7 +169,7 @@ def test_classifies_incorporation_and_retains_exact_history(repo, owner, case, e
     elif case == "partial":
         assert git(result.path, "rev-list", "--count", f"{b}..HEAD") == "2"
         assert git(result.path, "show", "HEAD:more") == "second"
-    if case in {"same", "empty", "canceled", "ancestor"}:
+    if case in {"empty", "canceled", "ancestor"}:
         assert result.path is None
         assert list(transfer.root.iterdir()) == [transfer.intent]
     assert git(result.path or product, "rev-parse", f"{h}^{{commit}}") == h
@@ -458,7 +455,9 @@ def test_missing_proof_and_release_require_owner_custody(repo, owner):
 
 def test_owner_and_canonical_path_are_checked_before_reservation(repo, tmp_path):
     product, source, a = repo
-    identity = TransferIdentity("owner", "T-1", "a" * 64, "b" * 64, a, a, a)
+    (product / "advance").write_text("advanced target\n")
+    b = commit(product, "advance")
+    identity = TransferIdentity("owner", "T-1", "a" * 64, "b" * 64, a, a, b)
 
     def reject_owner():
         raise RuntimeError("owner region is not held")

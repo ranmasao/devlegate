@@ -170,6 +170,10 @@ def retire_ticket_generation(owner, binding):
             binding.require_unlaunched_install(
                 journal.get("head") or reconciliation.get("worker_checkpoint"),
             )
+        elif binding.is_unlaunched_handoff():
+            binding.require_unlaunched_handoff(
+                journal.get("head") or binding._expected_head(),
+            )
         else:
             binding.require_worker_retirement()
         manager = binding.manager

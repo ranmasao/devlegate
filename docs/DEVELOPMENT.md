@@ -292,7 +292,9 @@ outcomes, and release of the actual worker cgroup.
 
 The internal [implementation transfer contract](implementation-transfer.md)
 documents the isolated preparation, installation and replay boundary shared by
-REWORK and active reconciliation.
+advanced-base REWORK and active reconciliation. Ordinary same-base REWORK uses
+the existing logical handoff described in
+[persistent same-base workspaces](same-base-workspaces.md).
 
 The real-service auto-resume topology test publishes its rework review from an
 independent clone of the remote control branch. A `none` scheduler plan at the

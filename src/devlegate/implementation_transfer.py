@@ -333,6 +333,8 @@ class ImplementationTransfer:
     def _inputs(self) -> _Inputs:
         identity = self.identity
         a, h, b = identity.original_base, identity.checkpoint, identity.target
+        if a == b:
+            raise _Unsafe("unchanged base requires logical continuation, not transfer")
         for oid in {a, h, b}:
             if resolve_commit(self.source, oid, runner=self._git) != oid:
                 raise _Unsafe("exact admitted input object is unavailable")
@@ -348,9 +350,7 @@ class ImplementationTransfer:
             if not proof.valid or not commits or commits[-1] != h:
                 raise _Unsafe(f"invalid source lineage: {proof.reason}")
         if self._tree(self.source, a) == self._tree(self.source, h):
-            return (), h if a == b else b, TransferEffect.SOURCE_EMPTY
-        if a == b:
-            return (), h, TransferEffect.CHANGED
+            return (), b, TransferEffect.SOURCE_EMPTY
         if is_ancestor(self.source, h, b, runner=self._git):
             return (), b, TransferEffect.ALREADY_ANCESTOR
         return tuple(commits), b, None
