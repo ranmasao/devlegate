@@ -12,8 +12,9 @@ ROOT = Path(__file__).parents[1]
 
 
 def checkout(tmp_path):
-    project = tmp_path / "checkout"
-    project.mkdir()
+    # These deliberately different packages must not enter product coverage.
+    project = tmp_path / "coverage-synthetic" / "checkout"
+    project.mkdir(parents=True)
     shutil.copy2(ROOT / "dev", project / "dev")
     return project
 

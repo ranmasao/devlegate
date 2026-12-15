@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -30,6 +31,8 @@ def test_coverage_reports_exclude_vendor_and_keep_devlegate_branches(
             "        return 2\n"
             "    if value == 3:\n"
             "        return 3\n"
+            "    if value == 4:\n"
+            "        return 4\n"
             "    return 0\n"
         ),
         "unexecuted.py": "value = 0\n",
@@ -49,6 +52,20 @@ def test_coverage_reports_exclude_vendor_and_keep_devlegate_branches(
             archive.write(path, member)
     with zipfile.ZipFile(wheel) as archive:
         archive.extractall(installed)
+    observer = copies / "observer/src"
+    shutil.copytree(source, observer)
+    for name in modules:
+        assert (observer / "devlegate" / name).read_bytes() == (
+            source / "devlegate" / name
+        ).read_bytes()
+    synthetic = tmp_path / "coverage-synthetic/checkout/src"
+    shutil.copytree(source, synthetic)
+    # Executing the uncovered canonical branch from a modified package must
+    # neither credit canonical lines/arcs nor enlarge the product denominator.
+    (synthetic / "devlegate/decision.py").write_text(
+        modules["decision.py"].replace("return 0", "return 5"), encoding="utf-8",
+    )
+    (synthetic / "devlegate/extra.py").write_text("value = 1\n", encoding="utf-8")
 
     child = """
 import sys
@@ -58,13 +75,17 @@ from devlegate._vendor import example
 assert decision.__file__ == sys.argv[1] + '/devlegate/decision.py'
 assert example.value == 1
 assert decision.choose(int(sys.argv[2])) == int(sys.argv[2])
+if int(sys.argv[2]) == 5:
+    from devlegate import extra
+    assert extra.value == 1
 """
     script = f"""
 import subprocess
 import sys
 from devlegate import decision
 assert decision.__file__ == {str(source / "devlegate/decision.py")!r}
-for value, package in enumerate({list(map(str, (source, installed, wheel)))!r}, 1):
+packages = {list(map(str, (source, installed, wheel, observer, synthetic)))!r}
+for value, package in enumerate(packages, 1):
     subprocess.run([sys.executable, '-I', '-c', {child!r}, package, str(value)],
                    check=True)
 """
@@ -96,9 +117,12 @@ for value, package in enumerate({list(map(str, (source, installed, wheel)))!r}, 
     assert files.keys() == expected
     assert {row.split()[0] for row in report.splitlines() if ".py" in row} == expected
     decision = files["src/devlegate/decision.py"]
-    assert decision["executed_lines"] == [1, 2, 3, 4, 5, 6, 7]
-    assert decision["executed_branches"] == [[2, 3], [2, 4], [4, 5], [4, 6], [6, 7]]
-    assert decision["missing_branches"] == [[6, 8]]
+    assert decision["executed_lines"] == list(range(1, 10))
+    assert decision["missing_lines"] == [10]
+    assert decision["executed_branches"] == [
+        [2, 3], [2, 4], [4, 5], [4, 6], [6, 7], [6, 8], [8, 9],
+    ]
+    assert decision["missing_branches"] == [[8, 10]]
     assert files["src/devlegate/unexecuted.py"]["missing_lines"] == [1]
-    assert payload["totals"]["num_statements"] == 9
-    assert payload["totals"]["num_branches"] == 6
+    assert payload["totals"]["num_statements"] == 11
+    assert payload["totals"]["num_branches"] == 8

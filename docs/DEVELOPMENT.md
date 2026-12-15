@@ -315,6 +315,16 @@ invalid publication; no lock removal or retry is involved.
 Runs pytest with statement and branch coverage, then writes the coverage report
 and `coverage.json`.
 
+Coverage counts the complete canonical `src/devlegate` package, including
+unexecuted modules, and excludes vendored code. Fixtures importing byte-identical
+wheel, installed or build-observer sources use the narrow `coverage-equivalent/`
+aliases in `pyproject.toml`; prove their Python payload bytes before importing.
+Deliberately different helper packages use `coverage-synthetic/` and are excluded
+from product metrics. Do not alias arbitrary temporary checkouts or disable
+product subprocess coverage. `tests/test_coverage.py` exercises subprocess
+collection, combination and text/JSON reports at this classification boundary.
+Ordinary test runs use compact progress; select `-vv` explicitly for diagnostics.
+
 To create and publish a new release branch, choose the version and full source
 commit explicitly, then run from the repository:
 

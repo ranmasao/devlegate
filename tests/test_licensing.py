@@ -206,8 +206,17 @@ def _build_distribution_artifacts(root: Path, source: Path = ROOT) -> tuple[Path
 
 
 def test_build_metadata_is_isolated_from_observer(tmp_path, monkeypatch) -> None:
-    observer = tmp_path / "observer"
+    observer = tmp_path / "coverage-equivalent" / "observer"
+    observer.parent.mkdir()
     _copy_build_source(ROOT, observer)
+    # The observer changes build metadata, never Python payloads. Prove the
+    # complete source inventory and bytes before importing from this alias.
+    canonical = ROOT / "src/devlegate"
+    copied = observer / "src/devlegate"
+    sources = {path.relative_to(canonical) for path in canonical.rglob("*.py")}
+    assert {path.relative_to(copied) for path in copied.rglob("*.py")} == sources
+    for name in sources:
+        assert (copied / name).read_bytes() == (canonical / name).read_bytes(), name
     site = tmp_path / "site"
     dist = site / f"devlegate-{__version__}.dist-info"
     dist.mkdir(parents=True)

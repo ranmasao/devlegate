@@ -48,7 +48,8 @@ pythonpath = ["src"]
 [tool.coverage.run]
 branch = true
 source_pkgs = ["devlegate"]
-omit = ["*/devlegate/_vendor/*"]
+# Synthetic helper packages exercise routing, not product code.
+omit = ["*/devlegate/_vendor/*", "*/coverage-synthetic/*"]
 patch = ["subprocess"]
 parallel = true
 sigterm = true
@@ -59,6 +60,7 @@ devlegate = [
     "src/devlegate",
     "**/coverage-equivalent/installed/devlegate",
     "**/coverage-equivalent/devlegate-*.whl/devlegate",
+    "**/coverage-equivalent/observer/src/devlegate",
 ]
 
 [tool.ruff]
