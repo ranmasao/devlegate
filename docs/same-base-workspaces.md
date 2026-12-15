@@ -41,6 +41,19 @@ Unsupported product/control history holds the files. Advanced-base conflict,
 interrupted installation and independent source retention keep their existing
 transaction and recovery semantics.
 
+Within one uninterrupted preparation, runtime passes the actual predecessor and
+the control revision it has already validated into reviewed preparation. Only a
+changed observed control revision repeats disposition/descendant validation and
+adoption. The shared custody settlement owns the predecessor retirement proof
+(including exact absent-worker receipt recovery) and the local source observation.
+Reviewed preparation supplies its exact checkpoint and clean policy; it does not
+repeat those local observations ahead of settlement. Current-custody replay still
+checks the exact checkpoint and current local state. Admission separately proves
+the reviewed source and most recent predecessor, reusing the subject when equal;
+its absent-topology classifier already validates a present source. Final pre-launch
+validation remains independent: assignment freshness, authentic source availability
+and settled local identity cannot be inherited across intervening preparation.
+
 ## Replaced producers and retained consumers
 
 | Path | Current responsibility |
@@ -74,9 +87,10 @@ results in this measurement are supplied at the supervisor seam. The separate
 real-worker/submodule test covers process retirement, preserved checkout contents
 and exact delivery for unchanged H and changed implementation.
 
-One local before/after sample on the same host and fixture shape:
+Historical physical-to-logical sample from initial implementation, on the same
+host and fixture shape (not repeated during the consolidation below):
 
-| Effect | Prior physical route | Logical route (final sample) |
+| Effect | Prior physical route | Initial logical route |
 | --- | ---: | ---: |
 | Owner Git launches | 780 | 400 |
 | Worktree remove / add | 1 / 1 | 0 / 0 |
@@ -103,3 +117,57 @@ route comparison, not a general speedup or latency guarantee. Production adds
 reviewed-source policy over existing custody and removes the unchanged-base
 transfer branches; tests add real-worker preservation, logical replay/drift and
 refusal/disposal coverage, replacing the obsolete same-base transfer fixture.
+
+### Preparation consolidation sample
+
+The same measured third-execution route was repeated before/after consolidating
+preparation proofs. The before sample executed the retained checkpoint's
+`runtime._prepare_execution_workspace`, `ResourceBinding.prepare_handoff` and
+`reviewed_continuation` definitions, obtained with `git show HEAD:<path>` from the
+retained checkpoint, in the same fixture with extended measurement instrumentation. The
+disposable comparison test was removed; it added no production route. The after
+sample uses the command above. Both use local disposable remotes and mocked worker
+results; neither samples hosted latency. No new physical-route SQL connection
+measurement was taken; the historical table does not supply that information.
+
+| Effect | Before consolidation | After consolidation |
+| --- | ---: | ---: |
+| Owner Git launches | 400 | 361 |
+| Remote operations | 21 | 21 |
+| Worktree list observations | 27 | 23 |
+| Worktree add/remove, update-ref, checkout/reset, submodule update | 0 | 0 |
+| Recovery-pin, transfer-intent/release files | 0 | 0 |
+| New worker/checkpoint/retirement receipts | 5 | 5 |
+| New report / ticket review file; removed ticket todo file | 1 / 1; 1 | 1 / 1; 1 |
+| SQLite connections (read-only / writable) | 342 / 17 | 326 / 17 |
+| Schema-validation calls | 352 | 336 |
+| Traced statements | 2,416 | 2,310 |
+| Total changed rows, including trigger effects | 35 | 35 |
+| Owner iteration elapsed | 3.041 s | 2.949 s |
+
+Both remote command sequences contain six fetches (control twice, main four
+times), fourteen `ls-remote` observations (work ref once, control twice, product
+once, exact candidate ten times), and one control push. Neither pushes a candidate
+for unchanged H or touches a recovery ref. The command prints full argument lists;
+the subject-specific object IDs and paths vary per fixture.
+
+SQLite trace verb counts before/after: PRAGMA 364/348, SELECT 1782/1701,
+BEGIN 195/186, COMMIT 22/22, INSERT 24/24, DELETE 2/2, WITH 5/5, UPDATE 21/21,
+ROLLBACK 1/1. Trace callbacks include repeated outer statements during trigger
+execution, not additional top-level writes. Instrumented `Connection.execute`
+calls count INSERT 16/16, UPDATE 16/16 and DELETE 2/2. Their PRAGMA counts
+(1116/1068) include setup before trace registration: `busy_timeout` and
+`foreign_keys` each 359/343 times; `journal_mode` and `synchronous` each 17/17.
+SELECT, BEGIN and WITH execute counts match the trace; commit/rollback use
+connection methods. `total_changes` counts affected rows, not durable transactions
+or independently attributed table writes. No write-volume improvement is claimed.
+
+The removed repeats were predecessor reconstruction/retirement in reviewed
+preparation, runtime's pre-settlement retirement proof, reviewed pre-settlement
+local observation, same-revision disposition/descendant validation and adoption,
+and the duplicate present-source local observation and retirement in selection.
+The current/pending custody, final pre-launch, exact candidate availability,
+publication and independent lifecycle boundaries retain their proofs. General
+connection/schema-validation lifetime is outside this change. Timings are single
+instrumented local samples with different commit IDs and warm-cache/host-load
+variation; they establish effects, not a general speedup.

@@ -1010,16 +1010,22 @@ class ResourceBinding:
 
     def prepare_handoff(
         self, predecessor: ResourceBinding, *, clean: bool = False,
+        require_retirement=None, checkpoint: str | None = None,
     ) -> ExecutionWorkspace:
         """Settle the admitted logical handoff with the caller's source policy."""
         self._validate_intent()
         self._validate_handoff_predecessor(predecessor)
+        if checkpoint is not None and predecessor._expected_head() != checkpoint:
+            raise ExecutionWorkspaceError("reviewed resource checkpoint differs")
         if self.custody()[0] == "current":
             return self.require_local(clean=clean)
         if self.custody()[0] != "pending":
             raise UnprovenResource("handoff has no exact pending custody claim")
         revision = self.store(self.manager).observe()[1]
-        predecessor.require_worker_retirement()
+        if require_retirement is None:
+            predecessor.require_worker_retirement()
+        else:
+            require_retirement(predecessor)
         workspace = predecessor.require_local(clean=clean)
         if workspace.head != self.intent["prior_local"]:
             raise ExecutionWorkspaceError(

@@ -21,7 +21,7 @@ def applies(owner, binding, provenance):
                 == binding.intent.get("predecessor_execution"))
 
 
-def reviewed_source(owner, manager, provenance):
+def reviewed_source(owner, manager, provenance, *, retirement=True):
     source = ResourceBinding.for_execution(
         manager, provenance["previous_execution_id"],
     )
@@ -37,7 +37,8 @@ def reviewed_source(owner, manager, provenance):
     )):
         raise ExecutionWorkspaceError("reviewed source differs from admission")
     owner._require_report_source(report, available=True)
-    source.require_worker_retirement()
+    if retirement:
+        source.require_worker_retirement()
     return source
 
 
@@ -48,8 +49,10 @@ def select(owner, binding, provenance):
     original = owner._execution_admission(source.intent["execution_id"])
     if cycle is None or cycle.cycle_id != original.cycle_id:
         raise ExecutionWorkspaceError("reviewed continuation cycle is not open")
-    predecessor = ResourceBinding.for_execution(binding.manager, cycle.execution_id)
-    predecessor.require_worker_retirement()
+    predecessor = source
+    if cycle.execution_id != source.intent["execution_id"]:
+        predecessor = ResourceBinding.for_execution(binding.manager, cycle.execution_id)
+        predecessor.require_worker_retirement()
     if predecessor.intent["base"] != binding.intent["base"]:
         raise ExecutionWorkspaceError("same-base resource predecessor differs")
     checkpoint = provenance["previous_report_checkpoint"]
@@ -59,7 +62,6 @@ def select(owner, binding, provenance):
         # Exclusive fresh preparation records the actual absent topology. The
         # retained review still names the source; no local custody is fabricated.
         return
-    predecessor.require_local(clean=True)
     if predecessor._expected_head() != checkpoint:
         raise ExecutionWorkspaceError("reviewed resource checkpoint differs")
     binding.intent.update({
@@ -68,25 +70,29 @@ def select(owner, binding, provenance):
     })
 
 
-def require_assignment(owner, binding, provenance):
-    require_control(owner, binding, provenance)
+def require_assignment(owner, binding, provenance, *, validated_control=None,
+                       source_retirement=True):
+    require_control(owner, binding, provenance, validated_control=validated_control,
+                    source_retirement=source_retirement)
     product = owner._observe_product_generation(binding.intent["base"])
     if not product["stable"]:
         raise ExecutionWorkspaceError(f"stale REWORK target: {product['reason']}")
 
 
-def require_control(owner, binding, provenance):
+def require_control(owner, binding, provenance, *, validated_control=None,
+                    source_retirement=True):
     owner._assert_repository_owner()
     if owner._stop_before_admission():
         raise ExecutionWorkspaceError("reviewed continuation paused for shutdown")
     current = owner._resolve_commit_runtime(owner.control_worktree, "HEAD")
     if current is None or owner._observe_remote_head(owner.control_branch) != current:
         raise ExecutionWorkspaceError("stale REWORK control; workspace retained")
-    owner._require_retained_rework_disposition(current)
-    reviewed_source(owner, binding.manager, provenance)
-    owner._adopt_validated_control_descendant(
-        current, binding.manager.ticket_id, binding.intent["control"],
-    )
+    if current != validated_control:
+        owner._require_retained_rework_disposition(current)
+        owner._adopt_validated_control_descendant(
+            current, binding.manager.ticket_id, binding.intent["control"],
+        )
+    reviewed_source(owner, binding.manager, provenance, retirement=source_retirement)
 
 
 def advance_stale(owner, binding, provenance, product):
@@ -139,18 +145,20 @@ def advance_stale(owner, binding, provenance, product):
     )
 
 
-def prepare(owner, binding, provenance):
-    require_assignment(owner, binding, provenance)
-    previous = binding.intent.get("predecessor_execution")
-    if previous is not None:
-        predecessor = ResourceBinding.for_execution(binding.manager, previous)
-        predecessor.require_worker_retirement()
-        # Review's clean source policy is deliberately stronger than retry WIP.
-        if binding.custody()[0] != "current":
-            workspace = predecessor.require_local(clean=True)
-            if workspace.head != provenance["previous_report_checkpoint"]:
-                raise ExecutionWorkspaceError("reviewed resource checkpoint differs")
-        return binding.prepare_handoff(predecessor, clean=True)
+def prepare(owner, binding, provenance, predecessor, *, validated_control):
+    require_assignment(
+        owner, binding, provenance, validated_control=validated_control,
+        source_retirement=(predecessor is None or predecessor.intent["execution_id"]
+                           != provenance["previous_execution_id"]),
+    )
+    if predecessor is not None:
+        # Settlement owns the retirement and clean local proof; retry uses the
+        # same boundary with its deliberately more permissive WIP policy.
+        return binding.prepare_handoff(
+            predecessor, clean=True,
+            require_retirement=owner._require_handoff_worker_retirement,
+            checkpoint=provenance["previous_report_checkpoint"],
+        )
     if binding.custody()[0] != "current" and not binding.creation_pending():
         raise ExecutionWorkspaceError("reviewed fresh preparation is not exclusive")
     return binding.prepare()

@@ -92,13 +92,38 @@ def advance_product(repo):
 
 def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
     """Count actual owner commands and SQLite statements for a reviewed attempt."""
-    from devlegate import runtime
+    from devlegate import runtime, runtime_store
     from devlegate.runtime_store import SQLiteRuntimeStore
 
     owner, _config, report = multi_commit_rework
     commands, statements = [], []
+    sql_calls, setup_pragmas, changes = Counter(), [], []
+    connections = []
+    validations = []
     original_git = runtime._git
     original_connect = SQLiteRuntimeStore._connect
+    original_sqlite_connect = runtime_store.sqlite3.connect
+    original_validate = SQLiteRuntimeStore._validate_schema
+
+    class MeasuredConnection(runtime_store.sqlite3.Connection):
+        traced = False
+
+        def execute(self, sql, *args, **kwargs):
+            sql_calls[sql.split()[0]] += 1
+            if not self.traced and sql.startswith("PRAGMA"):
+                setup_pragmas.append(sql)
+            return super().execute(sql, *args, **kwargs)
+
+        def close(self):
+            changes.append(self.total_changes)
+            return super().close()
+
+    def sqlite_connect(*args, **kwargs):
+        return original_sqlite_connect(*args, **kwargs, factory=MeasuredConnection)
+
+    def validate(connection):
+        validations.append(True)
+        return original_validate(connection)
 
     def observed_git(repo, *args, **kwargs):
         commands.append(args)
@@ -106,6 +131,8 @@ def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
 
     def connected(store, *args, **kwargs):
         connection = original_connect(store, *args, **kwargs)
+        connections.append(kwargs["read_only"])
+        connection.traced = True
         connection.set_trace_callback(lambda sql: statements.append(sql.split()[0]))
         return connection
 
@@ -113,6 +140,8 @@ def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
     before = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()}
     monkeypatch.setattr(runtime, "_git", observed_git)
     monkeypatch.setattr(SQLiteRuntimeStore, "_connect", connected)
+    monkeypatch.setattr(runtime_store.sqlite3, "connect", sqlite_connect)
+    monkeypatch.setattr(SQLiteRuntimeStore, "_validate_schema", staticmethod(validate))
     monkeypatch.setattr(owner._workers, "run", lambda *_args, **_kwargs: completed())
     started = time.monotonic()
     assert run_test_iteration(owner) == 0
@@ -137,7 +166,12 @@ def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
            "refs": [args for args in commands if "update-ref" in args],
            "metadata_added": sorted(after - before),
            "metadata_removed": sorted(before - after),
-           "sqlite": dict(Counter(statements))})
+            "sqlite_trace": dict(Counter(statements)),
+            "sqlite_execute": dict(sql_calls),
+            "sqlite_connections": dict(Counter(connections)),
+            "sqlite_schema_validations": len(validations),
+            "sqlite_setup_pragmas_before_trace": dict(Counter(setup_pragmas)),
+            "sqlite_total_row_changes_including_triggers": sum(changes)})
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -1824,7 +1858,7 @@ def test_rework_process_loss_replays_same_admitted_handoff(
     interrupted_rework, monkeypatch, boundary,
 ):
     owner, config, prior, review = interrupted_rework
-    prior.record_worker_retirement()
+    owner._require_handoff_worker_retirement(prior)
     old_head = git(prior.manager.path, "rev-parse", "HEAD").stdout.strip()
     original_handoff = ResourceBinding.prepare_handoff
 
@@ -1847,6 +1881,13 @@ def test_rework_process_loss_replays_same_admitted_handoff(
     assert git(prior.manager.path, "rev-parse", "HEAD").stdout.strip() == old_head
     assert len(list(prior.directory.glob("worker-retired.*.json"))) == 1
     monkeypatch.setattr(ResourceBinding, "prepare_handoff", original_handoff)
+
+    # Safe unrelated control drift must not mask replay of authorized worker WIP.
+    control = owner.control_worktree
+    (control / "unrelated.txt").write_text("unrelated control descendant\n")
+    git(control, "add", "unrelated.txt")
+    git(control, "commit", "-m", "unrelated control descendant")
+    git(control, "push", "origin", "devlegate/control")
 
     # Repeated pre-launch restart must neither admit nor publish another generation.
     for _ in range(2):

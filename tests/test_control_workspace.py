@@ -3781,7 +3781,7 @@ def test_review_backlog_deferral_preserves_feedback_binding(
     assert prompt["text"] == prompts[1]
 
 
-def test_rework_remote_drift_after_evidence_preserves_old_workspace(
+def test_advanced_rework_remote_drift_after_evidence_preserves_old_workspace(
     tmp_path, monkeypatch
 ):
     import devlegate.transfer_transaction as transaction
@@ -3821,6 +3821,12 @@ def test_rework_remote_drift_after_evidence_preserves_old_workspace(
     git(control, "commit", "-m", "return ticket for rework")
     git(control, "push", "origin", "devlegate/control")
 
+    # Pin publication is an advanced-base effect, never a same-base boundary.
+    (working / "advanced.txt").write_text("advanced product\n")
+    git(working, "add", "advanced.txt")
+    git(working, "commit", "-m", "advance product")
+    git(working, "push", "origin", "HEAD:main")
+    occupants = []
     original_prepare = transaction.publish_pin
 
     def prepare_then_drift(*args, **kwargs):
@@ -3835,6 +3841,7 @@ def test_rework_remote_drift_after_evidence_preserves_old_workspace(
             "foreign execution branch update",
         ).stdout.strip()
         git(working, "push", "origin", f"{foreign}:refs/heads/devlegate/work/T-1")
+        occupants.append(foreign)
 
     monkeypatch.setattr(
         transaction, "publish_pin", prepare_then_drift
@@ -3847,14 +3854,21 @@ def test_rework_remote_drift_after_evidence_preserves_old_workspace(
         run_test_iteration(devlegate)
 
     assert calls == 1
+    assert len(occupants) == 1
+    remote = git(working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1")
+    assert remote.stdout.split()[0] == occupants[0]
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == previous
     assert git(working, "rev-parse", "devlegate/work/T-1").stdout.strip() == previous
     assert devlegate._state["phase"] == "agent_pending"
     assert not (devlegate._state.get("transfer_progress") or {}).get("candidate")
 
 
-def test_restart_resumes_dirty_published_rework_workspace_once(tmp_path, monkeypatch):
-    """A final rework-preparation replay preserves interrupted worker edits."""
+def test_restart_settled_reviewed_source_refuses_unauthorized_edits(
+    tmp_path, monkeypatch,
+):
+    """Pre-launch edits are not worker WIP and cannot bypass review cleanliness."""
+    from devlegate.resource_binding import ResourceBinding
+
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
@@ -3893,26 +3907,25 @@ def test_restart_resumes_dirty_published_rework_workspace_once(tmp_path, monkeyp
     )
     assert run_test_iteration(devlegate) == 0
 
-    # The first hook creates the durable pending rework state. Allow the next
-    # iteration to execute preparation and crash after exact candidate retention.
+    # Crash after actual logical settlement, before any worker is admitted.
     monkeypatch.setattr(devlegate, "_stop_before_admission", lambda: False)
 
-    original_save = devlegate._save_state
+    original_settle = ResourceBinding._settle_custody
 
-    def install_then_crash(*args, **kwargs):
-        original_save(*args, **kwargs)
-        if (kwargs.get("transfer_progress") or {}).get("candidate"):
-            raise RuntimeError("simulated process loss after candidate retention")
+    def settle_then_crash(binding, *args, **kwargs):
+        original_settle(binding, *args, **kwargs)
+        raise RuntimeError("simulated process loss after logical settlement")
 
     monkeypatch.setattr(
-        devlegate, "_save_state", install_then_crash
+        ResourceBinding, "_settle_custody", settle_then_crash
     )
     with pytest.raises(RuntimeError, match="simulated process loss"):
         run_test_iteration(devlegate)
-    assert devlegate._state["transfer_progress"]["candidate"]["head"] == (
-        report.workspace_head
-    )
-    execution = Path(devlegate._state["execution_path"])
+    monkeypatch.setattr(ResourceBinding, "_settle_custody", original_settle)
+    binding = devlegate._execution_generation_binding()
+    assert binding.custody() == ("current", report.workspace_head)
+    assert devlegate._state.get("transfer_progress") is None
+    execution = binding.manager.path
     predecessor = report.workspace_head
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == predecessor
     marker = execution / "interrupted-worker-edit.txt"
@@ -3922,9 +3935,7 @@ def test_restart_resumes_dirty_published_rework_workspace_once(tmp_path, monkeyp
     assert set(provenance["review"]) == {
         "content", "path", "publication", "transition", "sha256",
     }
-    assert devlegate._resource_intent(persisted)["transfer_origin"] == (
-        hashlib.sha256(json.dumps(provenance, sort_keys=True).encode()).hexdigest()
-    )
+    assert not devlegate._resource_intent(persisted).get("transfer_origin")
     # An unrelated control descendant must be validated and adopted, not mask
     # the exact workspace replay.
     (control / "kanban/todo/T-2.md").write_text(
@@ -3936,29 +3947,16 @@ def test_restart_resumes_dirty_published_rework_workspace_once(tmp_path, monkeyp
 
     restarted = Devlegate(config)
 
-    def resumed_worker(workspace, _prompt, **_kwargs):
-        calls.append("resumed")
-        assert workspace.path == execution
-        assert marker.read_text() == "preserve\n"
-        return WorkerRunResult(0, None, WorkerClaim("blocked", "checked", (), ()), None)
+    def resumed_worker(*_args, **_kwargs):
+        pytest.fail("unauthorized reviewed-source edits must not launch a worker")
 
     monkeypatch.setattr(restarted._workers, "run", resumed_worker)
-    assert run_test_iteration(restarted) == 0
-    assert calls == ["first", "resumed"]
+    with pytest.raises(runtime_module.WorkspacePreparationBlockedError, match="dirty"):
+        run_test_iteration(restarted)
+    assert calls == ["first"]
     assert marker.read_text() == "preserve\n"
-    resumed_head = git(execution, "rev-parse", "HEAD").stdout.strip()
-    assert resumed_head != predecessor
-    assert git(execution, "merge-base", predecessor, resumed_head).stdout.strip() == (
-        predecessor
-    )
-    source = restarted._runtime_store.execution_source(restarted._state["execution_id"])
-    candidate = restarted._runtime_store.candidate(source.candidate_execution)
-    assert (
-        git(
-            working, "ls-remote", "origin", candidate.ref
-        ).stdout.split()[0]
-        == resumed_head
-    )
+    assert git(execution, "rev-parse", "HEAD").stdout.strip() == predecessor
+    assert restarted._resource_intent() == binding.intent
 
 
 def test_unchanged_generation_does_not_recreate_missing_execution_worktree(

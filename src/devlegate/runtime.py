@@ -6390,31 +6390,21 @@ class ServiceEngine:
         predecessor = None
         if isinstance(previous, str):
             predecessor = ResourceBinding.for_execution(manager, previous)
-            # A fresh execution's empty worker identity says nothing about the
-            # preceding worker. Reuse the independent retirement/absence boundary.
-            try:
-                predecessor.require_worker_retirement()
-            except UnprovenResource:
-                receipt = predecessor.operation_receipt("worker")
-                identity = _worker_identity_from_value(
-                    receipt.get("identity"), previous
-                )
-                if identity is None or self._workers.observe(identity) != "absent":
-                    raise ExecutionWorkspaceError(
-                        "handoff predecessor worker absence is unproven; "
-                        "preserve the worktree and resolve worker ownership"
-                    ) from None
-                predecessor.record_worker_retirement()
         from devlegate.reviewed_continuation import applies, prepare
 
         if applies(self, binding, rework):
-            workspace = prepare(self, binding, rework)
+            workspace = prepare(
+                self, binding, rework, predecessor,
+                validated_control=plan.control.local_head,
+            )
         elif predecessor is not None:
             # Review origin is immutable context, not this generation's progress.
             # An admitted resource predecessor names the last worker generation,
             # which may be much newer than the reviewed execution.
             manager._validate_branch(base_head)
-            workspace = binding.prepare_handoff(predecessor)
+            workspace = binding.prepare_handoff(
+                predecessor, require_retirement=self._require_handoff_worker_retirement,
+            )
         elif isinstance(rework, dict):
             workspace = ReworkTransfer(self, binding, rework).prepare()
         else:
@@ -6427,6 +6417,23 @@ class ServiceEngine:
                 str(bound_control or plan.control.local_head),
             )
         return workspace
+
+    def _require_handoff_worker_retirement(self, predecessor: ResourceBinding) -> None:
+        # Settlement may recover an existing exact worker receipt only after an
+        # independent containment observation. Empty successor identity is no proof.
+        try:
+            predecessor.require_worker_retirement()
+        except UnprovenResource:
+            receipt = predecessor.operation_receipt("worker")
+            identity = _worker_identity_from_value(
+                receipt.get("identity"), predecessor.intent["execution_id"],
+            )
+            if identity is None or self._workers.observe(identity) != "absent":
+                raise ExecutionWorkspaceError(
+                    "handoff predecessor worker absence is unproven; "
+                    "preserve the worktree and resolve worker ownership"
+                ) from None
+            predecessor.record_worker_retirement()
 
     def _adopt_validated_control_descendant(
         self, candidate: str, ticket_id: str, admitted_control: str
