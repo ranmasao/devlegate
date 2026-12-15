@@ -99,6 +99,25 @@ def test_fresh_restart_and_read_only_proof(resources):
     assert snapshot(binding.manager.root.parent) == before
 
 
+def test_local_observation_validates_superproject_once(resources, monkeypatch):
+    binding = resources
+    workspace = binding.prepare()
+    calls = []
+
+    def observe(repo, *args, **kwargs):
+        calls.append((repo, args))
+        return run_git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(binding.manager, "_runner", observe)
+    assert binding.require_local(clean=True) == workspace
+    assert sum("worktree" in args for _, args in calls) == 1
+    assert sum("--show-toplevel" in args for _, args in calls) == 1
+    assert sum("symbolic-ref" in args for _, args in calls) == 1
+    assert sum("ls-tree" in args for _, args in calls) == 1
+    assert not any(arg in {"fetch", "push", "update-ref"}
+                   for _, args in calls for arg in args)
+
+
 @pytest.mark.parametrize("foreign", ["ref", "directory", "registration", "upstream"])
 def test_preclaim_foreign_resource_is_never_adopted(resources, foreign):
     previous = resources

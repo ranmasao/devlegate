@@ -82,7 +82,8 @@ is introduced.
 tests/test_rework_handoff.py::test_reviewed_route_effect_measurement` counts actual
 owner Git launches and SQLite trace statements, plus file inventory differences.
 The setup uses disposable local Git remotes, real SQLite and two ordinary reviewed
-implementation commits; the measured third execution reuses unchanged H. Worker
+implementation commits; the measured third execution either reuses unchanged H
+or adds one implementation file, selected by the `changed` parameter. Worker
 results in this measurement are supplied at the supervisor seam. The separate
 real-worker/submodule test covers process retirement, preserved checkout contents
 and exact delivery for unchanged H and changed implementation.
@@ -171,3 +172,92 @@ publication and independent lifecycle boundaries retain their proofs. General
 connection/schema-validation lifetime is outside this change. Timings are single
 instrumented local samples with different commit IDs and warm-cache/host-load
 variation; they establish effects, not a general speedup.
+
+### Bound native-observation consolidation
+
+This is a preparatory observation-cost reduction. The execution-generation custody
+protocol described above still exists; cycle-owned custody has not replaced it.
+
+`ResourceBinding._observe_local` validates native topology and constructs the
+workspace, then checks recursive submodules directly. Previously it entered
+`ExecutionWorkspaceManager.verify_submodules`, whose independent public boundary
+validated the superproject again. No mutation or return of worker/operator
+authority separates those nested calls. Independent callers of
+`verify_submodules` still obtain its complete fresh superproject proof. Recursive
+module checks, clean/dirty policy, logical custody, native registration, endpoint
+and operation receipt checks remain in the bound observation.
+
+Reproduce both representative cases with the effect-measurement command above.
+It now also prints actual argument/count pairs by effect class, repeated
+predicates by repository role and four production call boundaries, and Python
+`os.fsync` calls by boundary. Fetch is classified as a local mutation, even though
+it also reads the remote. Push is a remote write; `ls-remote` is a remote read.
+The before runs used the original nested `verify_submodules` call; after runs
+used the direct recursive module check, with the same two-commit fixture and
+measurement instrumentation. Linux / Python 3.14.10, local disposable remotes:
+
+| Observation | Unchanged H before / after | Changed H before / after |
+| --- | ---: | ---: |
+| Owner Git launches | 361 / 319 | 393 / 339 |
+| Local reads | 337 / 295 | 368 / 314 |
+| Local mutations, including fetch | 9 / 9 | 10 / 10 |
+| Remote reads | 14 / 14 | 13 / 13 |
+| Remote writes | 1 / 1 | 2 / 2 |
+| Worktree list | 23 / 16 | 27 / 18 |
+| Worktree add/remove, explicit update-ref, checkout/reset, submodule update | 0 / 0 | 0 / 0 |
+| SQLite connections, read-only / writable | 326:17 / 326:17 | 335:18 / 335:18 |
+| Schema validations | 336 / 336 | 346 / 346 |
+| SQLite total changed rows, including triggers | 35 / 35 | 38 / 38 |
+| Python fsync calls | 21 / 21 | 21 / 21 |
+| Owner elapsed, seconds | 3.194 / 4.453 | 3.588 / 4.346 |
+
+Each of seven/nine bound observations loses six local commands: one worktree
+list; common-directory queries in both product and workspace; workspace root,
+symbolic HEAD and HEAD queries. The recursive Git tree walk remains. The local
+observation regression requires one topology proof and no remote/ref effect;
+existing real-submodule refusal tests still require dirty/wrong-HEAD rejection.
+
+Both cases retain `fetch --prune origin devlegate/control` twice and
+`fetch --prune origin main` four times. Both stage twice and commit/push the
+control lifecycle once. Changed H additionally commits its technical checkpoint
+and creates its immutable candidate using an absent-ref lease. Unchanged H reuses
+the independently attributed existing candidate without a candidate push. There
+are no new pins or transfer files. Both add the five worker/checkpoint/retirement
+receipts, one report and the review ticket, removing the todo ticket. Changed H
+also adds its worker source file. Native Git administration outside this file
+inventory is not a filesystem write-volume measurement.
+
+SQL execute verbs (identical before/after) for unchanged/changed H are PRAGMA
+1068/1101, SELECT 1701/1751, BEGIN 186/192, INSERT 16/17, DELETE 2/2, WITH 5/5,
+UPDATE 16/18. Trace counts are PRAGMA 348/359, SELECT 1701/1751, BEGIN 186/192,
+COMMIT 22/23, INSERT 24/26, DELETE 2/2, WITH 5/5, UPDATE 21/27, ROLLBACK 1/1.
+Before-trace connection setup still performs `busy_timeout` and `foreign_keys`
+343/353 times each, `journal_mode=WAL` and `synchronous=FULL` 17/18 times each.
+The fsync counter covers Python calls only, excluding native SQLite/Git fsyncs.
+No durable-write or remote-effect reduction is claimed for this consolidation.
+
+The fixture initializes the owner and completes its first two executions before
+instrumentation. Startup/background costs are excluded, not measured separately.
+The worker result is supplied at the supervisor seam; separate actual-worker
+tests cover process/submodule preservation and delivery. The after sample ran
+alongside focused tests, unlike the before sample. These elapsed values do not
+support a latency comparison. Local-remote transport and instrumentation also
+do not establish hosted latency.
+
+Concrete remaining repeated chains include:
+
+- `reviewed_continuation.require_assignment` observes product twice before launch,
+  including two of the four product fetches; it rechecks control twice. These are
+  separate preparation/final-launch boundaries in the existing protocol.
+- `checkpoint_candidate.require_available` observes the same unchanged-H candidate
+  ten times. Eight calls through `_require_report_source` also repeat its two
+  endpoint queries. Changed H observes its source three times and its new candidate
+  six times (two publication observations plus four availability observations).
+- `_published_report` rereads the same immutable report through `retained_report`
+  six/five times, each using `cat-file -e`, `-t` and `-p`.
+- `_observe_local` still validates common directory and both endpoints seven/nine
+  times at distinct caller boundaries. General connection/schema checks remain
+  the counts shown above.
+
+These are attributed observations for subsequent responsibility/lifetime work,
+not permission to remove independent candidate, publication or launch gates.

@@ -90,7 +90,8 @@ def advance_product(repo):
     return git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
-def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
+@pytest.mark.parametrize("changed", [False, True])
+def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch, changed):
     """Count actual owner commands and SQLite statements for a reviewed attempt."""
     from devlegate import runtime, runtime_store
     from devlegate.runtime_store import SQLiteRuntimeStore
@@ -100,10 +101,26 @@ def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
     sql_calls, setup_pragmas, changes = Counter(), [], []
     connections = []
     validations = []
+    predicates, fsyncs = Counter(), Counter()
     original_git = runtime._git
     original_connect = SQLiteRuntimeStore._connect
     original_sqlite_connect = runtime_store.sqlite3.connect
     original_validate = SQLiteRuntimeStore._validate_schema
+    original_fsync = os.fsync
+
+    def boundary():
+        frame = sys._getframe(2)
+        callers = []
+        while frame is not None:
+            module = frame.f_globals.get("__name__", "")
+            if module.startswith("devlegate."):
+                callers.append(f"{module.removeprefix('devlegate.')}:{frame.f_code.co_name}")
+            frame = frame.f_back
+        return " <- ".join(callers[:4])
+
+    def fsync(descriptor):
+        fsyncs[boundary()] += 1
+        return original_fsync(descriptor)
 
     class MeasuredConnection(runtime_store.sqlite3.Connection):
         traced = False
@@ -127,6 +144,9 @@ def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
 
     def observed_git(repo, *args, **kwargs):
         commands.append(args)
+        location = ("product" if repo == owner.repo else "control"
+                    if repo == owner.control_worktree else "workspace")
+        predicates[(location, args, boundary())] += 1
         return original_git(repo, *args, **kwargs)
 
     def connected(store, *args, **kwargs):
@@ -142,7 +162,14 @@ def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
     monkeypatch.setattr(SQLiteRuntimeStore, "_connect", connected)
     monkeypatch.setattr(runtime_store.sqlite3, "connect", sqlite_connect)
     monkeypatch.setattr(SQLiteRuntimeStore, "_validate_schema", staticmethod(validate))
-    monkeypatch.setattr(owner._workers, "run", lambda *_args, **_kwargs: completed())
+    monkeypatch.setattr(os, "fsync", fsync)
+
+    def work(workspace, *_args, **_kwargs):
+        if changed:
+            (workspace.path / "third.txt").write_text("third contribution\n")
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", work)
     started = time.monotonic()
     assert run_test_iteration(owner) == 0
     elapsed = time.monotonic() - started
@@ -151,7 +178,7 @@ def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
         "T-1", owner._state["execution_id"],
     )
     assert current.execution_id != report.execution_id
-    assert current.workspace_head == report.workspace_head
+    assert (current.workspace_head != report.workspace_head) == changed
     assert not any("worktree" in args and any(
         op in args for op in ("add", "remove")) for args in commands)
     assert not any("update-ref" in args or "checkout" in args or "reset" in args
@@ -159,11 +186,32 @@ def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch):
     assert not any("recovery/" in arg for args in commands for arg in args)
     assert not any(path.startswith("transfers/") or "/pins/" in path
                    for path in after - before)
-    print({"elapsed": elapsed, "git": len(commands),
-           "remote": [args for args in commands if any(
-               arg in {"fetch", "push", "ls-remote"} for arg in args)],
-           "worktree": [args for args in commands if "worktree" in args],
-           "refs": [args for args in commands if "update-ref" in args],
+    def effect(args):
+        if "ls-remote" in args:
+            return "remote_read"
+        if "push" in args:
+            return "remote_write"
+        if any(arg in {"fetch", "add", "commit", "update-ref", "checkout", "reset",
+                       "merge", "read-tree", "write-tree", "commit-tree", "update"}
+               for arg in args):
+            return "local_mutation"
+        return "local_read"
+
+    print({"changed": changed, "elapsed": elapsed, "git": len(commands),
+           "git_effects": dict(Counter(effect(args) for args in commands)),
+           "git_arguments": {kind: list(Counter(
+               args for args in commands if effect(args) == kind
+           ).items()) for kind in (
+               "remote_read", "remote_write", "local_mutation", "local_read",
+           )},
+           "repeated_predicates": [(*predicate, count)
+                                   for predicate, count in predicates.items()
+                                   if count > 1],
+           "python_fsync": dict(fsyncs),
+           "worktree": list(Counter(
+               args for args in commands if "worktree" in args).items()),
+           "refs": list(Counter(
+               args for args in commands if "update-ref" in args).items()),
            "metadata_added": sorted(after - before),
            "metadata_removed": sorted(before - after),
             "sqlite_trace": dict(Counter(statements)),

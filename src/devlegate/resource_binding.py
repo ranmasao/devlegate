@@ -1231,10 +1231,10 @@ class ResourceBinding:
                 "registered worktree path differs from binding"
             )
         workspace = manager._validate_existing(registration, str(self.intent["base"]))
-        if dirty_submodules:
-            manager.verify_submodules(workspace, clean=False)
-        else:
-            manager.verify_submodules(workspace)
+        # Native checkout validation just completed under the same owner, with
+        # no intervening effect or returned worker authority. The independent
+        # verify_submodules entry point would repeat that superproject proof.
+        manager._verify_submodules(workspace.path, clean=not dirty_submodules)
         if clean and workspace.dirty:
             raise ExecutionWorkspaceError("execution worktree is dirty")
         return workspace
