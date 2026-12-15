@@ -225,7 +225,7 @@ zero-delta result may settle on a forward descendant of its exact base. Diverged
 rewound or unavailable history holds the accepted execution and preserves WIP.
 Independent exact generation/checkpoint receipts and native source/create/confirmation
 attribution, rather than a clean disposable execution checkout, prove candidate
-provenance; cleanup still needs its independent resource proofs. Fresh schema 13
+provenance; cleanup still needs its independent resource proofs. Fresh schema 14
 retains exact delivery and candidate admission and scalar effect settlement in
 native relations. Before upgrading, settle old
 `accepted_integration` obligations with the admitting runtime. Incompatible

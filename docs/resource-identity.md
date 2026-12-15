@@ -23,7 +23,7 @@ relocation is a separate obligation.
 
 See [candidate publication](candidate-publication-work.md) for the immutable
 candidate authority, connected production paths and independent retained consumers.
-Fresh schema 13 refuses older/provisional state
+Fresh schema 14 refuses older/provisional state
 without conversion. Candidate source availability is distinct from workspace
 custody: ordinary checkpoint publication creates no mutable remote work branch
 and no acknowledgement ref. Resource authorization retains the configured remote
@@ -42,8 +42,21 @@ by that same generation, without copying its assignment or resource addresses.
 | `current` | Exclusive live custodian; initial `installed_head` is an observed materialization effect, retained after supersession for historical consumers. Current expected HEAD also consumes independent checkpoint receipts. |
 | `retiring` | Exact current custodian with an independently authorized retirement obligation still pending. No new worker/checkpoint/publication operation is admitted. |
 | `released` | Historical effect facts only. No live mutation, launch, retirement or reuse authority. |
-| `install_head`, `source_retired` | Exact pending candidate intent, committed before source effects, and independently observed source removal. Needed to distinguish same-head source versus target materialization and restart cuts. Not actual successor admission. |
-| `worker_admitted` | Monotonic independent admission to the worker-operation WAL, committed before the first worker intent/effect. Lost journal files cannot be interpreted as proof that no worker was ever admitted. Exact process identity, outcome and retirement still require their independent receipts. |
+| `workspace_installation` | Actual installation effect, keyed by its exact transfer intent: candidate committed before source effects, then independently observed source removal. Needed to distinguish same-head source versus target materialization and restart cuts. Not execution admission or a workspace owner. |
+| `execution_worker_admission` | Immutable admission to the worker-operation WAL, keyed by the exact admitted execution, committed before the first worker intent/effect. Lost journal files cannot be interpreted as proof that no worker was ever admitted. Exact process identity, outcome and retirement still require their independent receipts. |
+
+Worker admission and installation effects are separate native relations, not
+columns of `resource_custody`. Worker admission requires the open cycle's exact
+latest execution and its live workspace permission, including on replay. A
+retained admission remains historical evidence after supersession or closure.
+Installation candidate identity is immutable, source removal is monotonic, and
+installation effects may advance only while that actual operation is pending.
+Custody settlement requires the exact candidate and observed source removal.
+
+The cycle-owned custody replacement is still transitional: generation-specific
+`resource_intent`, `resource_admission` and `resource_custody` and ordinary
+predecessor settlement remain active. Separating execution/operation facts does
+not establish one workspace custody subject per cycle.
 
 SQL constraints/triggers enforce generation relationships, overlapping path/ref
 slot exclusivity, monotonic materialization effects and permitted transitions.
@@ -72,7 +85,7 @@ Installation intent, source removal, target materialization, exclusive switch
 and actual execution admission remain distinct cuts. Installation no longer
 publishes a remote workspace predecessor. Historical
 unlaunched-install proof reads the retained installed head and released candidate
-claim plus the monotonic worker-admission flag; it never consults today's
+claim plus the exact execution's retained worker admission; it never consults today's
 mutable branch as historical evidence.
 
 Release requires current custody and the operation's independent report,

@@ -45,7 +45,7 @@ def test_sqlite_store_configures_schema_and_pragmas(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = store._connect(read_only=False)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 13
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
     assert connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_state'"
     ).fetchone() == ("runtime_state",)
@@ -153,16 +153,24 @@ def test_sqlite_store_serializes_competing_replacements(tmp_path, monkeypatch):
     assert second.observe() == ({"phase": "idle", "writer": "second"}, "sqlite:3")
 
 
-def test_sqlite_store_rejects_unsupported_schema_version(tmp_path):
+@pytest.mark.parametrize("version", [6, 13])
+def test_sqlite_store_rejects_unsupported_schema_version(tmp_path, version):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = sqlite3.connect(store.path)
-    connection.execute("PRAGMA user_version = 6")
+    connection.execute(f"PRAGMA user_version = {version}")
     connection.commit()
     connection.close()
 
     with pytest.raises(RuntimeStoreError, match="unsupported"):
         store.load()
+    with pytest.raises(RuntimeStoreError, match="unsupported"):
+        store.probe()
+    with pytest.raises(RuntimeStoreError, match="unsupported"):
+        store.replace({"phase": "idle"})
+    with sqlite3.connect(store.path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (version,)
+        assert connection.execute("SELECT * FROM runtime_state").fetchall() == []
 
 
 def test_sqlite_store_persists_only_systemd_authority(tmp_path):

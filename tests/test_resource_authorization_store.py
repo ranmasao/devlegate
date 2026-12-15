@@ -201,6 +201,141 @@ def test_transfer_reservation_links_only_at_exact_actual_admission(tmp_path):
     assert store.resource_for_execution(target.execution_id) == linked
 
 
+def test_worker_admission_is_exact_execution_evidence_not_custody(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "project")
+    first = resource()
+    admit(store, first)
+    revision = store.observe()[1]
+    assert not store.worker_admitted(first.execution_id)
+    with pytest.raises(RuntimeStoreError, match="exact live execution permission"):
+        store.admit_worker_operation(first.execution_id, expected_revision=revision)
+    materialize(store, first)
+    custody = store.custody(first.generation)
+    store.admit_worker_operation(first.execution_id, expected_revision=revision)
+    reader = SQLiteRuntimeStore(tmp_path, "project")
+    assert reader.worker_admitted(first.execution_id)
+    assert reader.custody(first.generation) == custody
+    # Lost acknowledgement is idempotent for the same live permission. It does
+    # not stand in for the independent process launch or retirement journal.
+    store.admit_worker_operation(first.execution_id, expected_revision=revision)
+    with reader._connect(read_only=False) as connection:
+        assert connection.execute(
+            "SELECT * FROM execution_worker_admission",
+        ).fetchall() == [(first.execution_id,)]
+        assert "worker_admitted" not in {
+            row[1] for row in connection.execute("PRAGMA table_info(resource_custody)")
+        }
+        for statement in (
+            "UPDATE execution_worker_admission SET execution_id = 'other'",
+            "DELETE FROM execution_worker_admission",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="immutable|retained"):
+                connection.execute(statement)
+    second = resource("second", "2" * 64, predecessor_generation=first.generation)
+    admit(store, second, cycle=first.execution_id)
+    with pytest.raises(RuntimeStoreError, match="revision changed"):
+        store.admit_worker_operation(second.execution_id, expected_revision=revision)
+    materialize(store, second)
+    revision = store.observe()[1]
+    with pytest.raises(RuntimeStoreError, match="exact live execution permission"):
+        store.admit_worker_operation(first.execution_id, expected_revision=revision)
+    assert reader.worker_admitted(first.execution_id)
+    assert not reader.worker_admitted(second.execution_id)
+    store.admit_worker_operation(second.execution_id, expected_revision=revision)
+    assert reader.worker_admitted(second.execution_id)
+    store.settle({**store.load(), "phase": "idle"}, (second.execution_id,),
+                 expected_revision=revision)
+    with pytest.raises(RuntimeStoreError, match="exact live execution permission"):
+        store.admit_worker_operation(
+            second.execution_id, expected_revision=store.observe()[1],
+        )
+    assert reader.worker_admitted(second.execution_id)
+
+
+def test_worker_admission_commit_failure_has_no_custody_effect(tmp_path, monkeypatch):
+    store = SQLiteRuntimeStore(tmp_path, "project")
+    first = resource()
+    admit(store, first)
+    materialize(store, first)
+    revision = store.observe()[1]
+    custody = store.custody(first.generation)
+
+    def fail(_connection):
+        raise sqlite3.OperationalError("interrupted worker admission commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_commit", fail)
+        with pytest.raises(RuntimeStoreError, match="interrupted worker admission"):
+            store.admit_worker_operation(first.execution_id, expected_revision=revision)
+    reader = SQLiteRuntimeStore(tmp_path, "project")
+    assert not reader.worker_admitted(first.execution_id)
+    assert reader.custody(first.generation) == custody
+    store.admit_worker_operation(first.execution_id, expected_revision=revision)
+    assert reader.worker_admitted(first.execution_id)
+
+
+def test_installation_effects_are_operation_facts_with_exact_replay(
+    tmp_path, monkeypatch,
+):
+    store = SQLiteRuntimeStore(tmp_path, "project")
+    first = resource()
+    admit(store, first)
+    materialize(store, first)
+    target = reservation(first)
+    store.reserve_resource(pending(first, target), target,
+                           expected_revision=store.observe()[1])
+    revision = store.observe()[1]
+    candidate = "f" * 40
+    assert store.installation(target.generation) == (None, False)
+
+    def fail(_connection):
+        raise sqlite3.OperationalError("interrupted installation commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_commit", fail)
+        with pytest.raises(RuntimeStoreError, match="interrupted installation commit"):
+            store.record_installation(target.generation, candidate, retired=False,
+                                      expected_revision=revision)
+    reader = SQLiteRuntimeStore(tmp_path, "project")
+    assert reader.installation(target.generation) == (None, False)
+    store.record_installation(target.generation, candidate, retired=False,
+                              expected_revision=revision)
+    assert reader.installation(target.generation) == (candidate, False)
+    store.record_installation(target.generation, candidate, retired=False,
+                              expected_revision=revision)
+    with pytest.raises(RuntimeStoreError, match="invalid resource custody transition"):
+        store.settle_custody(target.generation, candidate,
+                             predecessor=first.generation, expected_revision=revision)
+    assert reader.custody(first.generation)[0] == "current"
+    with reader._connect(read_only=False) as connection:
+        assert not {"install_head", "source_retired"} & {
+            row[1] for row in connection.execute("PRAGMA table_info(resource_custody)")
+        }
+        assert connection.execute(
+            "SELECT * FROM workspace_installation",
+        ).fetchall() == [(target.generation, candidate, 0)]
+        for statement in (
+            "DELETE FROM workspace_installation",
+            "UPDATE workspace_installation SET candidate = '" + "a" * 40 + "'",
+            "INSERT OR REPLACE INTO workspace_installation VALUES ('"
+            + target.generation + "', '" + "a" * 40 + "', 0)",
+        ):
+            with pytest.raises(sqlite3.IntegrityError,
+                               match="retained|monotonic|intent"):
+                connection.execute(statement)
+    store.record_installation(target.generation, candidate, retired=True,
+                              expected_revision=revision)
+    with pytest.raises(RuntimeStoreError, match="claim differs"):
+        store.record_installation(target.generation, candidate, retired=False,
+                                  expected_revision=revision)
+    store.settle_custody(target.generation, candidate, predecessor=first.generation,
+                         expected_revision=revision)
+    assert reader.installation(target.generation) == (candidate, True)
+    with pytest.raises(RuntimeStoreError, match="pending operation"):
+        store.record_installation(target.generation, candidate, retired=True,
+                                  expected_revision=revision)
+
+
 def test_resource_owner_cas_and_immutable_identity_refuse_retargeting(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "project")
     first = resource()

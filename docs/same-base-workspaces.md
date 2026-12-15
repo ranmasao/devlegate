@@ -261,3 +261,19 @@ Concrete remaining repeated chains include:
 
 These are attributed observations for subsequent responsibility/lifetime work,
 not permission to remove independent candidate, publication or launch gates.
+
+### Execution/installation fact separation sample
+
+The preceding SQL measurements predate schema 14. Repeating the same command
+after moving worker admission and installation effects out of custody produced
+319/339 Git calls for unchanged/changed H, with the same effect groups, six
+fetches, no worktree add/remove or explicit ref effects, and 21 Python fsyncs.
+Elapsed was 3.112/3.227 s, with the same local-remote/instrumentation limitations.
+Connections remained 326:17 / 335:18 read-only:writable; schema validations
+remained 336/346; row changes including triggers remained 35/38. SQL execute verbs
+were SELECT 1701/1751, INSERT 17/18 and UPDATE 15/17; other execute verbs and setup
+pragmas were unchanged. Trace INSERT was 26/28 and UPDATE 19/25; other trace verbs
+were unchanged. The worker admission now inserts an
+immutable execution row instead of updating custody. This sample establishes no
+remote/modifying-effect reduction and is not a completed cycle-custody comparison:
+ordinary predecessor generation admission and settlement are still live.

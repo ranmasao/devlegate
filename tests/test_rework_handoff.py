@@ -351,7 +351,7 @@ def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rewo
         assert not binding.intent.get("transfer_origin")
         assert binding.intent.get("predecessor_execution")
         assert binding.store(binding.manager).worker_admitted(
-            binding.intent["generation"],
+            binding.intent["execution_id"],
         )
         saved = binding.directory.with_name(binding.directory.name + "-preserved")
         binding.directory.rename(saved)

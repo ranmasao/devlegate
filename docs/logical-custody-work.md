@@ -1,6 +1,10 @@
 # Logical custody substitution: implementation boundary
 
-Status: logical custody substitution implemented. The model/boundary table below
+Historical schema-8 implementation record. Current fact lifetimes and schema are
+described in [resource identity](resource-identity.md); worker admission and actual
+installation effects no longer reside in the custody row.
+
+Status at that cut: logical custody substitution implemented. The model/boundary table below
 preceded implementation. Production preparation, retry, transfer installation and native
 resource proof now consume schema-8 logical custody; authorization/admission
 alone still grants no currency. The consumer inventory and BASE measurements

@@ -12,7 +12,7 @@ for independent project validation on the exact reviewed checkpoint.
 
 ## Implemented native boundary
 
-Fresh schema 13 retains `candidate`, `execution_source` and `cycle_discard` alongside
+Fresh schema 14 retains `candidate`, `execution_source` and `cycle_discard` alongside
 the existing
 admission, custody, report/review and delivery relations. Older databases refuse;
 there is no importer, historical row synthesis, or state conversion.

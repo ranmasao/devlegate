@@ -410,7 +410,7 @@ class ReworkTransfer(TransferTransaction):
         if self.installed_source:
             self.source.require_unlaunched_install(self.identity.checkpoint)
         elif not self.source.store(self.manager).worker_admitted(
-            self.source.intent["generation"],
+            self.source.intent["execution_id"],
         ):
             self.source.require_unlaunched_handoff(self.identity.checkpoint)
         else:

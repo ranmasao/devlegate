@@ -656,7 +656,7 @@ class ResourceBinding:
             store = self.store(self.manager)
             try:
                 store.admit_worker_operation(
-                    str(self.intent["generation"]),
+                    str(self.intent["execution_id"]),
                     expected_revision=store.observe()[1],
                 )
             except RuntimeStoreError as error:
@@ -788,7 +788,7 @@ class ResourceBinding:
         return (
             bool(self.intent.get("transfer_origin"))
             and not self.store(self.manager).worker_admitted(
-                str(self.intent["generation"]),
+                str(self.intent["execution_id"]),
             )
             and not any(operation == "worker" for _, operation, _ in self._attempts())
         )
@@ -1040,7 +1040,9 @@ class ResourceBinding:
             not self.intent.get("transfer_origin")
             and self.custody()[0] in {"current", "retiring", "released"}
             and self.custody()[1] is not None
-            and not self.store(self.manager).worker_admitted(self.intent["generation"])
+            and not self.store(self.manager).worker_admitted(
+                self.intent["execution_id"],
+            )
             and not any(name == "worker" for _, name, _ in self._attempts())
         )
 

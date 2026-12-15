@@ -278,6 +278,8 @@ class DeliveryUpdate:
 
 # Resource authorization and actual execution admission are different facts.
 # In particular, reserving an active-transfer target must not advance a cycle.
+# TODO: Remove generation custody/predecessor settlement when launch, transfer
+# and disposal all use the cycle workspace subject.
 _RESOURCE_SCHEMA = {
     "resource_intent": (
         "CREATE TABLE resource_intent ("
@@ -398,20 +400,12 @@ _RESOURCE_SCHEMA = {
         "('preparing', 'pending', 'current', 'retiring', 'released')), "
         "installed_head TEXT CHECK (length(installed_head) = 40 "
         "AND installed_head NOT GLOB '*[^0-9a-f]*'), "
-        "install_head TEXT CHECK (length(install_head) = 40 "
-        "AND install_head NOT GLOB '*[^0-9a-f]*'), "
-        "source_retired INTEGER NOT NULL DEFAULT 0 CHECK (source_retired IN (0, 1)), "
-        "worker_admitted INTEGER NOT NULL DEFAULT 0 CHECK (worker_admitted IN (0, 1)), "
-        "CHECK (install_head IS NOT NULL OR source_retired = 0), "
-        "CHECK (role != 'current' OR (installed_head IS NOT NULL AND "
-        "(install_head IS NULL OR "
-        "(install_head = installed_head AND source_retired = 1)))))"
+        "CHECK (role != 'current' OR installed_head IS NOT NULL))"
     ),
     "resource_custody_insert": (
         "CREATE TRIGGER resource_custody_insert BEFORE INSERT ON resource_custody "
         "WHEN NEW.role NOT IN ('preparing', 'pending') OR "
-        "NEW.installed_head IS NOT NULL OR NEW.install_head IS NOT NULL OR "
-        "NEW.source_retired != 0 OR NEW.worker_admitted != 0 OR EXISTS ("
+        "NEW.installed_head IS NOT NULL OR EXISTS ("
         "SELECT 1 FROM resource_intent n JOIN resource_intent r ON "
         "(r.worktree_path = n.worktree_path OR "
         "(r.common_dir = n.common_dir AND r.local_ref = n.local_ref)) "
@@ -432,24 +426,15 @@ _RESOURCE_SCHEMA = {
         "WHEN NEW.generation != OLD.generation OR OLD.role = 'released' OR "
         "(OLD.installed_head IS NOT NULL AND "
         "NEW.installed_head IS NOT OLD.installed_head) OR "
-        "(OLD.install_head IS NOT NULL AND "
-        "NEW.install_head IS NOT OLD.install_head) OR "
-        "NEW.source_retired < OLD.source_retired OR "
-        "NEW.worker_admitted < OLD.worker_admitted OR "
-        "(NEW.worker_admitted != OLD.worker_admitted AND "
-        "(OLD.role != 'current' OR NEW.role != 'current' OR NOT EXISTS "
-        "(SELECT 1 FROM resource_admission WHERE generation = NEW.generation))) OR "
-        "((NEW.install_head IS NOT OLD.install_head OR "
-        "NEW.source_retired != OLD.source_retired) AND "
-        "(OLD.role != 'pending' OR NEW.role != 'pending')) OR "
-        "(NEW.source_retired > OLD.source_retired AND OLD.install_head IS NULL) OR "
         "NOT ((OLD.role IN ('pending', 'preparing') AND NEW.role = 'current') OR "
-        "(OLD.role = 'current' AND NEW.role = 'current' AND "
-        "OLD.worker_admitted = 0 AND NEW.worker_admitted = 1) OR "
-        "(OLD.role = 'pending' AND NEW.role = 'pending') OR "
         "(OLD.role IN ('current', 'pending') AND NEW.role = 'released') OR "
         "(OLD.role = 'current' AND NEW.role = 'retiring') OR "
         "(OLD.role = 'retiring' AND NEW.role = 'released')) OR "
+        "(NEW.role = 'current' AND EXISTS (SELECT 1 FROM resource_intent r "
+        "WHERE r.generation = NEW.generation AND r.transfer_origin IS NOT NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM workspace_installation i "
+        "WHERE i.generation = NEW.generation AND i.candidate = NEW.installed_head "
+        "AND i.source_retired = 1)) OR "
         "(NEW.role = 'current' AND EXISTS ("
         "SELECT 1 FROM resource_intent n JOIN resource_intent r ON "
         "(r.worktree_path = n.worktree_path OR "
@@ -466,6 +451,62 @@ _RESOURCE_SCHEMA = {
     "resource_custody_live": (
         "CREATE INDEX resource_custody_live ON resource_custody(generation) "
         "WHERE role != 'released'"
+    ),
+    "execution_worker_admission": (
+        "CREATE TABLE execution_worker_admission ("
+        "execution_id TEXT PRIMARY KEY NOT NULL REFERENCES execution(execution_id))"
+    ),
+    "execution_worker_admission_current": (
+        "CREATE TRIGGER execution_worker_admission_current BEFORE INSERT "
+        "ON execution_worker_admission WHEN NOT EXISTS ("
+        "SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
+        "JOIN resource_admission a ON a.execution_id = e.execution_id "
+        "JOIN resource_custody r ON r.generation = a.generation "
+        "WHERE e.execution_id = NEW.execution_id AND c.closed = 0 "
+        "AND c.latest_execution_id = e.execution_id AND r.role = 'current') "
+        "BEGIN SELECT RAISE(ABORT, "
+        "'worker requires exact live execution permission'); END"
+    ),
+    "execution_worker_admission_no_update": (
+        "CREATE TRIGGER execution_worker_admission_no_update BEFORE UPDATE "
+        "ON execution_worker_admission BEGIN SELECT RAISE(ABORT, "
+        "'worker admission is immutable'); END"
+    ),
+    "execution_worker_admission_no_delete": (
+        "CREATE TRIGGER execution_worker_admission_no_delete BEFORE DELETE "
+        "ON execution_worker_admission BEGIN SELECT RAISE(ABORT, "
+        "'worker admission is retained'); END"
+    ),
+    "workspace_installation": (
+        "CREATE TABLE workspace_installation ("
+        "generation TEXT PRIMARY KEY NOT NULL REFERENCES resource_intent(generation), "
+        "candidate TEXT NOT NULL CHECK (length(candidate) = 40 "
+        "AND candidate NOT GLOB '*[^0-9a-f]*'), "
+        "source_retired INTEGER NOT NULL CHECK (source_retired IN (0, 1)))"
+    ),
+    "workspace_installation_admit": (
+        "CREATE TRIGGER workspace_installation_admit BEFORE INSERT "
+        "ON workspace_installation WHEN NEW.source_retired != 0 OR EXISTS "
+        "(SELECT 1 FROM workspace_installation WHERE generation = NEW.generation) "
+        "OR NOT EXISTS "
+        "(SELECT 1 FROM resource_intent r JOIN resource_custody c USING (generation) "
+        "WHERE r.generation = NEW.generation AND r.transfer_origin IS NOT NULL "
+        "AND c.role = 'pending') "
+        "BEGIN SELECT RAISE(ABORT, 'installation requires actual transfer intent'); END"
+    ),
+    "workspace_installation_monotonic": (
+        "CREATE TRIGGER workspace_installation_monotonic BEFORE UPDATE "
+        "ON workspace_installation WHEN NEW.generation != OLD.generation "
+        "OR NEW.candidate != OLD.candidate "
+        "OR NEW.source_retired < OLD.source_retired "
+        "OR NOT EXISTS (SELECT 1 FROM resource_custody "
+        "WHERE generation = NEW.generation AND role = 'pending') "
+        "BEGIN SELECT RAISE(ABORT, 'installation effects are monotonic'); END"
+    ),
+    "workspace_installation_no_delete": (
+        "CREATE TRIGGER workspace_installation_no_delete BEFORE DELETE "
+        "ON workspace_installation BEGIN SELECT RAISE(ABORT, "
+        "'installation effects are retained'); END"
     ),
 }
 
@@ -737,7 +778,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 13
+    schema_version = 14
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -1914,7 +1955,8 @@ class SQLiteRuntimeStore:
                 updated = connection.execute(
                     "UPDATE resource_custody SET role = 'released' "
                     "WHERE generation = ? AND role = 'pending' "
-                    "AND install_head IS NULL", (generation,),
+                    "AND NOT EXISTS (SELECT 1 FROM workspace_installation "
+                    "WHERE generation = ?)", (generation, generation),
                 )
                 if updated.rowcount != 1:
                     raise RuntimeStoreError("pending installation cannot be cancelled")
@@ -2037,10 +2079,11 @@ class SQLiteRuntimeStore:
                 connection.execute(
                     "UPDATE resource_custody SET role = 'released' "
                     "WHERE generation = ? AND role = 'pending' "
-                    "AND install_head IS NULL AND generation IN "
+                    "AND NOT EXISTS (SELECT 1 FROM workspace_installation "
+                    "WHERE generation = ?) AND generation IN "
                     "(SELECT generation FROM resource_intent "
                     "WHERE predecessor_generation = ?)",
-                    (prior_target, resource.predecessor_generation),
+                    (prior_target, prior_target, resource.predecessor_generation),
                 )
         connection.execute(
             "INSERT INTO resource_custody (generation, role) VALUES (?, ?)",
@@ -2084,7 +2127,7 @@ class SQLiteRuntimeStore:
         try:
             self._validate_schema(connection)
             row = connection.execute(
-                "SELECT install_head, source_retired FROM resource_custody "
+                "SELECT candidate, source_retired FROM workspace_installation "
                 "WHERE generation = ?", (generation,),
             ).fetchone()
             if row is None:
@@ -2095,22 +2138,24 @@ class SQLiteRuntimeStore:
         finally:
             connection.close()
 
-    def worker_admitted(self, generation: str) -> bool:
+    def worker_admitted(self, execution_id: str) -> bool:
         connection = self._connect(read_only=True)
         try:
             self._validate_schema(connection)
             row = connection.execute(
-                "SELECT worker_admitted FROM resource_custody WHERE generation = ?",
-                (generation,),
+                "SELECT EXISTS (SELECT 1 FROM execution_worker_admission w "
+                "WHERE w.execution_id = a.execution_id) "
+                "FROM resource_intent a WHERE a.execution_id = ?",
+                (execution_id,),
             ).fetchone()
             if row is None:
-                raise RuntimeStoreError("worker admission has no custody subject")
+                raise RuntimeStoreError("worker admission has no execution permission")
             return bool(row[0])
         finally:
             connection.close()
 
     def admit_worker_operation(
-        self, generation: str, *, expected_revision: str,
+        self, execution_id: str, *, expected_revision: str,
     ) -> None:
         """Retain launch admission even if its independent process WAL is lost."""
         connection = self._connect(read_only=False)
@@ -2125,15 +2170,23 @@ class SQLiteRuntimeStore:
                     "owner revision changed before worker admission"
                 )
             row = connection.execute(
-                "SELECT role, worker_admitted FROM resource_custody "
-                "WHERE generation = ?", (generation,),
+                "SELECT a.execution_id, EXISTS "
+                "(SELECT 1 FROM execution_worker_admission w "
+                "WHERE w.execution_id = a.execution_id) "
+                "FROM execution a JOIN cycle c USING (cycle_id) "
+                "JOIN resource_admission r ON r.execution_id = a.execution_id "
+                "JOIN resource_custody s ON s.generation = r.generation "
+                "WHERE a.execution_id = ? AND c.closed = 0 "
+                "AND c.latest_execution_id = a.execution_id AND s.role = 'current'",
+                (execution_id,),
             ).fetchone()
-            if row not in {('current', 0), ('current', 1)}:
-                raise RuntimeStoreError("worker operation requires current custody")
-            if row[1] == 0:
+            if row is None:
+                raise RuntimeStoreError(
+                    "worker operation requires exact live execution permission"
+                )
+            if not row[1]:
                 connection.execute(
-                    "UPDATE resource_custody SET worker_admitted = 1 "
-                    "WHERE generation = ?", (generation,),
+                    "INSERT INTO execution_worker_admission VALUES (?)", (row[0],),
                 )
                 self._commit(connection)
         except sqlite3.Error as error:
@@ -2157,15 +2210,27 @@ class SQLiteRuntimeStore:
             ).fetchone()
             if revision is None or expected_revision != f"sqlite:{revision[0]}":
                 raise RuntimeStoreError("owner revision changed before transfer effect")
-            updated = connection.execute(
-                "UPDATE resource_custody SET install_head = ?, source_retired = ? "
-                "WHERE generation = ? AND role = 'pending' "
-                "AND (install_head IS NULL OR install_head = ?) "
-                "AND source_retired <= ?",
-                (candidate, int(retired), generation, candidate, int(retired)),
-            )
-            if updated.rowcount != 1:
+            operation = connection.execute(
+                "SELECT c.role, i.candidate, i.source_retired "
+                "FROM resource_custody c LEFT JOIN workspace_installation i "
+                "USING (generation) WHERE c.generation = ?", (generation,),
+            ).fetchone()
+            if operation is None or operation[0] != 'pending':
+                raise RuntimeStoreError(
+                    "transfer installation requires pending operation"
+                )
+            if operation[1] is None:
+                connection.execute(
+                    "INSERT INTO workspace_installation VALUES (?, ?, ?)",
+                    (generation, candidate, int(retired)),
+                )
+            elif operation[1] != candidate or operation[2] > int(retired):
                 raise RuntimeStoreError("transfer installation claim differs")
+            elif operation[2] != int(retired):
+                connection.execute(
+                    "UPDATE workspace_installation SET source_retired = ? "
+                    "WHERE generation = ?", (int(retired), generation),
+                )
             self._commit(connection)
         except sqlite3.Error as error:
             connection.rollback()
