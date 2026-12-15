@@ -3372,10 +3372,10 @@ class ServiceEngine:
         if generation is None:
             return None
         try:
-            subject = self._runtime_store.resource_for_generation(generation)
+            subject = self._runtime_store.resource_for_execution(state["execution_id"])
         except RuntimeStoreError as error:
             raise DevlegateError(str(error)) from error
-        if subject.authorization.execution_id != state.get("execution_id"):
+        if subject.authorization.generation != generation:
             raise DevlegateError("resource generation execution mismatch")
         manager = ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root, subject.authorization.ticket_id,
@@ -3418,7 +3418,10 @@ class ServiceEngine:
         intent = binding.intent
         cycle = (
             self._execution_admission(preceding_execution).cycle_id
-            if preceding_execution is not None else None
+            if preceding_execution is not None else (
+                intent.get("cycle_id")
+                if intent.get("cycle_id") != intent["execution_id"] else None
+            )
         )
         return AdmissionRequest(
             execution_id=intent["execution_id"], ticket_id=binding.manager.ticket_id,
@@ -3637,7 +3640,8 @@ class ServiceEngine:
                     self._runtime_store.admit(
                         state, admission, expected_revision=revision,
                         dispositions=dispositions,
-                        resource=(resource.authorization() if resource else None),
+                        resource=(resource.authorization()
+                                  if resource and admission.cycle_id is None else None),
                     )
                 elif reserve_resource is not None:
                     if (close_cycles or release_resources or cancel_resources
@@ -4799,8 +4803,7 @@ class ServiceEngine:
                     lifecycle_commit, previous = previous_generation
                     if (
                         previous.workspace_head is None
-                        or previous.execution_branch
-                        != f"devlegate/work/{selected_ticket.id}"
+                        or previous.execution_branch is None
                     ):
                         raise WorkflowBlockedError(
                             "latest reviewed execution lacks a reusable workspace "
@@ -4810,7 +4813,7 @@ class ServiceEngine:
                     # this ticket's preceding reviewed generation.
                     branch_head = resolve_ref_commit(
                         self.repo,
-                        f"refs/heads/devlegate/work/{selected_ticket.id}",
+                        f"refs/heads/{previous.execution_branch}",
                         runner=self._git_runtime,
                     )
                     if branch_head not in {None, previous.workspace_head}:
@@ -4905,7 +4908,6 @@ class ServiceEngine:
                     predecessor.require_local(clean=False)
                     resource_binding.intent.update({
                         "predecessor_execution": predecessor.intent["execution_id"],
-                        "predecessor_generation": predecessor.intent["generation"],
                     })
                 elif rework_provenance is not None:
                     if (rework_provenance["previous_base_head"]
@@ -4978,10 +4980,10 @@ class ServiceEngine:
                 control_head=control_head,
                 handled_todo_fingerprint=todo_fingerprint,
                 execution_base_head=execution_base_head,
-                execution_branch=f"devlegate/work/{selected_ticket.id}",
-                execution_path=str(
-                    self.execution_worktree_root / "work" / selected_ticket.id
-                ),
+                execution_branch=(resource_binding.manager.branch if resource_binding
+                                  else self._state.get("execution_branch")),
+                execution_path=(str(resource_binding.manager.path) if resource_binding
+                                else self._state.get("execution_path")),
                 execution_id=execution_id,
                 execution_resource_generation=(
                     resource_binding.intent["generation"]
@@ -5443,12 +5445,7 @@ class ServiceEngine:
             return 0
         try:
             self._require_execution_generation(clean=False)
-            manager = ExecutionWorkspaceManager(
-                self.repo,
-                self.execution_worktree_root,
-                selected_ticket.id,
-                runner=self._git_runtime,
-            )
+            manager = self._execution_generation_binding().manager
             manager.verify_submodules(workspace)
         except (ExecutionWorkspaceError, OSError) as error:
             self._record_post_worker_failure(
@@ -5929,36 +5926,6 @@ class ServiceEngine:
             "control_head": report.control_head,
         }
 
-    def _retire_zero_delta_execution(self, report: ExecutionReport) -> None:
-        checkpoint = report.workspace_head
-        if checkpoint != report.code_base_head:
-            raise WorkflowBlockedError(
-                "zero-delta execution checkpoint is not its base"
-            )
-        manager = ExecutionWorkspaceManager(
-            self.repo,
-            self.execution_worktree_root,
-            report.ticket_id,
-            runner=self._git_runtime,
-        )
-        registrations = manager._registrations()
-        registration = registrations.get(manager.path.resolve())
-        if registration is not None:
-            try:
-                workspace = manager._validate_existing(registration, checkpoint)
-                manager.retire(workspace, checkpoint)
-            except (ExecutionWorkspaceError, OSError) as error:
-                raise WorkflowBlockedError(
-                    f"cannot retire zero-delta execution: {error}"
-                ) from error
-        elif manager.path.exists() or any(
-            item.get("branch") == manager.branch for item in registrations.values()
-        ):
-            raise WorkflowBlockedError(
-                "zero-delta execution workspace topology is ambiguous"
-            )
-        self._retire_execution_refs(report.execution_branch, checkpoint)
-
     def _resolve_zero_delta_retry(self, report: ExecutionReport) -> int:
         retry = self._state.get("automatic_retry")
         if not isinstance(retry, dict) or retry.get("status") != "pending":
@@ -5988,7 +5955,8 @@ class ServiceEngine:
             and ticket.state == "todo"
             and ticket in ticket_store.runnable
         )
-        self._retire_zero_delta_execution(report)
+        # An open cycle retains its workspace even when this particular worker
+        # produced no delta. Report-only attribution is independent of custody.
         product_head = str(product["remote_head"])
         if executable:
             fresh_execution_id = retry.get("fresh_execution_id")
@@ -6344,12 +6312,7 @@ class ServiceEngine:
             raise ExecutionWorkspaceError(
                 "planned code revision changed during preparation"
             )
-        manager = ExecutionWorkspaceManager(
-            self.repo,
-            self.execution_worktree_root,
-            plan.ticket_id,
-            runner=self._git_runtime,
-        )
+        manager = admitted_binding.manager
         if self._state.get("execution_resource_generation") is None:
             raise ExecutionWorkspaceError(
                 "historical execution has no resource generation intent; "
@@ -7565,8 +7528,10 @@ class ServiceEngine:
         self, report: ExecutionReport, *, cleanup_head: str | None,
     ) -> None:
         """Independent current execution-ref proof, shared by live and cleanup reads."""
-        expected_branch = f"devlegate/work/{report.ticket_id}"
-        if report.execution_branch != expected_branch:
+        expected_branch = report.execution_branch
+        if not expected_branch or not expected_branch.startswith(
+            f"devlegate/work/{report.ticket_id}/",
+        ):
             raise WorkflowBlockedError(
                 "accepted disposition names another execution branch"
             )
@@ -8008,6 +7973,7 @@ class ServiceEngine:
         manager = ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
         )
+        binding = ResourceBinding.for_execution(manager, report.execution_id)
         expected_path = Path(report.execution_path).absolute()
         if expected_path != manager.path:
             raise WorkflowBlockedError("accepted execution workspace path is not exact")
@@ -8018,6 +7984,18 @@ class ServiceEngine:
         self._assert_cleanup_has_no_execution_dependency(report, reopening=reopening)
         registrations = manager._registrations()
         registration = registrations.get(manager.path.resolve())
+        if binding.custody()[0] == "released":
+            if (manager.path.exists() or registration is not None
+                    or any(item.get("branch") == manager.branch
+                           for item in registrations.values())
+                    or resolve_ref_commit(self.repo, str(binding.intent["ref"]),
+                                          runner=self._git_runtime) is not None):
+                raise WorkflowBlockedError(
+                    "released cycle workspace has a foreign occupant"
+                )
+            return self._retire_done_candidates(
+                report, integration_head, reopening=reopening,
+            )
         if registration is None:
             if manager.path.exists() or any(
                 item.get("branch") == manager.branch for item in registrations.values()
@@ -8151,7 +8129,7 @@ class ServiceEngine:
         manager = ExecutionWorkspaceManager(
             self.repo,
             self.execution_worktree_root,
-            branch.removeprefix("devlegate/work/"),
+            branch.removeprefix("devlegate/work/").partition("/")[0],
             runner=self._git_runtime,
         )
         if report is not None:
@@ -8612,6 +8590,15 @@ class ServiceEngine:
         manager = ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
         )
+        try:
+            subject = self._runtime_store.resource_for_generation(
+                target["branch"].rsplit("/", 1)[-1],
+            )
+            ResourceBinding.from_subject(manager, subject)
+        except (RuntimeStoreError, ExecutionWorkspaceError) as error:
+            raise WorkflowBlockedError(
+                "workspace cleanup target identity is unproven"
+            ) from error
         if (
             not _is_git_identity(expected_head)
             or Path(target["path"]).absolute() != manager.path
@@ -13810,12 +13797,7 @@ class ServiceEngine:
         ):
             raise DevlegateError("persisted execution ticket is not safely recoverable")
         base_head = str(state["execution_base_head"])
-        manager = ExecutionWorkspaceManager(
-            self.repo,
-            self.execution_worktree_root,
-            str(self._bound_ticket_id(state)),
-            runner=self._git_runtime,
-        )
+        manager = self._execution_generation_binding().manager
         if (
             state["execution_branch"] != manager.branch
             or Path(str(state["execution_path"])) != manager.path

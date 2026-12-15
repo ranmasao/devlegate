@@ -310,6 +310,38 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
     assert owner._execution_generation_binding().intent["predecessor_execution"] == (
         first.execution_id
     )
+    second_binding = owner._execution_generation_binding()
+    second_binding.require_worker_retirement()
+    assert second_binding.directory != original.directory
+    assert second.resource_generation == first.resource_generation
+    assert second.execution_path == first.execution_path
+    assert second.execution_branch == first.execution_branch
+    publish_rework(owner, second)
+    assert run_test_iteration(owner) == 0
+    third = owner._published_report(owner._state["execution_id"])[1]
+    assert third.execution_id not in {first.execution_id, second.execution_id}
+    assert third.workspace_head == second.workspace_head
+    assert third.resource_generation == first.resource_generation
+    assert third.execution_path == first.execution_path
+    assert path.stat().st_ino == inode
+    owner._execution_generation_binding().require_worker_retirement()
+    with owner._runtime_store._connect(read_only=True) as connection:
+        for table in ("resource_intent", "resource_custody"):
+            count = connection.execute(f"SELECT count(*) FROM {table}").fetchone()
+            assert count == (1,)
+        assert connection.execute(
+            "SELECT role FROM resource_custody",
+        ).fetchone() == ("current",)
+        assert connection.execute("SELECT count(*) FROM execution").fetchone() == (3,)
+        assert connection.execute(
+            "SELECT count(*) FROM execution_worker_admission",
+        ).fetchone() == (3,)
+        assert connection.execute(
+            "SELECT count(*) FROM report_publication",
+        ).fetchone() == (3,)
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE name = 'resource_admission'",
+        ).fetchone() is None
     assert not any("worktree" in args and any(op in args for op in ("add", "remove"))
                    for args in commands)
     assert not any("checkout" in args or "reset" in args or "update-ref" in args
@@ -322,8 +354,9 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
     assert run_test_iteration(owner) == 0
     assert (control / "kanban/done/T-1.md").is_file()
     assert git(repo, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == (
-        second.workspace_head
+        third.workspace_head
     )
+    assert not path.exists()
 
 
 def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rework):
@@ -772,8 +805,7 @@ def test_owner_active_transfer_transaction_rollback(
 
 
 @pytest.mark.parametrize(("source_kind", "advanced"), [
-    ("no-op", False), ("retired-no-op", False),
-    ("no-op", True), ("retired-no-op", True), ("incorporated", True),
+    ("no-op", False), ("no-op", True), ("incorporated", True),
 ])
 def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind, advanced):
     from devlegate import runtime
@@ -792,10 +824,6 @@ def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind, advance
     assert run_test_iteration(owner) == 0
     control = owner.control_worktree
     source = ExecutionReportStore(control).list("T-1")[0]
-    if source_kind == "retired-no-op":
-        with owner._lock():
-            owner._retire_zero_delta_execution(source)
-        assert not Path(source.execution_path).exists()
     if source_kind == "incorporated":
         git(repo, "merge", "--ff-only", source.workspace_head)
     target = (advance_product(repo) if advanced else source.code_base_head)
@@ -823,7 +851,9 @@ def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind, advance
     reports = ExecutionReportStore(control).list("T-1")
     assert len(reports) == 2 and source in reports
     new = next(item for item in reports if item != source)
-    assert new.resource_generation != source.resource_generation
+    if not advanced:
+        assert new.resource_generation == source.resource_generation
+        assert new.execution_path == source.execution_path
     assert new.workspace_head == new.code_base_head == target
     if not advanced:
         assert not owner._resource_intent().get("transfer_origin")
@@ -834,9 +864,7 @@ def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind, advance
         assert current_source.candidate_execution == new.execution_id
         assert not any("recovery/" in arg for args in commands for arg in args)
         assert not any("worktree" in args and "remove" in args for args in commands)
-        assert sum("worktree" in args and "add" in args for args in commands) == (
-            source_kind == "retired-no-op"
-        )
+        assert not any("worktree" in args and "add" in args for args in commands)
 
 
 @pytest.mark.parametrize("missing_nonzero", [False, True])
@@ -857,12 +885,9 @@ def test_absent_reviewed_source_cannot_adopt_foreign_or_missing_implementation(
     assert run_test_iteration(owner) == 0
     report = owner._published_report(owner._state["execution_id"])[1]
     path = Path(report.execution_path)
-    if missing_nonzero:
-        git(repo, "worktree", "remove", str(path))
-        git(repo, "branch", "-D", report.execution_branch)
-    else:
-        with owner._lock():
-            owner._retire_zero_delta_execution(report)
+    git(repo, "worktree", "remove", str(path))
+    git(repo, "branch", "-D", report.execution_branch)
+    if not missing_nonzero:
         path.mkdir()
         (path / "later-occupant").write_text("foreign\n")
     publish_rework(owner, report)
@@ -1921,9 +1946,9 @@ def test_rework_process_loss_replays_same_admitted_handoff(
         run_test_iteration(resumed)
     admitted = resumed._resource_intent()
     assert admitted["execution_id"] != prior.intent["execution_id"]
-    assert admitted["generation"] != prior.intent["generation"]
+    assert admitted["generation"] == prior.intent["generation"]
     assert admitted["predecessor_execution"] == prior.intent["execution_id"]
-    assert admitted["predecessor_generation"] == prior.intent["generation"]
+    assert "predecessor_generation" not in admitted
     assert resumed._state["phase"] == "agent_pending"
     assert resumed._state["rework_provenance"] == review
     assert git(prior.manager.path, "rev-parse", "HEAD").stdout.strip() == old_head

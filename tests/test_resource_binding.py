@@ -78,7 +78,6 @@ def retry_binding(previous):
     )
     binding.intent.update(
         predecessor_execution=previous.intent["execution_id"],
-        predecessor_generation=previous.intent["generation"],
     )
     return binding
 
@@ -119,11 +118,17 @@ def test_local_observation_validates_superproject_once(resources, monkeypatch):
 
 
 @pytest.mark.parametrize("foreign", ["ref", "directory", "registration", "upstream"])
-def test_preclaim_foreign_resource_is_never_adopted(resources, foreign):
+def test_preclaim_foreign_resource_is_never_adopted(resources, foreign, monkeypatch):
     previous = resources
     manager = ExecutionWorkspaceManager(
         previous.manager.repo, previous.manager.root, "TASK-002",
     )
+    token = "f" * 64
+    monkeypatch.setattr(
+        "devlegate.resource_binding.secrets.token_hex", lambda _size: token,
+    )
+    manager.branch = f"devlegate/work/TASK-002/{token}"
+    manager.path = manager.root / "work" / "TASK-002" / token
     ref = f"refs/heads/{manager.branch}"
     base = str(previous.intent["base"])
     if foreign == "ref":
@@ -160,7 +165,7 @@ def test_preclaim_foreign_resource_is_never_adopted(resources, foreign):
     assert snapshot(manager.root.parent) == before
 
 
-def test_duplicate_current_claim_is_rejected_atomically(resources):
+def test_new_execution_does_not_create_another_workspace_claim(resources):
     binding = resources
     binding.prepare()
     duplicate = ResourceBinding.plan(
@@ -170,12 +175,16 @@ def test_duplicate_current_claim_is_rejected_atomically(resources):
         remote="origin",
     )
     store = ResourceBinding.store(binding.manager)
-    before = store.observe()
-    with pytest.raises(RuntimeStoreError, match="custody conflict"):
-        commit_resource_plan(duplicate)
-    assert store.observe() == before
-    assert store.find_execution("duplicate") is None
+    commit_resource_plan(duplicate)
+    assert store.find_execution("duplicate") is not None
+    assert duplicate.intent["generation"] == binding.intent["generation"]
     assert binding.custody()[0] == "current"
+    with store._connect(read_only=True) as connection:
+        for table in ("resource_intent", "resource_custody"):
+            count = connection.execute(f"SELECT count(*) FROM {table}").fetchone()
+            assert count == (1,)
+    with pytest.raises(ExecutionWorkspaceError, match="worker outcome is unknown"):
+        duplicate.prepare_handoff(binding)
 
 
 def test_archived_worktree_reports_and_evidence_refs_are_untouched(resources):
@@ -268,10 +277,7 @@ def test_local_custody_is_not_remote_work_branch_publication_authority(resources
     ).stdout.strip() == workspace.head
 
 
-@pytest.mark.parametrize("after", [False, True])
-def test_retry_custody_transaction_replays_without_touching_wip(
-    resources, monkeypatch, after,
-):
+def test_retry_continuation_has_no_custody_transaction(resources, monkeypatch):
     previous = resources
     workspace = previous.prepare()
     retire_worker(previous, workspace.head)
@@ -283,30 +289,22 @@ def test_retry_custody_transaction_replays_without_touching_wip(
     (workspace.path / "ignored").write_bytes(b"ignored\x00")
     binding = retry_binding(previous)
     commit_resource_plan(binding)
-    original = SQLiteRuntimeStore._commit
-
-    def interrupt(store, connection):
-        if after:
-            original(store, connection)
-        raise OSError("custody commit interruption")
+    def unexpected_commit(_store, _connection):
+        pytest.fail("ordinary continuation must not write or settle custody")
 
     before = snapshot(workspace.path)
     with monkeypatch.context() as patch:
-        patch.setattr(SQLiteRuntimeStore, "_commit", interrupt)
-        with pytest.raises(OSError, match="custody commit interruption"):
-            binding.prepare_handoff(previous)
-    assert previous.custody()[0] == ("released" if after else "current")
-    reopened = ResourceBinding.for_execution(previous.manager, "retry-two")
-    assert reopened.prepare_handoff(previous).head == workspace.head
+        patch.setattr(SQLiteRuntimeStore, "_commit", unexpected_commit)
+        assert binding.prepare_handoff(previous).head == workspace.head
+        reopened = ResourceBinding.for_execution(previous.manager, "retry-two")
+        assert reopened.prepare_handoff(previous).head == workspace.head
+    assert previous.custody() == binding.custody() == ("current", workspace.head)
+    assert previous.intent["generation"] == binding.intent["generation"]
+    assert previous.directory != binding.directory
     assert snapshot(workspace.path) == before
     assert run_git(workspace.path, "show", ":source").stdout == "staged WIP\n"
-    for action in (lambda: previous.require_local(clean=False),
-                   lambda: previous.require_ref(workspace.head),
-                   lambda: previous.begin_operation("worker", {}),
-                   previous.record_worker_retirement,
-                   lambda: previous.retire_custody(settled=True)):
-        with pytest.raises(ExecutionWorkspaceError):
-            action()
+    with pytest.raises(ExecutionWorkspaceError, match="latest execution permission"):
+        previous.begin_operation("worker", {})
     assert snapshot(workspace.path) == before
 
 
@@ -323,11 +321,10 @@ def test_retry_requires_retirement_and_stale_cas_preserves_claims(resources):
     stale = store.observe()[1]
     store.replace(store.load())
     with pytest.raises(RuntimeStoreError, match="generation changed"):
-        store.settle_custody(str(binding.intent["generation"]), workspace.head,
-                             predecessor=str(previous.intent["generation"]),
-                             expected_revision=stale)
+        store.retire_custody(str(binding.intent["generation"]), settled=False,
+                            expected_revision=stale)
     assert previous.custody()[0] == "current"
-    assert binding.custody() == ("pending", None)
+    assert binding.custody() == ("current", workspace.head)
 
 
 @pytest.mark.parametrize("change", ["branch", "moved", "git-lock", "endpoint"])
@@ -368,6 +365,10 @@ def test_wrong_generation_and_common_directory(resources):
         ("generation", "a" * 64), ("path", "/wrong"), ("common", "/wrong"),
         ("ref", "refs/heads/wrong"), ("execution_id", "wrong"),
     ):
+        if field in {"generation", "path", "ref"}:
+            with pytest.raises(ExecutionWorkspaceError, match="cycle-unique"):
+                ResourceBinding(binding.manager, {**binding.intent, field: value})
+            continue
         assert proof(ResourceBinding(binding.manager, {
             **binding.intent, field: value,
         })).local_state != "proved"

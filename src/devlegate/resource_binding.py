@@ -11,6 +11,7 @@ coordinator transitions and never pretend to be atomic with Git.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -212,7 +213,7 @@ def read_only_status_runner(runner):
 
 
 class ResourceBinding:
-    """One logical authorization and independent effect evidence per generation."""
+    """One execution's evidence and permission over its cycle workspace."""
 
     def __init__(
         self, manager: ExecutionWorkspaceManager, intent: dict[str, object]
@@ -264,7 +265,14 @@ class ResourceBinding:
             )
         if not all(Path(str(intent[key])).is_absolute() for key in ("path", "common")):
             raise ExecutionWorkspaceError("resource intent paths must be absolute")
-        self.directory = manager.root / "bindings" / token
+        expected_path = manager.root / "work" / manager.ticket_id / token
+        expected_ref = f"refs/heads/devlegate/work/{manager.ticket_id}/{token}"
+        if intent["path"] != str(expected_path) or intent["ref"] != expected_ref:
+            raise ExecutionWorkspaceError("workspace slot is not cycle-unique")
+        manager.path = expected_path
+        manager.branch = expected_ref.removeprefix("refs/heads/")
+        execution_key = hashlib.sha256(intent["execution_id"].encode()).hexdigest()
+        self.directory = manager.root / "bindings" / token / execution_key
 
     @staticmethod
     def store(manager: ExecutionWorkspaceManager) -> SQLiteRuntimeStore:
@@ -318,6 +326,10 @@ class ResourceBinding:
                 if resource.prior_registration is not None else None
             ),
         }
+        if admission is not None:
+            intent["cycle_id"] = admission.cycle_id
+            if admission.predecessor_id is not None:
+                intent["predecessor_execution"] = admission.predecessor_id
         if resource.predecessor_generation is not None:
             predecessor = cls.store(manager).resource_for_generation(
                 resource.predecessor_generation,
@@ -329,6 +341,8 @@ class ResourceBinding:
             intent["transfer_origin"] = resource.transfer_origin
         if resource.ticket_id != manager.ticket_id:
             raise ExecutionWorkspaceError("resource authorization ticket mismatch")
+        manager.path = Path(resource.worktree_path)
+        manager.branch = resource.local_ref.removeprefix("refs/heads/")
         return cls(manager, intent)
 
     @classmethod
@@ -340,9 +354,9 @@ class ResourceBinding:
                 or not re.fullmatch(r"[0-9a-f]{64}", generation)):
             raise ExecutionWorkspaceError("invalid resource generation token")
         try:
-            subject = cls.store(manager).resource_for_generation(generation)
-            if subject.authorization.execution_id != execution_id:
-                raise ExecutionWorkspaceError("generation execution identity mismatch")
+            subject = cls.store(manager).resource_for_execution(execution_id)
+            if subject.authorization.generation != generation:
+                raise ExecutionWorkspaceError("workspace cycle identity mismatch")
             return cls.from_subject(manager, subject)
         except RuntimeStoreError as error:
             raise ExecutionWorkspaceError(str(error)) from error
@@ -371,6 +385,23 @@ class ResourceBinding:
         remote: str,
     ) -> ResourceBinding:
         """Read preconditions only; caller must commit intent before materialize."""
+        store = cls.store(manager)
+        cycle = store.open_cycle(manager.ticket_id) if store.path.exists() else None
+        if cycle is not None:
+            subject = store.resource_for_execution(cycle.execution_id)
+            if subject.authorization.effective_base != base:
+                raise ExecutionWorkspaceError(
+                    "cycle workspace requires an actual base installation"
+                )
+            binding = cls.from_subject(manager, subject)
+            binding.intent.update(
+                execution_id=execution_id, base=base, control=control,
+                ticket_blob=ticket_blob, predecessor_execution=cycle.execution_id,
+            )
+            return cls(manager, binding.intent)
+        token = secrets.token_hex(32)
+        manager.branch = f"devlegate/work/{manager.ticket_id}/{token}"
+        manager.path = manager.root / "work" / manager.ticket_id / token
         _safe_path(manager.path)
         common = manager._runner(
             manager.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
@@ -396,7 +427,8 @@ class ResourceBinding:
         # Exact prior state is recorded, but it is not permission to adopt it.
         return cls(manager, {
             "version": 1,
-            "generation": secrets.token_hex(32),
+            "generation": token,
+            "cycle_id": execution_id,
             "ticket_id": manager.ticket_id,
             "execution_id": execution_id,
             "base": base,
@@ -421,8 +453,16 @@ class ResourceBinding:
         _safe_path(self.directory)
         if self.directory.is_dir():
             return
-        self.directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        _sync_directory(self.directory.parent.parent)
+        for parent in (self.manager.root / "bindings", self.directory.parent):
+            try:
+                parent.mkdir(mode=0o700)
+            except FileExistsError:
+                if not parent.is_dir():
+                    raise ExecutionWorkspaceError(
+                        "operation evidence parent is not a directory"
+                    )
+            else:
+                _sync_directory(parent.parent)
         self.directory.mkdir(mode=0o700, exist_ok=True)
         _sync_directory(self.directory.parent)
 
@@ -585,6 +625,7 @@ class ResourceBinding:
             if (
                 type(sequence) is not int or sequence < 1
                 or intent.get("generation") != self.intent["generation"]
+                or intent.get("execution_id") != self.intent["execution_id"]
                 or intent.get("operation") != operation
             ):
                 raise ExecutionWorkspaceError("invalid operation journal identity")
@@ -636,14 +677,12 @@ class ResourceBinding:
         if operation not in _OPERATIONS:
             raise ValueError("invalid resource operation")
         try:
-            subject = self.store(self.manager).resource_for_execution(
-                self.intent["execution_id"],
-            )
+            latest = self.store(self.manager).open_cycle(self.manager.ticket_id)
         except RuntimeStoreError as error:
             raise ExecutionWorkspaceError(str(error)) from error
-        if subject.admission is None:
+        if latest is None or latest.execution_id != self.intent["execution_id"]:
             raise UnprovenResource(
-                "implementation operation requires actual execution admission"
+                "implementation operation requires exact latest execution permission"
             )
         self._effect_directory()
         self._require_settled()
@@ -663,6 +702,7 @@ class ResourceBinding:
                 raise UnprovenResource(str(error)) from error
         _write_once(self.directory / f"{name}-intent.json", {
             **details, "generation": self.intent["generation"],
+            "execution_id": self.intent["execution_id"],
             "sequence": sequence, "operation": operation,
         })
 
@@ -721,6 +761,7 @@ class ResourceBinding:
         if name != operation or _read(path) != {
             **details, "operation": name, "sequence": sequence,
             "generation": self.intent["generation"],
+            "execution_id": self.intent["execution_id"],
         }:
             raise ExecutionWorkspaceError(f"{operation} pending intent differs")
         for _, _, prior in attempts[:-1]:
@@ -932,8 +973,8 @@ class ResourceBinding:
         revision = self.store(manager).observe()[1]
         admitted_candidate, retired = self.installation()
         if admitted_candidate is None:
-            absent = predecessor.transfer_source_absent(previous_base, checkpoint)
-            if before != (None if absent else checkpoint) or (
+            source = predecessor.require_local(clean=True)
+            if source.head != checkpoint or before != checkpoint or (
                 self.intent["prior_registration"]
                 != manager._registrations().get(manager.path)
             ):
@@ -985,53 +1026,21 @@ class ResourceBinding:
         self._settle_custody(candidate, revision)
         return workspace
 
-    def transfer_source_absent(self, previous_base: str, checkpoint: str) -> bool:
-        """Recognize only a proven, ordinarily retired zero-delta predecessor."""
-        self._validate_intent()
-        self._require_settled()
-        role, installed = self.custody()
-        if role not in {"current", "released"} or installed is None:
-            raise UnprovenResource("transfer predecessor has no settled custody effect")
-        if checkpoint != self._expected_head():
-            raise ExecutionWorkspaceError("predecessor checkpoint receipt differs")
-        absent = (
-            checkpoint == previous_base
-            and not self.manager.path.exists()
-            and not self.manager._branch_exists()
-            and self.manager.path.resolve() not in self.manager._registrations()
-            and not any(
-                item.get("branch") == self.manager.branch
-                for item in self.manager._registrations().values()
-            )
-        )
-        if not absent:
-            self.require_local(clean=True)
-        return absent
-
     def prepare_handoff(
         self, predecessor: ResourceBinding, *, clean: bool = False,
         require_retirement=None, checkpoint: str | None = None,
     ) -> ExecutionWorkspace:
-        """Settle the admitted logical handoff with the caller's source policy."""
+        """Validate continuation policy without changing workspace authority."""
         self._validate_intent()
         self._validate_handoff_predecessor(predecessor)
         if checkpoint is not None and predecessor._expected_head() != checkpoint:
             raise ExecutionWorkspaceError("reviewed resource checkpoint differs")
-        if self.custody()[0] == "current":
-            return self.require_local(clean=clean)
-        if self.custody()[0] != "pending":
-            raise UnprovenResource("handoff has no exact pending custody claim")
-        revision = self.store(self.manager).observe()[1]
+        self.require_current()
         if require_retirement is None:
             predecessor.require_worker_retirement()
         else:
             require_retirement(predecessor)
         workspace = predecessor.require_local(clean=clean)
-        if workspace.head != self.intent["prior_local"]:
-            raise ExecutionWorkspaceError(
-                "logical handoff generation precondition differs"
-            )
-        self._settle_custody(workspace.head, revision)
         return dataclasses.replace(workspace, base_head=str(self.intent["base"]))
 
     def is_unlaunched_handoff(self) -> bool:
@@ -1055,7 +1064,6 @@ class ResourceBinding:
         self._validate_intent()
         self._require_settled()
         if (not self.is_unlaunched_handoff()
-                or self.custody()[1] != checkpoint
                 or self._expected_head() != checkpoint):
             raise UnprovenResource("unlaunched logical handoff is unproven")
         previous = self.intent.get("predecessor_execution")
@@ -1063,8 +1071,7 @@ class ResourceBinding:
             source = self.for_execution(self.manager, previous)
             self._validate_handoff_predecessor(source)
             source.require_worker_retirement()
-            if (source.custody()[0] != "released"
-                    or source._expected_head() != checkpoint
+            if (source._expected_head() != checkpoint
                     or source.intent["base"] != self.intent["base"]):
                 raise UnprovenResource("logical handoff source differs")
         elif (checkpoint != self.intent["base"]
@@ -1078,10 +1085,8 @@ class ResourceBinding:
         if (
             self.intent.get("predecessor_execution")
             != predecessor.intent["execution_id"]
-            or self.intent.get("predecessor_generation")
-            != predecessor.intent["generation"]
             or self.intent["execution_id"] == predecessor.intent["execution_id"]
-            or self.intent["generation"] == predecessor.intent["generation"]
+            or self.intent["generation"] != predecessor.intent["generation"]
             or any(
                 self.intent[key] != predecessor.intent[key]
                 for key in (
@@ -1121,12 +1126,15 @@ class ResourceBinding:
         return workspace
 
     def _expected_head(self) -> object:
+        for _sequence, operation, path in reversed(self._attempts()):
+            if operation in {"checkpoint", "force-checkpoint"}:
+                return self._receipt(path).get("after")
+        previous = self.intent.get("predecessor_execution")
+        if previous is not None:
+            return self.for_execution(self.manager, previous)._expected_head()
         expected = self.custody()[1]
         if expected is None:
             raise UnprovenResource("resource materialization has not settled")
-        for _sequence, operation, path in self._attempts():
-            if operation in {"checkpoint", "force-checkpoint"}:
-                expected = self._receipt(path).get("after")
         return expected
 
     def require_ref(self, expected: str) -> None:
@@ -1214,6 +1222,8 @@ class ResourceBinding:
             self.manager.repo, self.manager.root, self.manager.ticket_id,
             runner=observe,
         )
+        manager.path = self.manager.path
+        manager.branch = self.manager.branch
         _safe_path(manager.path)
         registrations = manager._registrations()
         if any(p != manager.path and r.get("branch") == manager.branch

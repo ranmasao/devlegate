@@ -162,6 +162,11 @@ candidates remain failed executions only. Conflicting execution or product
 generations and unproven worker ownership block before state, Git or worker
 effects.
 
+The cycle workspace replacement is currently implementation WIP; see
+[its inventory](cycle-workspace-work.md) for schema 15's authority and explicit
+advanced-base refusals. Generation-specific descriptions below record the prior
+mechanism where superseded by that inventory.
+
 Unbound operator workspace recovery has no live authority. The `recover` CLI
 verb, its IPC method, owner admission/receipt/replay, and path/ref/SHA repair
 backend are removed. Current pre-worker preparation is only the generation-bound

@@ -55,16 +55,16 @@ def inspect_bound_workspace(
         manager = owner.recovery_workspace_manager(ticket_id)
     except (ValueError, ExecutionWorkspaceError, OSError) as error:
         return WorkspaceInspection("UNSAFE", str(error))
-    if branch != manager.branch or Path(path) != manager.path:
-        return WorkspaceInspection(
-            "UNSAFE", "persisted execution workspace binding is invalid"
-        )
     intent = None
     if state.get("execution_resource_generation") is not None:
         try:
             binding = ResourceBinding.for_generation(
                 manager, execution_id, state["execution_resource_generation"],
             )
+            if branch != manager.branch or Path(path) != manager.path:
+                return WorkspaceInspection(
+                    "UNSAFE", "persisted execution workspace binding is invalid",
+                )
             intent = binding.intent
             rework = state.get("rework_provenance")
             if (

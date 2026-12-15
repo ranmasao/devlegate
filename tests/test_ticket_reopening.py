@@ -127,7 +127,9 @@ def test_integrate_reopen_and_repeat(tmp_path, monkeypatch, retained):
     else:
         foreign = tmp_path / "foreign"
         git(repo, "worktree", "add", "-b", first.execution_branch, foreign, base)
-        with pytest.raises(WorkflowBlockedError, match="ambiguous|ownership"):
+        with pytest.raises(
+            WorkflowBlockedError, match="ambiguous|ownership|foreign occupant",
+        ):
             run_test_iteration(owner)
         assert git(foreign, "rev-parse", "HEAD").stdout.strip() == base
         git(repo, "worktree", "remove", foreign)

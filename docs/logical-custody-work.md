@@ -1,5 +1,9 @@
 # Logical custody substitution: implementation boundary
 
+Historical generation-custody implementation record through schema 14. See the
+[cycle workspace WIP inventory](cycle-workspace-work.md) for the replacement's
+current authority, explicit refusals and remaining consumer work.
+
 Historical schema-8 implementation record. Current fact lifetimes and schema are
 described in [resource identity](resource-identity.md); worker admission and actual
 installation effects no longer reside in the custody row.

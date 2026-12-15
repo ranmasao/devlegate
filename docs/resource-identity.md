@@ -1,5 +1,10 @@
 # Logical execution resource custody
 
+The supported trust contract below remains applicable. Generation-specific
+ownership/schema details are historical through schema 14; see the
+[cycle workspace WIP inventory](cycle-workspace-work.md) for schema 15. The
+replacement is incomplete and is not an integrable release slice yet.
+
 ## Supported operation
 
 There is one mutation owner per project and no overlapping workers. Managed

@@ -171,9 +171,8 @@ class TransferTransaction:
         if self.installation_started:
             self.require_pin()
         else:
-            self.source.transfer_source_absent(
-                identity.original_base, identity.checkpoint,
-            )
+            if self.source.require_local(clean=True).head != identity.checkpoint:
+                raise ExecutionWorkspaceError("retained source checkpoint differs")
 
     def require_pin(self):
         require_pin(self.source, self.pin)

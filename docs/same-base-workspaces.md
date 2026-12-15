@@ -1,5 +1,10 @@
 # Same-base reviewed continuation
 
+Historical mechanism and measurement record through schema 14. The cycle-owned
+replacement is implementation WIP; see [current inventory](cycle-workspace-work.md).
+Generation-owner settlement and already-retired zero-delta source routes below
+are no longer current schema-15 authority.
+
 Ordinary REWORK at an unchanged effective product base continues the actual owned
 checkout. It admits a new execution in the same open implementation cycle and
 settles the existing `ResourceBinding.prepare_handoff` custody transition used by

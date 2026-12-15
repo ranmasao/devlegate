@@ -2170,16 +2170,18 @@ def test_zero_delta_retry_replays_after_historical_report_persistence(
         )
 
     monkeypatch.setattr(engine._workers, "run", worker)
-    original_retire = engine._retire_zero_delta_execution
+    original_finalize = engine._finalize_execution_lifecycle
 
-    def crash_before_retirement(report):
+    def crash_before_settlement(*_args, **_kwargs):
         monkeypatch.setattr(
-            engine, "_retire_zero_delta_execution", original_retire
+            engine, "_finalize_execution_lifecycle", original_finalize
         )
-        raise RuntimeError("simulated crash before retirement")
+        raise RuntimeError("simulated crash before settlement")
 
-    monkeypatch.setattr(engine, "_retire_zero_delta_execution", crash_before_retirement)
-    with pytest.raises(RuntimeError, match="before retirement"):
+    monkeypatch.setattr(
+        engine, "_finalize_execution_lifecycle", crash_before_settlement,
+    )
+    with pytest.raises(RuntimeError, match="before settlement"):
         run_test_iteration(engine)
     pending = engine._state["automatic_retry"]
 

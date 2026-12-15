@@ -56,17 +56,11 @@ def select(owner, binding, provenance):
     if predecessor.intent["base"] != binding.intent["base"]:
         raise ExecutionWorkspaceError("same-base resource predecessor differs")
     checkpoint = provenance["previous_report_checkpoint"]
-    if predecessor.transfer_source_absent(binding.intent["base"], checkpoint):
-        if predecessor.custody()[0] != "released":
-            raise ExecutionWorkspaceError("absent reviewed source is not retired")
-        # Exclusive fresh preparation records the actual absent topology. The
-        # retained review still names the source; no local custody is fabricated.
-        return
+    predecessor.require_local(clean=True)
     if predecessor._expected_head() != checkpoint:
         raise ExecutionWorkspaceError("reviewed resource checkpoint differs")
     binding.intent.update({
         "predecessor_execution": predecessor.intent["execution_id"],
-        "predecessor_generation": predecessor.intent["generation"],
     })
 
 
