@@ -279,6 +279,40 @@ class DeliveryUpdate:
 # A workspace is owned by a cycle, never by its latest execution. Execution
 # permissions are already represented by execution.cycle_id and cycle.latest.
 _RESOURCE_SCHEMA = {
+    "workspace_installation": (
+        "CREATE TABLE workspace_installation ("
+        "attempt TEXT PRIMARY KEY NOT NULL CHECK (length(attempt) = 64), "
+        "generation TEXT NOT NULL REFERENCES resource_intent(generation), "
+        "source_execution TEXT NOT NULL REFERENCES execution(execution_id), "
+        "execution_id TEXT UNIQUE NOT NULL, "
+        "target TEXT NOT NULL CHECK (length(target) = 40), "
+        "control TEXT NOT NULL CHECK (length(control) = 40), "
+        "spec_blob TEXT NOT NULL CHECK (length(spec_blob) = 40), "
+        "origin TEXT NOT NULL, "
+        "checkpoint TEXT NOT NULL CHECK (length(checkpoint) = 40), "
+        "candidate TEXT CHECK (length(candidate) = 40), "
+        "source_removed INTEGER NOT NULL DEFAULT 0 CHECK (source_removed IN (0, 1)), "
+        "settled INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0, 1)), "
+        "CHECK (source_removed = 0 OR candidate IS NOT NULL), "
+        "CHECK (settled = 0 OR source_removed = 1))"
+    ),
+    "workspace_installation_no_delete": (
+        "CREATE TRIGGER workspace_installation_no_delete BEFORE DELETE ON "
+        "workspace_installation BEGIN SELECT RAISE(ABORT, "
+        "'installation evidence is retained'); END"
+    ),
+    "workspace_installation_update": (
+        "CREATE TRIGGER workspace_installation_update BEFORE UPDATE ON "
+        "workspace_installation WHEN NEW.attempt != OLD.attempt "
+        "OR NEW.generation != OLD.generation "
+        "OR NEW.source_execution != OLD.source_execution "
+        "OR NEW.execution_id != OLD.execution_id OR NEW.target != OLD.target "
+        "OR NEW.control != OLD.control OR NEW.spec_blob != OLD.spec_blob "
+        "OR NEW.origin != OLD.origin OR NEW.checkpoint != OLD.checkpoint "
+        "OR (OLD.candidate IS NOT NULL AND NEW.candidate IS NOT OLD.candidate) "
+        "OR NEW.source_removed < OLD.source_removed OR NEW.settled < OLD.settled "
+        "BEGIN SELECT RAISE(ABORT, 'installation evidence cannot be rewritten'); END"
+    ),
     "resource_intent": (
         "CREATE TABLE resource_intent ("
         "generation TEXT PRIMARY KEY NOT NULL CHECK (length(generation) = 64 "
@@ -400,7 +434,11 @@ _RESOURCE_SCHEMA = {
         "JOIN resource_intent w ON w.cycle_id = e.cycle_id "
         "JOIN resource_custody r ON r.generation = w.generation "
         "WHERE e.execution_id = NEW.execution_id AND c.closed = 0 "
-        "AND c.latest_execution_id = e.execution_id AND r.role = 'current') "
+        "AND c.latest_execution_id = e.execution_id AND r.role = 'current' "
+        "AND NOT EXISTS (SELECT 1 FROM workspace_installation i "
+        "WHERE i.generation = r.generation AND i.settled = 0 "
+        "AND i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
+        "WHERE n.generation = i.generation))) "
         "BEGIN SELECT RAISE(ABORT, "
         "'worker requires exact live execution permission'); END"
     ),
@@ -542,9 +580,11 @@ class ResourceAuthorization:
     # Transient projection of the finite Git parser record. Empty flag values
     # remain distinct from absent (SQL NULL) fields; no document is persisted.
     prior_registration: tuple[tuple[str, str], ...] | None = None
-    predecessor_generation: str | None = None
     transfer_origin: str | None = None
     reservation: ReservedResourceAssignment | None = None
+    installation_attempt: str | None = None
+    source_execution: str | None = None
+    source_checkpoint: str | None = None
 
     def __post_init__(self) -> None:
         registration = self.prior_registration
@@ -573,7 +613,7 @@ class ResourceAuthorization:
             self.common_dir, self.worktree_path, self.local_ref, self.remote_name,
             self.remote_endpoint, self.prior_local, int(self.prior_path_exists),
             *(registration.get(field) for field in _REGISTRATION_FIELDS),
-            self.predecessor_generation, self.transfer_origin,
+            self.transfer_origin,
             reservation.control if reservation else None,
             reservation.spec_blob if reservation else None,
             reservation.base if reservation else None,
@@ -586,6 +626,7 @@ class ResourceSubject:
 
     authorization: ResourceAuthorization
     admission: ExecutionAdmission | None
+    cycle_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -684,7 +725,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 15
+    schema_version = 16
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -1005,8 +1046,8 @@ class SQLiteRuntimeStore:
         self, state: dict[str, object], resource: ResourceAuthorization, *,
         expected_revision: str,
     ) -> None:
-        """Refuse the retired generation-owner reservation protocol."""
-        raise RuntimeStoreError("cycle workspace installation is not yet available")
+        """Commit an installation operation without creating a workspace owner."""
+        self._replace(state, resource=resource, expected_revision=expected_revision)
 
     @staticmethod
     def _resource_subject(
@@ -1040,7 +1081,48 @@ class SQLiteRuntimeStore:
             authorization, execution_id=admission.execution_id,
             effective_base=admission.admitted_base,
         )
-        return ResourceSubject(authorization, admission)
+        operation = connection.execute(
+            "SELECT attempt, source_execution, checkpoint, origin "
+            "FROM workspace_installation WHERE execution_id = ?",
+            (execution_id,),
+        ).fetchone()
+        if operation is not None:
+            authorization = replace(
+                authorization, installation_attempt=operation[0],
+                source_execution=operation[1], source_checkpoint=operation[2],
+                transfer_origin=operation[3],
+            )
+        return ResourceSubject(authorization, admission, cycle_id)
+
+    def resource_for_operation(self, attempt: str) -> ResourceSubject:
+        """Project an operation's target assignment over its existing workspace."""
+        from dataclasses import replace
+
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN")
+            operation = connection.execute(
+                "SELECT generation, source_execution, execution_id, target, "
+                "control, spec_blob, origin, checkpoint FROM workspace_installation "
+                "WHERE attempt = ?", (attempt,),
+            ).fetchone()
+            if operation is None:
+                raise RuntimeStoreError("missing workspace installation attempt")
+            (generation, source, execution, target,
+             control, spec, origin, head) = operation
+            row = connection.execute(
+                "SELECT * FROM resource_intent WHERE generation = ?", (generation,),
+            ).fetchone()
+            subject = self._resource_subject(connection, row, source)
+            return ResourceSubject(replace(
+                subject.authorization, execution_id=execution, effective_base=target,
+                transfer_origin=origin, installation_attempt=attempt,
+                source_execution=source, source_checkpoint=head,
+                reservation=ReservedResourceAssignment(control, spec, target),
+            ), self._admission(connection, execution), subject.cycle_id)
+        finally:
+            connection.close()
 
     def _read_resources(
         self, clause: str, parameters: tuple[object, ...],
@@ -1097,6 +1179,22 @@ class SQLiteRuntimeStore:
             "ticket_id = ? AND generation > ? ORDER BY generation LIMIT ?",
             (ticket_id, after, limit),
         )
+
+    def latest_workspace(self, ticket_id: str) -> ResourceSubject | None:
+        """Inspection coordinates for the latest actual cycle, including closure."""
+        if not self.path.exists():
+            return None
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN")
+            row = connection.execute(
+                "SELECT r.* FROM resource_intent r JOIN cycle c USING (cycle_id) "
+                "WHERE c.ticket_id = ? ORDER BY c.rowid DESC LIMIT 1", (ticket_id,),
+            ).fetchone()
+            return None if row is None else self._resource_subject(connection, row)
+        finally:
+            connection.close()
 
     def settle(
         self, state: dict[str, object], execution_ids: tuple[str, ...], *,
@@ -1790,12 +1888,6 @@ class SQLiteRuntimeStore:
                 self._record_resource(connection, state, resource, admission)
             if admission is not None:
                 self._link_resource(connection, state, admission)
-            progress = state.get("transfer_progress") or {}
-            if (isinstance(progress, dict)
-                    and progress.get("active_generation") is not None):
-                raise RuntimeStoreError(
-                    "cycle workspace installation is not yet available"
-                )
             if cycle_discard is not None:
                 execution_id, kind, authority = cycle_discard
                 if expected_revision is None or close != (execution_id,):
@@ -1883,10 +1975,11 @@ class SQLiteRuntimeStore:
     ) -> None:
         if type(resource.prior_path_exists) is not bool:
             raise RuntimeStoreError("resource path observation must be boolean")
-        # TODO: Replace the advanced-base reservation/install consumers with
-        # operation-scoped intent before admitting advanced-base changes.
         if resource.reservation is not None or resource.transfer_origin is not None:
-            raise RuntimeStoreError("cycle workspace installation is not yet available")
+            SQLiteRuntimeStore._record_installation_intent(
+                connection, resource, admission,
+            )
+            return
         if (admission is None or resource.execution_id != admission.execution_id
                 or resource.ticket_id != admission.ticket_id):
             raise RuntimeStoreError("workspace intent requires its atomic admission")
@@ -1954,10 +2047,56 @@ class SQLiteRuntimeStore:
         finally:
             connection.close()
 
-    def installation(self, generation: str) -> tuple[str | None, bool]:
-        # TODO: Replace this refusal with operation-scoped installation facts
-        # when advanced-base installation is adapted to cycle custody.
-        raise RuntimeStoreError("cycle workspace installation is not yet available")
+    @staticmethod
+    def _record_installation_intent(connection, resource, admission):
+        source = SQLiteRuntimeStore._admission(connection, resource.source_execution)
+        row = connection.execute(
+            "SELECT r.generation, c.latest_execution_id, c.closed, s.role "
+            "FROM resource_intent r JOIN cycle c USING (cycle_id) "
+            "JOIN resource_custody s USING (generation) WHERE c.cycle_id = ?",
+            (source.cycle_id if source else None,),
+        ).fetchone()
+        expected_latest = (admission.execution_id if admission
+                           else resource.source_execution)
+        if (row != (resource.generation, expected_latest, 0, 'current')
+                or source.ticket_id != resource.ticket_id
+                or not resource.installation_attempt or not resource.source_checkpoint
+                or not resource.transfer_origin):
+            raise RuntimeStoreError("installation requires exact live cycle permission")
+        assignment = resource.reservation
+        control = admission.admitted_control if admission else assignment.control
+        spec = admission.admitted_spec_blob if admission else assignment.spec_blob
+        values = (resource.installation_attempt, resource.generation,
+                  resource.source_execution, resource.execution_id,
+                  resource.effective_base, control, spec, resource.transfer_origin,
+                  resource.source_checkpoint)
+        existing = connection.execute(
+            "SELECT attempt, generation, source_execution, execution_id, target, "
+            "control, spec_blob, origin, checkpoint FROM workspace_installation "
+            "WHERE attempt = ?", (resource.installation_attempt,),
+        ).fetchone()
+        if existing is None:
+            connection.execute(
+                "INSERT INTO workspace_installation (attempt, generation, "
+                "source_execution, execution_id, target, control, spec_blob, origin, "
+                "checkpoint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", values,
+            )
+        elif existing != values:
+            raise RuntimeStoreError("installation intent replay differs")
+
+    def installation(self, attempt: str) -> tuple[str | None, bool, bool]:
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                "SELECT candidate, source_removed, settled FROM workspace_installation "
+                "WHERE attempt = ?", (attempt,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeStoreError("missing workspace installation attempt")
+            return row[0], bool(row[1]), bool(row[2])
+        finally:
+            connection.close()
 
     def worker_admitted(self, execution_id: str) -> bool:
         connection = self._connect(read_only=True)
@@ -2019,13 +2158,47 @@ class SQLiteRuntimeStore:
             connection.close()
 
     def record_installation(
-        self, generation: str, candidate: str, *, retired: bool,
-        expected_revision: str,
+        self, attempt: str, candidate: str, *, retired: bool,
+        expected_revision: str, settled: bool = False,
     ) -> None:
-        raise RuntimeStoreError("cycle workspace installation is not yet available")
+        connection = self._connect(read_only=False)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            revision = connection.execute(
+                "SELECT revision FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            if revision is None or expected_revision != f"sqlite:{revision[0]}":
+                raise RuntimeStoreError(
+                    "owner revision changed before installation effect"
+                )
+            row = connection.execute(
+                "SELECT i.candidate, i.source_removed, i.settled "
+                "FROM workspace_installation i JOIN resource_intent r USING (generation) "
+                "JOIN cycle c USING (cycle_id) "
+                "JOIN resource_custody s USING (generation) WHERE i.attempt = ? "
+                "AND c.closed = 0 AND s.role = 'current' "
+                "AND c.latest_execution_id IN (i.source_execution, i.execution_id) "
+                "AND i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
+                "WHERE n.generation = i.generation)",
+                (attempt,),
+            ).fetchone()
+            if (row is None or row[0] not in {None, candidate}
+                    or row[1] > retired or row[2] > settled):
+                raise RuntimeStoreError(
+                    "installation effect permission or replay differs"
+                )
+            connection.execute(
+                "UPDATE workspace_installation SET candidate = ?, source_removed = ?, "
+                "settled = ? WHERE attempt = ?", (candidate, retired, settled, attempt),
+            )
+            self._commit(connection)
+        finally:
+            connection.close()
 
     def retire_custody(
-        self, generation: str, *, settled: bool, expected_revision: str,
+        self, generation: str, *, execution_id: str, settled: bool,
+        expected_revision: str,
     ) -> None:
         """Retain retirement authority until independently admitted effects settle."""
         connection = self._connect(read_only=False)
@@ -2039,6 +2212,23 @@ class SQLiteRuntimeStore:
                 raise RuntimeStoreError(
                     "runtime state generation changed before retirement"
                 )
+            permission = connection.execute(
+                "SELECT c.latest_execution_id FROM resource_intent r "
+                "JOIN cycle c USING (cycle_id) JOIN execution e USING (cycle_id) "
+                "WHERE r.generation = ? AND e.execution_id = ?",
+                (generation, execution_id),
+            ).fetchone()
+            if permission != (execution_id,):
+                payload = connection.execute(
+                    "SELECT payload FROM runtime_state WHERE id = 1",
+                ).fetchone()
+                reset = (json.loads(payload[0]).get("ticket_reset") or {}) if payload else {}
+                if (permission is None or reset.get("binding") != generation
+                        or reset.get("binding_execution") != execution_id
+                        or permission != (reset.get("cycle_execution_id"),)):
+                    raise RuntimeStoreError(
+                        "retirement requires exact execution or admitted disposal permission"
+                    )
             role = connection.execute(
                 "SELECT role FROM resource_custody WHERE generation = ?", (generation,),
             ).fetchone()
@@ -2068,7 +2258,7 @@ class SQLiteRuntimeStore:
             connection.close()
 
     def settle_custody(
-        self, generation: str, head: str, *, predecessor: str | None,
+        self, generation: str, head: str, *,
         expected_revision: str,
     ) -> None:
         """Commit native first materialization of the cycle workspace.
@@ -2076,10 +2266,6 @@ class SQLiteRuntimeStore:
         Git effects precede this transaction. A lost acknowledgement is replayed
         by reading this exact subject, not by repeating filesystem effects.
         """
-        if predecessor is not None:
-            raise RuntimeStoreError(
-                "execution changes cannot transfer workspace custody"
-            )
         connection = self._connect(read_only=False)
         try:
             self._validate_schema(connection)
@@ -2131,6 +2317,24 @@ class SQLiteRuntimeStore:
                 "execution admission requires resource authorization"
             )
         generation, ticket_id, base, role = row
+        operation = connection.execute(
+            "SELECT i.target, i.control, i.spec_blob, "
+            "i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
+            "WHERE n.generation = i.generation) "
+            "FROM workspace_installation i WHERE i.execution_id = ?",
+            (admission.execution_id,),
+        ).fetchone()
+        if operation is not None:
+            base = operation[0]
+            if operation[1:] != (admission.admitted_control,
+                                 admission.admitted_spec_blob, 1):
+                raise RuntimeStoreError("installation admission identity differs")
+        elif admission.cycle_id is not None:
+            base = connection.execute(
+                "SELECT p.admitted_base FROM execution e JOIN execution p "
+                "ON p.execution_id = e.predecessor_id WHERE e.execution_id = ?",
+                (admission.execution_id,),
+            ).fetchone()[0]
         if (state.get("execution_resource_generation") != generation
                 or ticket_id != admission.ticket_id or base != admission.admitted_base
                 or role not in {"preparing", "current"}):

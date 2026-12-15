@@ -40,7 +40,7 @@ def test_multiple_permissions_have_one_custody_and_no_handoff_writes(
     store = SQLiteRuntimeStore(tmp_path, "project")
     subject = workspace()
     admit(store, "first", subject, resource=subject)
-    store.settle_custody(subject.generation, subject.effective_base, predecessor=None,
+    store.settle_custody(subject.generation, subject.effective_base,
                          expected_revision=store.observe()[1])
     statements = []
     connect = store._connect
@@ -110,7 +110,7 @@ def test_later_cycle_never_reuses_released_workspace_identity(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "project")
     first = workspace()
     admit(store, "first", first, resource=first)
-    store.settle_custody(first.generation, first.effective_base, predecessor=None,
+    store.settle_custody(first.generation, first.effective_base,
                          expected_revision=store.observe()[1])
     store.retire_custody(first.generation, settled=True,
                          expected_revision=store.observe()[1])

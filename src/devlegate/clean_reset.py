@@ -241,19 +241,7 @@ def retire_ticket_generation(owner, binding):
             following = "completed"
         else:
             raise ValueError("invalid reset retirement journal")
-        cancelled = ()
-        if following == "completed":
-            targets = {
-                owner._state.get("execution_resource_generation"),
-                (owner._state.get("transfer_progress") or {}).get("active_generation"),
-            } - {None, binding.intent["generation"]}
-            for target in targets:
-                subject = binding.store(manager).resource_for_generation(target)
-                if (subject.authorization.predecessor_generation
-                        == binding.intent["generation"]):
-                    cancelled += (target,)
-            cancelled = tuple(sorted(cancelled))
         _save(owner, intent, retirement={**journal, "status": following},
               release_resources=((binding.intent["generation"],)
                                  if following == "completed" else ()),
-              cancel_resources=cancelled)
+               cancel_resources=())

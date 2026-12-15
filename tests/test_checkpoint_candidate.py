@@ -52,24 +52,22 @@ def subject(tmp_path):
         )
 
     def admit(execution="first", *, cycle=None, ticket="T-1"):
-        generation = sha256(execution.encode()).hexdigest()
-        predecessor = (store.resource_for_execution(cycle).authorization.generation
-                       if cycle else None)
+        generation = sha256((cycle or execution).encode()).hexdigest()
         resource = ResourceAuthorization(
             generation, execution, ticket, base, str(repo / ".git"),
-            str(repo / "work" / ticket),
-            f"refs/heads/devlegate/work/{ticket}", "origin", str(bare),
+            str(repo / "work" / ticket / generation),
+            f"refs/heads/devlegate/work/{ticket}/{generation}", "origin", str(bare),
             None, False,
-            predecessor_generation=predecessor,
         )
         store.admit(
             {"phase": "agent_pending", "execution_id": execution,
              "execution_resource_generation": generation},
             AdmissionRequest(execution, ticket, "a" * 40, "b" * 40, base, cycle),
-            expected_revision=store.observe()[1], resource=resource,
+            expected_revision=store.observe()[1],
+            resource=resource if cycle is None else None,
         )
         store.settle_custody(
-            generation, base, predecessor=predecessor,
+            generation, base,
             expected_revision=store.observe()[1],
         )
 

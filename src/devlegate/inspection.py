@@ -698,6 +698,9 @@ def inspect_local_workspace(owner, object_id: str) -> dict:
     manager = ExecutionWorkspaceManager(
         owner.repo, owner.execution_worktree_root, object_id, runner=runner,
     )
+    subject = ResourceBinding.store(manager).latest_workspace(object_id)
+    if subject is not None:
+        ResourceBinding.from_subject(manager, subject)
     resources = {
         "path": str(manager.path), "path_state": "unavailable",
         "topology": "unknown", "registration": None,

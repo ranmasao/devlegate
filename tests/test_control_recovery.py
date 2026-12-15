@@ -1891,14 +1891,14 @@ def test_engine_reconciliation_and_update_base_resumes(tmp_path, monkeypatch):
         == reconciliation["worker_checkpoint"]
     )
     assert not git(
-        next((state / "worktrees").glob("*/work/T-1")),
+        Path(reconciliation["execution_path"]),
         "ls-remote",
         "origin",
-        "refs/heads/devlegate/work/T-1",
+        f"refs/heads/{reconciliation['execution_branch']}",
     ).stdout.strip()
     old_id = reconciliation["execution_id"]
     evidence = reconciliation["evidence_ref"]
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(reconciliation["execution_path"])
     assert (
         git(execution, "rev-parse", evidence).stdout.strip()
         == reconciliation["worker_checkpoint"]
@@ -2431,7 +2431,7 @@ def test_engine_reconcile_update_base_conflict_preserves_original_checkpoint(
     monkeypatch.setattr(devlegate._workers, "run", worker)
     assert run_test_iteration(devlegate) == 1
     reconciliation = devlegate._state["reconciliation"]
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(reconciliation["execution_path"])
     original_head = git(execution, "rev-parse", "HEAD").stdout.strip()
     original_parent = git(
         execution, "rev-parse", f"{reconciliation['original_base']}^"

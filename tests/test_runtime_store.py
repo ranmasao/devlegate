@@ -45,7 +45,7 @@ def test_sqlite_store_configures_schema_and_pragmas(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     connection = store._connect(read_only=False)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 16
     assert connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_state'"
     ).fetchone() == ("runtime_state",)
@@ -198,34 +198,24 @@ def admission(execution="first", *, cycle=None, ticket="TASK-1"):
 
 
 def admit(store, request, *, revision=None):
-    generation = sha256(request.execution_id.encode()).hexdigest()
-    current = ([s for s in store.live_resources_for_ticket(request.ticket_id)
-                if store.custody(s.authorization.generation)[0] == "current"]
-               if store.path.exists() else [])
-    predecessor = (current[0].authorization.generation if current
-                   and current[0].authorization.generation != generation else None)
-    if store.path.exists() and store.find_execution(request.execution_id) is not None:
-        predecessor = store.resource_for_execution(
-            request.execution_id,
-        ).authorization.predecessor_generation
+    generation = sha256((request.cycle_id or request.execution_id).encode()).hexdigest()
     resource = ResourceAuthorization(
         generation, request.execution_id, request.ticket_id, request.admitted_base,
-        "/repo/.git", f"/work/{request.ticket_id}",
-        f"refs/heads/work/{request.ticket_id}", "origin", "/remote.git",
+        "/repo/.git", f"/work/{request.ticket_id}/{generation}",
+        f"refs/heads/devlegate/work/{request.ticket_id}/{generation}",
+        "origin", "/remote.git",
         None, False,
-        predecessor_generation=predecessor,
     )
     store.admit(
         {"phase": "agent_pending", "execution_id": request.execution_id,
          "execution_resource_generation": generation}, request,
         expected_revision=revision or store.observe()[1],
-        resource=resource,
+        resource=resource if request.cycle_id is None else None,
     )
     # These are relation tests: model observed preparation/handoff settlement
     # explicitly rather than manufacture simultaneous fresh claims for one slot.
     if store.custody(generation)[0] != "current":
         store.settle_custody(generation, request.admitted_base,
-                             predecessor=predecessor,
                              expected_revision=store.observe()[1])
 
 
@@ -282,7 +272,7 @@ def test_admission_replay_and_chronological_successors(tmp_path):
     assert before.state == {
         "phase": "agent_pending", "execution_id": third.execution_id,
         "execution_resource_generation": (
-            sha256(third.execution_id.encode()).hexdigest()
+            sha256(old.cycle_id.encode()).hexdigest()
         ),
     }
     admit(store, third)

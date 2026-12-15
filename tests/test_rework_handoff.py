@@ -561,7 +561,8 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         return
 
     if boundary == "generation":
-        with pytest.raises(DevlegateError, match="missing resource authorization"):
+        with pytest.raises(DevlegateError,
+                           match="resource generation execution mismatch"):
             owner._save_state("idle", execution_resource_generation="f" * 64)
         assert owner._state.get("transfer_progress") is None
         assert git(path, "rev-parse", "HEAD").stdout.strip() == head
@@ -605,8 +606,8 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     assert fired
     assert owner._state["reconciliation"] == source
     assert ExecutionReportStore(owner.control_worktree).list("T-1") == reports
-    generation = owner._state["transfer_progress"]["active_generation"]
-    subject = owner._runtime_store.resource_for_generation(generation)
+    attempt = owner._state["transfer_progress"]["active_installation"]
+    subject = owner._runtime_store.resource_for_operation(attempt)
     assert subject.admission is None
     intent = ResourceBinding.from_subject(
         owner._execution_generation_binding().manager, subject,
@@ -642,7 +643,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         ):
             admit(restarted, "T-1")
         assert restarted._state["reconciliation"] == source
-        assert restarted._state["transfer_progress"]["active_generation"] == generation
+        assert restarted._state["transfer_progress"]["active_installation"] == attempt
     launches = []
 
     def worker(workspace, prompt, *, execution_id, revisions, **_kwargs):
@@ -663,7 +664,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
             run_test_iteration(restarted)
         assert not launches
         assert restarted._state["reconciliation"] == source
-        assert restarted._state["transfer_progress"]["active_generation"] == generation
+        assert restarted._state["transfer_progress"]["active_installation"] == attempt
         assert ExecutionReportStore(restarted.control_worktree).list("T-1") == reports
         assert sum(name == "cas" for name, _ in effects) == (
             0 if boundary == "remote" else 1
@@ -712,7 +713,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         with pytest.raises(ExecutionWorkspaceError, match="worker outcome is unknown"):
             intermediate.require_worker_retirement()
         release = binding.manager.root / "transfers" / (
-            f"{intent['generation']}.released.json"
+            f"{intent['installation_attempt']}.released.json"
         )
         release.unlink()
         with pytest.raises(ExecutionWorkspaceError, match="transfer evidence missing"):
@@ -744,9 +745,8 @@ def test_owner_active_transfer_transaction_rollback(
 
     def fail(connection):
         targets = connection.execute(
-            "SELECT r.execution_id, r.generation, a.execution_id "
-            "FROM resource_intent r LEFT JOIN resource_admission a USING (generation) "
-            "WHERE r.reserved_control IS NOT NULL",
+            "SELECT i.execution_id, i.attempt, e.execution_id "
+            "FROM workspace_installation i LEFT JOIN execution e USING (execution_id)",
         ).fetchall()
         if targets and (boundary == "reservation" or targets[-1][2] is not None):
             attempted.append(targets[-1][:2])
@@ -756,18 +756,18 @@ def test_owner_active_transfer_transaction_rollback(
     monkeypatch.setattr(owner._runtime_store, "_commit", fail)
     with pytest.raises(DevlegateError, match="injected active transfer commit failure"):
         run_test_iteration(owner)
-    execution, generation = attempted.pop()
+    execution, attempt = attempted.pop()
     assert not attempted and owner._state_write_uncertain
     store = owner._runtime_store
     assert store.open_cycle("T-1") == source
     assert store.find_execution(execution) is None
     if boundary == "reservation":
         assert store.load().get("transfer_progress") is None
-        with pytest.raises(RuntimeStoreError, match="missing resource authorization"):
-            store.resource_for_generation(generation)
+        with pytest.raises(RuntimeStoreError, match="missing workspace installation"):
+            store.resource_for_operation(attempt)
     else:
-        assert store.load()["transfer_progress"]["active_generation"] == generation
-        subject = store.resource_for_generation(generation)
+        assert store.load()["transfer_progress"]["active_installation"] == attempt
+        subject = store.resource_for_operation(attempt)
         assert subject.admission is None
         target = ResourceBinding.from_subject(
             owner._execution_generation_binding().manager, subject,
@@ -775,7 +775,7 @@ def test_owner_active_transfer_transaction_rollback(
         before = set(target.directory.iterdir())
         for operation in ("worker", "checkpoint"):
             with pytest.raises(
-                ExecutionWorkspaceError, match="actual execution admission",
+                ExecutionWorkspaceError, match="exact latest execution permission",
             ):
                 target.begin_operation(operation, {})
         assert set(target.directory.iterdir()) == before
@@ -801,7 +801,7 @@ def test_owner_active_transfer_transaction_rollback(
     assert admitted.predecessor_id == source.execution_id
     if boundary == "link":
         assert admitted.execution_id == execution
-        assert store.resource_for_generation(generation).admission == admitted
+        assert store.resource_for_operation(attempt).admission == admitted
 
 
 @pytest.mark.parametrize(("source_kind", "advanced"), [
@@ -921,7 +921,7 @@ def test_ordinary_logical_handoff_restart(
             run_test_iteration(owner)
     admitted = owner._execution_admission()
     binding = owner._execution_generation_binding()
-    assert binding.custody()[0] == ("current" if settled else "pending")
+    assert binding.custody()[0] == "current"
     assert not binding.intent.get("transfer_origin")
     if advance:
         target = advance_product(owner.repo)
@@ -1332,7 +1332,7 @@ def test_reset_discards_waiting_rework_without_using_candidate(
     ("retire", "before"), ("retire", "after"),
     ("cas", "before"), ("cas", "after"),
     ("register", "before"), ("register", "after"),
-    ("custody", "before"), ("custody", "after"),
+    ("installation", "before"), ("installation", "after"),
 ])
 def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
     import devlegate.runtime as runtime
@@ -1344,7 +1344,7 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
     ref = f"refs/heads/{source.execution_branch}"
     calls = []
     original_git = runtime._git
-    original_settle = SQLiteRuntimeStore.settle_custody
+    original_settle = SQLiteRuntimeStore.record_installation
     fired = False
     state_at_fault = None
 
@@ -1383,7 +1383,10 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         return boundary(name, effect) if name else effect()
 
     def interrupt_settle(store, *args, **kwargs):
-        return boundary("custody", lambda: original_settle(store, *args, **kwargs))
+        def effect():
+            return original_settle(store, *args, **kwargs)
+
+        return boundary("installation", effect) if kwargs.get("settled") else effect()
 
     launches = []
 
@@ -1400,7 +1403,7 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         return completed()
 
     monkeypatch.setattr(runtime, "_git", interrupt_git)
-    monkeypatch.setattr(SQLiteRuntimeStore, "settle_custody", interrupt_settle)
+    monkeypatch.setattr(SQLiteRuntimeStore, "record_installation", interrupt_settle)
     monkeypatch.setattr(owner._workers, "run", worker)
     if timing == "lost-ack":
         assert run_test_iteration(owner) == 0
@@ -1422,7 +1425,8 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
     assert new.resource_generation == (
         state_at_fault["execution_resource_generation"]
     )
-    assert new.resource_generation != source.resource_generation
+    assert new.resource_generation == source.resource_generation
+    assert new.execution_id != source.execution_id
     assert git(owner.repo, "ls-remote", "origin", ref).stdout == ""
     for reference, head in ((new.publication_ref, new.workspace_head),
                             (source.publication_ref, source.workspace_head),

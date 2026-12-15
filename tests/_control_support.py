@@ -326,7 +326,6 @@ def prepare_bound_publication_with_predecessor(engine):
     )
     binding.intent.update({
         "predecessor_execution": prior.intent["execution_id"],
-        "predecessor_generation": prior.intent["generation"],
     })
     admit_binding(engine, binding, preceding_execution=prior.intent["execution_id"])
     workspace = binding.prepare_handoff(prior)

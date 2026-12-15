@@ -86,7 +86,7 @@ def _validate(state):
         "retirement", "transaction", "blocker", "admission_revision",
         "admission_sha256",
         "fresh_execution_id", "fresh_generation", "fresh_configuration",
-        "cycle_execution_id",
+        "cycle_execution_id", "binding_execution",
     } == set(intent):
         raise ValueError("invalid durable ticket reset fields")
     if intent["schema"] != SCHEMA or intent["status"] not in STAGES:
@@ -157,7 +157,7 @@ def _immutable(intent):
     return {key: intent[key] for key in (
         "schema", "operation_id", "ticket_id", "control", "blob", "source",
         "source_state", "prior_execution", "prior_reports", "binding",
-        "admission_revision", "cycle_execution_id",
+        "admission_revision", "cycle_execution_id", "binding_execution",
     )}
 
 
@@ -350,7 +350,7 @@ def admit(owner, ticket_id):
                 "reset installed resolution checkpoint changed"
             )
     elif reconciliation is not None:
-        active_binding = transfer.get("active_generation")
+        active_binding = transfer.get("active_installation")
         if not (
             reconciliation.get("status") == "pending"
             and reconciliation["ticket_id"] == ticket_id
@@ -365,8 +365,7 @@ def admit(owner, ticket_id):
 
         predecessor = owner._execution_generation_binding()
         transaction = ActiveTransfer.admitted(owner, predecessor, reconciliation)
-        if (transaction.installation_started
-                or transaction.binding.custody()[0] == "current"):
+        if transaction.installation_started:
             raise ValueError(
                 "reset blocked while active transfer installation is settling"
             )
@@ -410,17 +409,6 @@ def admit(owner, ticket_id):
         current
     ) else None
     rework = owner._state.get("rework_provenance")
-    if (binding is not None and binding.get("predecessor_execution") is not None
-            and owner._state["phase"] == "agent_pending"
-            and owner._state.get("worker_identity") is None):
-        target = ResourceBinding(_manager(owner, ticket_id), binding)
-        if target.custody()[0] == "pending":
-            predecessor = ResourceBinding.for_execution(
-                target.manager, binding["predecessor_execution"],
-            )
-            predecessor.require_worker_retirement()
-            predecessor.require_local(clean=False)
-            binding = copy.deepcopy(predecessor.intent)
     if (isinstance(rework, dict) and binding is not None
             and binding.get("transfer_origin") is not None
             and owner._state["phase"] == "agent_pending"
@@ -504,6 +492,7 @@ def admit(owner, ticket_id):
         } if current else None,
         "prior_reports": [r.execution_id for r in reports],
         "binding": binding["generation"] if binding is not None else None,
+        "binding_execution": binding["execution_id"] if binding is not None else None,
         "cycle_execution_id": cycle.execution_id if cycle is not None else None,
         "retirement": {}, "transaction": None, "blocker": None,
         "admission_revision": revision,
@@ -583,12 +572,15 @@ def _prove_lineage(owner, binding, control_head, ticket_id):
 
 def _binding(owner, intent):
     manager = _manager(owner, intent["ticket_id"])
+    binding = (_reserved_binding(owner, intent)
+               if intent["binding"] is not None else None)
+    if binding is not None:
+        manager = binding.manager
     # Complete absence proves a nonconflicting namespace without authorizing
     # any deletion or adopting an unbound historical generation.
     if _namespace_absent(owner, manager):
         return None
     if intent["binding"] is not None:
-        binding = _reserved_binding(owner, intent)
         binding._validate_intent()
         return binding
     raise ValueError("reset resources have no exact independent generation binding")
@@ -596,8 +588,8 @@ def _binding(owner, intent):
 
 def _reserved_binding(owner, intent):
     manager = _manager(owner, intent["ticket_id"])
-    return ResourceBinding.from_subject(
-        manager, owner._runtime_store.resource_for_generation(intent["binding"]),
+    return ResourceBinding.for_generation(
+        manager, intent["binding_execution"], intent["binding"],
     )
 
 

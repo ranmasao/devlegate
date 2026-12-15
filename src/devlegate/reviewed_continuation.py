@@ -124,7 +124,6 @@ def advance_stale(owner, binding, provenance, product):
     )
     successor.intent.update({
         "transfer_origin": origin_digest(provenance),
-        "predecessor_generation": source.intent["generation"],
     })
     owner._save_state(
         "agent_pending", clear_pre_worker_generation=True, transfer_progress=None,

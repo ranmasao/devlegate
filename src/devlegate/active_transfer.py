@@ -46,8 +46,8 @@ class ActiveTransfer(TransferTransaction):
         progress = owner._state["transfer_progress"]
         return cls(
             owner, ResourceBinding.from_subject(
-                source.manager, owner._runtime_store.resource_for_generation(
-                    progress["active_generation"],
+                source.manager, owner._runtime_store.resource_for_operation(
+                    progress["active_installation"],
                 ),
             ),
             source, reconciliation, progress.get("automatic", False),
@@ -84,7 +84,6 @@ class ActiveTransfer(TransferTransaction):
             or source.intent["execution_id"] != reconciliation["execution_id"]
             or source.intent["control"] != reconciliation["control_head"]
             or binding.intent["control"] != source.intent["control"]
-            or binding.intent["prior_local"] != self.identity.checkpoint
             or binding.intent.get("transfer_origin") != _origin(
                 reconciliation, automatic,
             )
@@ -167,6 +166,7 @@ class ActiveTransfer(TransferTransaction):
             admission=owner._admission_request(
                 binding, preceding_execution=source["execution_id"],
             ),
+            resource=binding,
             transfer_progress=None, rework_provenance=None,
             reconciliation={
                 **source, "status": "resolved", "resolution": "update-base",
@@ -267,9 +267,9 @@ def advance_pending(owner):
     value = owner.reconciliation_pending()
     ticket, base = value["ticket_id"], value["original_base"]
     progress = owner._state.get("transfer_progress") or {}
-    generation = progress.get("active_generation")
-    intent = (owner._runtime_store.resource_for_generation(generation).authorization
-              if generation else None)
+    attempt = progress.get("active_installation")
+    intent = (owner._runtime_store.resource_for_operation(attempt).authorization
+              if attempt else None)
     if intent:
         source = owner._execution_generation_binding()
         transaction = ActiveTransfer.admitted(owner, source, value)
@@ -388,18 +388,20 @@ def plan_transfer(owner, value, target, *, automatic):
         ticket_blob=source.intent["ticket_blob"], remote=owner.remote_name,
     )
     binding.intent["transfer_origin"] = _origin(value, automatic)
-    binding.intent["predecessor_generation"] = source.intent["generation"]
     transaction = ActiveTransfer(
         owner, binding, source, value, automatic,
     )
-    transaction.require_source(transaction.identity)
+    transaction.require_source_retirement()
+    transaction.require_pin()
+    if source.require_local(clean=True).head != transaction.identity.checkpoint:
+        raise ExecutionWorkspaceError("retained source checkpoint differs")
     transaction.require_authority()
     return transaction
 
 
 def planned_progress(transaction):
     return {
-        "active_generation": transaction.binding.intent["generation"],
+        "active_installation": transaction.binding.intent["installation_attempt"],
         **({"automatic": True} if transaction.automatic else {}),
     }
 

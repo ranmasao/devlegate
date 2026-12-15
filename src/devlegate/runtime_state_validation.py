@@ -746,11 +746,11 @@ def _validate_transfer_progress(state):
     if progress is None:
         return
     if not isinstance(progress, dict) or not progress.keys() <= {
-        "active_generation", "conflict", "confirmation",
+        "active_installation", "conflict", "confirmation",
         "resolution_error", "candidate", "automatic",
     }:
         raise DevlegateError("invalid transfer progress")
-    active = progress.get("active_generation")
+    active = progress.get("active_installation")
     if active is not None:
         source = state.get("reconciliation") or {}
         if (
@@ -761,8 +761,10 @@ def _validate_transfer_progress(state):
             or ("automatic" in progress and progress["automatic"] is not True)
         ):
             raise DevlegateError("invalid active transfer admission")
-    elif (state.get("phase") != "agent_pending" or not isinstance(rework, dict)
-          or "automatic" in progress):
+    elif (state.get("phase") != "agent_pending" or not (
+            isinstance(rework, dict)
+            or (state.get("automatic_retry") or {}).get("status") == "admitted")
+           or "automatic" in progress):
         raise DevlegateError("invalid reviewed transfer admission")
     conflict, candidate = progress.get("conflict"), progress.get("candidate")
     if conflict is not None and (

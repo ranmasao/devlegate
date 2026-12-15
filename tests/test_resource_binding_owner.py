@@ -43,10 +43,11 @@ def test_logical_preparation_recovers_admitted_native_effects(
         nonlocal interrupted, subject
         selected = (
             boundary == "ref-only" and args[:1] == ("update-ref",)
-            and "refs/heads/devlegate/work/T-1" in args
+            and any(arg.startswith("refs/heads/devlegate/work/T-1/") for arg in args)
         ) or (
             boundary == "materialized" and args[:2] == ("worktree", "add")
-            and str(owner.execution_worktree_root / "work/T-1") in args
+            and any(arg.startswith(str(owner.execution_worktree_root / "work/T-1/"))
+                    for arg in args)
         )
         if selected and not interrupted:
             # The actual owner committed immutable authorization and admission
@@ -69,7 +70,7 @@ def test_logical_preparation_recovers_admitted_native_effects(
     with pytest.raises(InjectedCrash):
         run_test_iteration(owner)
     assert interrupted and subject is not None
-    path = owner.execution_worktree_root / "work/T-1"
+    path = Path(subject.authorization.worktree_path)
     ref = subject.authorization.local_ref
     assert git(owner.repo, "rev-parse", ref).stdout.strip() == (
         subject.authorization.effective_base

@@ -103,6 +103,14 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
                       runner, reopening=None) -> dict[str, object]:
     """Capture independently owned local resources and operation-specific pins."""
     manager = ExecutionWorkspaceManager(repo, root, target.id, runner=runner)
+    store = ResourceBinding.store(manager)
+    subjects = store.live_resources_for_ticket(target.id) if store.path.exists() else ()
+    cycle = store.open_cycle(target.id) if subjects else None
+    if cycle is not None:
+        subjects = tuple(s for s in subjects if s.cycle_id == cycle.cycle_id)
+    if len(subjects) > 1:
+        raise EvidenceError("abandonment target has ambiguous cycle workspace custody")
+    live = ResourceBinding.from_subject(manager, subjects[0]) if subjects else None
     registrations = manager._registrations()
     registration = registrations.get(manager.path.resolve())
     local = resolve_ref_commit(repo, f"refs/heads/{manager.branch}", runner=runner)
@@ -145,7 +153,8 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
             if report.resource_generation is None:
                 continue
             try:
-                binding = ResourceBinding.for_execution(manager, report.execution_id)
+                pin_manager = ExecutionWorkspaceManager(repo, root, target.id, runner=runner)
+                binding = ResourceBinding.for_execution(pin_manager, report.execution_id)
                 if binding.intent["generation"] != report.resource_generation:
                     continue
                 require_pin(binding, pin)
@@ -160,8 +169,6 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
                        execution_id=report.execution_id, gap=None)
             break
         result["code_pins"].append(pin)
-    store = ResourceBinding.store(manager)
-    subjects = store.live_resources_for_ticket(target.id) if store.path.exists() else ()
     if registration is None and local is None:
         if subjects:
             raise EvidenceError(
@@ -176,9 +183,10 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
     }
     matches = []
     for report in reports:
-        if report.resource_generation not in current or report.workspace_head != (
+        if (live is None or report.execution_id != live.intent["execution_id"]
+                or report.resource_generation not in current or report.workspace_head != (
             local
-        ):
+        )):
             continue
         report_path = f"executions/{target.id}/{report.execution_id}.json"
         entry = source.small("ls-tree", control_head, "--", report_path).decode()

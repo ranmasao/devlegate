@@ -122,14 +122,13 @@ class TransferTransaction:
         self.progress = owner._state.get("transfer_progress") or {}
         self.identity = TransferIdentity(
             owner._state_key, self.manager.ticket_id,
-            source.intent["generation"], binding.intent["generation"],
+            source.intent["generation"], binding.intent["installation_attempt"],
             base, checkpoint, binding.intent["base"],
         )
         if (
             source.intent["execution_id"] == binding.intent["execution_id"]
-            or source.intent["generation"] != binding.intent.get(
-                "predecessor_generation",
-            )
+            or source.intent["execution_id"] != binding.intent.get("source_execution")
+            or source.intent["generation"] != binding.intent["generation"]
             or source.intent["base"] != base
             or any(source.intent[key] != binding.intent[key] for key in (
                 "path", "ref", "common", "remote", "remote_urls",
@@ -149,7 +148,8 @@ class TransferTransaction:
         progress = {**self.progress, **fields}
         self.owner._save_state(
             self.owner._state["phase"], transfer_progress=progress,
-            reserve_resource=(self.binding if "active_generation" in fields else None),
+            reserve_resource=(self.binding if "active_installation" in fields
+                              else None),
         )
         self.progress = progress
 
@@ -158,7 +158,7 @@ class TransferTransaction:
         if self.owner._stop_before_admission():
             raise ExecutionWorkspaceError("transfer paused for service shutdown")
         self.binding._validate_intent()
-        if self.binding.custody()[0] not in {"pending", "current"}:
+        if self.binding.custody()[0] != "current":
             raise ExecutionWorkspaceError("transfer target custody is superseded")
         self.source._validate_intent()
         self.require_source_retirement()
@@ -256,7 +256,7 @@ class TransferTransaction:
                 f"{self.origin} candidate refused: {result.reason}"
             )
         self.require_eligible_result(result)
-        if binding.custody()[0] != "current":
+        if not self.installation_started:
             self.require_before_install()
             create_pin(self.source, self.evidence, identity.checkpoint, replay=True)
             publish_pin(self.source, self.evidence, identity.checkpoint, replay=True)
@@ -274,10 +274,7 @@ class TransferTransaction:
                 raise ExecutionWorkspaceError("imported transfer tree differs")
 
         def require_current(*, publishing=False):
-            if publishing or binding.custody()[0] != "current":
-                self.require_before_install()
-            else:
-                self.require_assignment()
+            self.require_before_install()
             if self.transfer.observe() != result:
                 raise ExecutionWorkspaceError("candidate changed before handoff")
 
@@ -332,20 +329,51 @@ class TransferTransaction:
         ))
 
 
+class ZeroDeltaTransfer(TransferTransaction):
+    """Install the advanced target for an exact retired report-only execution."""
+
+    origin = "zero-delta retry"
+
+    def __init__(self, owner, binding, retry):
+        source = ResourceBinding.for_execution(
+            binding.manager, retry["stale_execution_id"],
+        )
+        if (retry["original_base"] != retry["worker_checkpoint"]
+                or binding.intent.get("source_execution") != retry["stale_execution_id"]
+                or binding.intent.get("transfer_origin") != origin_digest({
+                    "zero_delta_execution": retry["stale_execution_id"],
+                    "target": binding.intent["base"],
+                })):
+            raise ExecutionWorkspaceError("zero-delta installation source differs")
+        source.require_checkpoint_result(retry["worker_checkpoint"])
+        super().__init__(
+            owner, binding, source, retry["original_base"], retry["worker_checkpoint"],
+            owner._workspace_recovery_ref(binding.manager.ticket_id,
+                                          retry["stale_execution_id"]),
+        )
+
+    def require_assignment(self):
+        super().require_assignment()
+        from devlegate.active_transfer import require_control
+
+        require_control(self.owner, self.binding.intent["control"],
+                        self.identity.ticket)
+        product = self.owner._observe_product_generation(self.identity.target)
+        if not product["stable"]:
+            raise ExecutionWorkspaceError(
+                f"stale zero-delta target: {product['reason']}"
+            )
+
+
 class ReworkTransfer(TransferTransaction):
     origin = "REWORK"
 
     def __init__(self, owner, binding, provenance):
         previous = provenance["previous_execution_id"]
         installed = provenance.get("installed_source")
-        execution = installed["execution"] if installed else previous
-        source = (ResourceBinding.for_execution(binding.manager, execution)
-                  if installed else ResourceBinding.from_subject(
-                      binding.manager,
-                      binding.store(binding.manager).resource_for_generation(
-                          binding.intent["predecessor_generation"],
-                      ),
-                  ))
+        source = ResourceBinding.for_execution(
+            binding.manager, binding.intent["source_execution"],
+        )
         super().__init__(
             owner, binding, source,
             installed["base"] if installed else provenance["previous_base_head"],
@@ -479,9 +507,10 @@ class ReworkTransfer(TransferTransaction):
         )
         intent = successor.intent
         intent["transfer_origin"] = origin_digest(provenance)
-        intent["predecessor_generation"] = (
-            installed["generation"] if installed else self.source.intent["generation"]
-        )
+        if not installed:
+            intent.update(source_execution=self.source.intent["execution_id"],
+                          predecessor_execution=self.source.intent["execution_id"],
+                          source_checkpoint=identity.checkpoint)
         owner._save_state(
             "agent_pending", clear_pre_worker_generation=True, transfer_progress=None,
             admission=owner._admission_request(

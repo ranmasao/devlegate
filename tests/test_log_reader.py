@@ -52,11 +52,9 @@ def _admit_execution(
     _, revision = store.observe()
     import hashlib
 
-    generation = hashlib.sha256(execution.encode()).hexdigest()
-    current = [s for s in store.live_resources_for_ticket(ticket)
-               if store.custody(s.authorization.generation)[0] == "current"]
-    predecessor = (current[0].authorization.generation if current
-                   and current[0].authorization.generation != generation else None)
+    generation = hashlib.sha256(
+        (cycle.cycle_id if cycle else execution).encode(),
+    ).hexdigest()
     store.admit(
         {"phase": "agent_running", "execution_id": execution,
          "execution_resource_generation": generation},
@@ -65,15 +63,16 @@ def _admit_execution(
             cycle_id=cycle.cycle_id if cycle is not None else None,
         ), expected_revision=revision,
         resource=ResourceAuthorization(
-            generation, execution, ticket, "c" * 40, "/repo/.git", "/work/ticket",
-            "refs/heads/work/ticket", "origin", "/remote.git", None, False,
-            predecessor_generation=predecessor,
-        ),
+            generation, execution, ticket, "c" * 40, "/repo/.git",
+            f"/work/{ticket}/{generation}",
+            f"refs/heads/devlegate/work/{ticket}/{generation}", "origin",
+            "/remote.git", None, False,
+        ) if cycle is None else None,
     )
     # Model the completed native effect boundary; logs do not themselves grant
     # current custody, and chronology is independent of exclusive ownership.
     if store.custody(generation)[0] != "current":
-        store.settle_custody(generation, "c" * 40, predecessor=predecessor,
+        store.settle_custody(generation, "c" * 40,
                              expected_revision=store.observe()[1])
 
 

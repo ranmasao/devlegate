@@ -2161,7 +2161,7 @@ class ServiceEngine:
             conflict = progress.get("conflict")
             if (
                 self._state.get("phase") != (
-                    "idle" if progress.get("active_generation") else "agent_pending"
+                    "idle" if progress.get("active_installation") else "agent_pending"
                 )
                 or self._bound_ticket_id() != command.ticket_id
                 or self._state.get("worker_identity") is not None
@@ -3641,7 +3641,9 @@ class ServiceEngine:
                         state, admission, expected_revision=revision,
                         dispositions=dispositions,
                         resource=(resource.authorization()
-                                  if resource and admission.cycle_id is None else None),
+                                   if resource and (admission.cycle_id is None
+                                       or resource.intent.get("installation_attempt"))
+                                   else None),
                     )
                 elif reserve_resource is not None:
                     if (close_cycles or release_resources or cancel_resources
@@ -4006,8 +4008,7 @@ class ServiceEngine:
                         subprocess.CalledProcessError) as error:
                     raise WorkspacePreparationBlockedError(str(error)) from error
         if (self._state.get("phase") == "agent_pending" and isinstance(rework, dict)
-                and intent.get("transfer_origin") and queued_reset is None
-                and not intent.get("predecessor_execution")):
+                and intent.get("installation_attempt") and queued_reset is None):
             try:
                 product = self._observe_product_generation(rework["admitted_base_head"])
                 if not product["stable"]:
@@ -4885,6 +4886,11 @@ class ServiceEngine:
                     base=execution_base_head, control=str(bound_execution_control),
                     ticket_blob=ticket_blob, remote=self.remote_name,
                 )
+                if authorization is not None and authorization.is_zero_delta_retry:
+                    resource_binding.intent["transfer_origin"] = origin_digest({
+                        "zero_delta_execution": automatic_retry["stale_execution_id"],
+                        "target": execution_base_head,
+                    })
                 if (
                     authorization is not None
                     and not authorization.is_zero_delta_retry
@@ -4918,12 +4924,6 @@ class ServiceEngine:
                     else:
                         resource_binding.intent["transfer_origin"] = origin_digest(
                             rework_provenance,
-                        )
-                        resource_binding.intent["predecessor_generation"] = (
-                            (rework_provenance.get("installed_source") or {}).get(
-                                "generation",
-                            )
-                            or rework_provenance["previous_generation"]
                         )
             self._ticket_store(head=control_head, require_clean=True)
             reset_fields = {}
@@ -5072,6 +5072,7 @@ class ServiceEngine:
             (bound_execution and (
                 directive != WorkDirective.REWORK
                 or (resource_intent.get("predecessor_execution")
+                    and not resource_intent.get("installation_attempt")
                     and not reviewed_handoff)
             ))
             or resume_required
@@ -6360,6 +6361,18 @@ class ServiceEngine:
                 self, binding, rework, predecessor,
                 validated_control=plan.control.local_head,
             )
+        elif isinstance(rework, dict) and binding.intent.get("installation_attempt"):
+            workspace = ReworkTransfer(self, binding, rework).prepare()
+        elif (binding.intent.get("installation_attempt")
+              and isinstance(self._state.get("automatic_retry"), dict)):
+            from devlegate.transfer_transaction import ZeroDeltaTransfer
+
+            workspace = ZeroDeltaTransfer(
+                self, binding, self._state["automatic_retry"],
+            ).prepare()
+        elif binding.intent.get("installation_attempt"):
+            binding.require_unlaunched_install()
+            workspace = binding.require_local(clean=True)
         elif predecessor is not None:
             # Review origin is immutable context, not this generation's progress.
             # An admitted resource predecessor names the last worker generation,
@@ -8078,6 +8091,10 @@ class ServiceEngine:
                 ticket_id,
                 runner=self._git_runtime,
             )
+            subject = self._runtime_store.resource_for_generation(
+                branch.rsplit("/", 1)[-1],
+            )
+            ResourceBinding.from_subject(manager, subject)
             registrations = manager._registrations()
             resources["worktree"] = (
                 "present"
@@ -10280,7 +10297,8 @@ class ServiceEngine:
         if binding is None:
             binding = self._execution_generation_binding()
             binding._validate_intent()
-        if report.resource_generation != binding.intent["generation"]:
+        if (report.resource_generation != binding.intent["generation"]
+                or report.execution_id != binding.intent["execution_id"]):
             raise WorkflowBlockedError(
                 "execution report resource generation is missing or differs "
                 "from independent admission intent"
@@ -12262,6 +12280,10 @@ class ServiceEngine:
             self.repo, self.execution_worktree_root, admission["target_id"],
             runner=self._git_runtime,
         )
+        if resources["generation"] is not None:
+            ResourceBinding.for_generation(
+                manager, resources["execution_id"], resources["generation"],
+            )
         def persist(*, release_resources=(), **changes):
             nonlocal cleanup, retirements
             cleanup = {**cleanup, **changes}
@@ -13496,9 +13518,13 @@ class ServiceEngine:
 
     def recovery_workspace_manager(self, ticket_id: str):
         """Provide the workspace capability without exposing the coordinator."""
-        return ExecutionWorkspaceManager(
+        manager = ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
         )
+        cycle = self._runtime_store.open_cycle(ticket_id)
+        if cycle is not None:
+            ResourceBinding.for_execution(manager, cycle.execution_id)
+        return manager
 
     def normalize_stranded_execution(self, interruption: str) -> None:
         self._normalize_stranded_execution(interruption)
@@ -13538,7 +13564,7 @@ class ServiceEngine:
         if (
             not isinstance(reconciliation, dict)
             or reconciliation.get("status") not in {"pending", "resolving"}
-            or (self._state.get("transfer_progress") or {}).get("active_generation")
+            or (self._state.get("transfer_progress") or {}).get("active_installation")
         ):
             raise DevlegateError("no retained checkpoint eligible for continuation")
         ticket_id = reconciliation["ticket_id"]
