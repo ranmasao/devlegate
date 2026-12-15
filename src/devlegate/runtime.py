@@ -8010,13 +8010,15 @@ class ServiceEngine:
 
     def _retire_done_candidates(self, report, control, *, reopening=None):
         """Release exact cycle sources after DONE and independent dependency proof."""
-        def require_finished():
+        def require_finished(candidate=None):
             self._assert_cleanup_has_no_execution_dependency(
                 report, reopening=reopening,
             )
             self._prove_published_product_checkpoint(
                 report.workspace_head, integration=control,
             )
+            if candidate is not None and candidate.retirement_kind == "abandonment":
+                self._require_abandonment_remote_authority()
 
         require_finished()
         retained = False
@@ -8035,7 +8037,9 @@ class ServiceEngine:
                 self._checkpoint_candidates().retire(
                     creating_execution, kind=candidate.retirement_kind or "done",
                     control=candidate.retirement_control or control,
-                    require_consumers_finished=require_finished,
+                    require_consumers_finished=lambda candidate=candidate: (
+                        require_finished(candidate)
+                    ),
                 )
         except RuntimeStoreError as error:
             raise WorkflowBlockedError(str(error)) from error
@@ -9951,6 +9955,18 @@ class ServiceEngine:
     def _discard_has_operation_consumer(self, ticket_id):
         return ticket_id in self._discard_operation_tickets()
 
+    def _require_abandonment_remote_authority(self):
+        policy = self._git_runtime(
+            self.repo, "config", "--get", "devlegate.abandonmentRemoteAuthority",
+            check=False,
+        )
+        if policy.returncode not in {0, 1} or (
+            policy.returncode == 0 and policy.stdout.strip() != "leased"
+        ):
+            raise WorkflowBlockedError(
+                "remote requires manual authority; retained without deletion"
+            )
+
     def _retire_discard_candidates(self, execution_id, *, kind, authority):
         """Finish the native remote effect after an exact operation closes a cycle.
 
@@ -9989,6 +10005,8 @@ class ServiceEngine:
                 })
             if has_operation_consumer():
                 raise WorkflowBlockedError("candidate has an operation consumer")
+            if (candidate.retirement_kind or kind) == "abandonment":
+                self._require_abandonment_remote_authority()
 
         settled = False
         for creator in self._runtime_store.cycle_candidates(execution_id):
@@ -11006,17 +11024,11 @@ class ServiceEngine:
     ) -> int:
         self._foreground_abort_requested = False
         self._service_shutdown.clear()
-        if stop_event is not None and not once:
-            threading.Thread(
-                target=self._wake_when_stopped,
-                args=(stop_event,),
-                name="devlegate-stop-wake",
-                daemon=True,
-            ).start()
         authority = (
             nullcontext(lock_handle) if lock_handle is not None else self._lock()
         )
-        with self._stop_context(stop_event), authority:
+        with self._stop_watcher(stop_event if not once else None), \
+                self._stop_context(stop_event), authority:
             self._publish_service_snapshot(lifecycle="polling", worker_running=False)
             while True:
                 if self._lifecycle_exit_ready():
@@ -11245,9 +11257,34 @@ class ServiceEngine:
             _log(f"workflow blocked: {message}")
         self._workflow_blocker_fingerprint = fingerprint
 
-    def _wake_when_stopped(self, stop_event: threading.Event) -> None:
-        stop_event.wait()
-        self.wake()
+    @contextmanager
+    def _stop_watcher(self, stop_event: threading.Event | None):
+        """The polling invocation owns its watcher, including exceptional exits."""
+        finished = threading.Event()
+        watcher = None
+        if stop_event is not None:
+            watcher = threading.Thread(
+                target=self._wake_when_stopped,
+                args=(stop_event, finished),
+                name="devlegate-stop-wake",
+                daemon=True,
+            )
+            watcher.start()
+        try:
+            yield
+        finally:
+            finished.set()
+            if watcher is not None:
+                watcher.join()
+
+    def _wake_when_stopped(
+        self, stop_event: threading.Event, finished: threading.Event,
+    ) -> None:
+        while not finished.is_set():
+            if stop_event.wait(.05):
+                if not finished.is_set():
+                    self.wake()
+                return
 
     def _wait_for_service_event(
         self, stop_event: threading.Event, timeout: int
@@ -12366,16 +12403,7 @@ class ServiceEngine:
         ), resources["generation"])
 
         def delete_remote(ref, observed):
-            policy = self._git_runtime(
-                self.repo, "config", "--get", "devlegate.abandonmentRemoteAuthority",
-                check=False,
-            )
-            if policy.returncode not in {0, 1} or (
-                policy.returncode == 0 and policy.stdout.strip() != "leased"
-            ):
-                raise EvidenceError(
-                    "remote requires manual authority; retained without deletion"
-                )
+            self._require_abandonment_remote_authority()
             removed = push_refs(
                 self.repo, self.remote_name, f":{ref}",
                 options=(f"--force-with-lease={ref}:{observed}",),

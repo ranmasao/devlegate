@@ -13,6 +13,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository
@@ -29,7 +30,7 @@ jobs:
         run: ./dev setup
 
       - name: Run tests with coverage
-        run: ./dev coverage -n 4 --dist=worksteal
+        run: ./dev coverage -n 4 --dist=worksteal -vv -o faulthandler_timeout=120 --durations=30
 
       - name: Generate coverage badge payload
         run: |

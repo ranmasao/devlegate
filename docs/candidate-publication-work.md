@@ -1,14 +1,14 @@
-# Immutable candidate publication — transitional implementation
+# Immutable candidate publication — implementation boundary
 
-**This is incomplete production cutover work.** `ServiceEngine` now publishes
+`ServiceEngine` publishes
 immutable candidates through its actual owner state-write lock and revision CAS.
 Normal/restart publication, committed source attribution, immediate G3 delivery,
 same-base REWORK and DONE/RESET/DROP/abandonment candidate retirement use native
 relations. The
 mutable work-branch/ACK producer, upstream-slot readers and transfer predecessor-push
-producer are removed. Remaining lifecycle fixtures, mixed-disposition owner proof
-and final whole-assignment validation are not complete; this is not a completed
-milestone.
+producer are removed. Candidate effect tests, actual owner lifecycle regressions
+and the cost comparison below cover different proof boundaries; none substitutes
+for independent project validation on the exact reviewed checkpoint.
 
 ## Implemented native boundary
 
@@ -158,6 +158,10 @@ not canonical observations. Neither case publishes another report or decision.
   cleanup. Mutable remote work refs are foreign observations only: admission or
   cleanup holds without adopting/deleting them. Independent reconciliation pins
   retain their exact generation/worker/publication and conditional-delete proofs.
+  The existing abandonment remote-authority policy gates both candidate deletion
+  and independent remote pin deletion, including idle restart replay. Manual or
+  invalid policy retains the candidate without authorizing retirement; an explicit
+  correction to leased authority can finish the same exact terminal subject.
 - `ReworkTransfer.require_source` checks the exact retained report/candidate as
   well as independent local source, worker-retirement and source-pin proofs.
   Installed transfer C remains an installation fact, not a review candidate.
@@ -214,9 +218,8 @@ not canonical observations. Neither case publishes another report or decision.
 
 ## Historical admitted producer/consumer audit
 
-This table was the pre-cutover inventory. Its producer/receipt rows are historical;
-the connected replacements above supersede them. The outstanding consumer list
-below describes remaining work.
+This table is the pre-cutover inventory. Its producer/receipt rows are historical;
+the connected replacements above supersede them.
 
 | Existing authority/effect | Actual production path | Necessary replacement |
 | --- | --- | --- |
@@ -253,11 +256,9 @@ below describes remaining work.
   Terminal product ancestry can retain sufficient endpoints after exact DONE;
   it does not prove availability of every older intermediate source.
 
-Advanced-base reconciliation, cleanup cohort replay and independent source export
-have connected real-owner regressions. Remaining verification includes mixed
-terminal consumers/reopening and independent inspection retention at the owner
-boundary, plus obsolete mutable-publication fixture conversion. No workspace
-formation change has been established as necessary.
+Advanced-base reconciliation, cleanup cohort replay, mixed terminal consumers,
+reopening and independent source export/inspection have connected real-owner
+regressions. Local workspace formation remains the existing independent boundary.
 
 ## Validation evidence and limits
 
@@ -291,9 +292,9 @@ ACK-pin intents are retired. Their current replacements exercise create-only
 candidate leases, exact pending intent/result settlement, native SQL identity
 constraints, actual checkpoint/worker proofs and foreign-source containment.
 Owner cleanup projection tests with withheld native eligibility do not claim to
-admit a real mixed-disposition consumer; the remaining owner proof is still listed
-above. Existing snapshot and local retirement/WIP regressions retain their own
-current admission, custody and conditional-ref boundaries.
+admit a real mixed-disposition consumer; the separate real owner cases above
+provide that proof. Existing snapshot and local retirement/WIP regressions retain
+their own current admission, custody and conditional-ref boundaries.
 
 Reproduce the candidate boundary and existing native relation checks with:
 
@@ -333,6 +334,53 @@ not successful validation: the reviewer still assesses the completed required
 job on the exact reviewed SHA. Runtime never dispatches CI. The disposable
 candidate regression verifies ordinary `ls-remote` branch visibility. No hosted
 CI run was requested, invoked or monitored.
+
+### Forced-stop and watcher lifecycle regressions
+
+The IPC publication fixture runs a real changed worker checkpoint against a bare
+remote. Its post-receive barrier is the candidate branch creation itself, after
+native create intent and worker retirement. The test owner admits graceful then
+forced stop while Git is outstanding, injects uncertain candidate observation,
+and checks the durable publishing stage and lifecycle receipt. Restart confirms
+the same native candidate/source and committed report locator without another
+candidate push or worker launch. Mutable work and publication ACK refs must be
+absent. A disposable service process reports exceptions over a pipe; client
+assertions stay on the test owner. Barrier release and bounded exact-process
+join/terminate/kill run even on client, missing-effect and cleanup failures.
+The adjacent scheduler-Git fixture uses the same bounded harness.
+
+Multistage CLI recovery waits allow 30 seconds for exact delivery followed by a
+distinct dependent execution, or transfer installation followed by successor
+worker/checkpoint/lifecycle publication. Their predicates still require the real
+final effect; a deadline is not a successful settlement. Startup assertions stay
+inside service teardown protection. When backgrounding local coverage, preserve
+normal signal dispositions: plain `nohup` can pass ignored SIGINT to subprocesses,
+invalidating both log-follower interruption and worker graceful-signal assertions.
+That invocation artifact does not justify changing their expected signal results.
+
+The former stop watcher waited indefinitely on a caller-owned event, including
+when polling returned through an IPC lifecycle request or raised without setting
+that event. That was a production invocation-lifetime leak, not just a fixture
+thread: both ordinary events and the host's `ShutdownIntent` used that path.
+The polling context now owns a separate finished event and joins its watcher on
+every exit; its bounded event waits leave legitimate live service waits intact.
+Regressions cover signal-event, lifecycle and exceptional exits without setting
+the caller's event merely to retire the watcher.
+
+Retired publication references in current tests assert absence or construct
+foreign remote work refs to prove refusal. Local work-ref assertions still prove
+workspace/custody safety. Transfer, reconciliation and discard pins retain their
+independent source/inspection consumers; they are not candidate aliases or ACKs.
+CLI identity tests validate missing and malformed current fields and contradictory
+worker attribution. Worker-retirement tests observe the committed report locator
+and exact native candidate, preserving containment, sentinel and original-claim
+checks rather than assuming a remote workspace branch.
+
+The CI check job retains its complete coverage/test selection, triggers and badge
+restrictions. Verbose node IDs, 120-second faulthandler diagnostics and slow-test
+durations identify a stalled boundary. Its 60-minute job timeout gives headroom
+over the previously observed approximately 26-minute hosted run while bounding
+failure substantially below the platform's six-hour default.
 
 The [disposable owner comparison](candidate-protocol-costs.md) now measures actual
 BASE/replacement publication, H=A, reuse, advanced-base transfer, exact delivery,

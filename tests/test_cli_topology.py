@@ -2904,7 +2904,11 @@ def test_real_service_product_movement_during_downtime_blocks_stale_publish(
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         service.restart()
         service.wait_for(
-            lambda: review.is_file() and _disk_state(config)["phase"] == "idle"
+            lambda: review.is_file() and _disk_state(config)["phase"] == "idle",
+            # Transfer installation, successor worker/checkpoint and exact
+            # lifecycle publication use the same bounded recovery budget as
+            # the neighboring multistage service cases.
+            timeout=30,
         )
         reports = ExecutionReportStore(engine.control_worktree).list("T-1")
         assert len(reports) == 1

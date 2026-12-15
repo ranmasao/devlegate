@@ -712,10 +712,10 @@ def test_remote_execution_ref_move_is_blocked_before_cleanup(tmp_path):
     )
 
 
-def test_remote_execution_ref_move_during_leased_delete_is_preserved(
+def test_foreign_remote_work_ref_is_never_a_cleanup_deletion_subject(
     tmp_path, monkeypatch
 ):
-    """A remote ref changed after observation must survive cleanup."""
+    """Local custody cannot authorize deleting an ordinary remote work ref."""
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
@@ -735,46 +735,16 @@ def test_remote_execution_ref_move_during_leased_delete_is_preserved(
     )
     manager.retire(workspace, base)
 
-    (working / "remote-delete-race.txt").write_text("moved\n")
-    git(working, "add", "remote-delete-race.txt")
-    assert (
-        git(
-            working,
-            "-c",
-            "user.name=Test User",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-m",
-            "move remote disposable ref during delete",
-        ).returncode
-        == 0
-    )
-    moved = git(working, "rev-parse", "HEAD").stdout.strip()
     original_runtime = engine._git_runtime
-    moved_during_delete = False
 
-    def interleave(repo, *args, **kwargs):
-        nonlocal moved_during_delete
-        if args[0] == "push" and f":refs/heads/{manager.branch}" in args:
-            assert (
-                git(
-                    working,
-                    "push",
-                    "--force",
-                    "origin",
-                    f"{moved}:refs/heads/{manager.branch}",
-                ).returncode
-                == 0
-            )
-            moved_during_delete = True
+    def refuse_push(repo, *args, **kwargs):
+        assert args[0] != "push", "cleanup attempted unauthorized remote mutation"
         return original_runtime(repo, *args, **kwargs)
 
-    monkeypatch.setattr(engine, "_git_runtime", interleave)
+    monkeypatch.setattr(engine, "_git_runtime", refuse_push)
     with pytest.raises(WorkflowBlockedError, match="unowned remote workspace ref"):
         engine._retire_execution_refs(manager.branch, base)
 
-    assert not moved_during_delete
     assert resolve_commit(working, f"refs/heads/{manager.branch}") is None
     assert (
         git(
@@ -1215,7 +1185,6 @@ def test_retirement_restart_restores_occupied_ref_after_delete_crash(
             "changed_paths": "",
             "execution_id": "live-execution",
             "execution_base_head": head,
-            "execution_remote_head": None,
             "execution_branch": "devlegate/work/T-2",
             "execution_path": str(engine.execution_worktree_root / "work/T-2"),
         }
@@ -2224,7 +2193,6 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
             "changed_paths": "",
             "execution_id": "live-execution",
             "execution_base_head": checkpoint,
-            "execution_remote_head": None,
             "execution_branch": "devlegate/work/T-2",
             "execution_path": str(engine.execution_worktree_root / "work/T-2"),
             "worker_identity": {

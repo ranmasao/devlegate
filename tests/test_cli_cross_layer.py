@@ -313,8 +313,8 @@ def test_accepted_integration_blocks_dependent_worker_after_product_publication(
         command=_recovery_driver(config, "integration_product_after_effect"),
     )
     service.start()
-    service.wait_ready()
     try:
+        service.wait_ready()
         _wait_process_death(service)
         assert attempts.read_text().splitlines() == ["attempt"]
         assert isinstance(_disk_state(config).get("delivery"), dict)
@@ -322,7 +322,11 @@ def test_accepted_integration_blocks_dependent_worker_after_product_publication(
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         service.restart()
         service.wait_for(
-            lambda: (engine.control_worktree / "kanban/review/T-2.md").is_file()
+            lambda: (engine.control_worktree / "kanban/review/T-2.md").is_file(),
+            # Recover exact DONE, then admit/run/publish a distinct dependent
+            # execution. This is the bounded multistage recovery budget, not a
+            # latency assertion about those Git/SQLite effects under coverage.
+            timeout=30,
         )
         assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
         assert not isinstance(_disk_state(config).get("delivery"), dict)
@@ -627,7 +631,6 @@ def test_modern_bound_execution_requires_every_identity_field(phase):
         "execution_branch": "devlegate/work/T-1",
         "execution_path": "/state/work/T-1",
         "execution_id": "attempt-1",
-        "execution_remote_head": None,
         "worker_identity": None,
     }
     for field in (
@@ -635,10 +638,22 @@ def test_modern_bound_execution_requires_every_identity_field(phase):
         "execution_branch",
         "execution_path",
         "execution_id",
-        "execution_remote_head",
     ):
         incomplete = {key: value for key, value in state.items() if key != field}
         with pytest.raises(
             DevlegateError, match="execution workspace binding|selected ticket binding",
         ):
             Devlegate._validate_state_invariant(incomplete)
+        for invalid in (None, "", 42):
+            malformed = {**state, field: invalid}
+            with pytest.raises(
+                DevlegateError,
+                match="execution workspace binding|selected ticket binding",
+            ):
+                Devlegate._validate_state_invariant(malformed)
+    contradictory = {**state, "worker_identity": {
+        "execution_id": "another-execution", "pid": 1, "pgid": 1, "sid": 1,
+        "boot_id": "boot", "start_time": 0,
+    }}
+    with pytest.raises(DevlegateError, match="worker identity does not match"):
+        Devlegate._validate_state_invariant(contradictory)

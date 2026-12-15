@@ -152,9 +152,20 @@ def test_leader_exit_retires_exact_boundary_before_publication(
             assert report.result.claim.summary == "original claim"
             published = git(
                 engine.repo, "ls-remote", "origin",
-                f"refs/heads/{report.execution_branch}",
+                report.publication_ref,
             ).stdout.split()
             assert published[0] == report.workspace_head
+            source = engine._runtime_store.execution_source(execution_id)
+            candidate = engine._runtime_store.candidate(source.candidate_execution)
+            assert source.checkpoint == report.workspace_head
+            assert candidate.confirmed
+            assert candidate.ref == report.publication_ref
+            assert candidate.checkpoint == report.workspace_head
+            assert not git(
+                engine.repo, "ls-remote", "origin",
+                f"refs/heads/{report.execution_branch}",
+                "refs/devlegate/publication/*",
+            ).stdout
             assert git(
                 engine.repo, "show", f"{report.workspace_head}:original-worker-change",
             ).stdout == "original claim\n"

@@ -866,7 +866,6 @@ def test_unbound_preworker_state_cannot_adopt_product_descendant(
         "execution_branch": manager.branch,
         "execution_path": str(manager.path),
         "execution_id": "pending-transition",
-        "execution_remote_head": None,
         "worker_identity": None,
     }
     devlegate._runtime_store.replace(unadmitted_state)

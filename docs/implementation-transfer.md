@@ -126,8 +126,10 @@ conflict needs its own confirmation. A stale target or assignment blocks handoff
 and keeps the candidate. A gitlink conflict cannot be resolved by source edits.
 In either origin, `devlegate reset T-1` can explicitly discard a waiting
 transfer before installation if the exact source generation is safe to retire.
-For active reconciliation this includes an absent upstream or one still at H;
-an upstream at an older checkpoint is not reset authority. Reset refusal leaves
+For active reconciliation this includes exact native candidate intent/availability
+and independent source/worker/custody proofs. An absent unexecuted create intent
+can be cancelled; a confirmed disappeared/replaced candidate cannot be recreated
+or treated as reset authority. Reset refusal leaves
 the conflict and checkpoint available for inspection. A successful
 technical resolution requires worker validation: REWORK injects the bound
 review, while active update-base admits RESUME on B with a fresh execution ID.
@@ -138,19 +140,18 @@ Before local installation, the owner pins H locally and publishes immutable
 evidence. The exact pending logical custody subject binds C to the source before
 effects; observed source retirement, conditional ref update and native target
 materialization precede the transactional custody switch. Actual execution
-admission remains separate. No inode reservation or generation lock is used. A remote
-predecessor replacement is lease guarded. Replay can settle an exact observed
-remote outcome only with the corresponding independent publication intent.
+admission remains separate. No inode reservation or generation lock is used.
+Installation changes local custody, not a mutable remote publication slot.
 
 The serialized owner advances proved reconciliation before ordinary scheduling.
 Same-base active reconciliation retakes the checkpoint/publication path. A
 renewed forward product advance before publication preserves H for transfer;
 an already admitted publication settles its exact journal before that transfer.
 A linear product advance can fast-forward the clean product checkout to the fresh
-remote HEAD, then admit that exact agreed target. A published execution ref
-may be replaced only by a transfer retaining its source and proving the exact
-owned ref and predecessor lease. The binding's origin digest and transfer
-progress record that authority before execution-ref effects. A same-parent
+remote HEAD, then admit that exact agreed target. An immutable review candidate
+is retained while transfer still needs it. The independently pinned source,
+binding's origin digest and transfer progress prove local installation authority
+before execution-ref effects. A same-parent
 replacement or non-linear descendant requires `reconcile authorize-product`
 with the exact pending execution and agreed local/remote product commit.
 Arbitrary product rewrites are not eligible. The zero-delta automatic retry
@@ -170,23 +171,15 @@ install with no worker launch. Missing launch metadata alone is not that proof.
 The owner advances one transaction per pass and
 does not schedule a worker against a stale target.
 
-Checkpoint publication uses an atomic Git push of the leased execution ref and
-an exclusive `refs/devlegate/publication/<ticket>/<execution>` acknowledgement.
-Normal publication and crash replay share one authority guard over the current
-generation, valid durable start HEAD, retired workers on every launched handoff
-generation, report identity, checkpoint result receipt and handoff-proved
-upstream predecessor. An installed transfer that never launched a worker proves
-its install instead. The pin is created only after those proofs and the fresh
-remote observation succeed. A pending publication repeats the exact intent and
-the durable marker acknowledgement intent, and the observed remote pair is
-classified before replay. If the current generation already has a receipted
-publication, recovery recognizes that
-exact checkpoint from the receipt and proceeds to lifecycle without another push.
-A lost local receipt can be recovered only from the independent records and both
-remote refs, not from a matching branch SHA alone. The guard observes upstream
-once at the effect boundary and does not add a second authority `ls-remote`
-after the checkpoint receipt proof. The remote must support atomic pushes;
-partial or contradictory evidence leaves the service blocked.
+Checkpoint publication uses the native immutable
+[candidate protocol](candidate-publication-work.md). Normal publication and crash
+replay retain the current generation, durable start HEAD, worker retirement,
+report identity and checkpoint receipt proofs. Before a create-only push, the
+owner records exact H/ref intent and execution attribution after observing absence.
+An exact remote H can settle a lost result only with that committed intent.
+Confirmed disappearance or replacement blocks; it never permits recreation.
+No remote execution-branch update or acknowledgement ref is produced. Transfer
+source/installation pins remain independent and do not become candidate authority.
 
 ### Clean upgrade boundary
 
@@ -195,7 +188,7 @@ rewrite (including its follow-up revalidation), pending REWORK, or worker/lifecy
 recovery with the runtime that admitted it before upgrading. Do not delete
 journals, repair native rebase state, or recreate bindings by hand. The new owner
 does not migrate old transfer progress or publish a retained checkpoint without
-its report, independent generation proof, and exact upstream predecessor.
+its report, independent generation proof, and retained exact source attribution.
 Immutable reports, evidence pins, and settled resource
 journals remain usable as historical evidence, including older REWORK predecessor
 records and receipted rewrite, rollback, and rewrite-publication operations.

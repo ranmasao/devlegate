@@ -21,9 +21,9 @@ relocation is a separate obligation.
 
 ## Authority and effect boundaries
 
-The immutable candidate cutover is in progress; see
-[candidate publication](candidate-publication-work.md) for connected production
-paths and outstanding consumers. Fresh schema 13 refuses older/provisional state
+See [candidate publication](candidate-publication-work.md) for the immutable
+candidate authority, connected production paths and independent retained consumers.
+Fresh schema 13 refuses older/provisional state
 without conversion. Candidate source availability is distinct from workspace
 custody: ordinary checkpoint publication creates no mutable remote work branch
 and no acknowledgement ref. Resource authorization retains the configured remote

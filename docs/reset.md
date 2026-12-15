@@ -63,9 +63,12 @@ scheduler activation. A managed cancellation uses the existing bounded graceful
 termination and containment escalation. An unproved retirement holds scheduling
 closed. Resource retirement writes a stage before each effect and reobserves
 exact postconditions before advancing. It removes at most one independently
-bound worktree, one local ticket ref by expected-old CAS, and one exact upstream
-ref by lease. Immutable report/review records, code pins and generation receipts
-are retained. At most one new local immutable execution code pin is created if
+bound worktree and one local ticket ref by expected-old CAS. Native cycle discard
+then authorizes conditional expected-H deletion of each eligible cycle candidate,
+after its required consumers finish. Remote workspace branches are never owned
+deletion subjects. Immutable report/review records, code pins, candidate/source
+attribution and generation receipts are retained. At most one new local immutable
+execution code pin is created if
 the old generation does not already have one. Remote observation failure never
 means absence.
 
@@ -85,8 +88,11 @@ execution evidence; committed code pins and immutable records are preserved.
 Unknown nested repositories, special files (such as sockets and FIFOs), mount
 boundaries, symlinked Git administration, Git administrative locks, changed
 submodule HEAD or foreign module administration remain specific blockers.
-Uncertain creation/publication and ambiguous resource bindings also hold
-retirement closed. A separate historical worktree namespace is not allocated to
+Unknown or conflicting creation/publication observations and ambiguous resource
+bindings also hold retirement closed. A committed pending candidate create can
+settle an exact lost result or cancel an observed unexecuted absent intent; a
+confirmed missing/replaced candidate is a contradiction. A separate historical
+worktree namespace is not allocated to
 bypass those blockers. Repair must preserve evidence and the exact admitted
 resource identity, then repeat the same reset command. These are runtime safety
 blockers, not additional workflow eligibility rules. File validation is linear

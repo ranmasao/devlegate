@@ -3,10 +3,13 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Real owner-thread handoff, mutation admission, and receipt semantics."""
 
+import multiprocessing
 import os
 import shlex
 import signal
 import subprocess
+import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
 from _ipc_support import (
@@ -39,8 +42,106 @@ from _ipc_support import running_server as running_server
 
 import devlegate.runtime as runtime
 from devlegate.execution_containment import DeterministicContainmentProvider
+from devlegate.execution_result import ExecutionReportStore
 from devlegate.execution_workspace import ExecutionWorkspaceManager
 from devlegate.runtime_store import RuntimeStoreError
+
+
+@contextmanager
+def disposable_service(engine, *, release=lambda: None):
+    """Keep client assertions on the test owner; bound every service exit path."""
+    context = multiprocessing.get_context("fork")
+    reader, writer = context.Pipe(duplex=False)
+
+    def serve():
+        reader.close()
+        try:
+            writer.send((daemon.run_service(engine), None))
+        except BaseException:
+            writer.send((None, traceback.format_exc()))
+        finally:
+            writer.close()
+
+    process = context.Process(target=serve)
+    process.start()
+    writer.close()
+    try:
+        yield process, reader
+    finally:
+        try:
+            release()
+        finally:
+            process.join(5)
+            if process.is_alive():
+                process.terminate()
+                process.join(5)
+            if process.is_alive():
+                process.kill()
+                process.join(5)
+            reader.close()
+            assert not process.is_alive(), "disposable service survived exact cleanup"
+            process.close()
+
+
+@pytest.mark.parametrize("failure", ["client", "missing-effect", "cleanup"])
+def test_disposable_service_bounds_failed_client_and_cleanup(
+    tmp_path, monkeypatch, short_state_dir, failure,
+):
+    engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
+    # A legitimate live wait must be cleaned up even if the client never stops it.
+    monkeypatch.setattr(engine, "run_iteration", lambda *_: 0)
+    started = time.monotonic()
+
+    def release():
+        if failure == "cleanup":
+            raise RuntimeError("cleanup failed")
+
+    with pytest.raises(RuntimeError, match=failure):
+        with disposable_service(engine, release=release) as (process, _):
+            assert process.is_alive()
+            if failure == "missing-effect":
+                assert not threading.Event().wait(.05)
+            if failure != "cleanup":
+                raise RuntimeError(failure)
+    assert time.monotonic() - started < 16
+
+
+@pytest.mark.parametrize("exit_path", ["stop", "lifecycle", "exception"])
+def test_polling_retires_owned_stop_watcher(
+    tmp_path, monkeypatch, short_state_dir, exit_path,
+):
+    engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
+    stop = threading.Event()
+    before = set(threading.enumerate())
+
+    def iteration():
+        [watcher] = [
+            thread for thread in threading.enumerate()
+            if thread not in before and thread.name == "devlegate-stop-wake"
+        ]
+        assert watcher.is_alive()
+        assert not stop.is_set()
+        if exit_path == "exception":
+            raise RuntimeError("exceptional polling exit")
+        if exit_path == "lifecycle":
+            engine.request_lifecycle("stop", "watcher-stop")
+        else:
+            stop.set()
+        return 0
+
+    monkeypatch.setattr(engine, "run_iteration", iteration)
+    started = time.monotonic()
+    if exit_path == "exception":
+        with pytest.raises(RuntimeError, match="exceptional polling exit"):
+            engine.serve(stop)
+    else:
+        assert engine.serve(stop) == 0
+    assert time.monotonic() - started < 5
+    assert stop.is_set() == (exit_path == "stop")
+    assert not [
+        thread for thread in threading.enumerate()
+        if thread not in before and thread.name == "devlegate-stop-wake"
+    ]
 
 
 @pytest.mark.parametrize("pause_at", ["validation", "receipt"])
@@ -378,40 +479,57 @@ def test_force_admitted_during_scheduler_git_but_cannot_finish_before_git(
     engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
     fifo = tmp_path / "scheduler-input"
     os.mkfifo(fifo)
-    entered = threading.Event()
-    evidence = []
+    entered = tmp_path / "scheduler-entered"
+    evidence = tmp_path / "scheduler-result"
+    pipe_fd = None
 
     def iteration():
-        entered.set()
+        entered.touch()
         result = engine._git_runtime(engine.repo, "hash-object", str(fifo))
-        evidence.append(result.stdout.strip())
+        evidence.write_text(result.stdout.strip())
         return 0
 
     monkeypatch.setattr(engine, "run_iteration", iteration)
 
-    def client():
-        assert entered.wait(5)
-        # Open blocks until the real Git child has opened its input.
-        with fifo.open("wb") as pipe:
-            started = time.monotonic()
-            graceful = request(engine.ipc_socket_path, "git-stop", "stop").result
-            forced = request(
-                engine.ipc_socket_path, "git-force", "stop", {"force": True},
-            ).result
-            evidence.append((graceful, forced, time.monotonic() - started))
-            assert engine._locator.daemon_authority_present()
-            assert not (engine._locator.state_dir / "lifecycle").exists()
-            pipe.write(b"scheduler Git still owns its input\n")
+    def release():
+        nonlocal pipe_fd
+        if pipe_fd is not None:
+            os.close(pipe_fd)
+            pipe_fd = None
+        else:
+            # Unblock an already waiting Git reader even after client failure.
+            fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+            os.close(fd)
 
-    thread = threading.Thread(target=client)
-    thread.start()
-    assert daemon.run_service(engine) == 0
-    thread.join(5)
-    assert not thread.is_alive()
-    (graceful, forced, elapsed), git_result = evidence
+    with disposable_service(engine, release=release) as (service, result):
+        deadline = time.monotonic() + 5
+        while not entered.exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert entered.exists()
+        while pipe_fd is None and time.monotonic() < deadline:
+            try:
+                pipe_fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                time.sleep(.01)
+        assert pipe_fd is not None, "Git did not open its FIFO before deadline"
+        started = time.monotonic()
+        graceful = request(engine.ipc_socket_path, "git-stop", "stop").result
+        forced = request(
+            engine.ipc_socket_path, "git-force", "stop", {"force": True},
+        ).result
+        elapsed = time.monotonic() - started
+        assert engine._locator.daemon_authority_present()
+        assert not (engine._locator.state_dir / "lifecycle").exists()
+        assert not result.poll()
+        os.write(pipe_fd, b"scheduler Git still owns its input\n")
+        release()
+        assert result.poll(10)
+        status, error = result.recv()
+        assert error is None, error
+        assert status == 0
     assert graceful["request_id"] == forced["request_id"] == "git-stop"
     assert forced["force"] is True
-    assert len(git_result) == 40
+    assert len(evidence.read_text()) == 40
     assert not engine._locator.daemon_authority_present()
     print(f"scheduler Git: graceful + force admission {elapsed:.3f}s before Git exit")
 
@@ -426,58 +544,92 @@ def test_force_during_git_publication_preserves_unknown_effect_for_exact_replay(
     release = tmp_path / "publication-release"
     hook.write_text(
         "#!/bin/sh\nwhile read old new ref; do\n"
-        "case $ref in refs/devlegate/publication/*)\n"
+        "case $ref in refs/heads/devlegate/candidate/*)\n"
         f"touch {shlex.quote(str(effect))}\n"
-        f"while ! test -e {shlex.quote(str(release))}; do sleep .01; done;;\n"
+        "attempt=0\n"
+        f"while ! test -e {shlex.quote(str(release))}; do\n"
+        "attempt=$((attempt + 1)); test $attempt -lt 1000 || exit 1\n"
+        "sleep .01; done;;\n"
         "esac\ndone\n"
     )
     hook.chmod(0o755)
 
-    def worker(workspace, *_args, **_kwargs):
-        (workspace.path / "effect.txt").write_text("one exact checkpoint\n")
-        return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
-
-    monkeypatch.setattr(engine._workers, "run", worker)
+    launches = tmp_path / "publication-worker-launches"
+    worker = tmp_path / "publication-worker"
+    worker.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "assert sys.stdin.buffer.read()\n"
+        f"with open({str(launches)!r}, 'a') as log: print(os.getpid(), file=log)\n"
+        "pathlib.Path('effect.txt').write_text('one exact checkpoint\\n')\n"
+        "claim = dict(outcome='completed', summary='done', "
+        "remaining=[], questions=[])\n"
+        "print(json.dumps(dict(type='tool_use', part=dict(type='tool', "
+        "tool='devlegate_report', state=dict(status='completed', input=claim)))))\n"
+    )
+    worker.chmod(0o755)
+    monkeypatch.setattr(engine._workers, "opencode_bin", str(worker))
     run_git = engine._git_runtime
 
     def lose_observation(repo, *args, **kwargs):
         if release.exists() and args[0] == "ls-remote" and any(
-            arg.startswith("refs/devlegate/publication/") for arg in args
+            arg.startswith("refs/heads/devlegate/candidate/") for arg in args
         ):
             return subprocess.CompletedProcess(args, 1, "", "lost observation")
         return run_git(repo, *args, **kwargs)
 
     monkeypatch.setattr(engine, "_git_runtime", lose_observation)
-    admitted = []
-
-    def client():
-        try:
-            deadline = time.monotonic() + 20
-            while not effect.exists() and time.monotonic() < deadline:
-                time.sleep(.01)
-            assert effect.exists()
-            started = time.monotonic()
-            stop = request(engine.ipc_socket_path, "publish-stop", "stop").result
-            force = request(
-                engine.ipc_socket_path, "publish-force", "stop", {"force": True},
-            ).result
-            admitted.append((stop, force, time.monotonic() - started))
-            assert engine._locator.daemon_authority_present()
-        finally:
-            release.touch()
-
-    thread = threading.Thread(target=client)
-    thread.start()
-    assert daemon.run_service(engine) == 0
-    thread.join(5)
-    (stop, force, elapsed), = admitted
+    with disposable_service(engine, release=release.touch) as (service, result):
+        deadline = time.monotonic() + 20
+        while not effect.exists() and time.monotonic() < deadline:
+            assert service.is_alive(), "service exited before candidate creation"
+            time.sleep(.01)
+        assert effect.exists(), "real candidate create barrier was not reached"
+        wal = engine._runtime_store.load()
+        execution_id = wal["execution_id"]
+        candidate = engine._runtime_store.candidate(execution_id)
+        source = engine._runtime_store.execution_source(execution_id)
+        assert candidate is not None and not candidate.confirmed
+        assert source.candidate_execution == execution_id
+        assert source.checkpoint == candidate.checkpoint
+        [leader] = launches.read_text().splitlines()
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(leader), 0)
+        assert wal["worker_identity"] is None
+        assert (Path(wal["execution_path"]) / "effect.txt").read_text() == (
+            "one exact checkpoint\n"
+        )
+        observed = git(engine.repo, "ls-remote", "origin", candidate.ref).stdout.split()
+        assert observed[0] == candidate.checkpoint
+        started = time.monotonic()
+        stop = request(engine.ipc_socket_path, "publish-stop", "stop").result
+        force = request(
+            engine.ipc_socket_path, "publish-force", "stop", {"force": True},
+        ).result
+        elapsed = time.monotonic() - started
+        assert elapsed < 3
+        assert engine._locator.daemon_authority_present()
+        assert not result.poll(), "owner exited while Git still outstanding"
+        release.touch()
+        assert result.poll(15), "publication service did not settle its stop"
+        status, error = result.recv()
+        assert error is None, error
+        assert status == 0
+        service.join(5)
+        assert not service.is_alive()
     assert stop["request_id"] == force["request_id"] == "publish-stop"
     assert force["force"] is True
     wal = engine._runtime_store.load()
     assert wal["execution_stage"] == "publishing"
     assert not wal.get("manual_retry_required")
-    ref = f"refs/heads/{wal['execution_branch']}"
+    ref = candidate.ref
     published = git(engine.repo, "ls-remote", "origin", ref).stdout.split()[0]
+    assert published == candidate.checkpoint
+    assert engine._runtime_store.candidate(execution_id) == candidate
+    assert not git(
+        engine.repo, "ls-remote", "origin", f"refs/heads/{wal['execution_branch']}",
+        "refs/devlegate/publication/*",
+    ).stdout
     outcome = cli.read_lifecycle_receipt(
         engine._locator, instance_id=stop["instance_id"], request_id=stop["request_id"],
     )
@@ -498,6 +650,16 @@ def test_force_during_git_publication_preserves_unknown_effect_for_exact_replay(
     monkeypatch.setattr(recovered, "_git_runtime", trace_replay)
     assert run_test_iteration(recovered) == 0
     assert recovered._runtime_store.load()["phase"] == "idle"
+    settled = recovered._runtime_store.candidate(execution_id)
+    assert settled.confirmed
+    assert settled.checkpoint == published
+    assert recovered._runtime_store.execution_source(execution_id) == source
+    [report] = ExecutionReportStore(recovered.control_worktree).list("T-1")
+    assert report.execution_id == execution_id
+    assert report.workspace_head == published
+    assert report.publication_ref == ref
+    assert report.publication_remote == remote
+    assert launches.read_text().splitlines() == [leader]
     assert all(ref not in arg for args in pushes for arg in args)
     assert git(engine.repo, "ls-remote", "origin", ref).stdout.split()[0] == published
     print(f"stalled publication: graceful + force admission {elapsed:.3f}s")

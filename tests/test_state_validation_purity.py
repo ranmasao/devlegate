@@ -74,7 +74,6 @@ from devlegate.runtime_state_validation import validate_state_invariant
                 "execution_branch": "b",
                 "execution_path": "p",
                 "execution_id": "E",
-                "execution_remote_head": None,
                 "worker_identity": None,
             },
             None,
@@ -90,7 +89,6 @@ from devlegate.runtime_state_validation import validate_state_invariant
                 "execution_branch": "b",
                 "execution_path": "p",
                 "execution_id": "E",
-                "execution_remote_head": None,
             },
             "agent_pending state requires persisted worker ownership marker",
         ),
@@ -147,7 +145,6 @@ from devlegate.runtime_state_validation import validate_state_invariant
                 "execution_branch": "b",
                 "execution_path": "p",
                 "execution_id": "E",
-                "execution_remote_head": None,
                 "worker_identity": None,
                 "rework_provenance": {
                     "previous_execution_id": "old",

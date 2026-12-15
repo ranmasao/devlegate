@@ -50,7 +50,7 @@ still discover remote-only resources and independently run all disposal proofs.
 
 Prune **apply** uses the retained `cleanup-workspaces` mutable owner admission and
 cleanup engine. `retired` reports completed removal. Failed applies report
-independently observed worktree, local-ref and upstream outcomes; remote errors
+independently observed worktree, local-ref and candidate outcomes; remote errors
 are blockers, never absence.
 An apply records a bounded immutable cohort and durable request receipt before
 effects. Reusing its request ID with the same options returns the recorded result;
@@ -58,8 +58,11 @@ an interrupted admission resumes only that cohort after restart. Use a new reque
 ID for a fresh attempt after resolving a blocked outcome. Admission and durable
 writes retain the runtime revision and authority checks. Worktree registration,
 locks, dirty files, submodule integrity, independent resource generation evidence,
-execution dependencies, exact local-ref compare-and-delete, and upstream leases
+execution dependencies, exact local-ref compare-and-delete, and candidate leases
 remain mandatory. Failed stages are reobserved on retry.
+Remote workspace branches are not publication resources or deletion subjects.
+Candidate release requires its exact native retirement authorization and completed
+consumers; an independent inspection/transfer pin can remain after candidate release.
 
 Only a durably done, integrated execution with its accepted report, published
 product checkpoint, and independently bound resource generation qualifies.

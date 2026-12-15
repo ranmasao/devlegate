@@ -76,12 +76,13 @@ window blocks with an ownership diagnostic. The owner recovery command below
 can establish absence or retire an exactly identified live analyst. A report
 proposal alone cannot authorize the terminal disposition or disposal.
 
-Upstream observations are retained for later lease comparisons and labelled
-`unproven` for continuity. A matching remote name and SHA is not independent
-proof that a deleted ref was never recreated. Upstream-only resources with no
-independent publication receipts are refused at admission. An upstream-only
-resource with a unique immutable execution report and a receipted creation/update
-chain remains eligible even after its local checkout and branch have gone.
+Remote workspace branches are foreign observations, not owned publication
+resources; their presence refuses admission without adopting or deleting them.
+An immutable candidate instead has a retained native identity, exact create intent
+and confirmation, plus execution/source attribution bound to its committed report
+locator. Its availability is independent of the original checkout and local work
+branch. A matching name and SHA does not prove that an external writer never
+deleted and recreated a ref; the reserved namespace contract still applies.
 
 ## Evidence library
 
@@ -279,39 +280,45 @@ receipts. Each resource has a generation, pre-action observation and authorizati
 post-action observation or failure, status and actionable reason. It is separate from request
 admission, so terminal publication releases the scheduler reservation even if
 cleanup is blocked. Partial worktree/local deletion resumes after process loss.
-Blocked cleanup is not repeatedly polled by scheduler ticks. Inspect it with
+Blocked local/pin cleanup is not repeatedly polled by scheduler ticks. Native
+candidate effects have their own bounded owner replay; foreign/unknown or manual
+authority still refuses deletion without undoing terminal success. Inspect cleanup with
 `devlegate workspace ls`. Done-ticket `workspace prune` does not retry abandonment
 retirement or grant terminal cleanup authority. Terminal board state and
 immutable text history survive any cleanup failure.
 
 Safe local worktree removal and local-branch CAS deletion proceed even if an
-independent upstream or pin is blocked. Completed resources cannot authorize a
+independent candidate or pin is blocked. Completed resources cannot authorize a
 recreated same-name resource. An interrupted authorized deletion can be resumed
 by reobserving absence; a failed delete is recorded as blocked rather than
-reported as success. Normal scheduler passes do not retry blocked resources.
+reported as success. Deferred local cleanup can also resume when its operation
+consumers finish, independently of whether a candidate deletion settles on that pass.
 
 ### Remote operational authority and code pins
 
-Remote deletion requires the admitted namespace, exact execution generation,
-independent local publication receipts and an attributable generation handoff
-chain back to creation (at most 128 handoff links per retirement proof).
-Immediately before deletion, the owner rechecks terminal
-review authority, quiescence, generation and the remote value. The delete uses
-an exact `--force-with-lease`, followed by a fresh observation. Missing receipts,
-changed values, remote outages and conflicting current ownership retain the
-affected resource. Normal done/integration retirement policy is unchanged.
+Candidate deletion requires exact native cycle discard/delivery settlement for
+all associated consumers, completed operation dependencies, and immutable
+retirement authorization committed before the effect. ACCEPT alone is not release.
+The delete uses an exact expected-H `--force-with-lease`, followed by a fresh
+absence observation. Lost results settle that same authorization; settled absence
+cannot delete a later occupant or permit recreation. Foreign/unknown observations
+retain the subject. Deferred candidate and local cleanup replay remain independent
+of terminal success. See [candidate publication](candidate-publication-work.md).
 
 **Threat-model assumption:** remote writers cooperate with Devlegate's ownership
 model. Other actors with remote write permission can delete and recreate a ref
-at the same SHA without detection by ordinary Git. Operation receipts plus a
-lease provide operational authority, not proof of uninterrupted remote identity.
+at the same SHA without detection by ordinary Git. Native candidate intent and
+settlement (or independent technical-pin receipts) plus a lease provide operational
+authority, not proof of uninterrupted remote identity.
 For a remote where that residual risk is unacceptable, set the local Git policy
 `devlegate.abandonmentRemoteAuthority` to `manual`. Cleanup then retains remote
-resources with a manual-authority diagnostic while allowing safe local progress.
+candidate refs and remote pins with a manual-authority diagnostic while allowing
+safe local progress. Both immediate and restarted candidate retirement recheck
+this policy before deletion.
 The default policy is `leased`; unknown policy values fail closed. Independent
 authorized remote disposition does not make these resources done-ticket prune
-candidates. The retained journal remains the abandonment authority; a newly
-appeared ref must never be adopted.
+candidates. Exact terminal/discard and retained cleanup evidence remain the
+abandonment authority; a newly appeared ref must never be adopted.
 
 Code pins are indexed at admission and bound to individual immutable execution
 reports and independent creation receipts. Newly created generation-bound pins

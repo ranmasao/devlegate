@@ -951,7 +951,9 @@ def test_reset_candidate_contradiction_preserves_workspace_wip(
     assert owner._runtime_store.open_cycle("T-1") is not None
 
 
-@pytest.mark.parametrize("deferred", [False, True, "absence-cut"])
+@pytest.mark.parametrize("deferred", [
+    False, True, "absence-cut", "manual", "invalid-policy",
+])
 def test_abandonment_retires_actual_review_candidate_after_terminal_publication(
     tmp_path_factory, monkeypatch, deferred,
 ):
@@ -986,7 +988,10 @@ def test_abandonment_retires_actual_review_candidate_after_terminal_publication(
     assert run_test_iteration(owner) == 0
     assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout
     review(owner)
-    if deferred:
+    manual = deferred in {"manual", "invalid-policy"}
+    if manual:
+        git(owner.repo, "config", "devlegate.abandonmentRemoteAuthority", deferred)
+    elif deferred:
         # Exercise the owner projection when native eligibility withholds the
         # effect. Mixed consumer eligibility itself is proved at the SQL boundary;
         # this callback does not claim another execution was admitted here.
@@ -994,7 +999,25 @@ def test_abandonment_retires_actual_review_candidate_after_terminal_publication(
                             lambda _creator: False)
     assert run_test_iteration(owner) == 0
     assert owner._runtime_store.open_cycle("T-1") is None
-    if deferred:
+    if manual:
+        cleanup = owner._state["abandonment_cleanup"]
+        assert cleanup["status"] == "blocked"
+        assert cleanup["candidates"] == "blocked"
+        assert "manual authority" in cleanup["reason"]
+        assert owner._runtime_store.candidate(report.execution_id) == candidate
+        observed = git(owner.repo, "ls-remote", "origin", candidate.ref).stdout.split()
+        assert observed[0] == candidate.checkpoint
+        owner = Devlegate(config)
+        monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail(
+            "manual-authority replay launched a worker",
+        ))
+        assert run_test_iteration(owner) == 0
+        assert owner._runtime_store.candidate(report.execution_id) == candidate
+        # An explicit policy correction allows the same retained exact subject,
+        # not a newly created candidate or a fabricated successful deletion.
+        git(owner.repo, "config", "devlegate.abandonmentRemoteAuthority", "leased")
+        assert run_test_iteration(owner) == 0
+    elif deferred:
         cleanup = owner._state["abandonment_cleanup"]
         assert cleanup["status"] == "retained"
         assert cleanup["candidates"] == "retained"

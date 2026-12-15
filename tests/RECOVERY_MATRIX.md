@@ -51,24 +51,24 @@ generation proof API only observes these conditions and cannot finish admission.
 
 `test_resource_binding.py` covers local replacement and creation-effect faults.
 `test_resource_binding_owner.py` exercises real owner admission, handoff receipts,
-worker group retirement, checkpoint/publication receipts, concurrent owners and
+worker group retirement, checkpoint receipts, concurrent owners and
 native conflict/abort/continue with a second rewrite after restart.
 The CLI topology tests distinguish completed receipts from an effect interrupted
 before its receipt; the latter stays diagnostic and never repeats the mutation.
 Historical unbound runtime coordinates cannot be converted into fresh generation
 ownership, even if a legacy repair operation previously reconstructed the path.
 
-Rework preparation records each completed side effect. Before the remote
-predecessor is installed, replay requires the previous checkpoint at the
-ticket-scoped remote ref before retiring or moving the local worktree. After
-`remote_predecessor_installed`, that old checkpoint has intentionally been
-replaced: replay instead proves that the registered workspace HEAD matches the
-persisted published predecessor. A foreign remote value remains a conflict.
+Rework preparation records each completed installation side effect. Replay proves
+the retained exact report/source association, independently retained source pin,
+worker retirement and local source/target custody before installation. It never
+replaces a remote workspace predecessor. Candidate creation and retirement replay
+use native exact intent/confirmation/authorization in `test_checkpoint_candidate.py`
+and real owner paths in `test_candidate_owner.py`.
 
 A dirty workspace at this final pre-worker stage is reusable only when it is
-registered at the deterministic execution path, has the persisted published
-predecessor HEAD, has validated rework provenance, and has the explicit durable
-pre-worker `worker_identity: null` marker. The edits are preserved; no reset, clean,
+registered at the deterministic execution path, has the proved installed
+HEAD/custody, has validated rework provenance, and has independent durable
+worker non-admission proof. The edits are preserved; no reset, clean,
 or replacement occurs. All other dirty or ambiguous workspace states remain
 unsafe and blocked for investigation; a path, ref or SHA match is not repair
 authority.

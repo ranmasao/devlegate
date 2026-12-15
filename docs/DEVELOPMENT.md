@@ -223,10 +223,11 @@ only the exact reviewed checkpoint by eligible leased fast-forward, or observes
 that checkpoint already included in admissible forward canonical history. A
 zero-delta result may settle on a forward descendant of its exact base. Diverged,
 rewound or unavailable history holds the accepted execution and preserves WIP.
-Independent exact generation/checkpoint/publication receipts, rather than a clean
-disposable execution checkout, prove candidate provenance; cleanup still needs
-its independent resource proofs. Fresh schema 9 retains exact delivery admission
-and scalar effect settlement in a native relation. Before upgrading, settle old
+Independent exact generation/checkpoint receipts and native source/create/confirmation
+attribution, rather than a clean disposable execution checkout, prove candidate
+provenance; cleanup still needs its independent resource proofs. Fresh schema 13
+retains exact delivery and candidate admission and scalar effect settlement in
+native relations. Before upgrading, settle old
 `accepted_integration` obligations with the admitting runtime. Incompatible
 schemas and JSON delivery authority are refused without conversion. The owner
 relation, consumers and explicit effect table are described in

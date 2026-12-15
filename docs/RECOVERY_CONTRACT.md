@@ -14,13 +14,13 @@ disposition when a later validation can resolve it.
 | --- | --- | --- | --- |
 | `idle`, `merge_pending` | Exact recorded product/control coordinates and clean owner checkout | Complete or replay the exact fast-forward | Stop before another merge |
 | `agent_pending` | Ticket id, title, body, dependencies, immutable control admission, base, execution binding, registered worktree, and explicit `worker_identity: null` | Adopt only an ancestor-descendant control update with unchanged ticket meaning; prepare or reuse only an exactly bound generation | Keep evidence and stay blocked; never launch a worker |
-| Rework preparation before predecessor publication | Valid review binding and previous checkpoint | Repeat only the missing preparation action | Reject foreign or missing predecessor evidence |
-| Rework `remote_predecessor_installed` | Registered workspace, exact published predecessor, valid review binding, explicit pre-worker marker | Preserve a dirty workspace and continue preparation | Do not clean, reset, remove, or replace dirty files |
+| Rework preparation | Valid review/source binding, previous checkpoint and independent source/target custody and pins | Repeat only a proved missing installation action | Reject foreign or missing source evidence |
+| Rework installed, unlaunched | Registered workspace, exact installed HEAD/custody, valid review binding and explicit worker non-admission proof | Preserve permitted WIP and continue preparation | Do not clean, reset, remove, or replace dirty files |
 | `worker-launch`, `worker-running` | Exact persisted worker identity and an absent containment/process observation | Normalize only after absence proof, then apply retry policy | Quarantine while live or indeterminate; no duplicate launch |
 | `post-worker` | Worker is retired and no durable report exists | Normalize as lost worker outcome | Never invent a report |
-| Checkpoint/publication | Bound report, exact checkpoint, clean workspace, expected remote generation | Create/recognize checkpoint then publish under lease | Preserve state for reconciliation; no ref rewrite |
+| Checkpoint/publication | Bound report, exact checkpoint receipt, native source/create intent; local clean source before create | Create H only under absence lease, or settle exact pending candidate result | Preserve state for reconciliation; no ref rewrite or confirmed candidate recreation |
 | `lifecycle` | Bound report plus product and control lineage | Apply or recognize the exact lifecycle effect | Offer drop only after exact evidence and absent worker proof |
-| Accepted integration | R/H/P intent and exact control/product topology | Create, publish, or recognize exact C | Reject divergent or intervening history |
+| Accepted integration | Exact ACCEPT, A/H/P, native delivery and exact control/product topology | Publish only reviewed H or recognize canonical inclusion, then settle exact DONE | HOLD incompatible product; no post-review transformation |
 
 There is no live workspace-repair backend and no automatic SHA repair.
 `recovery_workspace.py` only inspects a persisted pre-worker binding read-only;

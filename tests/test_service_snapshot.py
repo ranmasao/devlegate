@@ -369,7 +369,6 @@ def _persist_active_execution(
         execution_branch="devlegate/work/T-1",
         execution_path=str(engine.execution_worktree_root / "work" / "T-1"),
         execution_id=execution_id,
-        execution_remote_head=None,
         execution_stage=stage,
         worker_identity=worker_identity,
     )
