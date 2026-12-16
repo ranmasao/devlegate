@@ -412,16 +412,54 @@ def test_live_reset_cancels_before_checkpoint_and_restarts_fresh(
     assert not errors
 
 
-def test_pristine_todo_reset_is_a_read_only_scheduling_nudge(tmp_path, monkeypatch):
+@pytest.mark.parametrize("empty_container", [False, True])
+def test_pristine_todo_reset_is_a_read_only_scheduling_nudge(
+    tmp_path, monkeypatch, empty_container,
+):
     repo, config, _state = control_fixture(tmp_path)
     assert invoke(repo, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(repo)
     engine = Devlegate(config)
+    if empty_container:
+        engine.recovery_workspace_manager("T-1").path.mkdir(parents=True)
     before = engine._runtime_store.observe()
     assert admit(engine, "T-1")["status"] == "already-fresh"
     assert admit(engine, "T-1")["status"] == "already-fresh"
     assert engine._runtime_store.observe() == before
     assert engine._service_wake.is_set()
+
+
+@pytest.mark.parametrize("occupant", ["directory", "ref", "worktree", "remote"])
+def test_unbound_ticket_namespace_never_ignores_foreign_slots(
+    tmp_path, monkeypatch, occupant,
+):
+    from devlegate.ticket_reset import _namespace_absent
+
+    repo, config, _state = control_fixture(tmp_path)
+    assert invoke(repo, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(repo)
+    engine = Devlegate(config)
+    manager = engine.recovery_workspace_manager("T-1")
+    token = "f" * 64
+    branch = f"{manager.branch}/{token}"
+    leaf = manager.path / token
+    if occupant == "directory":
+        leaf.mkdir(parents=True)
+        (leaf / "keep").write_text("unknown contents\n")
+    elif occupant == "ref":
+        git(repo, "branch", branch)
+    elif occupant == "worktree":
+        git(repo, "worktree", "add", "-b", branch, str(leaf))
+    else:
+        git(repo, "push", "origin", f"HEAD:refs/heads/{branch}")
+    before = engine._runtime_store.observe()
+    refs = git(repo, "show-ref").stdout
+    with engine._lock():
+        assert not _namespace_absent(engine, manager)
+    assert engine._runtime_store.observe() == before
+    assert git(repo, "show-ref").stdout == refs
+    if occupant in {"directory", "worktree"}:
+        assert leaf.exists()
 
 
 @pytest.mark.parametrize("committed", [False, True])

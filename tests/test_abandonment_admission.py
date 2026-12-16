@@ -71,6 +71,39 @@ def admission(case, observation=None):
     )
 
 
+def test_unbound_empty_container_is_absent_abandonment_resource(admission_case):
+    root = admission_case[-1]
+    container = root / "work" / "A-TARGET"
+    container.mkdir(parents=True)
+    observed = resources(admission_case)
+    assert observed["registration"] is None
+    assert observed["local_head"] is None
+    assert observed["generation"] is None
+    assert container.is_dir() and not any(container.iterdir())
+
+
+@pytest.mark.parametrize("occupant", ["directory", "ref", "worktree", "remote"])
+def test_unbound_abandonment_preserves_unknown_nested_slots(admission_case, occupant):
+    product, _control, base, _head, root = admission_case
+    branch = "devlegate/work/A-TARGET/" + "f" * 64
+    path = root / "work" / "A-TARGET" / ("f" * 64)
+    if occupant == "directory":
+        path.mkdir(parents=True)
+        (path / "keep").write_text("unowned\n")
+    elif occupant == "ref":
+        git(product, "branch", branch, base)
+    elif occupant == "worktree":
+        git(product, "worktree", "add", "-b", branch, str(path), base)
+    else:
+        git(product, "push", "origin", f"{base}:refs/heads/{branch}")
+    refs = git(product, "show-ref")
+    with pytest.raises(EvidenceError, match="unbound"):
+        resources(admission_case)
+    assert git(product, "show-ref") == refs
+    if occupant in {"directory", "worktree"}:
+        assert path.exists()
+
+
 def test_admission_replays_exact_blobs_and_manifest_binding(admission_case):
     product, control, base, head, _root = admission_case
     admitted = admission(admission_case)
@@ -174,7 +207,7 @@ def test_same_sha_foreign_worktree_is_not_adopted(admission_case):
     from resource_helpers import materialize_worktree
 
     materialize_worktree(manager, base)
-    with pytest.raises(EvidenceError, match="unique independently verified"):
+    with pytest.raises(EvidenceError, match="unbound workspace occupants"):
         resources(admission_case)
 
 

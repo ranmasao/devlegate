@@ -90,6 +90,29 @@ class ExecutionWorkspaceManager:
         # their owner- and shutdown-aware Git capability.
         self._runner = _default_git_runner if runner is None else runner
 
+    def unbound_namespace_present(self, registrations) -> bool:
+        """An empty ticket container is not a checkout; unknown slots are occupied."""
+        if self.path.is_symlink():
+            return True
+        if self.path.exists() and (
+            not self.path.is_dir() or any(self.path.iterdir())
+        ):
+            return True
+        if any(
+            path == self.path.resolve() or self.path.resolve() in path.parents
+            or item.get("branch") == self.branch
+            or (item.get("branch") or "").startswith(self.branch + "/")
+            for path, item in registrations.items()
+        ):
+            return True
+        refs = self._runner(
+            self.repo, "for-each-ref", "--format=%(refname)",
+            f"refs/heads/{self.branch}", check=False,
+        )
+        if refs.returncode:
+            raise ExecutionWorkspaceError("cannot observe unbound workspace refs")
+        return bool(refs.stdout.strip())
+
     def inspect(
         self, base_head: str, expected_head: str | None = None
     ) -> WorkspaceInspection:

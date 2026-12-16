@@ -1021,10 +1021,9 @@ def test_checkpoint_replay_refuses_tampered_retirement_before_effect(
     monkeypatch.setattr(devlegate._workers, "run", worker)
     with pytest.raises(DevlegateError, match="checkpoint failed"):
         run_test_iteration(devlegate)
-    generation = state_payload(state)["execution_resource_generation"]
-    retirement = next(
-        (state / "worktrees").glob(f"*/bindings/{generation}/worker-retired.*.json")
-    )
+    retirement = next(devlegate._execution_generation_binding().directory.glob(
+        "worker-retired.*.json",
+    ))
     retirement.unlink()
     recovered = Devlegate(config)
     monkeypatch.setattr(
@@ -1089,8 +1088,7 @@ def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
         run_test_iteration(devlegate)
     assert failed
 
-    generation = state_payload(state)["execution_resource_generation"]
-    evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
+    evidence = devlegate._execution_generation_binding().directory
     retirement = next(evidence.glob("worker-retired.*.json"))
     for path in (evidence / "worker-intent.json", evidence / "worker-receipt.json"):
         payload = json.loads(path.read_text())
@@ -3541,15 +3539,21 @@ def test_failed_generation_product_lineage_and_ticket_transition(
     if scenario == "successor":
         assert not snapshot.failed_executions
         assert snapshot.plan.action == "run-worker"
-        # The old execution branch is retained at the old base. Admission must
-        # create a distinct generation without resetting that historical ref.
-        with pytest.raises(DevlegateError, match="execution branch .* unrelated"):
+        # A product move alone cannot authorize installing over the retained
+        # cycle workspace. Preserve its exact source until reconciliation.
+        resource = restarted._runtime_store.resource_for_execution(
+            metadata["execution_id"],
+        )
+        refs = git(working, "show-ref").stdout
+        with pytest.raises(DevlegateError, match="cycle workspace identity changed"):
             run_test_iteration(restarted)
         assert len(calls) == 1
-        assert restarted._state["execution_id"] != metadata["execution_id"]
-        assert restarted._state["execution_base_head"] == git(
-            working, "rev-parse", "HEAD"
-        ).stdout.strip()
+        assert restarted._state["execution_id"] == metadata["execution_id"]
+        assert restarted._state["execution_base_head"] == report.code_base_head
+        assert restarted._runtime_store.resource_for_execution(
+            metadata["execution_id"],
+        ) == resource
+        assert git(working, "show-ref").stdout == refs
         assert report_store.read("T-1", metadata["execution_id"]) == report
         assert restarted._state["failed_executions"]["T-1"] == metadata
     else:
@@ -3862,6 +3866,9 @@ def test_missing_worktree_inspection_does_not_rebuild_from_branch(tmp_path):
     manager = ExecutionWorkspaceManager(
         working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
     )
+    from devlegate.resource_binding import ResourceBinding
+
+    ResourceBinding.for_execution(manager, state_payload(state)["execution_id"])
 
     registrations = manager._registrations()
     observed = manager.inspect(checkpoint)

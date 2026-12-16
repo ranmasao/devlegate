@@ -599,8 +599,10 @@ def test_advance_review_disposition_tracks_legal_moves_and_damage(tmp_path):
         AdmissionRequest("execution", "TASK-1", admission, spec, "a" * 40),
         expected_revision="missing",
         resource=ResourceAuthorization(
-            "1" * 64, "execution", "TASK-1", "a" * 40, "/repo/.git", "/work/TASK-1",
-            "refs/heads/work/TASK-1", "origin", "/remote", None, False,
+            "1" * 64, "execution", "TASK-1", "a" * 40, "/repo/.git",
+            "/work/TASK-1/" + "1" * 64,
+            "refs/heads/devlegate/work/TASK-1/" + "1" * 64,
+            "origin", "/remote", None, False,
         ),
     )
     store.replace(

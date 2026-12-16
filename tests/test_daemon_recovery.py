@@ -424,11 +424,9 @@ def test_actual_unrelated_execution_branch_keeps_hosted_service_available(
         assert time.monotonic() < deadline
         time.sleep(0.01)
     snapshot = engine.service_snapshot()
-    assert "bound execution workspace is unsafe" in snapshot.blocked_reason
-    assert "creation is ambiguous or resources are foreign" in (
-        snapshot.blocked_reason
-    )
-    assert "exclusive fresh claim required" in snapshot.blocked_reason
+    assert "execution branch creation CAS failed" in snapshot.blocked_reason
+    assert "no existing ref is adopted" in snapshot.blocked_reason
+    assert git(engine.repo, "rev-parse", workspace.branch).stdout.strip() == unrelated
     assert thread.is_alive()
     assert not (workspace.path / "unrelated.txt").exists()
     stop_event.set()

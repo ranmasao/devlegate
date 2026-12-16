@@ -1983,7 +1983,8 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
                 assert followed.count(f"===== execution {execution} ".encode()) == 1
             assert b"===== ticket T-1: done" not in followed
         assert reworked.code_base_head == base and reworked.control_head == control_head
-        assert reworked.resource_generation != report.resource_generation
+        assert reworked.resource_generation == report.resource_generation
+        assert reworked.execution_id != report.execution_id
         assert "Re-run the recovered generation" in prompts.read_text()
         pin = f"refs/devlegate/recovery/workspace/T-1/{report.execution_id}"
         if rework == "same-base":
@@ -2899,11 +2900,12 @@ def test_real_service_product_movement_during_downtime_blocks_stale_publish(
         assert pending["observed_product"] == target
         assert pending["execution_report"] == crashed["pending_execution_report"]
         assert attempts.read_text().splitlines() == ["attempt"]
-        execution = engine.execution_worktree_root / "work" / "T-1"
+        execution = Path(crashed["execution_path"])
         checkpoint = pending["worker_checkpoint"]
         assert git(execution, "rev-parse", "HEAD").stdout.strip() == checkpoint
         assert not git(
-            execution, "ls-remote", "origin", "refs/heads/devlegate/work/T-1",
+            execution, "ls-remote", "origin",
+            f"refs/heads/{crashed['execution_branch']}",
         ).stdout.strip()
         review = engine.control_worktree / "kanban/review/T-1.md"
         assert not review.exists()
@@ -3319,7 +3321,15 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
                     assert (candidate / "implementation.txt").read_text() == (
                         "keep manual edits\n"
                     )
-                assert (execution / "implementation.txt").read_text() != "worker work\n"
+                fresh = resources.execution(reset["fresh_execution_id"])
+                fresh_resource = resources.resource_for_execution(fresh.execution_id)
+                assert fresh_resource.authorization.generation != reset["binding"]
+                fresh_path = Path(fresh_resource.authorization.worktree_path)
+                assert fresh_path != execution
+                assert not execution.exists()
+                assert (fresh_path / "implementation.txt").read_text() != (
+                    "worker work\n"
+                )
                 return
             (candidate / "implementation.txt").write_text("confirmed source\n")
             if case == "stale-conflict":

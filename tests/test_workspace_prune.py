@@ -37,6 +37,14 @@ def done(owner, monkeypatch):
     return owner
 
 
+def done_manager(owner):
+    manager = owner.recovery_workspace_manager("T-1")
+    ResourceBinding.for_execution(
+        manager, owner._accepted_execution_report("T-1", historical=True).execution_id,
+    )
+    return manager
+
+
 def admit(owner, method, payload=None, request_id="prune-one"):
     if method == "workspace-ls" or not (payload or {}).get("apply", False):
         return dispatch_request(owner, IPCRequest(1, request_id, method, payload or {}))
@@ -108,7 +116,7 @@ def test_apply_retains_audit_and_replays_durable_result_after_restart(done):
 
 @pytest.mark.parametrize("change", ["dirty", "locked", "unproven", "remote"])
 def test_prune_preserves_unsafe_or_unproven_resources(done, change, tmp_path):
-    manager = done.recovery_workspace_manager("T-1")
+    manager = done_manager(done)
     before = snapshot(done.repo.parent)
     preview = admit(done, "cleanup-workspaces", {"limit": 20})
     assert all(d["status"] == "unproven" for d in preview["decisions"])
@@ -163,7 +171,7 @@ def test_interrupted_apply_resumes_only_its_durable_cohort(
     monkeypatch.setattr(done, "_retire_execution_refs", crash)
     with pytest.raises(RuntimeError, match="owner loss"):
         admit(done, "cleanup-workspaces", {"apply": True, "limit": 1})
-    assert not done.recovery_workspace_manager("T-1").path.exists()
+    assert not done_manager(done).path.exists()
     receipt = done._state["mutable_receipts"]["prune-one"]
     assert "result" not in receipt
     git(done.repo, "branch", "devlegate/work/T-99")
@@ -179,7 +187,7 @@ def test_released_cohort_replay_refuses_reappearing_same_head_resource(
     done, monkeypatch,
 ):
     retire_refs = done._retire_execution_refs
-    manager = done.recovery_workspace_manager("T-1")
+    manager = done_manager(done)
     head = git(manager.path, "rev-parse", "HEAD").stdout.strip()
 
     def crash(*args, **kwargs):
@@ -232,9 +240,168 @@ def test_concurrent_prune_cannot_bypass_owner_admission(done):
     assert "second" not in done._state["mutable_receipts"]
 
 
+@pytest.mark.parametrize("ref_only", [False, True])
+def test_same_head_later_cycle_cannot_be_substituted_for_cleanup(done, ref_only):
+    from resource_helpers import commit_resource_plan
+
+    report = done._accepted_execution_report("T-1", historical=True)
+    old = done_manager(done)
+    target = {"ticket_id": "T-1", "branch": old.branch, "path": str(old.path),
+              "head": report.workspace_head, "generation": report.resource_generation}
+    if ref_only:
+        # Interrupted disposal can leave only the old exact local ref.
+        git(done.repo, "worktree", "remove", str(old.path))
+    control = done.control_worktree
+    (control / "kanban/done/T-1.md").rename(control / "kanban/todo/T-1.md")
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "reopen T-1")
+    later = ResourceBinding.plan(
+        done.recovery_workspace_manager("T-1"), execution_id="later-cycle",
+        base=report.workspace_head,
+        control=git(control, "rev-parse", "HEAD").stdout.strip(),
+        ticket_blob=git(control, "rev-parse", "HEAD:kanban/todo/T-1.md").stdout.strip(),
+        remote="origin",
+    )
+    commit_resource_plan(later)
+    later.prepare()
+    assert later.intent["generation"] != report.resource_generation
+    assert git(later.manager.path, "rev-parse", "HEAD").stdout.strip() == (
+        report.workspace_head
+    )
+    before = done._runtime_store.observe()
+    refs = git(done.repo, "show-ref").stdout
+    with done._lock():
+        with pytest.raises(WorkflowBlockedError, match="target differs"):
+            done._retire_execution_refs(
+                later.manager.branch, report.workspace_head, report=report,
+            )
+        with pytest.raises(WorkflowBlockedError, match="attached|not durably done"):
+            done._retire_execution_refs(
+                old.branch, report.workspace_head, report=report,
+            )
+        result = done.cleanup_workspaces(apply=True, targets=[target], limit=1)
+    assert result["decisions"][0]["status"] == "blocked"
+    assert done._runtime_store.observe() == before
+    assert later.custody()[0] == "current"
+    assert old.path.exists() is not ref_only
+    assert later.manager.path.exists()
+    assert git(done.repo, "show-ref").stdout == refs
+
+
+def test_done_cleanup_empty_container_allows_reopened_fresh_reset(done):
+    from test_ticket_reset import admit as reset
+
+    manager = done_manager(done)
+    result = admit(done, "cleanup-workspaces", {"apply": True, "limit": 1})
+    assert result["decisions"][0]["status"] == "retired"
+    assert not manager.path.exists()
+    assert manager.path.parent.is_dir()
+    assert not any(manager.path.parent.iterdir())
+    control = done.control_worktree
+    (control / "kanban/done/T-1.md").rename(control / "kanban/todo/T-1.md")
+    git(control, "add", "-A")
+    git(control, "commit", "-m", "reopen T-1")
+    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
+    assert reset(done, "T-1")["status"] == "already-fresh"
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_ref_only_unknown_cleanup_does_not_transition_known_custody(done, foreign):
+    manager = done_manager(done)
+    report = done._accepted_execution_report("T-1", historical=True)
+    token = report.resource_generation if foreign else "f" * 64
+    ticket = "T-99" if foreign else "T-1"
+    branch = f"devlegate/work/{ticket}/{token}"
+    git(done.repo, "branch", branch, report.workspace_head)
+    before = done._runtime_store.observe()
+    refs = git(done.repo, "show-ref").stdout
+    with done._lock():
+        with pytest.raises(WorkflowBlockedError, match="custody is unproven"):
+            done._retire_execution_refs(branch, report.workspace_head)
+        status = done._cleanup_resource_status(ticket, branch)
+        result = done.cleanup_workspaces(apply=True, targets=[{
+            "ticket_id": ticket, "branch": branch, "head": report.workspace_head,
+            "path": str(manager.root / "work" / ticket / token),
+        }], limit=1)
+    assert status == {"worktree": "unknown", "local_ref": "present"}
+    assert result["decisions"][0]["status"] == "blocked"
+    assert result["decisions"][0]["resources"]["worktree"] == "absent"
+    assert done._runtime_store.observe() == before
+    assert git(done.repo, "show-ref").stdout == refs
+
+
+def test_cleanup_cohort_keeps_multiple_slots_for_one_ticket(done):
+    manager = done_manager(done)
+    head = git(done.repo, "rev-parse", manager.branch).stdout.strip()
+    for token in ("a" * 64, "b" * 64):
+        git(done.repo, "branch", f"devlegate/work/T-1/{token}", head)
+    (manager.path / "keep").write_text("blocked known slot\n")
+    before = git(done.repo, "show-ref").stdout
+    observed = []
+    for _ in range(3):
+        done._cleanup_last_pass = 0
+        with done._lock():
+            type(done)._reconcile_workspace_backlog(done)
+        observed.append(done._state["workspace_cleanup_cursor"])
+    assert len(set(observed)) == 3
+    assert git(done.repo, "show-ref").stdout == before
+
+
+def test_failed_cleanup_status_preserves_unknown_registration_observation(
+    done, monkeypatch,
+):
+    from devlegate.execution_workspace import (
+        ExecutionWorkspaceError,
+        ExecutionWorkspaceManager,
+    )
+
+    branch = "devlegate/work/T-1/" + "f" * 64
+    git(done.repo, "branch", branch)
+    observe = ExecutionWorkspaceManager._registrations
+    calls = 0
+
+    def unavailable_after_sample(manager):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise ExecutionWorkspaceError("registration observation unavailable")
+        return observe(manager)
+
+    monkeypatch.setattr(ExecutionWorkspaceManager, "_registrations",
+                        unavailable_after_sample)
+    before = done._runtime_store.observe()
+    with done._lock():
+        result = done.cleanup_workspaces(apply=True, targets=[{
+            "ticket_id": "T-1", "branch": branch,
+            "head": git(done.repo, "rev-parse", branch).stdout.strip(),
+            "path": str(done.execution_worktree_root / "work" / "T-1" / ("f" * 64)),
+        }], limit=1)
+    decision = result["decisions"][0]
+    assert decision["status"] == "blocked"
+    assert decision["resources"] == {"worktree": "unknown", "local_ref": "present"}
+    assert done._runtime_store.observe() == before
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_same_head_foreign_ref_does_not_validate_report_address(
+    done, monkeypatch, historical,
+):
+    report = done._accepted_execution_report("T-1", historical=True)
+    foreign = "devlegate/work/T-1/" + "f" * 64
+    git(done.repo, "branch", foreign, report.workspace_head)
+    forged = dataclasses.replace(report, execution_branch=foreign)
+    if historical:
+        monkeypatch.setattr(done._runtime_store, "find_execution",
+                            lambda _execution: None)
+    before = done._runtime_store.observe()
+    with pytest.raises(WorkflowBlockedError, match="workspace.*(identity|admission)"):
+        done._require_accepted_report_ref(forged, cleanup_head=report.workspace_head)
+    assert done._runtime_store.observe() == before
+
+
 @pytest.mark.parametrize("owner", ["nested"], indirect=True)
 def test_dirty_nested_submodule_blocks_apply(done):
-    path = done.recovery_workspace_manager("T-1").path / "dependency/nested/data"
+    path = done_manager(done).path / "dependency/nested/data"
     path.write_text("retain dirty nested work\n")
     result = admit(done, "cleanup-workspaces", {"apply": True})
     assert result["decisions"][0]["status"] == "blocked"
@@ -278,6 +445,7 @@ def test_local_union_keeps_orphans_and_exact_ticket_evidence(done, monkeypatch):
     from devlegate import inspection
 
     root = done.execution_worktree_root / "work"
+    manager = done_manager(done)
     control = done.control_worktree
     git(done.repo, "branch", "devlegate/work/T-2")
     git(done.repo, "worktree", "add", "-b", "devlegate/work/T-3", str(root / "T-3"))
@@ -287,7 +455,7 @@ def test_local_union_keeps_orphans_and_exact_ticket_evidence(done, monkeypatch):
     foreign = root.parent / "foreign-worktree"
     git(done.repo, "worktree", "add", "-b", "devlegate/work/T-6", str(foreign))
     git(done.repo, "worktree", "lock", "--reason", "retained local work",
-        str(root / "T-1"))
+        str(manager.path))
     git(done.repo, "push", "origin", "HEAD:refs/heads/devlegate/work/T-99")
     text = (control / "kanban/done/T-1.md").read_text()
     for state in ("done", "review"):
@@ -326,13 +494,13 @@ def test_local_union_keeps_orphans_and_exact_ticket_evidence(done, monkeypatch):
     assert result["control_head"] == head and result["scan_complete"]
     assert result["upstream"].startswith("unknown; not checked")
     by_path = {row["path"]: row for row in result["decisions"]}
-    assert by_path[str(root / "T-1")]["ticket"]["state"] == "done"
+    assert by_path[str(manager.path)]["ticket"]["state"] == "done"
     assert result["workspace_root"] == str(root)
-    assert by_path[str(root / "T-1")]["locked"] is True
-    assert by_path[str(root / "T-1")]["locked_reason"] == "retained local work"
-    assert by_path[str(root / "T-1")]["branch"] == "refs/heads/devlegate/work/T-1"
-    assert by_path[str(root / "T-1")]["local_ref"] == "refs/heads/devlegate/work/T-1"
-    first = by_path[str(root / "T-1")]
+    assert by_path[str(manager.path)]["locked"] is True
+    assert by_path[str(manager.path)]["locked_reason"] == "retained local work"
+    assert by_path[str(manager.path)]["branch"] == f"refs/heads/{manager.branch}"
+    assert by_path[str(manager.path)]["local_ref"] == f"refs/heads/{manager.branch}"
+    first = by_path[str(manager.path)]
     assert first["head"] == first["local_head"]
     assert by_path[str(root / "T-2")]["ticket"]["resolution"] == "ambiguous"
     assert by_path[str(root / "T-3")]["ticket"]["resolution"] == (
@@ -368,7 +536,7 @@ def test_local_union_keeps_orphans_and_exact_ticket_evidence(done, monkeypatch):
 def test_inventory_disappearance_and_changed_ref_remain_sampled(done, monkeypatch):
     from devlegate import inspection
 
-    manager = done.recovery_workspace_manager("T-1")
+    manager = done_manager(done)
     observed = inspection._workspace_git
     original = git(done.repo, "rev-parse", manager.branch).stdout.strip()
 

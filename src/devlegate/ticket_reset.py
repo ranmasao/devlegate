@@ -596,6 +596,17 @@ def _reserved_binding(owner, intent):
 def _namespace_absent(owner, manager):
     """Never infer mutable remote absence from a local snapshot or IO failure."""
     registrations = manager._registrations()
+    if manager.branch == f"devlegate/work/{manager.ticket_id}":
+        if manager.unbound_namespace_present(registrations):
+            return False
+        observed = owner._git_runtime(
+            owner.repo, "ls-remote", "--heads", owner.remote_name,
+            f"refs/heads/{manager.branch}", f"refs/heads/{manager.branch}/*",
+            check=False,
+        )
+        if observed.returncode:
+            raise ValueError("cannot observe unbound remote workspace namespace")
+        return not observed.stdout.strip()
     ref = f"refs/heads/{manager.branch}"
     if manager.path.exists() or manager.path.is_symlink() or any(
         p == manager.path.resolve() or r.get("branch") == manager.branch

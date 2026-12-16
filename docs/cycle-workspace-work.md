@@ -94,6 +94,18 @@ reconciliation dependencies with their admitted relational workspace addresses;
 historical failure projection recognizes pending retirement of any slot for that
 ticket without attributing another execution's mutation permission.
 
+Forced retry uses the already admitted binding's manager. Cleanup selects its
+subject from the exact sampled token/ref/path and checks report or operation
+coordinates before changing custody; equal heads do not substitute cycles.
+Bounded cleanup decisions retain the sampled slot identity for selection and
+cursor advancement, including multiple slots belonging to one ticket. Failed
+observations report the sampled address rather than the ticket container.
+An empty `work/<ticket>` directory after leaf retirement is only a container.
+Without live custody, RESET and ABANDONMENT inspect its contents, registrations
+and local/remote ref namespace before treating the workspace as absent. Unknown
+nested occupants remain unowned and cannot authorize disposal. Pre-relation
+historical report discovery remains read-only and cannot supply cleanup custody.
+
 ## Ordinary-route effect sample
 
 Reproduce using:

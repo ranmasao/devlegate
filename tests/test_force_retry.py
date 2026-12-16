@@ -214,7 +214,7 @@ def test_force_retry_admission_refuses_unproven_generation_before_effects(
         expected = "committed resource authorization"
     else:
         engine._state["execution_resource_generation"] = "f" * 64
-        expected = "missing resource authorization"
+        expected = "resource generation execution mismatch"
     before = state_payload(engine.state_dir)
     refs_before = git(workspace.path, "for-each-ref", "refs/devlegate").stdout
     control_before = git(control, "rev-parse", "HEAD").stdout

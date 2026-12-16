@@ -1736,9 +1736,7 @@ class ServiceEngine:
         execution_id = str(state["execution_id"])
         old_control = self._execution_admission().admitted_control
         current_control, _remote_head = self._sync_control()
-        manager = ExecutionWorkspaceManager(
-            self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
-        )
+        manager = binding.manager
         registration = manager._registrations().get(manager.path.resolve())
         if registration is None:
             raise DevlegateError("retained execution workspace is not registered")
@@ -2545,7 +2543,7 @@ class ServiceEngine:
                 continue
             admission = record["admission"]
             resources = admission["resources"]
-            candidates.setdefault(admission["target_id"], {
+            candidates.setdefault(resources["branch"].removeprefix("devlegate/work/"), {
                 "ticket_id": admission["target_id"], "path": resources["path"],
                 "branch": resources["branch"],
                 "head": resources["local_head"] or admission["product_head"],
@@ -5676,7 +5674,7 @@ class ServiceEngine:
                 selected = [
                     target
                     for target in cohort
-                    if target.get("ticket_id") == eligible["ticket_id"]
+                    if target == eligible.get("identity")
                 ][:1]
                 result = self.cleanup_workspaces(
                     apply=True,
@@ -5731,22 +5729,12 @@ class ServiceEngine:
                 self._refresh_published_status()
             return
         decisions = result.get("decisions", [])
-        if decisions:
-            selected = [
-                item.get("ticket_id")
-                for item in decisions
-                if isinstance(item, dict)
-                and isinstance(item.get("ticket_id"), str)
-                and item.get("ticket_id") != "__remote__"
-            ]
-            if selected:
-                subject = next((target for target in cohort
-                                if target["ticket_id"] == selected[-1]), None)
-                if subject is not None:
-                    slot = subject["branch"].removeprefix(
-                        "devlegate/work/",
-                    )
-                    self._state["workspace_cleanup_cursor"] = slot
+        processed = [item["identity"] for item in decisions if "identity" in item]
+        if processed:
+            slot = processed[-1]["branch"].removeprefix(
+                "devlegate/work/",
+            )
+            self._state["workspace_cleanup_cursor"] = slot
         for decision in decisions:
             if isinstance(decision, dict) and decision.get("status") == "retired":
                 _log_cleanup_decision("historical", decision)
@@ -6930,6 +6918,12 @@ class ServiceEngine:
         resource = self._runtime_store.resource_for_execution(
             report.execution_id,
         ).authorization
+        if (report.resource_generation != resource.generation
+                or f"refs/heads/{report.execution_branch}" != resource.local_ref
+                or report.execution_path != resource.worktree_path):
+            raise WorkflowBlockedError(
+                "accepted report workspace differs from admission",
+            )
         if available and resource.remote_name != self.remote_name:
             raise WorkflowBlockedError("publication remote differs from admission")
         if source.candidate_execution is not None:
@@ -7551,8 +7545,10 @@ class ServiceEngine:
     ) -> None:
         """Independent current execution-ref proof, shared by live and cleanup reads."""
         expected_branch = report.execution_branch
-        if not expected_branch or not expected_branch.startswith(
-            f"devlegate/work/{report.ticket_id}/",
+        legacy_branch = f"devlegate/work/{report.ticket_id}"
+        if not expected_branch or not (
+            expected_branch == legacy_branch
+            or expected_branch.startswith(legacy_branch + "/")
         ):
             raise WorkflowBlockedError(
                 "accepted disposition names another execution branch"
@@ -7562,6 +7558,22 @@ class ServiceEngine:
             if cleanup_head is not None:
                 self._prove_published_product_checkpoint(report.workspace_head)
             return
+        # Historical discovery is read-only. The immutable report supplies its
+        # address; neither a same-H ref nor a caller's cleanup sample selects it.
+        if expected_branch != legacy_branch:
+            token = report.resource_generation
+            if (not isinstance(token, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", token) is None
+                    or expected_branch != f"devlegate/work/{report.ticket_id}/{token}"
+                    or report.execution_path is None
+                    or Path(report.execution_path).parts[-2:] != (
+                        report.ticket_id, token,
+                    )):
+                raise WorkflowBlockedError(
+                    "historical report workspace identity is invalid",
+                )
+        if cleanup_head is not None and cleanup_head != report.workspace_head:
+            raise WorkflowBlockedError("cleanup sample differs from historical report")
         remote_head = resolve_ref_commit(
             self.repo, f"refs/heads/{expected_branch}", runner=self._git_runtime,
         )
@@ -8104,6 +8116,8 @@ class ServiceEngine:
                 branch.rsplit("/", 1)[-1],
             )
             ResourceBinding.from_subject(manager, subject)
+            if manager.branch != branch:
+                raise ExecutionWorkspaceError("observed branch differs from resource")
             registrations = manager._registrations()
             resources["worktree"] = (
                 "present"
@@ -8115,6 +8129,7 @@ class ServiceEngine:
             OSError,
             subprocess.SubprocessError,
             ValueError,
+            RuntimeStoreError,
         ):
             pass
         try:
@@ -8163,21 +8178,37 @@ class ServiceEngine:
             if custody.intent["generation"] != report.resource_generation:
                 raise WorkflowBlockedError("retirement generation differs from report")
         else:
-            subjects = self._runtime_store.live_resources_for_ticket(manager.ticket_id)
-            current = [s for s in subjects if self._runtime_store.custody(
-                s.authorization.generation,
-            )[0] in {"current", "retiring"}]
-            if len(current) != 1:
-                raise WorkflowBlockedError(
-                    "retirement requires exact current logical custody"
+            try:
+                custody = ResourceBinding.from_subject(
+                    manager, self._runtime_store.resource_for_generation(
+                        branch.rsplit("/", 1)[-1],
+                    ),
                 )
-            custody = ResourceBinding.from_subject(manager, current[0])
+            except (RuntimeStoreError, ExecutionWorkspaceError) as error:
+                raise WorkflowBlockedError(
+                    "retirement target custody is unproven",
+                ) from error
+        if manager.branch != branch or (
+            report is not None and (
+                report.execution_branch != branch
+                or report.execution_path != str(manager.path)
+                or report.workspace_head != expected_head
+            )
+        ) or (
+            candidate is not None and (
+                candidate.get("path") != str(manager.path)
+                or candidate.get("branch") != branch
+                or candidate.get("head") != expected_head
+                or candidate.get("generation", custody.intent["generation"])
+                != custody.intent["generation"]
+            )
+        ):
+            raise WorkflowBlockedError("retirement target differs from exact custody")
         custody.require_ref(expected_head)
         if custody.is_unlaunched_transfer():
             custody.require_unlaunched_install(expected_head)
         else:
             custody.require_worker_retirement()
-        custody.retire_custody()
         try:
             registrations = manager._registrations()
         except (OSError, subprocess.SubprocessError) as error:
@@ -8245,6 +8276,7 @@ class ServiceEngine:
             # worktree registrations so foreign checkouts are retained.
             if self._resolve_commit_runtime(self.repo, local_ref) != expected_head:
                 raise WorkflowBlockedError("local execution ref changed before removal")
+            custody.retire_custody()
 
             # Persist recovery authority before the destructive compare-and-
             # delete. A restarted owner may use it only to recreate this exact
@@ -8300,6 +8332,8 @@ class ServiceEngine:
             runner=self._git_runtime,
         )
         if remote_head is None:
+            if local_head is None:
+                custody.retire_custody()
             custody.retire_custody(settled=True)
             return
         # No production operation creates a remote workspace branch. A same-H
@@ -8629,7 +8663,7 @@ class ServiceEngine:
             subject = self._runtime_store.resource_for_generation(
                 target["branch"].rsplit("/", 1)[-1],
             )
-            ResourceBinding.from_subject(manager, subject)
+            binding = ResourceBinding.from_subject(manager, subject)
         except (RuntimeStoreError, ExecutionWorkspaceError) as error:
             raise WorkflowBlockedError(
                 "workspace cleanup target identity is unproven"
@@ -8667,11 +8701,21 @@ class ServiceEngine:
             self._prove_published_product_checkpoint(
                 expected_head, integration=integration,
             )
-            resource = ResourceBinding.for_execution(manager, report.execution_id)
+            report_manager = ExecutionWorkspaceManager(
+                self.repo, self.execution_worktree_root, ticket_id,
+                runner=self._git_runtime,
+            )
+            resource = ResourceBinding.for_execution(
+                report_manager, report.execution_id,
+            )
             if resource.intent["generation"] != report.resource_generation:
                 raise WorkflowBlockedError(
                     "cleanup resource generation differs from report",
                 )
+            if (report_manager.branch != target["branch"]
+                    or str(report_manager.path) != target["path"]
+                    or resource.intent["generation"] != binding.intent["generation"]):
+                raise WorkflowBlockedError("cleanup report differs from exact target")
             resource.require_ref(expected_head)
         registration = registrations.get(manager.path.resolve())
         workspace: ExecutionWorkspace | None = None
@@ -8694,13 +8738,8 @@ class ServiceEngine:
             if workspace.head != expected_head or workspace.dirty:
                 raise WorkflowBlockedError("execution worktree is dirty or changed")
             manager.verify_submodules(workspace)
-        subjects = self._runtime_store.live_resources_for_ticket(ticket_id)
-        current = [s for s in subjects if self._runtime_store.custody(
-            s.authorization.generation,
-        )[0] in {"current", "retiring"}]
-        if len(current) != 1:
+        if binding.custody()[0] not in {"current", "retiring"}:
             raise WorkflowBlockedError("cleanup requires current logical custody")
-        binding = ResourceBinding.from_subject(manager, current[0])
         if target.get("generation", binding.intent["generation"]) != binding.intent[
             "generation"
         ]:
@@ -8816,11 +8855,20 @@ class ServiceEngine:
         tickets = {}
         if historical and targets:
             tickets = screen_workflow().by_id
+        inventory_decisions = len(decisions)
         for target in targets:
             retained = (self._state.get("abandonment_retirements") or {}).get(
                 target.get("ticket_id")
             )
             if retained is not None:
+                resources = retained["admission"]["resources"]
+                if (resources["branch"] != target.get("branch")
+                        or resources["path"] != target.get("path")):
+                    decisions.append({
+                        "ticket_id": target["ticket_id"], "status": "blocked",
+                        "reason": "abandonment cleanup differs from exact target slot",
+                    })
+                    continue
                 if completed_only:
                     decisions.append({
                         "ticket_id": target["ticket_id"], "status": "blocked",
@@ -9015,6 +9063,7 @@ class ServiceEngine:
                 OSError,
                 subprocess.SubprocessError,
                 ValueError,
+                RuntimeStoreError,
                 DevlegateError,
                 WorkflowBlockedError,
             ) as error:
@@ -9027,11 +9076,14 @@ class ServiceEngine:
                         current_registrations = manager._registrations()
                         resources["worktree"] = (
                             "present"
-                            if manager.path.resolve() in current_registrations
-                            or manager.path.exists()
+                            if Path(target["path"]).resolve() in current_registrations
+                            or Path(target["path"]).exists()
                             else "absent"
                         )
-                    except (OSError, subprocess.SubprocessError):
+                    except (
+                        ExecutionWorkspaceError, DevlegateError, RuntimeStoreError,
+                        OSError, subprocess.SubprocessError, ValueError,
+                    ):
                         resources["worktree"] = "unknown"
                     try:
                         resources["local_ref"] = (
@@ -9069,11 +9121,10 @@ class ServiceEngine:
                     "ticket_id": ticket_id, "status": status, "reason": str(error),
                 })
         if completed_only:
-            identities = {target["ticket_id"]: target for target in targets}
-            for decision in decisions:
-                target = identities.get(decision["ticket_id"])
-                if target is not None:
-                    decision["identity"] = dict(target)
+            for target, decision in zip(
+                targets, decisions[inventory_decisions:], strict=True,
+            ):
+                decision["identity"] = dict(target)
         return {"dry_run": not apply, "limit": limit, "decisions": decisions}
 
     def _prove_published_product_checkpoint(

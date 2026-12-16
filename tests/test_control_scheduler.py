@@ -711,7 +711,7 @@ def test_completed_generation_retains_attempt_authority_when_control_advances(tm
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     previous = state_payload(state)
     original_base = previous["execution_base_head"]
     previous_control_head = state_admission(state).admitted_control
@@ -994,7 +994,7 @@ def test_running_worker_revalidates_on_clean_product_descendant(
     assert run_test_iteration(devlegate) == 0
 
     payload = state_payload(state)
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
     execution_remote = git(
         working, "ls-remote", "origin",
@@ -1108,7 +1108,7 @@ def test_exact_integration_replays_interrupted_product_push(
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
     assert run_test_iteration(devlegate) == 0
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
     control = next((state / "worktrees").glob("*/control"))
     (control / "kanban/review/T-1.md").rename(control / "kanban/accepted/T-1.md")
@@ -1190,7 +1190,7 @@ def test_incompatible_product_holds_exact_checkpoint_without_transformation(
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
     assert run_test_iteration(devlegate) == 0
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
     filename = "implementation.txt" if conflicting else "parallel.txt"
     (publisher / filename).write_text("publisher\n")
@@ -1265,7 +1265,7 @@ def test_exact_integration_push_outcomes_preserve_exact_publication_proof(
     monkeypatch.setattr(devlegate._workers, "run", worker)
     assert run_test_iteration(devlegate) == 0
     checkpoint = git(
-        next((state / "worktrees").glob("*/work/T-1")), "rev-parse", "HEAD"
+        Path(state_payload(state)["execution_path"]), "rev-parse", "HEAD"
     ).stdout.strip()
     control = next((state / "worktrees").glob("*/control"))
     (control / "kanban/review/T-1.md").rename(control / "kanban/accepted/T-1.md")

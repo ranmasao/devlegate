@@ -24,7 +24,7 @@ from devlegate.execution_workspace import (
     ExecutionWorkspaceError,
     ExecutionWorkspaceManager,
 )
-from devlegate.git import remote_ref, resolve_ref_commit
+from devlegate.git import GitObservationError, remote_ref, resolve_ref_commit
 from devlegate.resource_binding import ResourceBinding
 from devlegate.tickets import Ticket, TicketStore, parse_ticket_text
 
@@ -106,26 +106,44 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
     store = ResourceBinding.store(manager)
     subjects = store.live_resources_for_ticket(target.id) if store.path.exists() else ()
     cycle = store.open_cycle(target.id) if subjects else None
-    if cycle is not None:
-        subjects = tuple(s for s in subjects if s.cycle_id == cycle.cycle_id)
+    subjects = tuple(s for s in subjects
+                     if cycle is not None and s.cycle_id == cycle.cycle_id)
     if len(subjects) > 1:
         raise EvidenceError("abandonment target has ambiguous cycle workspace custody")
     live = ResourceBinding.from_subject(manager, subjects[0]) if subjects else None
     registrations = manager._registrations()
+    if live is None and manager.unbound_namespace_present(registrations):
+        raise EvidenceError("abandonment target has unbound workspace occupants")
+    if live is None:
+        observed = runner(
+            repo, "ls-remote", "--heads", remote,
+            f"refs/heads/{manager.branch}", f"refs/heads/{manager.branch}/*",
+            check=False,
+        )
+        if observed.returncode:
+            raise GitObservationError(
+                "cannot observe unbound remote workspace namespace",
+            )
+        remote_occupied = bool(observed.stdout.strip())
+    else:
+        remote_occupied = remote_ref(
+            repo, remote, f"refs/heads/{manager.branch}", runner=runner,
+        ) is not None
     registration = registrations.get(manager.path.resolve())
     local = resolve_ref_commit(repo, f"refs/heads/{manager.branch}", runner=runner)
-    if remote_ref(
-        repo, remote, f"refs/heads/{manager.branch}", runner=runner,
-    ) is not None:
+    if remote_occupied:
         # This namespace is local-only. A remote occupant is foreign/operator
         # evidence, never authority to adopt or delete it on abandonment.
-        raise EvidenceError("foreign remote work branch requires operator disposition")
+        raise EvidenceError(
+            "foreign remote work branch in unbound or owned namespace "
+            "requires operator disposition",
+        )
     if manager.path.is_symlink() or any(
         path != manager.path.resolve() and item.get("branch") == manager.branch
         for path, item in registrations.items()
     ):
         raise EvidenceError("abandonment target has foreign or ambiguous worktree")
-    if registration is None and manager.path.exists():
+    if live is not None and registration is None and manager.path.exists():
         raise EvidenceError(
             "abandonment target path is not a registered owned worktree"
         )
