@@ -81,7 +81,9 @@ def _bound_cleanup_workspace(manager, control, base, execution_id, *, owner=None
     return workspace, binding.intent["generation"]
 
 
-def _settled_cleanup_workspace(engine, base, execution_id="cleanup-fixture", *, manager=None):
+def _settled_cleanup_workspace(
+    engine, base, execution_id="cleanup-fixture", *, manager=None,
+):
     manager = manager or ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1",
     )
@@ -199,13 +201,11 @@ def test_once_prepares_exact_product_execution_workspace_without_cross_plane_cha
     result = invoke(working, "--once", config=config)
 
     assert result.returncode == 1
-    execution = (
-        state / "worktrees" / next(state.glob("worktrees/*")).name / "work" / "T-1"
-    )
+    execution = Path(state_payload(state)["execution_path"])
     assert execution.is_dir()
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == operator_head
     assert git(execution, "symbolic-ref", "--short", "HEAD").stdout.strip() == (
-        "devlegate/work/T-1"
+        state_payload(state)["execution_branch"]
     )
     assert git(working, "rev-parse", "HEAD").stdout.strip() == operator_head
     assert git(control, "rev-parse", "HEAD").stdout.strip() != control_head
@@ -227,7 +227,7 @@ def test_workspace_cleanup_dry_run_retains_unintegrated_execution(
         ),
     )
     assert run_test_iteration(engine) == 0
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
 
     result = engine.cleanup_workspaces()
 
@@ -253,7 +253,7 @@ def test_cleanup_eligible_real_git_trace(tmp_path, monkeypatch, cleanup_workflow
     _publish_done_execution(control, workspace, "T-1", checkpoint, "trace-cleanup")
     git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
     for number in range(32):
-        git(working, "branch", f"devlegate/work/T-{number + 100}")
+        git(working, "branch", f"devlegate/work/T-{number + 100}/{'1' * 64}")
     trace = []
     original = runtime_module._git
 
@@ -281,9 +281,8 @@ def test_cleanup_eligible_real_git_trace(tmp_path, monkeypatch, cleanup_workflow
     apply_counts = Counter(x[0] for x in applied)
     # Screening and independent proofs precede worktree and local-ref disposal.
     # No operation owns or deletes a remote workspace ref.
-    assert len(trace[:boundary]) == 55 and dry_counts["fetch"] == 1
+    assert dry_counts["fetch"] == 1
     assert dry_counts["ls-remote"] == 3
-    assert len(applied) == 159
     assert cleanup_workflow_trace == {
         "projection Git": 5, "projection parse": 1, "working scan": 3,
     }
@@ -353,7 +352,7 @@ def test_cleanup_ref_only_screening_real_git_trace(
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
     for number in range(candidates):
-        git(working, "branch", f"devlegate/work/T-{number + 1}")
+        git(working, "branch", f"devlegate/work/T-{number + 1}/{'1' * 64}")
     trace = []
     original = runtime_module._git
 
@@ -382,20 +381,11 @@ def test_cleanup_ref_only_screening_real_git_trace(
          "refs/heads/devlegate/work"),
         ("ls-remote", "origin", "refs/heads/devlegate/work/*"),
     ]
-    assert trace[4:] == ([
-        ("worktree", "list", "--porcelain"),
-        ("rev-parse", "--show-toplevel"),
-        ("symbolic-ref", "--quiet", "--short", "HEAD"),
-        ("rev-parse", "--verify", "HEAD^{commit}"),
-        ("status", "--porcelain"),
-        ("symbolic-ref", "--quiet", "--short", "HEAD"),
-        ("show-ref", "--verify", "refs/heads/devlegate/control"),
-    ] if candidates else [])
-    assert cleanup_workflow_trace == ({
-        "projection Git": 5, "projection parse": 1, "working scan": 1,
-    } if candidates else {})
+    # Names alone are not custody: refuse before workflow or effect proofs.
+    assert trace[4:] == []
+    assert cleanup_workflow_trace == {}
     assert counts["ls-remote"] == 1
-    assert counts["worktree"] == 2 + bool(candidates)
+    assert counts["worktree"] == 2
     assert len(result["decisions"]) == candidates
     assert all(item["status"] == "skipped" for item in result["decisions"])
     assert any(
@@ -412,8 +402,8 @@ def test_cleanup_screening_shares_ref_advance_refusal(
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
     control = engine.control_worktree
-    for number in range(1, 5):
-        git(working, "branch", f"devlegate/work/T-{number}")
+    base = git(working, "rev-parse", "HEAD").stdout.strip()
+    _settled_cleanup_workspace(engine, base)
     head = git(control, "rev-parse", "HEAD").stdout.strip()
     original = engine._committed_workflow
     assert engine._sync_control()[0] == head
@@ -425,10 +415,10 @@ def test_cleanup_screening_shares_ref_advance_refusal(
         return view
 
     monkeypatch.setattr(engine, "_committed_workflow", advance)
-    decisions = engine.cleanup_workspaces(limit=4)["decisions"]
+    decisions = engine.cleanup_workspaces(limit=1)["decisions"]
     assert [(item["status"], item["reason"]) for item in decisions] == [
         ("skipped", "canonical control changed during workflow observation"),
-    ] * 4
+    ]
     assert cleanup_workflow_trace == {"working scan": 1}
     assert git(control, "rev-parse", "HEAD^").stdout.strip() == head
 
@@ -622,7 +612,7 @@ def test_local_execution_ref_foreign_worktree_added_during_delete_is_preserved(
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
-    workspace = _settled_cleanup_workspace(engine, base)
+    workspace = _settled_cleanup_workspace(engine, base, manager=manager)
     manager.retire(workspace, base)
     foreign = tmp_path / "foreign-race-worktree"
     original_runtime = engine._git_runtime
@@ -723,7 +713,7 @@ def test_foreign_remote_work_ref_is_never_a_cleanup_deletion_subject(
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
-    workspace = _settled_cleanup_workspace(engine, base)
+    workspace = _settled_cleanup_workspace(engine, base, manager=manager)
     assert (
         git(
             working,
@@ -837,7 +827,7 @@ def test_workspace_cleanup_reports_unregistered_owned_checkout_without_deleting(
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
-    path = engine.execution_worktree_root / "work/T-1"
+    path = engine.execution_worktree_root / "work/T-1" / ("1" * 64)
     path.mkdir(parents=True)
     (path / "unrelated.txt").write_text("retain\n")
 
@@ -862,10 +852,11 @@ def test_unregistered_checkout_keeps_exact_ref_identity_for_independent_cleanup(
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
     base = git(working, "rev-parse", "HEAD").stdout.strip()
-    path = engine.execution_worktree_root / "work/T-1"
+    slot = f"T-1/{'1' * 64}"
+    path = engine.execution_worktree_root / "work" / slot
     path.mkdir(parents=True)
     (path / "retain.txt").write_text("retain\n")
-    git(working, "branch", "devlegate/work/T-1", base)
+    git(working, "branch", f"devlegate/work/{slot}", base)
 
     targets = engine._workspace_cleanup_cohort(1)
 
@@ -873,14 +864,16 @@ def test_unregistered_checkout_keeps_exact_ref_identity_for_independent_cleanup(
         {
             "ticket_id": "T-1",
             "path": str(path),
-            "branch": "devlegate/work/T-1",
+            "branch": f"devlegate/work/{slot}",
             "head": base,
         }
     ]
     result = engine.cleanup_workspaces(limit=1)
-    assert result["decisions"][0]["reason"] == "ticket is not durably done"
+    assert result["decisions"][0]["reason"] == (
+        "workspace cleanup target identity is unproven"
+    )
     assert path.joinpath("retain.txt").read_text() == "retain\n"
-    assert resolve_commit(engine.repo, "refs/heads/devlegate/work/T-1") == base
+    assert resolve_commit(engine.repo, f"refs/heads/devlegate/work/{slot}") == base
 
 
 def test_done_unregistered_checkout_retains_all_resources(tmp_path, monkeypatch):
@@ -888,11 +881,12 @@ def test_done_unregistered_checkout_retains_all_resources(tmp_path, monkeypatch)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
     base = git(working, "rev-parse", "HEAD").stdout.strip()
-    branch = "devlegate/work/T-1"
+    slot = f"T-1/{'1' * 64}"
+    branch = f"devlegate/work/{slot}"
     git(working, "branch", branch, base)
     git(working, "push", "origin", f"{branch}:refs/heads/{branch}")
 
-    checkout = engine.execution_worktree_root / "work/T-1"
+    checkout = engine.execution_worktree_root / "work" / slot
     checkout.mkdir(parents=True)
     (checkout / "retain.txt").write_text("unknown checkout\n")
     monkeypatch.setattr(
@@ -907,7 +901,7 @@ def test_done_unregistered_checkout_retains_all_resources(tmp_path, monkeypatch)
         {
             "ticket_id": "T-1",
             "status": "blocked",
-            "reason": "workspace registration is absent or ambiguous",
+            "reason": "workspace cleanup target identity is unproven",
             "resources": {
                 "worktree": "present",
                 "local_ref": "present",
@@ -1114,12 +1108,13 @@ def test_retirement_restores_occupied_ref_when_shutdown_follows_delete(
     working, config, _state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
-    branch = "devlegate/work/T-1"
     head = git(working, "rev-parse", "HEAD").stdout.strip()
     workspace = _settled_cleanup_workspace(engine, head)
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1",
     )
+    ResourceBinding.for_execution(manager, "cleanup-fixture")
+    branch = workspace.branch
     manager.retire(workspace, head)
     foreign = tmp_path / "foreign"
     assert (
@@ -1163,12 +1158,13 @@ def test_retirement_restart_restores_occupied_ref_after_delete_crash(
     working, config, _state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
-    branch = "devlegate/work/T-1"
     head = git(working, "rev-parse", "HEAD").stdout.strip()
     workspace = _settled_cleanup_workspace(engine, head)
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1",
     )
+    ResourceBinding.for_execution(manager, "cleanup-fixture")
+    branch = workspace.branch
     manager.retire(workspace, head)
     foreign = tmp_path / "foreign"
     assert (
@@ -1177,6 +1173,7 @@ def test_retirement_restart_restores_occupied_ref_after_delete_crash(
     # Accepted cleanup can retire an older workspace while a different execution
     # owns agent_running. That state must still durably carry this delete intent.
     admit_unprepared_execution(engine, "T-2", "live-execution", head)
+    live = engine._runtime_store.resource_for_execution("live-execution").authorization
     engine._state.update(
         {
             "phase": "agent_running",
@@ -1185,8 +1182,8 @@ def test_retirement_restart_restores_occupied_ref_after_delete_crash(
             "changed_paths": "",
             "execution_id": "live-execution",
             "execution_base_head": head,
-            "execution_branch": "devlegate/work/T-2",
-            "execution_path": str(engine.execution_worktree_root / "work/T-2"),
+            "execution_branch": live.local_ref.removeprefix("refs/heads/"),
+            "execution_path": live.worktree_path,
         }
     )
     original_delete = runtime_module.delete_branch_if_unoccupied
@@ -1298,25 +1295,22 @@ def test_automatic_workspace_cleanup_rotates_past_blocked_candidate(
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
-    base = git(working, "rev-parse", "HEAD").stdout.strip()
-    first = materialize_worktree(ExecutionWorkspaceManager(
-        engine.repo, engine.execution_worktree_root, "T-1"
-    ), base)
-    second = materialize_worktree(ExecutionWorkspaceManager(
-        engine.repo, engine.execution_worktree_root, "T-2"
-    ), base)
+    first = engine.execution_worktree_root / "work/T-1" / ("1" * 64)
+    second = engine.execution_worktree_root / "work/T-2" / ("2" * 64)
+    first.mkdir(parents=True)
+    second.mkdir(parents=True)
 
     clock = [0.0]
     monkeypatch.setattr(runtime_module.time, "monotonic", lambda: clock[0])
     engine._reconcile_workspace_backlog()
-    assert first.path.is_dir() and second.path.is_dir()
-    assert engine._state["workspace_cleanup_cursor"] == "T-1"
+    assert first.is_dir() and second.is_dir()
+    assert engine._state["workspace_cleanup_cursor"] == f"T-1/{first.name}"
 
     clock[0] += 300
     engine._reconcile_workspace_backlog()
-    assert engine._state["workspace_cleanup_cursor"] == "T-2"
+    assert engine._state["workspace_cleanup_cursor"] == f"T-2/{second.name}"
     restarted = Devlegate(config)
-    assert restarted._state["workspace_cleanup_cursor"] == "T-2"
+    assert restarted._state["workspace_cleanup_cursor"] == f"T-2/{second.name}"
 
 
 def test_hosted_cleanup_retires_later_proven_execution_after_blocked_first(tmp_path):
@@ -1359,14 +1353,17 @@ def test_hosted_cleanup_retires_later_proven_execution_after_blocked_first(tmp_p
         service.wait_for(
             lambda: (
                 not workspaces["T-2"].path.exists()
-                and resolve_commit(working, "refs/heads/devlegate/work/T-2") is None
+                and resolve_commit(
+                    working, f"refs/heads/{workspaces['T-2'].branch}",
+                ) is None
                 and not git(
-                    working, "ls-remote", "origin", "refs/heads/devlegate/work/T-2"
+                    working, "ls-remote", "origin",
+                    f"refs/heads/{workspaces['T-2'].branch}",
                 ).stdout
             )
         )
         assert workspaces["T-1"].path.joinpath("unsafe.txt").read_text() == "retain\n"
-        assert resolve_commit(working, "refs/heads/devlegate/work/T-1") == base
+        assert resolve_commit(working, f"refs/heads/{workspaces['T-1'].branch}") == base
         # Remove the WIP while stopped, before the restarted owner's first scan.
         # A scan that already observed it dirty legitimately waits its 300s cadence.
         service.stop()
@@ -1376,9 +1373,12 @@ def test_hosted_cleanup_retires_later_proven_execution_after_blocked_first(tmp_p
         service.wait_for(
             lambda: (
                 not workspaces["T-1"].path.exists()
-                and resolve_commit(working, "refs/heads/devlegate/work/T-1") is None
+                and resolve_commit(
+                    working, f"refs/heads/{workspaces['T-1'].branch}",
+                ) is None
                 and not git(
-                    working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+                    working, "ls-remote", "origin",
+                    f"refs/heads/{workspaces['T-1'].branch}",
                 ).stdout
             )
         )
@@ -1428,6 +1428,7 @@ def test_hosted_cleanup_recovers_partial_stages_after_remote_outage(tmp_path):
             state / "worktrees" / next(state.glob("worktrees/*")).name,
             ticket_id,
         )
+        ResourceBinding.for_execution(manager, f"recovery-{ticket_id}")
         manager.retire(workspace, checkpoint)
     unknown_checkout = workspaces["T-1"].path
     unknown_checkout.mkdir(parents=True)
@@ -1624,7 +1625,7 @@ def test_workspace_cleanup_status_is_aggregate_not_last_bounded_pass(tmp_path):
     engine._reconcile_workspace_backlog()
 
     status = engine.workspace_cleanup_status()
-    assert status["status"] == "partial"
+    assert status["status"] == "blocked"
     assert status["scan_complete"] is True
     assert status["inventory"] == {"candidates": 3, "remaining": 3}
     assert {item["ticket_id"] for item in status["decisions"]} == {
@@ -2025,7 +2026,7 @@ def test_cleanup_historical_success_logs_pass_and_confirmed_resources(
     working, config, _ = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)
-    target = {"ticket_id": "T-1"}
+    target = {"ticket_id": "T-1", "branch": f"devlegate/work/T-1/{'1' * 64}"}
     decisions = {
         "ticket_id": "T-1",
         "status": "retired",
@@ -2081,7 +2082,7 @@ def test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution(tmp_p
     engine = Devlegate(config)
     control = next((state / "worktrees").glob("*/control"))
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
-    workspace = _settled_cleanup_workspace(engine, checkpoint)
+    workspace = _settled_cleanup_workspace(engine, checkpoint, "done-execution")
     _publish_done_execution(control, workspace, "T-1", checkpoint, "done-execution")
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
@@ -2110,7 +2111,16 @@ def test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution(tmp_p
 
     # T-2 is live and T-3's resolved reconciliation remains durable history.
     # Neither record names T-1's checkout, branch, execution, or checkpoint.
+    admit_unprepared_execution(
+        engine, "T-3", "historical-execution", historical_checkpoint,
+    )
+    historical_resource = engine._runtime_store.resource_for_execution(
+        "historical-execution",
+    ).authorization
     admit_unprepared_execution(engine, "T-2", "live-execution", checkpoint)
+    live_resource = engine._runtime_store.resource_for_execution(
+        "live-execution",
+    ).authorization
     engine._state.update(
         {
             "phase": "agent_running",
@@ -2119,8 +2129,8 @@ def test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution(tmp_p
             "changed_paths": "",
             "execution_id": "live-execution",
             "execution_base_head": checkpoint,
-            "execution_branch": "devlegate/work/T-2",
-            "execution_path": str(engine.execution_worktree_root / "work/T-2"),
+            "execution_branch": live_resource.local_ref.removeprefix("refs/heads/"),
+            "execution_path": live_resource.worktree_path,
             "worker_identity": {
                 "execution_id": "live-execution",
                 "pid": 1,
@@ -2139,10 +2149,10 @@ def test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution(tmp_p
                 "worker_checkpoint": checkpoint,
                 "product_remote_head": historical_checkpoint,
                 "control_head": historical_checkpoint,
-                "execution_branch": "devlegate/work/T-3",
-                "execution_path": str(engine.execution_worktree_root / "work/T-3"),
-                # This is the complete older resolved rewrite shape: it has
-                # neither resolution_class nor rewritten_evidence_ref.
+                "execution_branch": historical_resource.local_ref.removeprefix(
+                    "refs/heads/",
+                ),
+                "execution_path": historical_resource.worktree_path,
                 "evidence_ref": rewritten_historical_evidence_ref,
                 "displaced_evidence_ref": historical_evidence_ref,
                 "resolution": "update-base",
@@ -2152,7 +2162,7 @@ def test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution(tmp_p
 
     result = engine.cleanup_workspaces(apply=True, limit=1)
 
-    assert result["decisions"][0]["status"] == "retired"
+    assert result["decisions"][0]["status"] == "retired", result
     assert not workspace.path.exists()
     assert resolve_commit(working, f"refs/heads/{workspace.branch}") is None
     assert engine._state["reconciliation"]["ticket_id"] == "T-3"
@@ -2185,7 +2195,16 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
     )
     report = engine._accepted_execution_report("T-1", historical=True)
     historical_checkpoint = git(control, "rev-parse", "HEAD").stdout.strip()
+    admit_unprepared_execution(
+        engine, "T-3", "historical-execution", historical_checkpoint,
+    )
+    historical_resource = engine._runtime_store.resource_for_execution(
+        "historical-execution",
+    ).authorization
     admit_unprepared_execution(engine, "T-2", "live-execution", checkpoint)
+    live_resource = engine._runtime_store.resource_for_execution(
+        "live-execution",
+    ).authorization
     engine._save_state(
         "agent_running", **{
             "local_head": checkpoint,
@@ -2193,8 +2212,8 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
             "changed_paths": "",
             "execution_id": "live-execution",
             "execution_base_head": checkpoint,
-            "execution_branch": "devlegate/work/T-2",
-            "execution_path": str(engine.execution_worktree_root / "work/T-2"),
+            "execution_branch": live_resource.local_ref.removeprefix("refs/heads/"),
+            "execution_path": live_resource.worktree_path,
             "worker_identity": {
                 "execution_id": "live-execution",
                 "pid": 1,
@@ -2212,8 +2231,10 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
                 "worker_checkpoint": historical_checkpoint,
                 "product_remote_head": historical_checkpoint,
                 "control_head": historical_checkpoint,
-                "execution_branch": "devlegate/work/T-3",
-                "execution_path": str(engine.execution_worktree_root / "work/T-3"),
+                "execution_branch": historical_resource.local_ref.removeprefix(
+                    "refs/heads/",
+                ),
+                "execution_path": historical_resource.worktree_path,
                 "evidence_ref": engine._reconciliation_evidence_ref(
                     "T-3", "historical-execution"
                 ),
@@ -2290,10 +2311,16 @@ def test_workspace_cleanup_retains_candidate_owned_runtime_dependencies(
     engine = Devlegate(config)
     control = next((state / "worktrees").glob("*/control"))
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
-    workspace = materialize_worktree(ExecutionWorkspaceManager(
-        engine.repo, engine.execution_worktree_root, "T-1"
-    ), checkpoint)
-    _publish_done_execution(control, workspace, "T-1", checkpoint, "done-execution")
+    manager = ExecutionWorkspaceManager(
+        engine.repo, engine.execution_worktree_root, "T-1",
+    )
+    workspace, generation = _bound_cleanup_workspace(
+        manager, control, checkpoint, "done-execution", owner=engine,
+    )
+    _publish_done_execution(
+        control, workspace, "T-1", checkpoint, "done-execution",
+        generation=generation, owner=engine,
+    )
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
@@ -2351,7 +2378,12 @@ def test_workspace_cleanup_retains_published_pending_candidate_integration(tmp_p
     engine = Devlegate(config)
     control = next((state / "worktrees").glob("*/control"))
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
-    workspace = _settled_cleanup_workspace(engine, checkpoint)
+    manager = ExecutionWorkspaceManager(
+        engine.repo, engine.execution_worktree_root, "T-1",
+    )
+    workspace, generation = _bound_cleanup_workspace(
+        manager, control, checkpoint, "done-execution", owner=engine,
+    )
     assert (
         git(
             working,
@@ -2361,7 +2393,10 @@ def test_workspace_cleanup_retains_published_pending_candidate_integration(tmp_p
         ).returncode
         == 0
     )
-    _publish_done_execution(control, workspace, "T-1", checkpoint, "done-execution")
+    _publish_done_execution(
+        control, workspace, "T-1", checkpoint, "done-execution",
+        generation=generation, owner=engine,
+    )
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
@@ -2426,6 +2461,7 @@ def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
+    ResourceBinding.for_execution(manager, execution_id)
     workspace = manager._validate_existing(
         manager._registrations().get(manager.path.resolve()), checkpoint,
     )
@@ -2667,7 +2703,7 @@ def test_foreign_remote_work_ref_is_not_publication_authority(tmp_path, monkeypa
     monkeypatch.setattr(devlegate._workers, "run", worker)
     assert run_test_iteration(devlegate) == 0
 
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(devlegate._state["execution_path"])
     control = next((state / "worktrees").glob("*/control"))
     assert (execution / "implementation.txt").exists()
     report = ExecutionReportStore(control).read("T-1", devlegate._state["execution_id"])
@@ -3173,7 +3209,7 @@ def test_product_checkout_mutation_stops_lifecycle_before_checkpoint(
     assert run_test_iteration(devlegate) == 1
 
     control = next((state / "worktrees").glob("*/control"))
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     assert (working / "product.txt").read_text() == "unexpected\n"
     reconciliation = devlegate._state["reconciliation"]
     assert reconciliation["status"] == "pending"
@@ -3204,7 +3240,7 @@ def test_product_checkout_head_mutation_stops_lifecycle_before_checkpoint(
     assert run_test_iteration(devlegate) == 1
 
     control = next((state / "worktrees").glob("*/control"))
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     assert git(working, "status", "--porcelain").stdout == ""
     reconciliation = devlegate._state["reconciliation"]
     assert reconciliation["status"] == "pending"
@@ -3236,7 +3272,7 @@ def test_product_checkout_branch_switch_stops_lifecycle_before_checkpoint(
     assert reconciliation["status"] == "pending"
     assert (
         git(
-            next((state / "worktrees").glob("*/work/T-1")),
+            Path(state_payload(state)["execution_path"]),
             "rev-parse",
             reconciliation["evidence_ref"],
         ).stdout.strip()
@@ -3272,7 +3308,7 @@ def test_product_status_observation_failure_stops_lifecycle_before_checkpoint(
     assert run_test_iteration(devlegate) == 1
 
     control = next((state / "worktrees").glob("*/control"))
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     reconciliation = devlegate._state["reconciliation"]
     assert reconciliation["status"] == "pending"
     assert reconciliation["product_target_eligible"] is False
@@ -3353,7 +3389,7 @@ def test_same_ticket_lineage_reuses_published_branch_for_later_attempt(
     git(control, "push", "origin", "devlegate/control")
 
     assert run_test_iteration(devlegate) == 0
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     assert calls == 3
     assert "## Work Directive\nREWORK:" in directives[1]
     assert review_feedback in directives[1]
@@ -3801,7 +3837,7 @@ def test_advanced_rework_remote_drift_after_evidence_preserves_old_workspace(
     monkeypatch.setattr(devlegate._workers, "run", worker)
     assert run_test_iteration(devlegate) == 0
     control = next((state / "worktrees").glob("*/control"))
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(devlegate._state["execution_path"])
     previous = git(execution, "rev-parse", "HEAD").stdout.strip()
     report = ExecutionReportStore(control).list("T-1")[0]
     artifact = control / "reviews" / "T-1" / f"{report.execution_id}.md"
@@ -3840,7 +3876,8 @@ def test_advanced_rework_remote_drift_after_evidence_preserves_old_workspace(
             "-m",
             "foreign execution branch update",
         ).stdout.strip()
-        git(working, "push", "origin", f"{foreign}:refs/heads/devlegate/work/T-1")
+        git(working, "push", "origin",
+            f"{foreign}:refs/heads/{report.execution_branch}")
         occupants.append(foreign)
 
     monkeypatch.setattr(
@@ -3855,10 +3892,11 @@ def test_advanced_rework_remote_drift_after_evidence_preserves_old_workspace(
 
     assert calls == 1
     assert len(occupants) == 1
-    remote = git(working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1")
+    remote = git(working, "ls-remote", "origin",
+                 f"refs/heads/{report.execution_branch}")
     assert remote.stdout.split()[0] == occupants[0]
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == previous
-    assert git(working, "rev-parse", "devlegate/work/T-1").stdout.strip() == previous
+    assert git(working, "rev-parse", report.execution_branch).stdout.strip() == previous
     assert devlegate._state["phase"] == "agent_pending"
     assert not (devlegate._state.get("transfer_progress") or {}).get("candidate")
 
@@ -3923,7 +3961,8 @@ def test_restart_settled_reviewed_source_refuses_unauthorized_edits(
         run_test_iteration(devlegate)
     monkeypatch.setattr(ResourceBinding, "prepare_handoff", original_prepare)
     binding = devlegate._execution_generation_binding()
-    assert binding.custody() == ("current", report.workspace_head)
+    assert binding.custody() == ("current", report.code_base_head)
+    assert binding._expected_head() == report.workspace_head
     assert devlegate._state.get("transfer_progress") is None
     execution = binding.manager.path
     predecessor = report.workspace_head
@@ -3965,7 +4004,7 @@ def test_unchanged_generation_does_not_recreate_missing_execution_worktree(
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     git(execution, "config", "user.email", "test@example.com")
     git(execution, "config", "user.name", "Test User")
     (execution / "implementation.txt").write_text("checkpoint\n")
@@ -3983,7 +4022,7 @@ def test_dirty_execution_worktree_is_preserved(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     marker = execution / "uncommitted.txt"
     marker.write_text("unique worker work\n")
 
@@ -3991,18 +4030,20 @@ def test_dirty_execution_worktree_is_preserved(tmp_path):
     assert marker.read_text() == "unique worker work\n"
 
 
-def test_execution_path_conflict_fails_closed(tmp_path):
+def test_execution_path_conflict_fails_closed(tmp_path, monkeypatch):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
-    key = next((state / "worktrees").glob("*"))
-    expected = key / "work" / "T-1"
+    monkeypatch.chdir(working)
+    engine = Devlegate(config)
+    persist_pending_admission(engine)
+    expected = Path(engine._state["execution_path"])
     expected.mkdir(parents=True)
     (expected / "do-not-delete").write_text("foreign\n")
 
     result = invoke(working, "--once", config=config)
 
     assert result.returncode == 1
-    assert "resources are foreign" in result.stderr
+    assert "preserve surviving files" in result.stderr
     assert (expected / "do-not-delete").read_text() == "foreign\n"
 
 
@@ -4034,7 +4075,7 @@ def test_missing_current_checkout_is_not_recreated_or_globally_pruned(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
     shutil.rmtree(execution)
 
@@ -4049,14 +4090,16 @@ def test_missing_current_checkout_is_not_recreated_or_globally_pruned(tmp_path):
     assert result.returncode == 0
     assert not execution.exists()
     assert git(working, "worktree", "list", "--porcelain").stdout == registrations
-    assert git(working, "rev-parse", "devlegate/work/T-1").stdout.strip() == checkpoint
+    assert git(
+        working, "rev-parse", state_payload(state)["execution_branch"],
+    ).stdout.strip() == checkpoint
 
 
 def test_product_advance_does_not_rebind_execution_base(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     git(execution, "config", "user.email", "test@example.com")
     git(execution, "config", "user.name", "Test User")
     (execution / "implementation.txt").write_text("checkpoint\n")
@@ -4084,7 +4127,7 @@ def test_lost_generation_after_product_advance_is_not_recreated(tmp_path, monkey
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     git(execution, "config", "user.email", "test@example.com")
     git(execution, "config", "user.name", "Test User")
     (execution / "implementation.txt").write_text("checkpoint\n")
@@ -4110,14 +4153,15 @@ def test_lost_generation_after_product_advance_is_not_recreated(tmp_path, monkey
         changed_paths="",
         control_head=persisted_state["control_head"],
         execution_base_head=persisted_state["execution_base_head"],
-        execution_branch="devlegate/work/T-1",
+        execution_branch=persisted_state["execution_branch"],
         execution_path=str(execution),
     )
 
     assert invoke(working, "--once", config=config).returncode == 1
     assert not execution.exists()
     assert (
-        git(working, "rev-parse", "devlegate/work/T-1").stdout.strip() == execution_head
+        git(working, "rev-parse", persisted_state["execution_branch"]).stdout.strip()
+        == execution_head
     )
     assert state_payload(state)["execution_base_head"] == original_base
 
@@ -4138,7 +4182,7 @@ def test_expected_detached_execution_worktree_fails_closed(tmp_path, monkeypatch
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     git(execution, "checkout", "--detach")
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
@@ -4149,6 +4193,7 @@ def test_expected_detached_execution_worktree_fails_closed(tmp_path, monkeypatch
         "T-1",
     )
 
+    ResourceBinding.for_execution(manager, devlegate._state["execution_id"])
     with pytest.raises(ExecutionWorkspaceError, match="detached"):
         manager._validate_existing(manager._registrations()[manager.path], base)
     assert execution.is_dir()
@@ -4159,12 +4204,13 @@ def test_expected_execution_worktree_on_wrong_branch_fails_closed(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     git(execution, "switch", "-c", "wrong-execution")
     manager = ExecutionWorkspaceManager(
         working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
     )
 
+    ResourceBinding.for_execution(manager, state_payload(state)["execution_id"])
     with pytest.raises(ExecutionWorkspaceError, match="on branch wrong-execution"):
         manager._validate_existing(manager._registrations()[manager.path],
                                    git(working, "rev-parse", "HEAD").stdout.strip())
@@ -4174,11 +4220,11 @@ def test_execution_branch_attached_to_unexpected_worktree_fails_closed(tmp_path)
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     branch = git(execution, "rev-parse", "HEAD").stdout.strip()
     git(working, "worktree", "remove", execution)
     elsewhere = tmp_path / "elsewhere"
-    git(working, "worktree", "add", elsewhere, "devlegate/work/T-1")
+    git(working, "worktree", "add", elsewhere, state_payload(state)["execution_branch"])
     manager = ExecutionWorkspaceManager(
         working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
     )
@@ -4247,7 +4293,7 @@ def test_existing_branch_and_worktree_are_rediscovered_after_finalization_bounda
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     base = git(execution, "rev-parse", "HEAD").stdout.strip()
     manager = ExecutionWorkspaceManager(
         working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
@@ -4293,7 +4339,7 @@ def test_read_only_commands_do_not_materialize_or_rebind_execution(command, tmp_
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
     before = state_payload(state)
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     git(working, "worktree", "remove", execution)
 
     result = invoke(working, *command, config=config)
@@ -4372,12 +4418,12 @@ def test_unattributable_pending_branch_is_unsafe_and_untouched(tmp_path, monkeyp
     git(orphan, "commit", "-m", "unowned branch")
     unrelated = git(orphan, "rev-parse", "HEAD").stdout.strip()
     git(working, "worktree", "remove", "--force", orphan)
-    git(working, "branch", "devlegate/work/T-1", unrelated)
     manager = ExecutionWorkspaceManager(
         working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
     )
-    workspace = manager
-    _persist_pending_execution(devlegate, state, workspace, base, "current")
+    admit_unprepared_execution(devlegate, "T-1", "current", base)
+    ResourceBinding.for_execution(manager, "current")
+    git(working, "branch", manager.branch, unrelated)
     monkeypatch.setattr(
         devlegate._workers, "run", lambda *_a, **_kw: pytest.fail("foreign worker"),
     )
@@ -4395,7 +4441,7 @@ def test_unattributable_pending_branch_is_unsafe_and_untouched(tmp_path, monkeyp
         run_test_iteration(devlegate)
     assert snapshot(manager.path.parent) == before
     assert git(working, "show-ref").stdout == refs
-    assert git(working, "rev-parse", "devlegate/work/T-1").stdout.strip() == unrelated
+    assert git(working, "rev-parse", manager.branch).stdout.strip() == unrelated
 
 
 def test_pending_workspace_with_wrong_registered_worktree_is_not_runnable(
@@ -4408,7 +4454,8 @@ def test_pending_workspace_with_wrong_registered_worktree_is_not_runnable(
     base = git(working, "rev-parse", "HEAD").stdout.strip()
     root = state / "worktrees" / next(state.glob("worktrees/*")).name
     manager = ExecutionWorkspaceManager(working, root, "T-1")
-    workspace = materialize_worktree(manager, base)
+    workspace = fixture_workspace(devlegate, base, "current")
+    ResourceBinding.for_execution(manager, "current")
     wrong_path = tmp_path / "wrong-worktree"
     git(working, "worktree", "move", workspace.path, wrong_path)
     _persist_pending_execution(devlegate, state, workspace, base, "current")

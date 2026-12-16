@@ -892,6 +892,24 @@ def test_status_reads_integration_and_workflow_in_one_snapshot(tmp_path, monkeyp
     assert payload["workflow_observation"]["control_head"] == head
 
 
+@pytest.mark.parametrize("owner", ["T-1", "T-2"])
+def test_pending_cycle_ref_retirement_keeps_its_failure_current(
+    tmp_path, monkeypatch, owner,
+):
+    engine, _state = make_engine(tmp_path, monkeypatch)
+    monkeypatch.setattr(engine, "live_execution_evidence", lambda: None)
+    state = {
+        "phase": "idle",
+        "execution_ref_retirement": {
+            "branch": f"devlegate/work/{owner}/{'1' * 64}",
+        },
+    }
+    history = [("kanban/todo/T-1.md", "blob"), ("kanban/review/T-1.md", "blob")]
+    assert engine._historical_failure_retired(
+        "T-1", {"execution_id": "old"}, state, history,
+    ) == (owner != "T-1")
+
+
 def test_live_superseding_execution_hides_only_its_historical_failure(
     tmp_path, monkeypatch
 ):

@@ -5743,9 +5743,10 @@ class ServiceEngine:
                 subject = next((target for target in cohort
                                 if target["ticket_id"] == selected[-1]), None)
                 if subject is not None:
-                    self._state["workspace_cleanup_cursor"] = subject["branch"].removeprefix(
+                    slot = subject["branch"].removeprefix(
                         "devlegate/work/",
                     )
+                    self._state["workspace_cleanup_cursor"] = slot
         for decision in decisions:
             if isinstance(decision, dict) and decision.get("status") == "retired":
                 _log_cleanup_decision("historical", decision)
@@ -7390,14 +7391,6 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "accepted ticket transition parent is unavailable"
             )
-        expected_branch = f"devlegate/work/{ticket_id}"
-        # Historical discovery may use retained local topology or the admitted
-        # cleanup coordinate, never today's unowned remote workspace branch.
-        remote_head = resolve_ref_commit(
-            self.repo, f"refs/heads/{expected_branch}", runner=self._git_runtime,
-        )
-        if remote_head is None and cleanup_head is not None:
-            remote_head = cleanup_head
         try:
             report = resolve_accepted_execution_report(
                 self.control_worktree,
@@ -7407,12 +7400,11 @@ class ServiceEngine:
                 todo_path=self.todo_path,
                 review_path=self.review_path,
                 accepted_path=self.accepted_path,
-                expected_branch=expected_branch,
-                remote_head=remote_head,
                 runner=self._git_runtime,
             )
         except ExecutionProvenanceError as error:
             raise WorkflowBlockedError(str(error)) from error
+        self._require_accepted_report_ref(report, cleanup_head=cleanup_head)
         reopening = self._ticket_reopening(evidence_head, ticket_id)
         if reopening and not reopening.includes(
             self.control_worktree, report.control_head, runner=self._git_runtime,
@@ -8432,6 +8424,14 @@ class ServiceEngine:
                 "evidence_ref",
                 "status",
             }
+            try:
+                reconciliation_resource = self._runtime_store.resource_for_execution(
+                    reconciliation.get("execution_id"),
+                ).authorization
+            except RuntimeStoreError as error:
+                raise WorkflowBlockedError(
+                    "reconciliation dependency identity is invalid"
+                ) from error
             if (
                 reconciliation.get("status") not in {"pending", "resolving", "resolved"}
                 or not required.issubset(reconciliation)
@@ -8450,9 +8450,10 @@ class ServiceEngine:
                     )
                 )
                 or reconciliation["execution_branch"]
-                != f"devlegate/work/{reconciliation['ticket_id']}"
+                != reconciliation_resource.local_ref.removeprefix("refs/heads/")
                 or Path(reconciliation["execution_path"]).absolute()
-                != self.execution_worktree_root / "work" / reconciliation["ticket_id"]
+                != Path(reconciliation_resource.worktree_path)
+                or reconciliation["ticket_id"] != reconciliation_resource.ticket_id
                 or not has_valid_evidence_identity(reconciliation)
             ):
                 raise WorkflowBlockedError(
@@ -11614,7 +11615,8 @@ class ServiceEngine:
                         "devlegate/work/"
                     ):
                         return False
-                    ticket_owner = f"devlegate/work/{ticket_id}"
+                    owner = owner.removeprefix("devlegate/work/").partition("/")[0]
+                    ticket_owner = ticket_id
                 else:
                     ticket_owner = ticket_id
                 if not owner or owner == ticket_owner or (

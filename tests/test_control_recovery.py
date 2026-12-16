@@ -2920,13 +2920,14 @@ def test_explicit_retry_recovers_agent_running_with_fresh_identity(
             b"untracked\x00content"
         )
         assert current_workspace.head == workspace.head
-        assert predecessor.custody()[0] == "released"
-        with pytest.raises(ExecutionWorkspaceError, match="current logical custodian"):
-            predecessor.require_ref(workspace.head)
-        with pytest.raises(ExecutionWorkspaceError, match="current logical custodian"):
+        assert predecessor.custody()[0] == "current"
+        assert predecessor.intent["generation"] == (
+            devlegate._execution_generation_binding().intent["generation"]
+        )
+        predecessor.require_ref(workspace.head)
+        with pytest.raises(ExecutionWorkspaceError, match="exact latest execution"):
             predecessor.begin_operation("worker", {})
-        with pytest.raises(ExecutionWorkspaceError, match="current logical custodian"):
-            predecessor.record_worker_retirement()
+        predecessor.require_worker_retirement()
         return WorkerRunResult(1, None, None, None)
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
@@ -3962,12 +3963,15 @@ def test_automatic_repair_cannot_transfer_unbound_historical_resources(
         )
     before_state = devlegate._runtime_store.observe()
     before_refs = git(working, "show-ref").stdout
-    with pytest.raises(DevlegateError, match="exclusive fresh claim required"):
+    with pytest.raises(DevlegateError, match="no existing ref is adopted"):
         run_test_iteration(devlegate)
     assert calls == []
-    # The owner may commit its unchanged observation under a new CAS revision;
-    # refusal must preserve the coordinator subject and all resource facts.
-    assert devlegate._runtime_store.observe()[0] == before_state[0]
+    # Routine observation may advance; no historical report can grant custody
+    # or replace the admitted cycle/execution subject after a ref collision.
+    after_state = devlegate._runtime_store.observe()[0]
+    for field in ("execution_id", "execution_resource_generation",
+                  "execution_branch", "execution_path", "execution_base_head"):
+        assert after_state[field] == before_state[0][field]
     assert git(working, "show-ref").stdout == before_refs
     assert devlegate._state["execution_id"] == "current"
     assert git(workspace.path, "rev-parse", "HEAD").stdout.strip() == old_head

@@ -1,9 +1,7 @@
 # Logical execution resource custody
 
-The supported trust contract below remains applicable. Generation-specific
-ownership/schema details are historical through schema 14; see the
-[cycle workspace inventory](cycle-workspace-work.md) for schema 16's current
-authority and operation-scoped installation protocol.
+See the [cycle workspace inventory](cycle-workspace-work.md) for schema 16's
+relational authority, operation-scoped installation protocol and cost evidence.
 
 ## Supported operation
 
@@ -28,23 +26,22 @@ relocation is a separate obligation.
 
 See [candidate publication](candidate-publication-work.md) for the immutable
 candidate authority, connected production paths and independent retained consumers.
-Fresh schema 14 refuses older/provisional state
+Fresh schema 16 refuses older/provisional state
 without conversion. Candidate source availability is distinct from workspace
 custody: ordinary checkpoint publication creates no mutable remote work branch
 and no acknowledgement ref. Resource authorization retains the configured remote
 name and endpoint, but no remote workspace slot or predecessor head.
 
-Immutable `resource_intent` authorizes an exact generation/ticket/execution and
-resource address. `resource_admission` records actual execution admission; an
-active transfer reservation is deliberately unadmitted. Neither relation alone
-selects today's custodian. Fresh schema version 8 adds `resource_custody`, keyed
-by that same generation, without copying its assignment or resource addresses.
+Immutable `resource_intent` authorizes one cycle's unique workspace address.
+Its `generation` token names that workspace throughout the cycle, rather than
+successive execution owners. `resource_custody` records its actual materialization
+and disposal. Existing cycle/execution relations authorize the exact latest
+execution; ordinary admission writes no new resource subject or topology snapshot.
 
 | Fact | Authority / observation |
 | --- | --- |
 | `preparing` | Exclusive fresh claim, committed with authorization/admission under owner revision CAS before any resource effect. Frozen foreign preconditions cannot be adopted. |
-| `pending` | Exact successor of a settled predecessor. It does not displace source custody. Only one pending successor may target the slot. |
-| `current` | Exclusive live custodian; initial `installed_head` is an observed materialization effect, retained after supersession for historical consumers. Current expected HEAD also consumes independent checkpoint receipts. |
+| `current` | Exclusive live cycle custodian; initial `installed_head` is an observed materialization effect. Current expected HEAD consumes execution-scoped checkpoint and installation facts. |
 | `retiring` | Exact current custodian with an independently authorized retirement obligation still pending. No new worker/checkpoint/publication operation is admitted. |
 | `released` | Historical effect facts only. No live mutation, launch, retirement or reuse authority. |
 | `workspace_installation` | Actual installation effect, keyed by its exact transfer intent: candidate committed before source effects, then independently observed source removal. Needed to distinguish same-head source versus target materialization and restart cuts. Not execution admission or a workspace owner. |
@@ -56,20 +53,16 @@ latest execution and its live workspace permission, including on replay. A
 retained admission remains historical evidence after supersession or closure.
 Installation candidate identity is immutable, source removal is monotonic, and
 installation effects may advance only while that actual operation is pending.
-Custody settlement requires the exact candidate and observed source removal.
+Installation settlement requires the exact candidate and observed source removal.
+It does not release or replace cycle custody. Reviewed continuation may admit
+before installation; active reconciliation may reserve and settle before admission.
+Neither sequence permits launch until the latest installation is settled and linked.
 
-The cycle-owned custody replacement is still transitional: generation-specific
-`resource_intent`, `resource_admission` and `resource_custody` and ordinary
-predecessor settlement remain active. Separating execution/operation facts does
-not establish one workspace custody subject per cycle.
-
-SQL constraints/triggers enforce generation relationships, overlapping path/ref
-slot exclusivity, monotonic materialization effects and permitted transitions.
-Exact generation lookups use primary keys; ticket and path/ref lookups are
-indexed. The custody switch releases the exact predecessor and makes its pending
-successor current in one SQLite transaction. Owner revision CAS is checked; Git
-effects are not claimed to be atomic with SQLite. Superseding an untouched active
-reservation retires only that exact pending subject with replacement admission.
+SQL constraints/triggers enforce cycle relationships, nonreused path/ref slot
+exclusivity, monotonic materialization effects and permitted transitions. Exact
+workspace lookups use primary keys; ticket and path/ref lookups are indexed.
+Owner revision CAS is checked; Git effects are not claimed to be atomic with SQLite.
+Superseding an installation revokes only that operation's mutation permission.
 
 Fresh preparation uses a conditional direct-ref create followed by native
 worktree materialization. A ref-only interrupted claim may continue only with no
@@ -78,15 +71,15 @@ settle from two-way registration, correct common directory/branch/HEAD, live loc
 cleanliness and submodule observations. An ambiguous unregistered path or partial
 checkout is preserved without resetting files or launching a worker.
 
-Retry proves predecessor worker retirement and its surviving native workspace,
-expected HEAD before the transactional switch. Staged,
+Retry proves prior worker retirement and its surviving native workspace and
+expected HEAD. Staged,
 unstaged, untracked and ignored content stays in the same workspace. No marker
-rewrite, hardlink or workspace snapshot establishes identity. An interrupted
-switch is classified by reading the exact subjects.
+rewrite, hardlink or workspace snapshot establishes identity. There is no ordinary
+custody switch, release/reacquire transaction or new materialization.
 
 Transfer retains candidate validation, exact pins, source cleanliness, worker
 retirement, conflict confirmation and conditional local-ref policies.
-Installation intent, source removal, target materialization, exclusive switch
+Installation intent, source removal, target materialization, settlement
 and actual execution admission remain distinct cuts. Installation no longer
 publishes a remote workspace predecessor. Historical
 unlaunched-install proof reads the retained installed head and released candidate
@@ -132,9 +125,10 @@ that pass. It does not describe the candidate as absent or a failed deletion.
 
 ## Retained evidence and limitations
 
-Generation directories retain worker launch/process/containment, retirement and
-stall receipts; checkpoint attempts/results; and generation-
-specific pin intent/publication receipts. These are independent effect journals,
+Workspace-token directories contain separate execution-keyed journals retaining
+worker launch/process/containment, retirement and stall receipts; checkpoint
+attempts/results; and necessary pin intent/publication receipts. These are
+independent effect journals,
 not a second current pointer. Candidate create/retirement progress lives in native
 relations, not resource journal files. Missing/partial operation receipts still refuse
 or enter the operation's observe-first recovery. Directory existence grants no

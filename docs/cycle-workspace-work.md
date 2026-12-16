@@ -87,6 +87,12 @@ historical same-head reports cannot select a different execution's permission.
 Packaging resolves live custody separately from immutable historical addressing,
 and refuses unsettled installation even if coordinator progress is cleared.
 Inspection/Change Explorer and worker channels retain exact execution identities.
+Historical ACCEPT discovery selects the immutable lifecycle report first, then
+checks its exact cycle-qualified source through the shared report-source boundary.
+It does not infer a report's address from a ticket-only branch. Cleanup compares
+reconciliation dependencies with their admitted relational workspace addresses;
+historical failure projection recognizes pending retirement of any slot for that
+ticket without attributing another execution's mutation permission.
 
 ## Ordinary-route effect sample
 
@@ -100,7 +106,8 @@ This instruments the same two-prior-execution fixture as the historical
 schema-14 sample in `same-base-workspaces.md`. The worker result is supplied at
 the supervisor seam; separate actual-worker regressions exercise three
 executions, initialized submodules, ignored artifacts and ACCEPT/DONE cleanup.
-Startup and background costs are excluded, not separately measured. Remotes are
+Startup and background costs are excluded from the route tables and measured
+separately below. Remotes are
 local disposable repositories; these timings do not establish hosted latency.
 Schema-14 figures below are retained historical evidence from the identical
 ordinary fixture, not a baseline rerun in this session. Schema-16 observations
@@ -155,3 +162,81 @@ immutable report six/five times; `_observe_local` repeats common-dir, endpoint a
 topology checks seven/nine times. Worktree lists total 15/17. These still need
 responsibility/lifetime review; no generic proof cache or connection framework
 has been introduced.
+
+## Advanced-route effect sample
+
+The same measurement now includes `advanced-base` cases, advancing the product
+after the same two prior executions. The reproducible command above prints actual
+Git argument/count pairs by effect class and repeated predicates by call boundary,
+in addition to SQL execute/trace verbs and metadata paths. Both advanced cases
+retain the original cycle token and address. They create an installation attempt,
+not another custody subject. The sampled source contains two technical commits;
+unchanged H means the new worker adds no contribution after installation, not that
+the advanced installation has no Git effect.
+
+| Observation | Advanced unchanged / changed worker H |
+| --- | ---: |
+| Git commands | 875 / 876 |
+| Remote read / remote write | 39:3 / 39:3 |
+| Local mutation / local read | 27:806 / 28:806 |
+| SQLite connections read-only:writable | 440:21 / 440:21 |
+| Schema validations | 434 / 434 |
+| Changed rows including triggers | 38 / 38 |
+| Python fsync calls | 52 / 52 |
+| Elapsed seconds | 5.949 / 6.090 |
+
+Actual advanced remote reads in each case are `ls-remote origin` for control
+(10), the old candidate (7), the cycle work branch (7), the independent recovery
+pin (8), main (1), and the new candidate (6). The three writes are the leased
+source-pin creation, leased installed/new-worker candidate creation, and lifecycle
+control push. No remote workspace publication or ordinary custody handoff occurs.
+
+Local modifying arguments include `fetch --prune origin devlegate/control` twice,
+`fetch --prune origin main` twelve times, one isolated `init --template=
+--object-format=sha1`, detached checkout, and two `cherry-pick --strategy=ort
+--no-edit --allow-empty --keep-redundant-commits` operations. The isolated candidate
+uses the existing disabled-hook/filter/maintenance configuration. One conditional
+local source-pin create, local candidate-object fetch with `--no-tags
+--no-write-fetch-head --refmap=`, exact worktree removal, expected-old workspace
+`update-ref --no-deref`, worktree add, and recursive submodule initialization
+perform the actual installation. Both cases then use two `add -A` calls and the
+lifecycle commit; changed worker H adds its checkpoint commit. These effects
+preserve the existing technical history and conditional installation semantics.
+
+SQL execute verbs in both advanced cases: PRAGMA 1412, SELECT 2265, BEGIN 217,
+INSERT 16, DELETE 2, WITH 5, UPDATE 19. Trace verbs: PRAGMA 448, SELECT 2265,
+BEGIN 217, COMMIT 36, INSERT 23, DELETE 2, WITH 5, UPDATE 28, ROLLBACK 11.
+As above, trace callbacks include triggers; these are not independent durable
+transaction counts. Metadata includes the actual isolated transfer and source-pin
+evidence, installation progress, and separate execution worker/checkpoint records.
+Normal and interrupted installation/rollback/conflict tests exercise these facts
+independently of the measurement seam.
+
+The extra advanced observations include repeated `require_assignment` through
+`require_before_install`, installation callbacks and final progress settlement:
+each currently reobserves product/control, while source and pin checks recur
+through candidate/source validation. These are concrete subsequent-slice cost
+targets, especially the repeated product fetches and immutable schema/assignment
+reads. This measurement is an affected-route observation, not an advanced-route
+before/after speedup claim. It does not measure native Git/SQLite fsync syscalls
+or hosted transport latency. The ordinary comparison
+excludes fixture startup/background in both versions; wall times vary with local
+load and do not establish remote performance.
+
+Separately, a new owner object on the settled warm state used two local Git reads,
+two read-only and one writable SQLite connection, three schema validations, trace
+verbs PRAGMA 4 / SELECT 16 / BEGIN 2, no changed rows and no Python fsyncs. It took
+0.018–0.020 seconds across these four samples. One explicit idle background cleanup
+pass used 28 local reads and two remote reads, no Git mutation/write, five read-only
+and one writable SQLite connection, three schema validations, trace verbs SELECT
+32 / BEGIN 5 / COMMIT 4 / PRAGMA 4 / UPDATE 1, one changed row and no Python fsyncs.
+It took 0.146–0.178 seconds. These are warm-state startup/idle-pass observations,
+not cold installation, a whole hosted-service startup, or schema-14 comparisons.
+
+The structural production delta removes per-execution resource admission,
+predecessor resource relations, ordinary pending/release/current settlement and
+open-cycle zero-delta retirement/reconstruction. Retained execution journals and
+the installation operation relation cover independent worker/effect lifetimes.
+Tests replace generation-switch expectations with stable custody and distinct
+execution assertions; cleanup, retry, historical same-H attribution and foreign
+occupancy regressions use cycle-qualified addresses and real admission facts.

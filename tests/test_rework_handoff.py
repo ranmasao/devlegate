@@ -239,6 +239,33 @@ def test_reviewed_route_effect_measurement(
         "sqlite_execute", "sqlite_connections", "sqlite_schema_validations",
         "sqlite_total_row_changes_including_triggers",
     )}, "python_fsync", sum(fsyncs.values()))
+    for kind in ("remote_read", "remote_write", "local_mutation"):
+        for arguments, count in measurement["git_arguments"][kind]:
+            print("effect", advanced, changed, kind, count, arguments)
+
+    # Keep warm-state process startup and one idle cleanup pass outside the
+    # continuation sample. These do not launch another execution.
+    for phase in ("startup", "background"):
+        git_start, sql_start = len(commands), len(statements)
+        connection_start, validation_start = len(connections), len(validations)
+        rows_start, fsync_start = sum(changes), sum(fsyncs.values())
+        started = time.monotonic()
+        if phase == "startup":
+            restarted = Devlegate(_config)
+        else:
+            with restarted._lock():
+                restarted._reconcile_workspace_backlog()
+        print("separate", phase, advanced, changed, {
+            "elapsed": time.monotonic() - started,
+            "git": len(commands) - git_start,
+            "git_effects": dict(Counter(effect(args)
+                                        for args in commands[git_start:])),
+            "sqlite_connections": dict(Counter(connections[connection_start:])),
+            "sqlite_schema_validations": len(validations) - validation_start,
+            "sqlite_trace": dict(Counter(statements[sql_start:])),
+            "sqlite_total_row_changes_including_triggers": sum(changes) - rows_start,
+            "python_fsync": sum(fsyncs.values()) - fsync_start,
+        })
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -1675,8 +1702,7 @@ def test_running_amendment_publishes_and_reviews_current_spec(
                 git(control, "rev-parse", "HEAD^").stdout.strip(), [report],
                 todo_path=owner.todo_path, review_path=owner.review_path,
                 accepted_path=owner.accepted_path,
-                expected_branch=report.execution_branch,
-                remote_head=report.workspace_head, runner=owner._git_runtime,
+                runner=owner._git_runtime,
             )
 
         if decision == "accept":

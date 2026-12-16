@@ -465,7 +465,8 @@ def test_reused_candidate_is_held_for_later_cycle(subject):
     store = subject[1]
     generation = store.resource_for_execution("first").authorization.generation
     store.retire_custody(
-        generation, settled=True, expected_revision=store.observe()[1],
+        generation, execution_id="first", settled=True,
+        expected_revision=store.observe()[1],
     )
     subject[7]("second")
     subject[0].reuse(
@@ -500,7 +501,8 @@ def test_retained_history_cannot_starve_bounded_discard_replay(subject):
         close(subject, execution)
         generation = store.resource_for_execution(execution).authorization.generation
         store.retire_custody(
-            generation, settled=True, expected_revision=store.observe()[1],
+            generation, execution_id=execution, settled=True,
+            expected_revision=store.observe()[1],
         )
         execution = f"old-{index:03d}"
         admit(execution)
@@ -534,7 +536,8 @@ def test_candidate_release_with_mixed_delivered_and_discarded_consumer_cycles(
         close(subject, kind="drop")
     generation = store.resource_for_execution("first").authorization.generation
     store.retire_custody(
-        generation, settled=True, expected_revision=store.observe()[1],
+        generation, execution_id="first", settled=True,
+        expected_revision=store.observe()[1],
     )
     subject[7]("second")
     subject[0].reuse(
@@ -1059,7 +1062,8 @@ def test_done_retains_candidate_for_a_reused_open_cycle(subject):
     complete_delivery(subject, "first", head)
     generation = store.resource_for_execution("first").authorization.generation
     store.retire_custody(
-        generation, settled=True, expected_revision=store.observe()[1],
+        generation, execution_id="first", settled=True,
+        expected_revision=store.observe()[1],
     )
     admit("second")
     candidate.reuse(

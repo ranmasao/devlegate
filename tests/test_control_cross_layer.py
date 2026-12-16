@@ -113,17 +113,20 @@ def test_accepted_ticket_is_fast_forward_integrated_and_completed(
         git(working, "rev-parse", "HEAD").stdout.strip()
         == git(working, "rev-parse", "origin/main").stdout.strip()
     )
-    execution_path = devlegate.execution_worktree_root / "work" / "T-1"
+    report = ExecutionReportStore(control).list("T-1")[0]
+    execution_path = Path(report.execution_path)
     assert not execution_path.exists()
     assert not any(
-        item.get("branch") == "devlegate/work/T-1"
+        item.get("branch") == report.execution_branch
         for item in ExecutionWorkspaceManager(
             devlegate.repo, devlegate.execution_worktree_root, "T-1"
         )._registrations().values()
     )
-    assert resolve_commit(devlegate.repo, "refs/heads/devlegate/work/T-1") is None
+    assert resolve_commit(
+        devlegate.repo, f"refs/heads/{report.execution_branch}",
+    ) is None
     assert git(
-        working, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
+        working, "ls-remote", "origin", f"refs/heads/{report.execution_branch}"
     ).stdout == ""
 
 
@@ -170,9 +173,10 @@ def test_done_cleanup_recovery_after_process_loss_before_state_clear(
     candidate_ref = engine._runtime_store.candidate(
         engine._state["execution_id"],
     ).ref
-    execution_path = engine.execution_worktree_root / "work" / "T-1"
+    execution_path = Path(engine._state["execution_path"])
+    branch = engine._state["execution_branch"]
     assert execution_path.is_dir()
-    assert resolve_commit(engine.repo, "refs/heads/devlegate/work/T-1") is not None
+    assert resolve_commit(engine.repo, f"refs/heads/{branch}") is not None
     assert git(
         working, "ls-remote", "origin", candidate_ref
     ).stdout
@@ -195,7 +199,7 @@ def test_done_cleanup_recovery_after_process_loss_before_state_clear(
     assert (working / "implementation.txt").is_file()
     assert (control / "kanban/done/T-1.md").is_file()
     assert not execution_path.exists()
-    assert resolve_commit(engine.repo, "refs/heads/devlegate/work/T-1") is None
+    assert resolve_commit(engine.repo, f"refs/heads/{branch}") is None
     assert (
         git(working, "ls-remote", "origin", candidate_ref).stdout
         == ""
@@ -239,9 +243,10 @@ def test_hosted_cleanup_recovers_after_published_done_before_retirement(
     with pytest.raises(RuntimeError, match="simulated process loss"):
         run_test_iteration(engine)
 
-    execution_path = engine.execution_worktree_root / "work" / "T-1"
+    execution_path = Path(engine._state["execution_path"])
+    branch = engine._state["execution_branch"]
     assert execution_path.is_dir()
-    assert resolve_commit(engine.repo, "refs/heads/devlegate/work/T-1") is not None
+    assert resolve_commit(engine.repo, f"refs/heads/{branch}") is not None
     report = ExecutionReportStore(control).list("T-1")[0]
     assert git(
         working, "ls-remote", "origin", report.publication_ref
@@ -253,7 +258,7 @@ def test_hosted_cleanup_recovers_after_published_done_before_retirement(
             lambda: (
                 not execution_path.exists()
                 and resolve_commit(
-                    working, "refs/heads/devlegate/work/T-1"
+                    working, f"refs/heads/{branch}"
                 )
                 is None
                 and not git(
@@ -336,7 +341,7 @@ def test_accepted_ticket_uses_newest_review_generation_at_same_checkpoint(
     assert run_test_iteration(devlegate) == 0
     second = ExecutionReportStore(control).read("T-1", devlegate._state["execution_id"])
     assert second.execution_id != first.execution_id
-    assert second.resource_generation != first.resource_generation
+    assert second.resource_generation == first.resource_generation
     assert second.workspace_head == first.workspace_head
 
     review.rename(control / "kanban/accepted/T-1.md")
@@ -638,7 +643,7 @@ def test_resolving_reconciliation_restart_recovers_retained_report(
     assert run_test_iteration(devlegate) == 1
     reconciliation = dict(devlegate._state["reconciliation"])
     checkpoint = reconciliation["worker_checkpoint"]
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     if published_before_restart:
         fixture_publication(devlegate, execution, checkpoint)
     reconciliation["status"] = "resolving"
@@ -708,7 +713,7 @@ def test_engine_reconciles_clean_product_without_operator_authorization(
         git(working, "rev-parse", evidence).stdout.strip()
         == reconciliation["worker_checkpoint"]
     )
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     assert git(execution, "rev-parse", "HEAD^").stdout.strip() == target
 
 def test_engine_dirty_product_blocks_automatic_reconciliation(
@@ -726,7 +731,7 @@ def test_engine_dirty_product_blocks_automatic_reconciliation(
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
     assert run_test_iteration(devlegate) == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
     with pytest.raises(DevlegateError, match="product checkout is dirty"):
         run_test_iteration(devlegate)
@@ -780,7 +785,7 @@ def test_engine_detached_product_blocks_automatic_reconciliation(
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
     assert run_test_iteration(devlegate) == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
     with pytest.raises(DevlegateError, match="detached; expected branch"):
         run_test_iteration(devlegate)
@@ -847,7 +852,7 @@ def test_missing_checkout_resume_preserves_unrelated_registration(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(state_payload(state)["execution_path"])
     unrelated = tmp_path / "unrelated"
     git(working, "worktree", "add", "--detach", unrelated, "HEAD")
     shutil.rmtree(execution)
@@ -993,8 +998,7 @@ def test_review_observation_restart_and_accepted_resolution_cost(tmp_path, monke
                 control, decision_head, boundary, [report],
                 todo_path=restarted.todo_path, review_path=restarted.review_path,
                 accepted_path=restarted.accepted_path,
-                expected_branch=report.execution_branch,
-                remote_head=report.workspace_head, runner=counting,
+                runner=counting,
             )
 
         calls.clear()

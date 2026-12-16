@@ -176,8 +176,6 @@ def resolve_accepted_execution_report(
     todo_path: str,
     review_path: str,
     accepted_path: str,
-    expected_branch: str,
-    remote_head: str | None,
     runner: Runner,
 ) -> ExecutionReport:
     """Resolve the accepted worker despite the 2026-10-16 TASK-071 failure mode.
@@ -317,15 +315,4 @@ def resolve_accepted_execution_report(
         )
     except ReviewProvenanceError as error:
         raise ExecutionProvenanceError(str(error)) from error
-    if not (
-        report.execution_branch == expected_branch
-        and isinstance(report.workspace_head, str)
-        and (
-            report.workspace_head == remote_head
-            or (remote_head is None and report.workspace_head == report.code_base_head)
-        )
-    ):
-        raise ExecutionProvenanceError(
-            "accepted ticket has ambiguous or missing completed execution evidence"
-        )
     return report
