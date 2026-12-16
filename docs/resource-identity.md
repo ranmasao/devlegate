@@ -2,8 +2,8 @@
 
 The supported trust contract below remains applicable. Generation-specific
 ownership/schema details are historical through schema 14; see the
-[cycle workspace WIP inventory](cycle-workspace-work.md) for schema 15. The
-replacement is incomplete and is not an integrable release slice yet.
+[cycle workspace inventory](cycle-workspace-work.md) for schema 16's current
+authority and operation-scoped installation protocol.
 
 ## Supported operation
 

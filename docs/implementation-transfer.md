@@ -3,11 +3,11 @@
 `ImplementationTransfer` runs inside the existing serialized repository owner
 region using the owner's Git runner. The caller durably admits a unique attempt
 token before calling it. `TransferIdentity` binds the attempt to the owner,
-ticket, source generation, and exact commits **A** (original base), **H**
+ticket, cycle workspace token, and exact commits **A** (original base), **H**
 (retained checkpoint), and **B** (target product). There is no CLI entry point.
 
 The caller's `require_source(identity)` proves that H belongs to the admitted
-generation and that A/B are the admitted bases. It also ensures these objects
+source execution and that A/B are the admitted bases. It also ensures these objects
 remain reachable in the canonical object store until downstream custody. Use
 the original generation/ref proof or independently owned retention evidence
 appropriate to the origin; an object, matching SHA on an arbitrary ref, or
@@ -97,17 +97,18 @@ prevent a fresh private computation or the downstream handoff of a proved C.
 ## Shared lifecycle transaction
 
 Both active update-base and **advanced-base** reviewed REWORK use `TransferTransaction` and
-`ResourceBinding.install_transfer`. The new execution's resource generation is
-its transfer attempt. SQLite `transfer_progress` owns the pending decision and
+`ResourceBinding.install_transfer`. A distinct `workspace_installation.attempt`
+identifies installation over the existing cycle workspace; it is not that
+workspace's token or a new custody subject. SQLite `transfer_progress` owns the pending decision and
 the installed result used for release; the candidate and binding journals prove
 the individual effects. The old checkpoint, report, control admission and, for
 REWORK, review binding remain origin evidence. The owner retains the original
 worktree and work ref until a candidate is ready. The candidate location, A/B/H
 and conflict step appear in the service's blocked status and logs. Restart
-reopens the same candidate and installation generation.
+reopens the same candidate and installation attempt.
 
-Same-base reviewed REWORK uses the shared retry custody mechanism instead; see
-[persistent same-base workspaces](same-base-workspaces.md). It creates no transfer
+Same-base reviewed REWORK uses the existing cycle workspace instead; see
+[cycle workspace custody](cycle-workspace-work.md). It creates no transfer
 intent, installation receipt or handoff recovery pin.
 
 Edit the source files at the displayed candidate path, including any necessary
@@ -142,11 +143,11 @@ The source report is not published as a successful report on B. Change Explorer
 can show the displaced H against A and the installed contribution against B.
 
 Before local installation, the owner pins H locally and publishes immutable
-evidence. The exact pending logical custody subject binds C to the source before
+evidence. The exact operation intent binds C to the source before
 effects; observed source retirement, conditional ref update and native target
-materialization precede the transactional custody switch. Actual execution
+materialization precede transactional installation settlement. Actual execution
 admission remains separate. No inode reservation or generation lock is used.
-Installation changes local custody, not a mutable remote publication slot.
+Installation changes workspace contents, not cycle custody or a remote publication slot.
 
 The serialized owner advances proved reconciliation before ordinary scheduling.
 Same-base active reconciliation retakes the checkpoint/publication path. A
@@ -164,14 +165,14 @@ retains its own retirement and admission path. A mechanical replay cannot omit
 a contributing commit merely because its change already exists in B.
 
 Before installation, a new linear target can supersede an untouched mechanical
-attempt. The owner retains old attempt evidence and assigns a fresh generation;
+attempt. The owner retains old attempt evidence and assigns a fresh installation attempt;
 an old confirmation cannot authorize it. Exposed conflicts, manual resolutions
 and ambiguous edits stay available for a decision. Once installation has an
 intent, the owner finishes that exact candidate and lease first. An installed,
-unlaunched mechanical result can become the next source with its own custody
+unlaunched mechanical result can become the next source with its own installation
 proof; earlier checkpoints, reports, and review inputs remain attributed to
 their original generations. Reset of a later waiting conflict and abandonment
-authority through a replaced generation use the same proof of a completed
+authority through a replaced installation use the same proof of a completed
 install with no worker launch. Missing launch metadata alone is not that proof.
 The owner advances one transaction per pass and
 does not schedule a worker against a stale target.

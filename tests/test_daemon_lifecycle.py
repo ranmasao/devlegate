@@ -111,10 +111,9 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
         raise RuntimeError("simulated crash after evidence")
 
     def crash_after_worktree(report, workspace):
-        engine._execution_generation_binding().retire_custody()
-        ExecutionWorkspaceManager(
-            engine.repo, engine.execution_worktree_root, report.ticket_id
-        ).retire(workspace, report.workspace_head)
+        binding = engine._execution_generation_binding()
+        binding.retire_custody()
+        binding.manager.retire(workspace, report.workspace_head)
         raise RuntimeError(f"simulated crash {fault_stage}")
 
     if fault_stage == "after-intent":
@@ -227,9 +226,7 @@ def test_restart_recovers_dropped_submodule_worktree_without_lifecycle(
     report = engine._publish_checkpoint_report(runtime.ExecutionReport.from_dict(
         engine._state["pending_execution_report"],
     ))
-    manager = ExecutionWorkspaceManager(
-        engine.repo, engine.execution_worktree_root, "T-1"
-    )
+    manager = binding.manager
     workspace = manager.inspect(workspace.base_head).workspace
     engine._save_state(
         "agent_running",

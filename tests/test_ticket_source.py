@@ -179,7 +179,7 @@ def test_missing_relation_never_adopts_live_resources_or_imports_reports(
     assert not database.exists()
 
 
-def test_packaging_cannot_release_pending_custody_by_clearing_progress(ticket):
+def test_packaging_cannot_hide_pending_installation_by_clearing_progress(ticket):
     binding = ticket[-1]
     store = binding.store(binding.manager)
     target = ResourceBinding.plan(
@@ -188,11 +188,13 @@ def test_packaging_cannot_release_pending_custody_by_clearing_progress(ticket):
         remote="origin",
     )
     target.intent.update(
-        transfer_origin="e" * 64, predecessor_generation=binding.intent["generation"],
+        transfer_origin="e" * 64, installation_attempt="d" * 64,
+        source_execution=binding.intent["execution_id"],
+        source_checkpoint=binding._expected_head(),
     )
     state, revision = store.observe()
     state.update(phase="idle", transfer_progress={
-        "active_generation": target.intent["generation"],
+        "active_installation": target.intent["installation_attempt"],
     })
     store.reserve_resource(state, target.authorization(reserved=True),
                            expected_revision=revision)
@@ -203,8 +205,9 @@ def test_packaging_cannot_release_pending_custody_by_clearing_progress(ticket):
     with pytest.raises(ValueError, match="unsettled ticket resource custody"):
         select(ticket)
     assert binding.custody()[0] == "current"
-    assert target.custody()[0] == "pending"
-    assert store.resource_for_execution("reserved-target").admission is None
+    assert target.custody()[0] == "current"
+    operation = store.resource_for_operation(target.intent["installation_attempt"])
+    assert operation.admission is None
 
 
 def unchanged(binding):
@@ -570,12 +573,10 @@ def test_never_substitutes_product_when_latest_evidence_is_unavailable(ticket, m
 
 def test_unrelated_generation_directory_cannot_create_a_subject(ticket):
     binding = ticket[-1]
-    other = ResourceBinding(binding.manager, {
-        **binding.intent, "generation": "a" * 64, "execution_id": "other",
-    })
-    shutil.copytree(binding.directory, other.directory)
+    other = binding.manager.root / "bindings" / ("a" * 64) / "unadmitted"
+    shutil.copytree(binding.directory, other)
     # Copied files do not create a committed logical authorization.
-    for path in other.directory.glob("*.json"):
+    for path in other.glob("*.json"):
         payload = json.loads(path.read_text())
         serialized = json.dumps(payload).replace(
             str(binding.intent["generation"]), "a" * 64

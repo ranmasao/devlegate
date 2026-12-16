@@ -322,7 +322,7 @@ def test_retry_requires_retirement_and_stale_cas_preserves_claims(resources):
     store.replace(store.load())
     with pytest.raises(RuntimeStoreError, match="generation changed"):
         store.retire_custody(str(binding.intent["generation"]), settled=False,
-                            expected_revision=stale)
+                            expected_revision=stale, execution_id="retry-two")
     assert previous.custody()[0] == "current"
     assert binding.custody() == ("current", workspace.head)
 

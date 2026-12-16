@@ -61,7 +61,7 @@ def test_views_read_only(owner, kind):
     owner.status_view()  # Publish diagnostics before recording the read boundary.
     identifier = owner._state["execution_id"] if kind == "execution" else "T-1"
     state = owner._runtime_store.observe()
-    before = snapshot(owner.repo.parent)
+    before = durable_snapshot(owner.repo.parent)
     view = inspect_object(owner, kind, identifier)
     assert view == inspect_object(owner, kind, identifier)
     assert view["schema"] == (
@@ -69,7 +69,7 @@ def test_views_read_only(owner, kind):
         else f"devlegate.inspect-{kind}.v2"
     )
     assert view["informational"] and not view["mutation_authorized"]
-    assert snapshot(owner.repo.parent) == before
+    assert durable_snapshot(owner.repo.parent) == before
     assert owner._runtime_store.observe() == state
     if kind == "ticket":
         assert set(view["observation"]) == TicketObservation.__required_keys__
@@ -1621,7 +1621,8 @@ def test_independent_execution_rework_prompt_exact_prior_review(
         assert (f"Source: reviews/T-1/{previous}.md" in new["worker_prompt"]["text"]
                 ) is legacy_header
         assert (new["report"]["resource_generation"]
-                != old["report"]["resource_generation"])
+                == old["report"]["resource_generation"])
+        assert new["report"]["execution_id"] != old["report"]["execution_id"]
         if failure is None:
             return
 

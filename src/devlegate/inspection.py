@@ -820,7 +820,7 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
     root = owner.execution_worktree_root.absolute() / "work"
     _safe_path(root)
     workflow = dict(owner._workflow_paths())
-    scope = ("direct configured workspace children, relevant local registrations "
+    scope = ("configured cycle slots, relevant local registrations "
              "and execution refs")
     prefix = "refs/heads/devlegate/work/"
     rows = {}
@@ -828,6 +828,15 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
 
     def recognized(value):
         return value if is_canonical_ticket_name(value + ".md") else None
+
+    def ref_ticket(value):
+        parts = value.split("/")
+        if len(parts) == 1:
+            return recognized(value)
+        if (len(parts) == 2 and len(parts[1]) == 64
+                and all(char in "0123456789abcdef" for char in parts[1])):
+            return recognized(parts[0])
+        return None
 
     def row(path, ticket_id=None):
         key = str(path)
@@ -853,6 +862,24 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
             with os.scandir(descriptor) as entries:
                 for entry in entries:
                     observation_timeout()
+                    nested = False
+                    if (recognized(entry.name)
+                            and entry.is_dir(follow_symlinks=False)):
+                        child = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY
+                                        | os.O_NOFOLLOW, dir_fd=descriptor)
+                        try:
+                            with os.scandir(child) as slots:
+                                for slot in slots:
+                                    observation_timeout()
+                                    if ref_ticket(f"{entry.name}/{slot.name}"):
+                                        item = row(root / entry.name / slot.name,
+                                                   entry.name)
+                                        item["directory_entry_observed"] = True
+                                        nested = True
+                        finally:
+                            os.close(child)
+                    if nested:
+                        continue
                     item = row(root / entry.name, recognized(entry.name))
                     item["directory_entry_observed"] = True
         finally:
@@ -871,7 +898,7 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
         observation_timeout()
         branch = ("refs/heads/" + registration["branch"]
                   if "branch" in registration else "")
-        ticket_id = (recognized(branch[len(prefix):])
+        ticket_id = (ref_ticket(branch[len(prefix):])
                      if branch.startswith(prefix) else None)
         if path.parent != root and not branch.startswith(prefix):
             continue
@@ -898,7 +925,7 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
             raise EvidenceError("malformed local execution ref")
         ref, oid = fields[:2]
         refs[ref] = (oid, len(fields) == 3)
-        row(root / ref[len(prefix):], recognized(ref[len(prefix):]))["local_ref"] = ref
+        row(root / ref[len(prefix):], ref_ticket(ref[len(prefix):]))["local_ref"] = ref
 
     tickets = {}
     selected = sorted(rows.values(), key=lambda item: item["path"])[:limit]
@@ -938,7 +965,10 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
             diagnostics.append(
                 f"workspace path observation unavailable: {path}: {error}"
             )
-        ref = item["local_ref"] or (prefix + ticket_id if ticket_id else None)
+        relative = path.relative_to(root) if path.is_relative_to(root) else None
+        ref = item["local_ref"] or (
+            prefix + relative.as_posix() if relative is not None and ticket_id else None
+        )
         if ref in refs:
             item.update(local_ref=ref, local_head=refs[ref][0],
                         symbolic_ref=refs[ref][1])
@@ -947,7 +977,7 @@ def local_workspace_inventory(owner, *, limit: int) -> dict:
             item["resources"]["local_ref"] = "absent at ref sample"
         item["coordinate_conflict"] = bool(item.get("coordinate_conflict") or (
             item["head"] and item["local_head"] and item["head"] != item["local_head"]
-        ) or (ticket_id and item["branch"] and item["branch"] != prefix + ticket_id))
+        ) or (ticket_id and item["branch"] and item["branch"] != ref))
         if (item["ticket"]["resolution"] == "resolved"
                 and item["ticket"]["state"] != "done"
                 and not item["coordinate_conflict"]):

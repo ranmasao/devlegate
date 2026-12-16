@@ -372,7 +372,7 @@ def test_cleanup_retry_is_explicit_and_terminal_does_not_reserve_other_work(
 
 @pytest.mark.parametrize("mode", [
     "retire", "remote-crash", "pin-crash", "lost-receipt", "manual",
-    "two-generations", "ref-only",
+    "advanced-installation", "ref-only",
 ])
 def test_independent_pins_retire_with_local_custody_and_replay(
     tmp_path, monkeypatch, mode,
@@ -389,7 +389,7 @@ def test_independent_pins_retire_with_local_custody_and_replay(
     publish_pin(binding, pin, head)
     if mode == "ref-only":
         git(engine.repo, "worktree", "remove", "--force", str(manager.path))
-    if mode == "two-generations":
+    if mode == "advanced-installation":
         import dataclasses
 
         from devlegate.execution_result import build_execution_report
@@ -408,10 +408,7 @@ def test_independent_pins_retire_with_local_custody_and_replay(
         )
         from _control_support import admit_binding
 
-        successor.intent.update(
-            predecessor_generation=binding.intent["generation"],
-            predecessor_execution=binding.intent["execution_id"],
-        )
+        successor.intent["transfer_origin"] = "e" * 64
         admit_binding(
             engine, successor, preceding_execution=binding.intent["execution_id"],
         )

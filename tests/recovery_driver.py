@@ -194,14 +194,15 @@ def main() -> int:
     elif point in {"transfer_install_intent", "transfer_custody"}:
         from devlegate.runtime_store import SQLiteRuntimeStore
 
-        method = ("record_installation" if point == "transfer_install_intent"
-                  else "settle_custody")
+        method = "record_installation"
         original_settlement = getattr(SQLiteRuntimeStore, method)
 
         def settle(store, *effect_args, **effect_kwargs):
             result = original_settlement(store, *effect_args, **effect_kwargs)
             progress = engine._state.get("transfer_progress") or {}
-            if progress.get("active_generation"):
+            if (progress.get("active_installation")
+                    and (point == "transfer_install_intent"
+                         or effect_kwargs.get("settled"))):
                 crash()
             return result
 

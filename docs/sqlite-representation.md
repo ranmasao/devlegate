@@ -1,8 +1,8 @@
 # SQLite representation and consumer inventory
 
 Resource-generation schema details below are historical through schema 14.
-Schema 15's cycle workspace replacement is incomplete; see the
-[current WIP inventory](cycle-workspace-work.md). No schema migration is supplied.
+Schema 16's cycle workspace and installation relations are described in the
+[current inventory](cycle-workspace-work.md). No schema migration is supplied.
 
 This is the current bounded conformance audit, rebaselined on the integrated
 resource-authorization relation. The earlier

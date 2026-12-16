@@ -369,9 +369,7 @@ def prepare_bound_publication_with_predecessor(engine):
 def bind_checkpoint(engine, binding, workspace):
     """Record the one checkpoint operation and advance to publishing."""
     binding.begin_operation("checkpoint", {"before": workspace.head})
-    manager = ExecutionWorkspaceManager(
-        engine.repo, engine.execution_worktree_root, "T-1"
-    )
+    manager = binding.manager
     observed = dataclasses.replace(
         workspace,
         head=git(workspace.path, "rev-parse", "HEAD").stdout.strip(),

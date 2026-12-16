@@ -436,7 +436,9 @@ _RESOURCE_SCHEMA = {
         "WHERE e.execution_id = NEW.execution_id AND c.closed = 0 "
         "AND c.latest_execution_id = e.execution_id AND r.role = 'current' "
         "AND NOT EXISTS (SELECT 1 FROM workspace_installation i "
-        "WHERE i.generation = r.generation AND i.settled = 0 "
+        "WHERE i.generation = r.generation AND (i.settled = 0 "
+        "OR NOT EXISTS (SELECT 1 FROM execution t "
+        "WHERE t.execution_id = i.execution_id AND t.cycle_id = e.cycle_id)) "
         "AND i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
         "WHERE n.generation = i.generation))) "
         "BEGIN SELECT RAISE(ABORT, "
@@ -2084,17 +2086,45 @@ class SQLiteRuntimeStore:
         elif existing != values:
             raise RuntimeStoreError("installation intent replay differs")
 
-    def installation(self, attempt: str) -> tuple[str | None, bool, bool]:
+    def installation(
+        self, attempt: str, *, current: bool = False,
+    ) -> tuple[str | None, bool, bool]:
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            scope = (
+                "AND EXISTS (SELECT 1 FROM resource_intent r "
+                "JOIN cycle c USING (cycle_id) "
+                "JOIN resource_custody s USING (generation) "
+                "WHERE r.generation = i.generation AND c.closed = 0 "
+                "AND s.role = 'current' "
+                "AND c.latest_execution_id IN (i.source_execution, i.execution_id)) "
+                "AND i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
+                "WHERE n.generation = i.generation)" if current else ""
+            )
+            row = connection.execute(
+                "SELECT candidate, source_removed, settled "
+                "FROM workspace_installation i "
+                f"WHERE attempt = ? {scope}", (attempt,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeStoreError(
+                    "workspace installation permission is superseded or missing"
+                    if current else "missing workspace installation attempt"
+                )
+            return row[0], bool(row[1]), bool(row[2])
+        finally:
+            connection.close()
+
+    def pending_installation(self, generation: str) -> bool:
         connection = self._connect(read_only=True)
         try:
             self._validate_schema(connection)
             row = connection.execute(
-                "SELECT candidate, source_removed, settled FROM workspace_installation "
-                "WHERE attempt = ?", (attempt,),
+                "SELECT settled FROM workspace_installation WHERE generation = ? "
+                "ORDER BY rowid DESC LIMIT 1", (generation,),
             ).fetchone()
-            if row is None:
-                raise RuntimeStoreError("missing workspace installation attempt")
-            return row[0], bool(row[1]), bool(row[2])
+            return row is not None and not row[0]
         finally:
             connection.close()
 
@@ -2111,6 +2141,31 @@ class SQLiteRuntimeStore:
             if row is None:
                 raise RuntimeStoreError("worker admission has no execution permission")
             return bool(row[0])
+        finally:
+            connection.close()
+
+    def workspace_head_sources(
+        self, execution_id: str,
+    ) -> tuple[tuple[str, str | None], ...]:
+        """Select prior effect producers, not a chain of custody predecessors.
+
+        Admissions in a cycle are serialized. Unlaunched ordinary admissions
+        produce no head evidence and need no journal or resource reconstruction.
+        """
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            return tuple(connection.execute(
+                "SELECT e.execution_id, CASE WHEN i.settled = 1 THEN i.candidate "
+                "ELSE i.checkpoint END FROM execution e "
+                "JOIN execution a ON a.cycle_id = e.cycle_id "
+                "LEFT JOIN workspace_installation i ON i.execution_id = e.execution_id "
+                "WHERE a.execution_id = ? AND e.rowid < a.rowid "
+                "AND (i.attempt IS NOT NULL OR EXISTS (SELECT 1 "
+                "FROM execution_worker_admission w "
+                "WHERE w.execution_id = e.execution_id)) "
+                "ORDER BY e.rowid DESC", (execution_id,),
+            ).fetchall())
         finally:
             connection.close()
 
@@ -2137,7 +2192,13 @@ class SQLiteRuntimeStore:
                 "JOIN resource_intent r ON r.cycle_id = a.cycle_id "
                 "JOIN resource_custody s ON s.generation = r.generation "
                 "WHERE a.execution_id = ? AND c.closed = 0 "
-                "AND c.latest_execution_id = a.execution_id AND s.role = 'current'",
+                "AND c.latest_execution_id = a.execution_id AND s.role = 'current' "
+                "AND NOT EXISTS (SELECT 1 FROM workspace_installation i "
+                "WHERE i.generation = r.generation "
+                "AND i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
+                "WHERE n.generation = i.generation) "
+                "AND (i.settled = 0 OR NOT EXISTS (SELECT 1 FROM execution t "
+                "WHERE t.execution_id = i.execution_id AND t.cycle_id = a.cycle_id)))",
                 (execution_id,),
             ).fetchone()
             if row is None:
@@ -2174,7 +2235,8 @@ class SQLiteRuntimeStore:
                 )
             row = connection.execute(
                 "SELECT i.candidate, i.source_removed, i.settled "
-                "FROM workspace_installation i JOIN resource_intent r USING (generation) "
+                "FROM workspace_installation i "
+                "JOIN resource_intent r USING (generation) "
                 "JOIN cycle c USING (cycle_id) "
                 "JOIN resource_custody s USING (generation) WHERE i.attempt = ? "
                 "AND c.closed = 0 AND s.role = 'current' "
@@ -2222,12 +2284,14 @@ class SQLiteRuntimeStore:
                 payload = connection.execute(
                     "SELECT payload FROM runtime_state WHERE id = 1",
                 ).fetchone()
-                reset = (json.loads(payload[0]).get("ticket_reset") or {}) if payload else {}
+                reset = ((json.loads(payload[0]).get("ticket_reset") or {})
+                         if payload else {})
                 if (permission is None or reset.get("binding") != generation
                         or reset.get("binding_execution") != execution_id
                         or permission != (reset.get("cycle_execution_id"),)):
                     raise RuntimeStoreError(
-                        "retirement requires exact execution or admitted disposal permission"
+                        "retirement requires exact execution "
+                        "or admitted disposal permission"
                     )
             role = connection.execute(
                 "SELECT role FROM resource_custody WHERE generation = ?", (generation,),
@@ -2331,7 +2395,8 @@ class SQLiteRuntimeStore:
                 raise RuntimeStoreError("installation admission identity differs")
         elif admission.cycle_id is not None:
             base = connection.execute(
-                "SELECT p.admitted_base FROM execution e JOIN execution p "
+                "SELECT COALESCE(p.admitted_base, e.admitted_base) "
+                "FROM execution e LEFT JOIN execution p "
                 "ON p.execution_id = e.predecessor_id WHERE e.execution_id = ?",
                 (admission.execution_id,),
             ).fetchone()[0]

@@ -3134,8 +3134,8 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
             resources = SQLiteRuntimeStore(
                 service.locator.state_dir, service.locator.state_key,
             )
-            attempt = resources.resource_for_generation(
-                crashed_transfer["active_generation"],
+            attempt = resources.resource_for_operation(
+                crashed_transfer["active_installation"],
             ).authorization.execution_id
             monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         if case == "reset-chain":
@@ -3179,8 +3179,8 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
             resources = SQLiteRuntimeStore(
                 service.locator.state_dir, service.locator.state_key,
             )
-            subject = resources.resource_for_generation(
-                admitted["transfer_progress"]["active_generation"],
+            subject = resources.resource_for_operation(
+                admitted["transfer_progress"]["active_installation"],
             )
             assert subject.admission is None
             assert subject.authorization.effective_base == target
@@ -3302,8 +3302,8 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
                     "resumed_execution_id", waiting["execution_id"],
                 )
                 assert reset["fresh_execution_id"] != (
-                    resources.resource_for_generation(
-                        progress["active_generation"],
+                    resources.resource_for_operation(
+                        progress["active_installation"],
                     ).authorization.execution_id
                 )
                 if case == "reset-settled":

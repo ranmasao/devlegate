@@ -188,6 +188,8 @@ def test_superseded_operation_cannot_mutate_or_retarget(tmp_path):
     reserve(store, first, old)
     stale = store.observe()[1]
     reserve(store, first, new)
+    with pytest.raises(RuntimeStoreError, match="superseded"):
+        store.installation(old.installation_attempt, current=True)
     with pytest.raises(RuntimeStoreError, match="replay differs"):
         install(store, old)
     with pytest.raises(RuntimeStoreError, match="intent replay differs"):
@@ -201,6 +203,36 @@ def test_superseded_operation_cannot_mutate_or_retarget(tmp_path):
                  expected_revision=store.observe()[1])
     with pytest.raises(RuntimeStoreError, match="permission"):
         install(store, new, retired=True, settled=True)
+
+
+@pytest.mark.parametrize("admit_before_install", [False, True])
+def test_worker_requires_settled_linked_installation(tmp_path, admit_before_install):
+    store = SQLiteRuntimeStore(tmp_path, "project")
+    first = resource()
+    admit(store, first)
+    materialize(store, first)
+    target = operation(first)
+    if admit_before_install:
+        admit(store, target, cycle=first.execution_id)
+    else:
+        reserve(store, first, target)
+    execution = target.execution_id if admit_before_install else first.execution_id
+    with pytest.raises(RuntimeStoreError, match="permission"):
+        store.admit_worker_operation(execution, expected_revision=store.observe()[1])
+    with store._connect(read_only=False) as connection:
+        with pytest.raises(sqlite3.IntegrityError, match="permission"):
+            connection.execute("INSERT INTO execution_worker_admission VALUES (?)",
+                               (execution,))
+    install(store, target, retired=True, settled=True)
+    if not admit_before_install:
+        with pytest.raises(RuntimeStoreError, match="permission"):
+            store.admit_worker_operation(first.execution_id,
+                                         expected_revision=store.observe()[1])
+        admit(store, target, cycle=first.execution_id)
+    store.admit_worker_operation(target.execution_id,
+                                 expected_revision=store.observe()[1])
+    assert store.worker_admitted(target.execution_id)
+    assert not store.worker_admitted(first.execution_id)
 
 
 def test_worker_admission_is_exact_execution_evidence_not_custody(tmp_path):

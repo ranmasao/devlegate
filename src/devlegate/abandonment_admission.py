@@ -153,8 +153,12 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
             if report.resource_generation is None:
                 continue
             try:
-                pin_manager = ExecutionWorkspaceManager(repo, root, target.id, runner=runner)
-                binding = ResourceBinding.for_execution(pin_manager, report.execution_id)
+                pin_manager = ExecutionWorkspaceManager(
+                    repo, root, target.id, runner=runner,
+                )
+                binding = ResourceBinding.for_execution(
+                    pin_manager, report.execution_id,
+                )
                 if binding.intent["generation"] != report.resource_generation:
                     continue
                 require_pin(binding, pin)
@@ -184,9 +188,8 @@ def observe_resources(*, repo: Path, root: Path, remote: str, target: Ticket,
     matches = []
     for report in reports:
         if (live is None or report.execution_id != live.intent["execution_id"]
-                or report.resource_generation not in current or report.workspace_head != (
-            local
-        )):
+                or report.resource_generation not in current
+                or report.workspace_head != local):
             continue
         report_path = f"executions/{target.id}/{report.execution_id}.json"
         entry = source.small("ls-tree", control_head, "--", report_path).decode()
@@ -278,7 +281,7 @@ class AbandonmentAdmission:
             "path", "branch", "registration", "local_head",
             "generation", "execution_id", "dirty",
             "code_pins",
-        } or resources["branch"] != f"devlegate/work/{value['target_id']}":
+        }:
             raise EvidenceError("invalid admitted abandonment resources")
         pins = resources["code_pins"]
         if not isinstance(pins, list) or len(pins) > 4096 or any(
@@ -336,6 +339,11 @@ class AbandonmentAdmission:
             r"[0-9a-f]{32}", execution
         ):
             raise EvidenceError("invalid admitted abandonment resource generation")
+        branch = f"devlegate/work/{value['target_id']}"
+        if generation is not None:
+            branch += f"/{generation}"
+        if resources["branch"] != branch:
+            raise EvidenceError("invalid admitted abandonment resource branch")
         return cls(json.dumps(value, ensure_ascii=True, sort_keys=True))
 
     @classmethod

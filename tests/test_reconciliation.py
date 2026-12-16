@@ -181,7 +181,8 @@ def product_evidence(tmp_path):
         expected_revision="missing",
         resource=ResourceAuthorization(
             "d" * 64, "exec", "T-1", base, str(tmp_path / ".git"),
-            str(tmp_path / "work"), "refs/heads/work", "origin", "/remote.git",
+            str(tmp_path / "work" / "T-1" / ("d" * 64)),
+            "refs/heads/devlegate/work/T-1/" + "d" * 64, "origin", "/remote.git",
             None, False,
         ),
     )

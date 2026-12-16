@@ -906,9 +906,8 @@ def test_worker_retirement_refusal_is_independent_of_reset_history(
         assert runs[0] != runs[1]
     if completed:
         assert restored._state["execution_id"] != completed[0]["fresh_execution_id"]
-        assert restored._state["execution_resource_generation"] != (
-            completed[0]["fresh_generation"]
-        )
+        assert (restored._state["execution_resource_generation"]
+                == completed[0]["fresh_generation"]) == (scenario == "same-ticket")
 
 
 def test_reset_requeue_preserves_raw_ticket_blob(tmp_path, monkeypatch):

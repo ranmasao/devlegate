@@ -81,8 +81,8 @@ def _bound_cleanup_workspace(manager, control, base, execution_id, *, owner=None
     return workspace, binding.intent["generation"]
 
 
-def _settled_cleanup_workspace(engine, base, execution_id="cleanup-fixture"):
-    manager = ExecutionWorkspaceManager(
+def _settled_cleanup_workspace(engine, base, execution_id="cleanup-fixture", *, manager=None):
+    manager = manager or ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1",
     )
     workspace, generation = _bound_cleanup_workspace(
@@ -475,7 +475,7 @@ def test_proven_execution_resource_retirement_removes_local_refs(tmp_path):
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
-    workspace = _settled_cleanup_workspace(engine, base)
+    workspace = _settled_cleanup_workspace(engine, base, manager=manager)
 
     manager.retire(workspace, base)
     engine._retire_execution_refs(manager.branch, base)
@@ -495,7 +495,7 @@ def test_local_execution_ref_cas_failure_retains_ref(tmp_path, monkeypatch):
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
-    workspace = _settled_cleanup_workspace(engine, base)
+    workspace = _settled_cleanup_workspace(engine, base, manager=manager)
     manager.retire(workspace, base)
 
     def refuse(*_args, **_kwargs):
@@ -518,7 +518,7 @@ def test_local_execution_ref_refuses_foreign_worktree_occupancy(tmp_path):
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
-    _settled_cleanup_workspace(engine, base)
+    _settled_cleanup_workspace(engine, base, manager=manager)
     registration = manager._registrations()[manager.path.resolve()]
     manager.retire(manager._validate_existing(registration, base), base)
     foreign = tmp_path / "foreign-worktree"
@@ -540,7 +540,7 @@ def test_local_execution_ref_move_after_checkout_retirement_is_preserved(tmp_pat
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
-    workspace = _settled_cleanup_workspace(engine, base)
+    workspace = _settled_cleanup_workspace(engine, base, manager=manager)
     manager.retire(workspace, base)
 
     (working / "ref-moved.txt").write_text("moved\n")
@@ -574,7 +574,7 @@ def test_local_execution_ref_move_during_delete_cas_is_preserved(tmp_path, monke
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
-    workspace = _settled_cleanup_workspace(engine, base)
+    workspace = _settled_cleanup_workspace(engine, base, manager=manager)
     manager.retire(workspace, base)
 
     (working / "cas-race.txt").write_text("moved\n")
@@ -2971,7 +2971,7 @@ def test_handoff_authority_requires_predecessor_worker_retirement(
         prepare_bound_publication_with_predecessor(engine)
     binding, prior = observed
     assert prior.custody()[0] == "current"
-    assert binding.custody()[0] == "pending"
+    assert binding.custody()[0] == "current"
 
 
 def test_normal_handoff_authority_keeps_predecessor_retirement(
@@ -3907,21 +3907,21 @@ def test_restart_settled_reviewed_source_refuses_unauthorized_edits(
     )
     assert run_test_iteration(devlegate) == 0
 
-    # Crash after actual logical settlement, before any worker is admitted.
+    # Crash after continuation preparation, before any worker is admitted.
     monkeypatch.setattr(devlegate, "_stop_before_admission", lambda: False)
 
-    original_settle = ResourceBinding._settle_custody
+    original_prepare = ResourceBinding.prepare_handoff
 
-    def settle_then_crash(binding, *args, **kwargs):
-        original_settle(binding, *args, **kwargs)
-        raise RuntimeError("simulated process loss after logical settlement")
+    def prepare_then_crash(binding, *args, **kwargs):
+        original_prepare(binding, *args, **kwargs)
+        raise RuntimeError("simulated process loss after preparation")
 
     monkeypatch.setattr(
-        ResourceBinding, "_settle_custody", settle_then_crash
+        ResourceBinding, "prepare_handoff", prepare_then_crash
     )
     with pytest.raises(RuntimeError, match="simulated process loss"):
         run_test_iteration(devlegate)
-    monkeypatch.setattr(ResourceBinding, "_settle_custody", original_settle)
+    monkeypatch.setattr(ResourceBinding, "prepare_handoff", original_prepare)
     binding = devlegate._execution_generation_binding()
     assert binding.custody() == ("current", report.workspace_head)
     assert devlegate._state.get("transfer_progress") is None

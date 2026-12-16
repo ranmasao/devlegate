@@ -57,11 +57,14 @@ def owner(tmp_path, monkeypatch, request):
 
 
 def snapshot(root):
+    # Native read-only SQLite connections can update transient WAL read marks.
+    # Durable database/WAL bytes and all other filesystem evidence remain checked.
     return {
         str(p.relative_to(root)): (
             p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino,
         )
         for p in root.rglob("*") if p.is_file() and not p.is_symlink()
+        and not p.name.endswith(".sqlite3-shm")
     }
 
 
@@ -327,7 +330,8 @@ def test_concurrent_local_change_real_ipc(owner, short_state_dir, monkeypatch, c
     from devlegate.ipc_server import UnixIPCServer
 
     entered, release = threading.Event(), threading.Event()
-    target = owner.recovery_workspace_manager("T-1").path
+    manager = owner.recovery_workspace_manager("T-1")
+    target = manager.path
     original = inspection._workspace_git
 
     def held(repo, *args, **kwargs):
@@ -350,7 +354,7 @@ def test_concurrent_local_change_real_ipc(owner, short_state_dir, monkeypatch, c
         if change == "delete":
             git(owner.repo, "worktree", "remove", str(target))
         else:
-            git(owner.repo, "update-ref", "refs/heads/devlegate/work/T-1", "main")
+            git(owner.repo, "update-ref", f"refs/heads/{manager.branch}", "main")
         before = snapshot(owner.repo.parent)
         release.set()
         thread.join(5)

@@ -158,8 +158,7 @@ class TransferTransaction:
         if self.owner._stop_before_admission():
             raise ExecutionWorkspaceError("transfer paused for service shutdown")
         self.binding._validate_intent()
-        if self.binding.custody()[0] != "current":
-            raise ExecutionWorkspaceError("transfer target custody is superseded")
+        self.binding.installation(current=True)
         self.source._validate_intent()
         self.require_source_retirement()
 

@@ -612,10 +612,13 @@ class ResourceBinding:
         except RuntimeStoreError as error:
             raise UnprovenResource(str(error)) from error
 
-    def installation(self) -> tuple[str | None, bool, bool]:
-        return self.store(self.manager).installation(
-            self.intent["installation_attempt"],
-        )
+    def installation(self, *, current: bool = False) -> tuple[str | None, bool, bool]:
+        try:
+            return self.store(self.manager).installation(
+                self.intent["installation_attempt"], current=current,
+            )
+        except RuntimeStoreError as error:
+            raise UnprovenResource(str(error)) from error
 
     def _record_installation(self, candidate: str, *, retired: bool,
                              settled: bool = False) -> None:
@@ -964,7 +967,7 @@ class ResourceBinding:
         ref = str(self.intent["ref"])
         before = checkpoint
         self.require_current()
-        admitted_candidate, retired, settled = self.installation()
+        admitted_candidate, retired, settled = self.installation(current=True)
         if settled:
             workspace = self.require_local(clean=True)
             if workspace.head != candidate or admitted_candidate != candidate:
@@ -1129,9 +1132,16 @@ class ResourceBinding:
             if candidate is not None and settled:
                 return candidate
             return self.intent["source_checkpoint"]
-        previous = self.intent.get("predecessor_execution")
-        if previous is not None:
-            return self.for_execution(self.manager, previous)._expected_head()
+        sources = self.store(self.manager).workspace_head_sources(
+            self.intent["execution_id"],
+        )
+        for execution, installed_head in sources:
+            source = self.for_execution(self.manager, execution)
+            for _sequence, operation, path in reversed(source._attempts()):
+                if operation in {"checkpoint", "force-checkpoint"}:
+                    return source._receipt(path).get("after")
+            if installed_head is not None:
+                return installed_head
         expected = self.custody()[1]
         if expected is None:
             raise UnprovenResource("resource materialization has not settled")

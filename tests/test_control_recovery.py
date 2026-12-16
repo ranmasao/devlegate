@@ -725,7 +725,7 @@ def test_worker_created_commit_cannot_reach_lifecycle_or_publication(
     with pytest.raises(DevlegateError, match="post-worker execution integrity failed"):
         run_test_iteration(devlegate)
 
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     control = next((state / "worktrees").glob("*/control"))
     assert git(execution, "log", "-1", "--pretty=%s").stdout.strip() == (
         "worker-owned commit"
@@ -800,7 +800,7 @@ def test_completed_worker_is_checkpointed_published_and_submitted_to_review(
     assert run_test_iteration(devlegate) == 0
     assert calls == 1
     control = next((state / "worktrees").glob("*/control"))
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "implementation.txt").read_text() == "worker change\n"
     assert git(execution, "log", "-1", "--pretty=%s").stdout.strip() == (
         "T-1: Control ticket"
@@ -870,7 +870,7 @@ def test_checkpointing_recovery_recreates_missing_checkpoint_without_worker(
     assert run_test_iteration(recovered) == 0
     control = next((state / "worktrees").glob("*/control"))
     assert (control / "kanban/review/T-1.md").is_file()
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "partial.txt").read_text() == "preserve\n"
 
 @pytest.mark.parametrize("retirement", ["missing", "contradictory"])
@@ -921,7 +921,7 @@ def test_checkpoint_refuses_unproven_worker_retirement_without_effects(
     evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
     assert not (evidence / "checkpoint-intent.json").exists()
     assert not (evidence / "checkpoint-receipt.json").exists()
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     control = next((state / "worktrees").glob("*/control"))
     base = git(working, "rev-parse", "HEAD").stdout.strip()
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == base
@@ -981,7 +981,7 @@ def test_checkpoint_refuses_report_identity_drift_without_effects(
     evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
     assert not (evidence / "checkpoint-intent.json").exists()
     assert not (evidence / "checkpoint-receipt.json").exists()
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     control = next((state / "worktrees").glob("*/control"))
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
         working, "rev-parse", "HEAD"
@@ -1049,7 +1049,7 @@ def test_checkpoint_replay_refuses_tampered_retirement_before_effect(
     evidence = retirement.parent
     assert not (evidence / "checkpoint-intent.json").exists()
     assert not (evidence / "checkpoint-receipt.json").exists()
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "partial.txt").read_text() == "preserve\n"
     assert not git(
         execution, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
@@ -1122,7 +1122,7 @@ def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
     assert not (evidence / "checkpoint-intent.json").exists()
     assert not (evidence / "checkpoint-receipt.json").exists()
     assert not list(evidence.glob("pins/**"))
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "partial.txt").read_text() == "preserve\n"
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
         working, "rev-parse", "HEAD"
@@ -1185,7 +1185,7 @@ def test_checkpoint_refuses_contradictory_start_before_checkpoint_intent(
     assert not (evidence / "checkpoint-intent.json").exists()
     assert not (evidence / "checkpoint-receipt.json").exists()
     assert not list(evidence.glob("pins/**"))
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "change.txt").read_text() == "worker change\n"
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
         working, "rev-parse", "HEAD"
@@ -1229,7 +1229,7 @@ def test_checkpointing_recovery_recognizes_existing_exact_checkpoint(
     with pytest.raises(RuntimeError, match="simulated state crash"):
         run_test_iteration(devlegate)
     assert crashed
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     checkpoint_head = git(execution, "rev-parse", "HEAD").stdout.strip()
     checkpoint_count = git(
         execution, "log", "--all", "--format=%s"
@@ -1329,7 +1329,7 @@ def test_publishing_recovery_pushes_checkpoint_without_worker(tmp_path, monkeypa
     control = next((state / "worktrees").glob("*/control"))
     report = ExecutionReportStore(control).read("T-1", recovered._state["execution_id"])
     assert (control / "kanban/review/T-1.md").is_file()
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (
         git(
             execution,
@@ -1491,7 +1491,7 @@ def test_checkpoint_recovery_preserves_source_before_reconciliation(
     git(publisher, "push", "origin", "HEAD:main")
     target = git(publisher, "rev-parse", "HEAD").stdout.strip()
 
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(source_report["execution_path"])
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == base
     remote_refs = git(working, "ls-remote", "--refs", "origin").stdout
     recovered = Devlegate(config)
@@ -1716,7 +1716,7 @@ def test_post_worker_integrity_failure_is_persisted_without_checkpoint(
     assert failure.ticket_id == "T-1"
     assert failure.retryable
     assert "post-worker dependency integrity failure" in failure.reason
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "useful-change.txt").read_text() == "keep this\n"
     assert not (control / "kanban/review/T-1.md").exists()
     assert list((control / "executions/T-1").glob("*.json")) == []
@@ -2297,7 +2297,7 @@ def test_engine_reconciliation_resume_reuses_retained_report_without_worker(
 def test_owner_refuses_unproven_same_base_checkpoint(tmp_path, monkeypatch, mutation):
     devlegate, working, state = _pending_resume_fixture(tmp_path, monkeypatch)
     reconciliation = devlegate._state["reconciliation"]
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     expected_remote = ""
     if mutation == "divergent remote":
         git(
@@ -2551,7 +2551,7 @@ def test_engine_reconcile_update_base_requires_observable_same_parent_replacemen
     assert run_test_iteration(devlegate) == 1
     reconciliation = devlegate._state["reconciliation"]
     evidence = reconciliation["evidence_ref"]
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = Path(devlegate._state["execution_path"])
     original_checkpoint = reconciliation["worker_checkpoint"]
     target = reconciliation["observed_product"]
     assert git(
@@ -2614,7 +2614,7 @@ def test_dirty_product_after_worker_is_reconciliation_pending_without_mutation(
     assert (working / "uncommitted-product.txt").read_text() == "operator work\n"
     assert not git(working, "status", "--porcelain").stdout == ""
     assert not git(
-        next((state / "worktrees").glob("*/work/T-1")),
+        next((state / "worktrees").glob("*/work/T-1/*")),
         "ls-remote",
         "origin",
         "refs/heads/devlegate/work/T-1",
@@ -2641,7 +2641,7 @@ def test_wrong_product_branch_after_worker_preserves_checkpoint_and_branch(
     assert reconciliation["product_target_eligible"] is False
     assert git(working, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == "HEAD"
     assert not git(
-        next((state / "worktrees").glob("*/work/T-1")),
+        next((state / "worktrees").glob("*/work/T-1/*")),
         "ls-remote",
         "origin",
         "refs/heads/devlegate/work/T-1",
@@ -3855,7 +3855,7 @@ def test_missing_worktree_inspection_does_not_rebuild_from_branch(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     assert invoke(working, "--once", config=config).returncode == 1
-    execution = next((state / "worktrees").glob("*/work/T-1"))
+    execution = next((state / "worktrees").glob("*/work/T-1/*"))
     checkpoint = git(execution, "rev-parse", "HEAD").stdout.strip()
     shutil.rmtree(execution)
     manager = ExecutionWorkspaceManager(

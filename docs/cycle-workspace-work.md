@@ -1,14 +1,12 @@
-# Cycle workspace replacement — implementation WIP
+# Cycle workspace custody and installation
 
-This work is incomplete and is not an integrable release slice yet. Advanced-base
-admission/installation currently refuses before granting a generation owner.
-It must be adapted to operation-scoped intent over the existing cycle workspace
-before release. This is implementation continuation, not a new architecture
-decision or a supported removal of advanced-base behavior.
+This inventory describes the native schema-16 replacement. Earlier schema-14
+generation handoffs and schema-15 advanced-base refusals are historical, not live
+compatibility paths. Incompatible active schemas refuse without conversion.
 
 ## Implemented authority
 
-Fresh schema 15 retains one `resource_intent` row per `cycle_id`, recording the
+Fresh schema 16 retains one `resource_intent` row per `cycle_id`, recording the
 first materialization intent, and one `resource_custody` row for that workspace.
 `resource_admission` and the custody `pending` state no longer exist. Ordinary
 execution admission only inserts `execution` and updates the existing cycle's
@@ -34,7 +32,7 @@ reviewed-source or permissive retry-WIP policy without a custody transaction.
 Missing source resources refuse. The open-cycle zero-delta retirement producer
 and its absent-source reconstruction consumer are removed: zero delta alone
 cannot retire an open cycle's workspace. The old schema's already-released
-zero-delta state is not a supported active format in schema 15.
+zero-delta state is not a supported active format in schema 16.
 
 Candidate schema readers use execution/cycle membership rather than an
 execution-specific resource-admission link. DONE cleanup binds the actual cycle
@@ -42,21 +40,53 @@ slot. Replaying a released DONE workspace checks exact native absence; a foreign
 occupant refuses. REOPEN acquires a different slot and preserves historical
 reports and independently accepted product delivery.
 
-## Required continuation
+## Actual installation and replay
 
-- Replace advanced-base generation reservation/install consumers with
-  independently necessary operation intent, exact source execution/target,
-  settlement and replay over this cycle workspace. The store currently refuses
-  these routes explicitly; the old installation/custody schema is gone.
-- Finish affected RESET/DROP/ABANDONMENT, cleanup inventory, inspection and other
-  consumers still assuming ticket-only paths or generation ownership. Keep
-  operation-specific disposal authority and independent evidence retirement.
-- Replace remaining obsolete generation fixtures/tests and historical current
-  documentation after adapting their valid behavior regressions. Existing
-  authorization-store tests still include the retired reservation protocol and
-  are not a passing focused suite for schema 15.
-- Complete zero-delta advanced-target retry, installation/conflict/recovery,
-  IPC/process and packaging validation, then the whole focused acceptance set.
+`workspace_installation` retains an independent `attempt` primary key, the cycle
+workspace FK (`generation`), exact `source_execution` FK and `checkpoint`, unique
+target `execution_id`, `target`, `control`, `spec_blob` and review/operation
+`origin`. The target execution is reserved before admission on active
+reconciliation; reviewed continuation admits it before installation. It is not a
+second workspace owner. Only actual base changes create these rows.
+
+`candidate`, `source_removed` and `settled` record the physical installation
+effects. SQL checks require a candidate before removal and removal before
+settlement. Immutable identity, monotonic update and no-delete triggers retain
+the operation facts. `_record_installation_intent` writes the exact reservation;
+`resource_for_operation` projects it without inventing an execution admission;
+`record_installation` CAS-settles only the latest operation in the open cycle.
+`TransferTransaction` and `ResourceBinding.install_transfer` consume it. The
+latest-attempt permission is checked before native installation effects, including
+replay with an already-recorded candidate; a superseded attempt cannot mutate.
+
+Installation retains the existing isolated A/H/B conflict computation, source
+pin, leased remote pin publication, conditional workspace-ref update and exact
+native worktree replacement. Source removal and candidate settlement are distinct
+acknowledgements, including same-head installations. Interrupted operations observe
+their actual topology rather than resetting surviving files. Conflict resolution
+and forward-target supersession retain exact reviewed attribution independently
+of the latest execution. Ordinary continuation never invokes this protocol.
+
+Worker admission requires current cycle custody, the exact latest admitted
+execution, and a settled, linked latest installation if one exists. Both the SQL
+insert trigger and worker API enforce this; reserving or even physically settling
+an active operation cannot authorize its source to launch again. A launch refused
+before spawning reuses the admitted execution and settled installation; a released
+isolated candidate is not prepared again. Worker/process receipts remain separate.
+
+Checkpoint head selection uses the execution's own receipt or installation facts,
+then the same-cycle prior effect producers selected relationally. It skips
+unlaunched ordinary admissions and does not recursively reconstruct predecessor
+custody. These historical facts describe heads; mutation still requires the
+current execution or exact operation permission.
+
+RESET, DROP and ABANDONMENT keep their exact disposal permissions and independent
+pin/candidate retirement. Recovery and DROP resolve the admitted cycle slot before
+native topology checks. Abandonment snapshots validate the token-qualified branch;
+historical same-head reports cannot select a different execution's permission.
+Packaging resolves live custody separately from immutable historical addressing,
+and refuses unsettled installation even if coordinator progress is cleared.
+Inspection/Change Explorer and worker channels retain exact execution identities.
 
 ## Ordinary-route effect sample
 
@@ -72,23 +102,24 @@ the supervisor seam; separate actual-worker regressions exercise three
 executions, initialized submodules, ignored artifacts and ACCEPT/DONE cleanup.
 Startup and background costs are excluded, not separately measured. Remotes are
 local disposable repositories; these timings do not establish hosted latency.
-Schema-14 figures below are retained historical evidence, not a baseline
-rerun in this session. This is not a completed replacement performance claim.
+Schema-14 figures below are retained historical evidence from the identical
+ordinary fixture, not a baseline rerun in this session. Schema-16 observations
+include two additional read connections for the measurement's identity assertions.
 
-| Observation | Schema 14 unchanged / changed H | Schema 15 unchanged / changed H |
+| Observation | Schema 14 unchanged / changed H | Schema 16 unchanged / changed H |
 | --- | ---: | ---: |
 | Git commands | 319 / 339 | 308 / 328 |
 | Remote read | 14 / 13 | 13 / 12 |
 | Remote write | 1 / 2 | 1 / 2 |
 | Local mutation (including fetch) | 9 / 10 | 9 / 10 |
 | Local read | 295 / 314 | 285 / 304 |
-| SQLite connections read-only:writable | 326:17 / 335:18 | 274:16 / 277:17 |
-| Schema validations | 336 / 346 | 283 / 287 |
+| SQLite connections read-only:writable | 326:17 / 335:18 | 280:16 / 283:17 |
+| Schema validations | 336 / 346 | 289 / 293 |
 | Changed rows including triggers | 35 / 38 | 30 / 33 |
 | Python fsync calls | 21 / 21 | 20 / 20 |
-| Elapsed seconds | 3.112 / 3.227 | 2.928 / 2.432 |
+| Elapsed seconds | 3.112 / 3.227 | 2.246 / 2.449 |
 
-Actual modifying Git arguments in the schema-15 sample: both routes execute
+Actual modifying Git arguments in the schema-16 sample: both routes execute
 `fetch --prune origin devlegate/control` twice, `fetch --prune origin main` four
 times and `add -A` twice. Both commit and push their control lifecycle once;
 changed H additionally commits its technical checkpoint and creates its candidate
@@ -109,11 +140,11 @@ ordinary execution removes its remote work-branch absence observation. Remaining
 candidate reads protect publication and source availability through inherited
 boundaries; they are not new custody effects.
 
-Schema-15 SQL execute verbs, unchanged/changed H: PRAGMA 907/922, SELECT 1314/1334,
-BEGIN 143/145, INSERT 14/15, DELETE 2/2, WITH 5/5, UPDATE 13/15. Trace verbs:
-PRAGMA 295/300, SELECT 1314/1334, BEGIN 143/145, COMMIT 21/22, INSERT 20/22,
+Schema-16 SQL execute verbs, unchanged/changed H: PRAGMA 925/940, SELECT 1423/1441,
+BEGIN 144/146, INSERT 14/15, DELETE 2/2, WITH 5/5, UPDATE 13/15. Trace verbs:
+PRAGMA 301/306, SELECT 1423/1441, BEGIN 144/146, COMMIT 21/22, INSERT 20/22,
 DELETE 2/2, WITH 5/5, UPDATE 15/21, ROLLBACK 1/1. Before-trace connection setup
-executes busy_timeout and foreign_keys 290/294 times each, journal_mode and
+executes busy_timeout and foreign_keys 296/300 times each, journal_mode and
 synchronous 16/17 times each. Trace callbacks include trigger effects; these
 counts are not independent durable transaction counts.
 

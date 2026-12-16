@@ -545,9 +545,7 @@ def test_drop_pin_before_disposition_requires_present_authority(
         candidate = engine._runtime_store.candidate(command.execution_id)
         git(engine.repo, "push", "origin", f":{candidate.ref}")
     elif missing == "workspace":
-        ExecutionWorkspaceManager(
-            engine.repo, engine.execution_worktree_root, command.ticket_id
-        ).retire(workspace, workspace.head)
+        engine._execution_generation_binding().manager.retire(workspace, workspace.head)
     elif missing == "pin":
         git(engine.repo, "update-ref", "-d", engine._drop_evidence_ref(
             command.ticket_id, command.execution_id
@@ -729,9 +727,7 @@ def test_drop_replay_refuses_replaced_local_ref_after_worktree_removal(
     report, _ = engine._validate_drop_admission(command.ticket_id, command.execution_id)
     engine._persist_drop_intent(report)
     engine._pin_drop_evidence(report)
-    ExecutionWorkspaceManager(
-        engine.repo, engine.execution_worktree_root, command.ticket_id
-    ).retire(workspace, workspace.head)
+    engine._execution_generation_binding().manager.retire(workspace, workspace.head)
     ref = f"refs/heads/{workspace.branch}"
     git(engine.repo, "update-ref", ref, workspace.base_head)
     with pytest.raises(DevlegateError):

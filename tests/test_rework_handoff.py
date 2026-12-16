@@ -91,12 +91,18 @@ def advance_product(repo):
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch, changed):
+@pytest.mark.parametrize("advanced", [False, True], ids=["same-base", "advanced-base"])
+def test_reviewed_route_effect_measurement(
+    multi_commit_rework, monkeypatch, changed, advanced,
+):
     """Count actual owner commands and SQLite statements for a reviewed attempt."""
     from devlegate import runtime, runtime_store
     from devlegate.runtime_store import SQLiteRuntimeStore
 
     owner, _config, report = multi_commit_rework
+    original_binding = owner._execution_generation_binding()
+    if advanced:
+        advance_product(owner.repo)
     commands, statements = [], []
     sql_calls, setup_pragmas, changes = Counter(), [], []
     connections = []
@@ -178,26 +184,33 @@ def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch, cha
         "T-1", owner._state["execution_id"],
     )
     assert current.execution_id != report.execution_id
-    assert (current.workspace_head != report.workspace_head) == changed
-    assert not any("worktree" in args and any(
-        op in args for op in ("add", "remove")) for args in commands)
-    assert not any("update-ref" in args or "checkout" in args or "reset" in args
-                   or ("submodule" in args and "update" in args) for args in commands)
-    assert not any("recovery/" in arg for args in commands for arg in args)
-    assert not any(path.startswith("transfers/") or "/pins/" in path
-                   for path in after - before)
+    binding = owner._execution_generation_binding()
+    assert binding.intent["generation"] == original_binding.intent["generation"]
+    assert binding.manager.path == original_binding.manager.path
+    if not advanced:
+        assert (current.workspace_head != report.workspace_head) == changed
+        assert not any("worktree" in args and any(
+            op in args for op in ("add", "remove")) for args in commands)
+        assert not any("update-ref" in args or "checkout" in args or "reset" in args
+                       or ("submodule" in args and "update" in args)
+                       for args in commands)
+        assert not any("recovery/" in arg for args in commands for arg in args)
+        assert not any(path.startswith("transfers/") or "/pins/" in path
+                       for path in after - before)
     def effect(args):
         if "ls-remote" in args:
             return "remote_read"
         if "push" in args:
             return "remote_write"
         if any(arg in {"fetch", "add", "commit", "update-ref", "checkout", "reset",
-                       "merge", "read-tree", "write-tree", "commit-tree", "update"}
+                       "merge", "read-tree", "write-tree", "commit-tree", "update",
+                       "remove", "init", "cherry-pick"}
                for arg in args):
             return "local_mutation"
         return "local_read"
 
-    print({"changed": changed, "elapsed": elapsed, "git": len(commands),
+    measurement = {"advanced": advanced, "changed": changed,
+           "elapsed": elapsed, "git": len(commands),
            "git_effects": dict(Counter(effect(args) for args in commands)),
            "git_arguments": {kind: list(Counter(
                args for args in commands if effect(args) == kind
@@ -219,7 +232,13 @@ def test_reviewed_route_effect_measurement(multi_commit_rework, monkeypatch, cha
             "sqlite_connections": dict(Counter(connections)),
             "sqlite_schema_validations": len(validations),
             "sqlite_setup_pragmas_before_trace": dict(Counter(setup_pragmas)),
-            "sqlite_total_row_changes_including_triggers": sum(changes)})
+             "sqlite_total_row_changes_including_triggers": sum(changes)}
+    print(measurement)
+    print("summary", {key: measurement[key] for key in (
+        "advanced", "changed", "elapsed", "git", "git_effects", "sqlite_trace",
+        "sqlite_execute", "sqlite_connections", "sqlite_schema_validations",
+        "sqlite_total_row_changes_including_triggers",
+    )}, "python_fsync", sum(fsyncs.values()))
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -2052,7 +2071,7 @@ def test_pending_rework_retry_reobserves_predecessor_worker(
     assert not list(prior.directory.glob("worker-retired.*.json"))
 
 
-def test_repeated_rework_process_loss_uses_immediate_resource_predecessor(
+def test_repeated_rework_process_loss_keeps_workspace_and_exact_execution(
     interrupted_rework, monkeypatch,
 ):
     owner, config, prior, review = interrupted_rework
@@ -2064,7 +2083,9 @@ def test_repeated_rework_process_loss_uses_immediate_resource_predecessor(
             run_test_iteration(resumed)
         current = resumed._resource_intent()
         assert current["predecessor_execution"] == generation["execution_id"]
-        assert current["predecessor_generation"] == generation["generation"]
+        assert current["generation"] == generation["generation"]
+        assert current["path"] == generation["path"]
+        assert current["execution_id"] != generation["execution_id"]
         assert resumed._state["rework_provenance"] == review
         assert current["predecessor_execution"] != review["previous_execution_id"]
         generation = current

@@ -279,10 +279,6 @@ def test_historical_same_head_report_does_not_select_live_custody(admission_case
         control=admission_case[3], ticket_blob=previous.intent["ticket_blob"],
         remote="origin",
     )
-    binding.intent.update(
-        predecessor_execution=previous.intent["execution_id"],
-        predecessor_generation=previous.intent["generation"],
-    )
     commit_resource_plan(binding)
     binding.prepare_handoff(previous)
     binding.begin_operation("worker", {"start": binding.intent["base"]})
@@ -299,7 +295,8 @@ def test_historical_same_head_report_does_not_select_live_custody(admission_case
     observed = resources(admission_case)
     assert observed["generation"] == binding.intent["generation"]
     assert observed["execution_id"] == binding.intent["execution_id"]
-    assert previous.custody()[0] == "released"
+    assert previous.custody() == binding.custody()
+    assert previous.custody()[0] == "current"
 
 
 def test_admission_state_validation_rejects_execution_overlap(admission_case):

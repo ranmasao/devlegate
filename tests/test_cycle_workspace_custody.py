@@ -112,7 +112,7 @@ def test_later_cycle_never_reuses_released_workspace_identity(tmp_path):
     admit(store, "first", first, resource=first)
     store.settle_custody(first.generation, first.effective_base,
                          expected_revision=store.observe()[1])
-    store.retire_custody(first.generation, settled=True,
+    store.retire_custody(first.generation, execution_id="first", settled=True,
                          expected_revision=store.observe()[1])
     state, revision = store.observe()
     store.settle({"phase": "idle"}, ("first",), expected_revision=revision)

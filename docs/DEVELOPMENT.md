@@ -162,14 +162,13 @@ candidates remain failed executions only. Conflicting execution or product
 generations and unproven worker ownership block before state, Git or worker
 effects.
 
-The cycle workspace replacement is currently implementation WIP; see
-[its inventory](cycle-workspace-work.md) for schema 15's authority and explicit
-advanced-base refusals. Generation-specific descriptions below record the prior
-mechanism where superseded by that inventory.
+See [cycle workspace custody](cycle-workspace-work.md) for schema 16's authority,
+operation-scoped advanced installation and replay. Generation-specific
+descriptions below record the prior mechanism where superseded by that inventory.
 
 Unbound operator workspace recovery has no live authority. The `recover` CLI
 verb, its IPC method, owner admission/receipt/replay, and path/ref/SHA repair
-backend are removed. Current pre-worker preparation is only the generation-bound
+backend are removed. Current pre-worker preparation is only the cycle-bound
 `ResourceBinding.prepare`/`prepare_handoff` and `ReworkTransfer` path in
 `ServiceEngine._prepare_execution_workspace`; current logical custody and native
 materialization postconditions are required. Ambiguous surviving files are
@@ -298,8 +297,8 @@ outcomes, and release of the actual worker cgroup.
 The internal [implementation transfer contract](implementation-transfer.md)
 documents the isolated preparation, installation and replay boundary shared by
 advanced-base REWORK and active reconciliation. Ordinary same-base REWORK uses
-the existing logical handoff described in
-[persistent same-base workspaces](same-base-workspaces.md).
+the existing cycle workspace as described in
+[cycle workspace custody](cycle-workspace-work.md).
 
 The real-service auto-resume topology test publishes its rework review from an
 independent clone of the remote control branch. A `none` scheduler plan at the

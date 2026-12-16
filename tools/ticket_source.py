@@ -145,21 +145,22 @@ def resolve(
             if (not isinstance(progress, dict) or "active_binding" in progress
                     or "execution_resource_binding" in operation.state):
                 raise TicketSourceError("obsolete or invalid resource operation state")
-            if (progress.get("active_generation") is not None
+            if (progress.get("active_installation") is not None
                     and operation.admission is None):
                 raise TicketSourceError("pending transfer has no admitted source")
             if (operation.admission is not None
                     and operation.admission.ticket_id == ticket
-                    and progress.get("active_generation") is not None):
+                     and progress.get("active_installation") is not None):
                 # This operation has not reached actual successor admission.
                 # Historical superseded reservations below are not live subjects.
-                store.resource_for_generation(progress["active_generation"])
+                store.resource_for_operation(progress["active_installation"])
                 raise TicketSourceError("unsettled reserved ticket resource")
             subjects = store.live_resources_for_ticket(ticket)
         except RuntimeStoreError as error:
             raise TicketSourceError(str(error)) from error
     for subject in subjects:
-        if store.custody(subject.authorization.generation)[0] != "current":
+        if (store.custody(subject.authorization.generation)[0] != "current"
+                or store.pending_installation(subject.authorization.generation)):
             raise TicketSourceError("unsettled ticket resource custody")
         if subject.admission is None:
             raise TicketSourceError("unadmitted current ticket resource")
@@ -231,8 +232,15 @@ def resolve(
                                                 runner=git):
             raise TicketSourceError("latest execution predates the reopening")
         publication = commit
-        if (latest_report.execution_branch != manager.branch
-                or latest_report.execution_path != str(manager.path)):
+        if latest_report.resource_generation and not bindings:
+            # Historical addressing is evidence only. Missing native resources
+            # below never authorize their reconstruction or adoption.
+            token = latest_report.resource_generation
+            manager.branch = f"devlegate/work/{ticket}/{token}"
+            manager.path = root / "work" / ticket / token
+        if (latest_report.resource_generation
+                and (latest_report.execution_branch != manager.branch
+                     or latest_report.execution_path != str(manager.path))):
             raise TicketSourceError("latest execution has foreign resource ownership")
         if not lifecycle_commit_is_exact(
             repo, commit, latest_report, todo_path=paths["todo"],

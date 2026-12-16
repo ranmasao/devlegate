@@ -1697,9 +1697,7 @@ class ServiceEngine:
         base = state.get("execution_base_head")
         if not all(isinstance(value, str) and value for value in (branch, path, base)):
             raise DevlegateError("persisted execution workspace identity is incomplete")
-        manager = ExecutionWorkspaceManager(
-            self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
-        )
+        manager = self._execution_generation_binding().manager
         if branch != manager.branch or Path(path) != manager.path:
             raise DevlegateError("retained execution workspace topology is invalid")
         inspection = manager.inspect(base)
@@ -2420,9 +2418,12 @@ class ServiceEngine:
                 relative = path.relative_to(work_root)
             except ValueError:
                 continue
-            if len(relative.parts) != 1 or not is_canonical_ticket_name(
-                f"{relative.name}.md"
+            if len(relative.parts) != 2 or not is_canonical_ticket_name(
+                f"{relative.parts[0]}.md"
             ):
+                continue
+            ticket_id, generation = relative.parts
+            if re.fullmatch(r"[0-9a-f]{64}", generation) is None:
                 continue
             branch = registration.get("branch")
             head = registration.get("head")
@@ -2432,38 +2433,40 @@ class ServiceEngine:
                 or not isinstance(head, str)
             ):
                 continue
-            candidates[relative.name] = {
-                "ticket_id": relative.name,
+            candidates[str(relative)] = {
+                "ticket_id": ticket_id,
                 "path": str(path),
                 "branch": branch,
                 "head": head,
             }
         # A failed worktree removal can leave the owned checkout after Git has
-        # already dropped its registration.  Only inspect direct children of
-        # the configured work root; never walk or remove arbitrary directories.
+        # already dropped its registration. Inspect only the ticket/slot depth;
+        # never traverse a substituted ticket directory or workspace contents.
         if work_root_symlinked:
             self._workspace_cleanup_observation_error = (
                 "managed execution work root is symlinked; ownership is ambiguous"
             )
         elif work_root.is_dir():
-            for path in sorted(work_root.iterdir(), key=str):
-                if not (path.is_dir() or path.is_symlink()):
+            for ticket_path in sorted(work_root.iterdir(), key=str):
+                ticket_id = ticket_path.name
+                if (not is_canonical_ticket_name(f"{ticket_id}.md")
+                        or not (ticket_path.is_dir() or ticket_path.is_symlink())):
                     continue
-                ticket_id = path.name
-                if not is_canonical_ticket_name(f"{ticket_id}.md"):
-                    continue
-                candidates.setdefault(
-                    ticket_id,
-                    {
+                paths = ([ticket_path] if ticket_path.is_symlink()
+                         else sorted(ticket_path.iterdir(), key=str))
+                for path in paths:
+                    if not (path.is_dir() or path.is_symlink()):
+                        continue
+                    slot = str(path.relative_to(work_root))
+                    candidates.setdefault(slot, {
                         "ticket_id": ticket_id,
                         "path": str(path),
-                        "branch": f"devlegate/work/{ticket_id}",
+                        "branch": f"devlegate/work/{slot}",
                         # A directory without a registration/ref has no
                         # trustworthy execution generation.  Keep it visible
                         # as blocked rather than treating its name as proof.
                         "head": "",
-                    },
-                )
+                    })
         local = self._git_runtime(
             self.repo,
             "for-each-ref",
@@ -2478,15 +2481,17 @@ class ServiceEngine:
             prefix = "refs/heads/devlegate/work/"
             if not ref.startswith(prefix) or not _is_git_identity(head):
                 continue
-            ticket_id = ref[len(prefix) :]
-            if not is_canonical_ticket_name(f"{ticket_id}.md"):
+            slot = ref[len(prefix) :]
+            ticket_id, separator, generation = slot.partition("/")
+            if (not separator or not is_canonical_ticket_name(f"{ticket_id}.md")
+                    or re.fullmatch(r"[0-9a-f]{64}", generation) is None):
                 continue
             candidate = candidates.setdefault(
-                ticket_id,
+                slot,
                 {
                     "ticket_id": ticket_id,
-                    "path": str(self.execution_worktree_root / "work" / ticket_id),
-                    "branch": f"devlegate/work/{ticket_id}",
+                    "path": str(self.execution_worktree_root / "work" / slot),
+                    "branch": f"devlegate/work/{slot}",
                     "head": head,
                 },
             )
@@ -2518,15 +2523,17 @@ class ServiceEngine:
             prefix = "refs/heads/devlegate/work/"
             if not fields[1].startswith(prefix):
                 continue
-            ticket_id = fields[1][len(prefix) :]
-            if not is_canonical_ticket_name(f"{ticket_id}.md"):
+            slot = fields[1][len(prefix) :]
+            ticket_id, separator, generation = slot.partition("/")
+            if (not separator or not is_canonical_ticket_name(f"{ticket_id}.md")
+                    or re.fullmatch(r"[0-9a-f]{64}", generation) is None):
                 continue
             candidate = candidates.setdefault(
-                ticket_id,
+                slot,
                 {
                     "ticket_id": ticket_id,
-                    "path": str(self.execution_worktree_root / "work" / ticket_id),
-                    "branch": f"devlegate/work/{ticket_id}",
+                    "path": str(self.execution_worktree_root / "work" / slot),
+                    "branch": f"devlegate/work/{slot}",
                     "head": fields[0],
                 },
             )
@@ -5670,7 +5677,7 @@ class ServiceEngine:
                     target
                     for target in cohort
                     if target.get("ticket_id") == eligible["ticket_id"]
-                ]
+                ][:1]
                 result = self.cleanup_workspaces(
                     apply=True,
                     limit=1,
@@ -5733,7 +5740,12 @@ class ServiceEngine:
                 and item.get("ticket_id") != "__remote__"
             ]
             if selected:
-                self._state["workspace_cleanup_cursor"] = selected[-1]
+                subject = next((target for target in cohort
+                                if target["ticket_id"] == selected[-1]), None)
+                if subject is not None:
+                    self._state["workspace_cleanup_cursor"] = subject["branch"].removeprefix(
+                        "devlegate/work/",
+                    )
         for decision in decisions:
             if isinstance(decision, dict) and decision.get("status") == "retired":
                 _log_cleanup_decision("historical", decision)
@@ -6367,9 +6379,14 @@ class ServiceEngine:
               and isinstance(self._state.get("automatic_retry"), dict)):
             from devlegate.transfer_transaction import ZeroDeltaTransfer
 
-            workspace = ZeroDeltaTransfer(
-                self, binding, self._state["automatic_retry"],
-            ).prepare()
+            if binding.installation(current=True)[2]:
+                # Installation outlives a launch admission that never spawned.
+                # Its released isolated candidate is no longer a preparation input.
+                workspace = binding.require_local(clean=True)
+            else:
+                workspace = ZeroDeltaTransfer(
+                    self, binding, self._state["automatic_retry"],
+                ).prepare()
         elif binding.intent.get("installation_attempt"):
             binding.require_unlaunched_install()
             workspace = binding.require_local(clean=True)
@@ -8859,19 +8876,6 @@ class ServiceEngine:
                 ticket_id,
                 runner=self._git_runtime,
             )
-            if historical and (
-                not _is_git_identity(target["head"])
-                or Path(target["path"]).absolute() != manager.path
-                or target["branch"] != manager.branch
-            ):
-                decisions.append(
-                    {
-                        "ticket_id": ticket_id,
-                        "status": "skipped",
-                        "reason": "workspace cleanup target identity is invalid",
-                    }
-                )
-                continue
             ticket = tickets.get(ticket_id)
             if historical and ticket is not None and ticket.state != "done":
                 decisions.append(
@@ -9904,9 +9908,7 @@ class ServiceEngine:
             for value in (ticket_id, base_head, branch, path)
         ):
             raise DevlegateError("drop execution workspace binding is incomplete")
-        manager = ExecutionWorkspaceManager(
-            self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
-        )
+        manager = self._execution_generation_binding().manager
         if branch != manager.branch or Path(path) != manager.path:
             raise DevlegateError("drop execution workspace binding is invalid")
         registrations = manager._registrations()
@@ -9950,12 +9952,7 @@ class ServiceEngine:
                 "foreign remote work branch requires operator disposition",
             )
         binding.retire_custody()
-        manager = ExecutionWorkspaceManager(
-            self.repo,
-            self.execution_worktree_root,
-            report.ticket_id,
-            runner=self._git_runtime,
-        )
+        manager = binding.manager
         try:
             manager.retire(workspace, expected)
         except ExecutionWorkspaceError as error:
@@ -10369,9 +10366,7 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 "execution workspace recovery binding is incomplete"
             )
-        manager = ExecutionWorkspaceManager(
-            self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
-        )
+        manager = self._execution_generation_binding().manager
         if branch != manager.branch or Path(path) != manager.path:
             raise WorkflowBlockedError("execution workspace binding is invalid")
         try:
@@ -11270,7 +11265,8 @@ class ServiceEngine:
         progress = self._state.get("transfer_progress") or {}
         conflict = progress.get("conflict")
         intent = self._resource_intent() or {}
-        if conflict and conflict["identity"]["attempt"] == intent.get("generation"):
+        if (conflict and conflict["identity"]["attempt"]
+                == intent.get("installation_attempt")):
             return dataclasses.replace(
                 plan, action="blocked",
                 reason=waiting_message(
