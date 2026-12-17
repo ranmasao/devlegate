@@ -1,5 +1,10 @@
 # Cycle workspace custody and installation
 
+The schema-17 aggregate-candidate implementation is transitional; see
+[its WIP inventory](aggregate-candidate-work.md) for implemented boundaries,
+measurements and remaining technical-root/disposition work. The schema-16
+inventory and route samples below describe the preceding implementation.
+
 This inventory describes the native schema-16 replacement. Earlier schema-14
 generation handoffs and schema-15 advanced-base refusals are historical, not live
 compatibility paths. Incompatible active schemas refuse without conversion.

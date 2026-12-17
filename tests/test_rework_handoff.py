@@ -191,9 +191,18 @@ def test_reviewed_route_effect_measurement(
         assert (current.workspace_head != report.workspace_head) == changed
         assert not any("worktree" in args and any(
             op in args for op in ("add", "remove")) for args in commands)
-        assert not any("update-ref" in args or "checkout" in args or "reset" in args
+        assert not any("checkout" in args or "reset" in args
                        or ("submodule" in args and "update" in args)
                        for args in commands)
+        ref_updates = [args for args in commands if "update-ref" in args]
+        assert len(ref_updates) == int(changed)
+        if changed:
+            assert ref_updates[0] == (
+                "update-ref", "--no-deref", binding.intent["ref"],
+                current.code_base_head, report.workspace_head,
+            )
+        assert git(binding.manager.path, "show", "-s", "--format=%P",
+                   current.workspace_head).stdout.strip() == current.code_base_head
         assert not any("recovery/" in arg for args in commands for arg in args)
         assert not any(path.startswith("transfers/") or "/pins/" in path
                        for path in after - before)
@@ -390,8 +399,11 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
         ).fetchone() is None
     assert not any("worktree" in args and any(op in args for op in ("add", "remove"))
                    for args in commands)
-    assert not any("checkout" in args or "reset" in args or "update-ref" in args
+    assert not any("checkout" in args or "reset" in args
                    or ("submodule" in args and "update" in args) for args in commands)
+    assert len([args for args in commands if "update-ref" in args]) == int(changed)
+    assert git(path, "show", "-s", "--format=%P",
+               third.workspace_head).stdout.strip() == third.code_base_head
     assert not any("recovery/" in arg for args in commands for arg in args)
     control = owner.control_worktree
     git(control, "mv", "kanban/review/T-1.md", "kanban/accepted/T-1.md")
@@ -485,7 +497,8 @@ def test_same_base_retained_rework_keeps_independent_worker_start(
     assert calls == [start]
     settled = owner._execution_generation_binding()
     operations = [name for _sequence, name, _path in settled._attempts()]
-    assert operations.count("checkpoint") == 1
+    assert operations == ["worker"]
+    assert owner._runtime_store.formation(current.execution_id).stage == "completed"
     assert "publication" not in operations
     assert owner._state["reconciliation"]["status"] == "resolved"
     review = owner.control_worktree / "kanban/review/T-1.md"
@@ -593,17 +606,18 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     path = Path(source["execution_path"])
     assert "execution_remote_head" not in source
     count = git(path, "rev-list", "--count", f"{source['original_base']}..HEAD").stdout
-    assert count == "3\n"
+    assert count == "1\n"
     reports = ExecutionReportStore(owner.control_worktree).list("T-1")
     if boundary == "incorporated":
-        with pytest.raises(DevlegateError, match="execution lineage is invalid"):
-            run_test_iteration(owner)
-        assert git(path, "rev-parse", "HEAD").stdout.strip() == head
+        assert run_test_iteration(owner) == 0
+        assert git(path, "show", "HEAD:first.txt").stdout == "first.txt\n"
+        assert git(path, "show", "HEAD:second.txt").stdout == "second.txt\n"
+        assert git(path, "show", "HEAD:third.txt").stdout == "active checkpoint\n"
         assert not git(repo, "ls-remote", "origin", ref).stdout
         assert git(
             repo, "ls-remote", "origin", published.publication_ref,
         ).stdout.split()[0] == published.workspace_head
-        assert owner._state["reconciliation"] == source
+        assert owner._state["reconciliation"]["status"] == "resolved"
         return
 
     if boundary == "generation":
@@ -741,7 +755,8 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         assert final_execution != intent["execution_id"]
     assert run_test_iteration(restarted) == 0
     assert launches == [final_execution]
-    assert effects.count(("cas", 0)) == (2 if boundary == "chain" else 1)
+    # Installation(s), then aggregate formation positions the same cycle ref on B.
+    assert effects.count(("cas", 0)) == (3 if boundary == "chain" else 2)
     assert effects.count(("publication", 0)) == 1
     new_reports = ExecutionReportStore(restarted.control_worktree).list("T-1")
     assert published in new_reports
@@ -1442,7 +1457,7 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         assert "## Work Directive\nREWORK:" in prompt
         assert workspace.base_head == target
         assert git(workspace.path, "rev-list", "--count", f"{target}..HEAD").stdout == (
-            "2\n"
+            "1\n"
         )
         for name in ("first.txt", "second.txt", "advanced.txt"):
             assert (workspace.path / name).is_file()

@@ -42,9 +42,6 @@ class WorkflowRecoveryCapabilities(Protocol):
     ) -> dict[str, object]: ...
     def recovery_save_state(self, state: str, **values: object) -> None: ...
     def recovery_publish_report(self, report: ExecutionReport) -> ExecutionReport: ...
-    def recovery_checkpoint_exact(
-        self, workspace: Any, checkpoint: str, start: str
-    ) -> bool: ...
     def recovery_checkpoint(self, workspace: Any, report: ExecutionReport) -> Any: ...
     def recovery_publication_proved(self, checkpoint: str) -> None: ...
     def recovery_persist_reconciliation(
@@ -100,22 +97,13 @@ def recover_checkpoint_publication(owner: WorkflowRecoveryCapabilities) -> None:
                 )
                 return
         owner.recovery_prove_product()
-        if workspace.head == start_head:
-            try:
-                checkpoint = owner.recovery_checkpoint(workspace, report)
-            except (ExecutionWorkspaceError, OSError) as error:
-                raise WorkflowRecoveryError(
-                    f"cannot recover execution checkpoint: {error}"
-                ) from error
-            checkpoint_head = checkpoint.after_head
-        else:
-            checkpoint_head = workspace.head
-            if not owner.recovery_checkpoint_exact(
-                workspace, checkpoint_head, start_head
-            ):
-                raise WorkflowRecoveryError(
-                    "execution worktree contains ambiguous checkpoint history"
-                )
+        try:
+            checkpoint = owner.recovery_checkpoint(workspace, report)
+        except (ExecutionWorkspaceError, OSError) as error:
+            raise WorkflowRecoveryError(
+                f"cannot recover execution checkpoint: {error}"
+            ) from error
+        checkpoint_head = checkpoint.after_head
         report = dataclasses.replace(report, workspace_head=checkpoint_head)
         workspace = owner.recovery_workspace()
         if workspace.head != checkpoint_head or workspace.dirty:

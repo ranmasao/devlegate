@@ -181,7 +181,9 @@ def persist_agent_running(
     from devlegate.resource_binding import ResourceBinding
 
     binding = ResourceBinding.plan(
-        manager, execution_id=execution_id, base=code_head, control=control_head,
+        manager,
+        execution_id=(execution_id + "-prior" if checkpointed else execution_id),
+        base=code_head, control=control_head,
         ticket_blob=git(
             control, "rev-parse", f"HEAD:kanban/todo/{ticket_id}.md"
         ).stdout.strip(),
@@ -190,21 +192,29 @@ def persist_agent_running(
     admit_binding(devlegate, binding)
     workspace = binding.prepare()
     if checkpointed:
-        binding.begin_operation("checkpoint", {"before": workspace.head})
+        from resource_helpers import form_checkpoint
+
+        binding.begin_operation("worker", {"start": workspace.head})
+        binding.finish_operation("worker", {"group_retired": True})
+        binding.record_worker_retirement()
         (workspace.path / "prior-checkpoint.txt").write_text("prior checkpoint\n")
-        git(workspace.path, "add", "prior-checkpoint.txt")
-        git(workspace.path, "commit", "-m", "prior checkpoint")
-        head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-        binding.finish_operation("checkpoint", {"after": head})
+        head = form_checkpoint(binding).after_head
         if publish:
             devlegate._checkpoint_candidates().publish(
-                execution_id, head, code_head,
+                binding.intent["execution_id"], head, code_head,
                 require_checkpoint=lambda: (
                     binding.require_checkpoint_for_publication(head)
                 ),
                 require_local_source=lambda: binding.require_local(clean=True),
             )
-        workspace = binding.require_local(clean=True)
+        predecessor = binding
+        binding = ResourceBinding.plan(
+            manager, execution_id=execution_id, base=code_head, control=control_head,
+            ticket_blob=predecessor.intent["ticket_blob"], remote="origin",
+        )
+        admit_binding(devlegate, binding,
+                      preceding_execution=predecessor.intent["execution_id"])
+        workspace = binding.prepare_handoff(predecessor, clean=True)
     execution_start_head = workspace.head if record_start else None
     devlegate._save_state(
         "agent_running",
@@ -368,19 +378,13 @@ def prepare_bound_publication_with_predecessor(engine):
 
 def bind_checkpoint(engine, binding, workspace):
     """Record the one checkpoint operation and advance to publishing."""
-    binding.begin_operation("checkpoint", {"before": workspace.head})
-    manager = binding.manager
     observed = dataclasses.replace(
         workspace,
         head=git(workspace.path, "rev-parse", "HEAD").stdout.strip(),
     )
-    checkpoint = manager.checkpoint(
-        observed, binding.intent["execution_id"], title="Control ticket",
-        summary="bound publication proof",
+    checkpoint = engine._form_checkpoint(
+        binding, observed, title="Control ticket", summary="bound publication proof",
     )
-    binding.finish_operation("checkpoint", {
-        "before": checkpoint.before_head, "after": checkpoint.after_head,
-    })
     report = dataclasses.replace(
         ExecutionReport.from_dict(engine._state["pending_execution_report"]),
         workspace_head=checkpoint.after_head,

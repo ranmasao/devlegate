@@ -142,16 +142,22 @@ def ticket(tmp_path, monkeypatch, isolated_git):
     binding.begin_operation("worker", {})
     binding.finish_operation("worker", {"identity": {"execution_id": "execution-one"}})
     binding.record_worker_retirement()
-    binding.begin_operation("checkpoint", {"before": base})
     (manager.path / "source.py").write_text("ticket code\n")
     (manager.path / "tools/package_arch.py").write_text(
         builder.replace("caller-old", "ticket-new")
     )
-    head = commit(manager.path,
-                  "ticket code and builder\n\nDevlegate-Execution: execution-one")
-    binding.finish_operation("checkpoint", {"after": head})
+    from resource_helpers import form_checkpoint
+
+    form_checkpoint(binding)
     monkeypatch.chdir(repo)
-    return repo, config, locator, binding
+    return [repo, config, locator, binding]
+
+
+def continue_ticket(ticket):
+    from resource_helpers import continue_resource
+
+    ticket[-1] = continue_resource(ticket[-1])
+    return ticket[-1]
 
 
 def select(ticket):
@@ -367,7 +373,16 @@ def test_resolution_rejects_unproved_resources_without_mutation(ticket, fault):
     if fault == "active":
         next(binding.directory.glob("worker-retired.*.json")).unlink()
     elif fault == "uncertain":
-        binding.begin_operation("checkpoint", {"before": binding._expected_head()})
+        from devlegate.checkpoint_formation import Formation
+
+        binding = continue_ticket(ticket)
+        store = binding.store(binding.manager)
+        state, revision = store.observe()
+        store.advance_formation(state, Formation(
+            binding.intent["execution_id"], binding._expected_head(),
+            binding.intent["base"], source.text(binding.manager.path, "write-tree"),
+            "admitted uncertain formation", "review",
+        ), expected_revision=revision)
     elif fault == "foreign":
         run_git(binding.manager.path, "switch", "-c", "foreign")
     else:
@@ -438,10 +453,11 @@ def test_staged_only_executable_mode_is_refused_without_mutation(ticket, executa
     live = binding.manager.path
     path = live / "source.py"
     if executable:
-        binding.begin_operation("checkpoint", {"before": select(ticket).head})
+        from resource_helpers import form_checkpoint
+
+        binding = continue_ticket(ticket)
         path.chmod(0o755)
-        head = commit(live, "executable source")
-        binding.finish_operation("checkpoint", {"after": head})
+        form_checkpoint(binding)
     run_git(live, "update-index", "--chmod=-x" if executable else "--chmod=+x",
             "source.py")
     before = unchanged(binding)
@@ -905,10 +921,10 @@ def test_selected_real_wheel_graph_captures_wip_and_validates_payload(ticket, tm
     for name in ("pyproject.toml", "README.md", "LICENSE", "NOTICE", "LICENSING.md"):
         shutil.copy2(root / name, live / name)
     (live / ".gitignore").write_text("cache/\n.env\ndist/\n__pycache__/\n")
-    before_head = source.text(live, "rev-parse", "HEAD")
-    binding.begin_operation("checkpoint", {"before": before_head})
-    head = commit(live, "real selected development package graph")
-    binding.finish_operation("checkpoint", {"after": head})
+    from resource_helpers import form_checkpoint
+
+    binding = continue_ticket(ticket)
+    head = form_checkpoint(binding).after_head
     (live / "src/devlegate/dogfood_fixture.py").write_text("VALUE = 'ticket WIP'\n")
     before = unchanged(binding)
     args = argparse.Namespace(ticket="TASK-001", target="wheel",
@@ -928,7 +944,9 @@ def test_selected_real_wheel_graph_captures_wip_and_validates_payload(ticket, tm
 
 
 def add_submodule(ticket, tmp_path):
-    binding = ticket[-1]
+    from resource_helpers import form_checkpoint
+
+    binding = continue_ticket(ticket)
     sub = tmp_path / "sub"
     sub.mkdir()
     run_git(sub, "init", "-b", "main")
@@ -937,11 +955,9 @@ def add_submodule(ticket, tmp_path):
     (sub / "module.py").write_text("pinned module\n")
     pin = commit(sub, "module pin")
     live = binding.manager.path
-    binding.begin_operation("checkpoint", {"before": select(ticket).head})
     run_git(live, "-c", "protocol.file.allow=always", "submodule", "add",
             "--name", "different-module-name", str(sub), "vendor/module")
-    head = commit(live, "pinned submodule")
-    binding.finish_operation("checkpoint", {"after": head})
+    form_checkpoint(binding)
     return pin
 
 

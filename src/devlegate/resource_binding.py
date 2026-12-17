@@ -22,6 +22,7 @@ import tempfile
 from pathlib import Path
 from typing import TypedDict
 
+from devlegate.checkpoint_formation import Formation
 from devlegate.execution_workspace import (
     ExecutionWorkspace,
     ExecutionWorkspaceError,
@@ -36,9 +37,7 @@ from devlegate.runtime_store import (
     SQLiteRuntimeStore,
 )
 
-_OPERATIONS = (
-    "worker", "checkpoint", "force-checkpoint",
-)
+_OPERATIONS = ("worker",)
 
 
 class UnprovenResource(ExecutionWorkspaceError):
@@ -680,7 +679,13 @@ class ResourceBinding:
             raise ExecutionWorkspaceError("operation evidence has mismatched identity")
         return receipt
 
-    def _require_settled(self) -> None:
+    def _require_settled(self) -> Formation | None:
+        formation = self.store(self.manager).formation(self.intent["execution_id"])
+        if formation is not None and formation.stage != "completed":
+            raise UnprovenResource(
+                f"aggregate formation {formation.stage}; preserve native files/index; "
+                "explicit disposition required", local_proved=True,
+            )
         for _sequence, operation, path in self._attempts():
             try:
                 self._receipt(path)
@@ -689,6 +694,7 @@ class ResourceBinding:
                     f"{operation} effect is uncertain: independent receipt missing",
                     local_proved=True,
                 ) from error
+        return formation
 
     def begin_operation(self, operation: str, details: dict[str, object]) -> None:
         """Reserve a unique stage; never reuse or overwrite an uncertain attempt."""
@@ -741,12 +747,6 @@ class ResourceBinding:
             if identity.get("execution_id") != self.intent["execution_id"]:
                 raise ExecutionWorkspaceError(
                     "worker receipt has wrong execution identity"
-                )
-        if operation in {"checkpoint", "force-checkpoint"}:
-            workspace = self._observe_local(clean=True)
-            if workspace.head != details.get("after"):
-                raise ExecutionWorkspaceError(
-                    "local ref changed before operation receipt"
                 )
         if any(details[key] != intent[key] for key in details.keys() & intent.keys()):
             raise ExecutionWorkspaceError("operation result differs from its intent")
@@ -900,19 +900,13 @@ class ResourceBinding:
         self, head: str, *, before: str | None = None
     ) -> dict[str, object]:
         """Prove the settled checkpoint outcome instead of inferring it from HEAD."""
-        attempts = self._attempts()
-        self._require_settled()
-        results = [
-            self._receipt(path)
-            for _sequence, operation, path in attempts
-            if operation in {"checkpoint", "force-checkpoint", "rewrite", "rollback"}
-        ]
-        if not results:
+        formation = self._require_settled()
+        if formation is None:
             raise UnprovenResource(
                 "checkpoint outcome is unproven: independent receipt missing",
                 local_proved=True,
             )
-        receipt = results[-1]
+        receipt = {"before": formation.start, "after": formation.after}
         if receipt.get("after") != head or (
             before is not None and receipt.get("before") != before
         ):
@@ -1115,8 +1109,8 @@ class ResourceBinding:
         workspace = self._observe_local(
             clean=clean, read_only=read_only, dirty_submodules=dirty_submodules,
         )
-        self._require_settled()
-        expected = self._expected_head()
+        formation = self._require_settled()
+        expected = self._head_for_formation(formation)
         if workspace.head != expected:
             raise ExecutionWorkspaceError(
                 "local execution ref differs from independent generation receipt"
@@ -1124,9 +1118,14 @@ class ResourceBinding:
         return workspace
 
     def _expected_head(self) -> object:
-        for _sequence, operation, path in reversed(self._attempts()):
-            if operation in {"checkpoint", "force-checkpoint"}:
-                return self._receipt(path).get("after")
+        formation = self.store(self.manager).formation(self.intent["execution_id"])
+        return self._head_for_formation(formation)
+
+    def _head_for_formation(self, formation: Formation | None) -> object:
+        if formation is not None:
+            if formation.stage != "completed":
+                raise UnprovenResource("aggregate formation is unsettled")
+            return formation.after
         if self.intent.get("installation_attempt"):
             candidate, _removed, settled = self.installation()
             if candidate is not None and settled:
@@ -1136,10 +1135,11 @@ class ResourceBinding:
             self.intent["execution_id"],
         )
         for execution, installed_head in sources:
-            source = self.for_execution(self.manager, execution)
-            for _sequence, operation, path in reversed(source._attempts()):
-                if operation in {"checkpoint", "force-checkpoint"}:
-                    return source._receipt(path).get("after")
+            formation = self.store(self.manager).formation(execution)
+            if formation is not None:
+                if formation.stage != "completed":
+                    raise UnprovenResource("prior aggregate formation is unsettled")
+                return formation.after
             if installed_head is not None:
                 return installed_head
         expected = self.custody()[1]

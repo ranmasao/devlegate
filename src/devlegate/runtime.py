@@ -82,7 +82,11 @@ from devlegate.cleanup_dependency import (
     accepted_integration_dependency_reason,
     snapshot_integration,
 )
-from devlegate.commit_messages import integration_message, lifecycle_message
+from devlegate.commit_messages import (
+    checkpoint_message,
+    integration_message,
+    lifecycle_message,
+)
 from devlegate.control_git_workflow import (
     ControlGitWorkflowError,
     attach_existing_control,
@@ -1745,19 +1749,12 @@ class ServiceEngine:
                 registration, str(state["execution_base_head"])
             )
             manager.verify_submodules(workspace)
-            binding.begin_operation("force-checkpoint", {"before": workspace.head})
-            checkpoint = manager.checkpoint(
-                workspace,
-                execution_id,
-                title="forced retry recovery",
-                summary=(
-                    "preserve stranded worker progress before retrying changed "
-                    "ticket generation"
-                ),
+            checkpoint = self._form_checkpoint(
+                binding, workspace, title="forced retry recovery",
+                summary=("preserve stranded worker progress before retrying "
+                         "changed ticket generation"),
+                purpose="force",
             )
-            binding.finish_operation("force-checkpoint", {
-                "before": checkpoint.before_head, "after": checkpoint.after_head,
-            })
         except (ExecutionWorkspaceError, OSError) as error:
             raise DevlegateError(
                 f"forced retry workspace checkpoint failed: {error}"
@@ -5503,13 +5500,11 @@ class ServiceEngine:
         self._refresh_published_status()
         try:
             binding = self._require_checkpoint_authority()
-            start_head = self._require_worker_start(
+            self._require_worker_start(
                 binding, self._state.get("execution_start_head")
             )
-            binding.begin_operation("checkpoint", {"before": start_head})
-            checkpoint = manager.checkpoint(
-                workspace,
-                execution_id,
+            checkpoint = self._form_checkpoint(
+                binding, workspace,
                 title=selected_ticket.title,
                 summary=(
                     execution_result.result.claim.summary
@@ -5517,9 +5512,6 @@ class ServiceEngine:
                     else execution_result.result.reason
                 ),
             )
-            binding.finish_operation("checkpoint", {
-                "before": checkpoint.before_head, "after": checkpoint.after_head,
-            })
         except (ExecutionWorkspaceError, OSError) as error:
             raise DevlegateError(f"execution checkpoint failed: {error}") from error
         report = dataclasses.replace(
@@ -6553,6 +6545,8 @@ class ServiceEngine:
                 allow_replay=reconciled_replay or isinstance(rework, dict),
                 displaced_checkpoint=displaced,
                 after_control=reopening.previous if reopening else None,
+                sources={report.execution_id: self._require_report_source(report)
+                         for report in prior},
             )
         except (
             ExecutionReportError, ExecutionWorkspaceError, GitAncestryError,
@@ -10439,24 +10433,58 @@ class ServiceEngine:
     def _checkpoint_commit_is_exact(
         self, workspace: ExecutionWorkspace, commit: str, start_head: str
     ) -> bool:
-        parent = parent_commit(workspace.path, commit, runner=self._git_runtime)
-        if parent != start_head:
-            return False
-        parents = commit_parents(workspace.path, commit, runner=self._git_runtime)
-        if parents is None or len(parents) != 1:
-            return False
         try:
-            lineage = commit_range(
-                workspace.path,
-                f"{start_head}..{commit}",
-                reverse=True,
-                runner=self._git_runtime,
-            )
-        except GitObservationError:
-            return False
-        if lineage != (commit,):
+            binding = self._execution_generation_binding()
+            binding.require_checkpoint_result(commit, before=start_head)
+        except ExecutionWorkspaceError:
             return False
         return not workspace.dirty
+
+    def _record_formation(self, formation) -> None:
+        self._assert_repository_owner()
+        with self._state_write_lock:
+            if self._state_write_uncertain:
+                raise RuntimeStoreError(
+                    "runtime state write outcome uncertain; restart required"
+                )
+            persisted, revision = self._runtime_store.observe()
+            if persisted != self._state:
+                raise RuntimeStoreError(
+                    "runtime state changed before aggregate formation"
+                )
+            try:
+                self._runtime_store.advance_formation(
+                    self._state, formation, expected_revision=revision,
+                )
+            except Exception:
+                self._state_write_uncertain = True
+                raise
+
+    def _form_checkpoint(self, binding, workspace, *, title, summary, purpose="review"):
+        from devlegate.checkpoint_formation import form
+
+        # A matching installed technical result is not a reusable review source.
+        # Eligibility comes from the current continuation and native source rows.
+        retain = False
+        provenance = self._state.get("rework_provenance")
+        if purpose == "review" and isinstance(provenance, dict):
+            previous = provenance.get("previous_execution_id")
+            source = self._runtime_store.execution_source(previous)
+            publication = self._runtime_store.publication(previous)
+            if (source is not None and publication is not None
+                    and publication.publication_kind == "review"
+                    and source.checkpoint == workspace.head
+                    and source.effective_base == workspace.base_head
+                    and source.candidate_execution is not None):
+                candidate = self._runtime_store.candidate(source.candidate_execution)
+                retain = (candidate is not None and candidate.confirmed
+                          and candidate.retirement_kind is None)
+        return form(
+            binding, workspace,
+            checkpoint_message(workspace.ticket_id, title,
+                               str(binding.intent["execution_id"]), summary),
+            retain=retain, record=self._record_formation, purpose=purpose,
+        )
 
     def _require_worker_start(
         self, binding: ResourceBinding, expected: str | None = None
@@ -10573,19 +10601,14 @@ class ServiceEngine:
         start_head = self._require_worker_start(
             binding, self._state.get("execution_start_head")
         )
-        binding.begin_operation("checkpoint", {"before": start_head})
-        checkpoint = self.recovery_workspace_manager(report.ticket_id).checkpoint(
-            workspace, report.execution_id,
+        return self._form_checkpoint(
+            binding, dataclasses.replace(workspace, head=start_head),
             title=self.recovery_ticket_title(report.ticket_id),
             summary=(
                 report.result.claim.summary if report.result.claim is not None
                 else report.result.reason
             ),
         )
-        binding.finish_operation("checkpoint", {
-            "before": checkpoint.before_head, "after": checkpoint.after_head,
-        })
-        return checkpoint
 
     def recovery_publication_proved(self, checkpoint: str) -> None:
         report = ExecutionReport.from_dict(self._state["pending_execution_report"])
@@ -13500,9 +13523,6 @@ class ServiceEngine:
 
     def recovery_execution_remote(self, branch: str) -> str | None:
         return self._observe_remote_head(branch)
-
-    def recovery_checkpoint_exact(self, workspace, checkpoint: str, start: str) -> bool:
-        return self._checkpoint_commit_is_exact(workspace, checkpoint, start)
 
     def recovery_persist_reconciliation(
         self,

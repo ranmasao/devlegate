@@ -18,10 +18,69 @@ from devlegate.candidate_identity import (
     CandidateUpdate,
     ExecutionSource,
 )
+from devlegate.checkpoint_formation import Formation
 
 # These declarations are also the fresh-schema boundary. No conversion of an
 # older operational database is permitted, including a partially created schema.
 _ADMISSION_SCHEMA = {
+    "checkpoint_formation": (
+        "CREATE TABLE checkpoint_formation ("
+        "execution_id TEXT PRIMARY KEY NOT NULL REFERENCES execution(execution_id), "
+        "start TEXT NOT NULL CHECK (length(start) = 40), "
+        "base TEXT NOT NULL CHECK (length(base) = 40), "
+        "index_before TEXT NOT NULL CHECK (length(index_before) = 40), "
+        "message TEXT NOT NULL, purpose TEXT NOT NULL "
+        "CHECK (purpose IN ('review', 'force')), "
+        "stage TEXT NOT NULL CHECK (stage IN "
+        "('admitted', 'staged', 'commit-admitted', 'returned', 'completed', 'held')), "
+        "source_tree TEXT, result_tree TEXT, after TEXT, "
+        "returncode INTEGER, stderr TEXT, target TEXT, "
+        "CHECK (target IS NULL OR target IN (start, base)), "
+        "CHECK (source_tree IS NULL OR length(source_tree) = 40), "
+        "CHECK (result_tree IS NULL OR length(result_tree) = 40), "
+        "CHECK (after IS NULL OR length(after) = 40), "
+        "CHECK (stage = 'admitted' OR "
+        "(source_tree IS NOT NULL AND target IS NOT NULL)), "
+        "CHECK (stage != 'completed' OR "
+        "(after IS NOT NULL AND result_tree IS NOT NULL)))"
+    ),
+    "checkpoint_formation_identity": (
+        "CREATE TRIGGER checkpoint_formation_identity BEFORE UPDATE "
+        "ON checkpoint_formation "
+        "WHEN NEW.execution_id != OLD.execution_id OR NEW.start != OLD.start "
+        "OR NEW.base != OLD.base OR NEW.index_before != OLD.index_before "
+        "OR NEW.message != OLD.message OR NEW.purpose != OLD.purpose "
+        "OR OLD.stage IN ('completed', 'held') "
+        "OR (OLD.stage = 'admitted' AND NEW.stage != 'staged') "
+        "OR (OLD.stage = 'staged' "
+        "AND NEW.stage NOT IN ('commit-admitted', 'completed')) "
+        "OR (OLD.stage = 'commit-admitted' AND NEW.stage != 'returned') "
+        "OR (OLD.stage = 'returned' AND NEW.stage NOT IN ('held', 'completed')) "
+        "OR (OLD.source_tree IS NOT NULL AND NEW.source_tree IS NOT OLD.source_tree) "
+        "OR (OLD.target IS NOT NULL AND NEW.target IS NOT OLD.target) "
+        "OR (OLD.returncode IS NOT NULL AND NEW.returncode IS NOT OLD.returncode) "
+        "OR (OLD.stderr IS NOT NULL AND NEW.stderr IS NOT OLD.stderr) "
+        "BEGIN SELECT RAISE(ABORT, 'aggregate formation identity is immutable'); END"
+    ),
+    "checkpoint_formation_admission": (
+        "CREATE TRIGGER checkpoint_formation_admission BEFORE INSERT "
+        "ON checkpoint_formation WHEN NEW.stage != 'admitted' "
+        "OR NEW.source_tree IS NOT NULL OR NEW.after IS NOT NULL "
+        "OR NEW.result_tree IS NOT NULL OR NEW.returncode IS NOT NULL "
+        "OR NEW.stderr IS NOT NULL OR NEW.target IS NOT NULL "
+        "OR EXISTS (SELECT 1 FROM checkpoint_formation "
+        "WHERE execution_id = NEW.execution_id) "
+        "OR NOT EXISTS (SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
+        "JOIN execution_worker_admission w USING (execution_id) "
+        "WHERE e.execution_id = NEW.execution_id AND e.admitted_base = NEW.base "
+        "AND c.latest_execution_id = e.execution_id AND c.closed = 0) "
+        "BEGIN SELECT RAISE(ABORT, 'formation requires admitted worker and base'); END"
+    ),
+    "checkpoint_formation_no_delete": (
+        "CREATE TRIGGER checkpoint_formation_no_delete BEFORE DELETE "
+        "ON checkpoint_formation "
+        "BEGIN SELECT RAISE(ABORT, 'aggregate formation is retained'); END"
+    ),
     "cycle": (
         "CREATE TABLE cycle ("
         "cycle_id TEXT PRIMARY KEY NOT NULL CHECK (length(cycle_id) > 0), "
@@ -727,7 +786,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 16
+    schema_version = 17
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -1588,6 +1647,22 @@ class SQLiteRuntimeStore:
     def publication(self, execution_id: str) -> ReportPublication | None:
         return self._read_publication(execution_id)
 
+    def formation(self, execution_id: str) -> Formation | None:
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                "SELECT execution_id, start, base, index_before, message, purpose, "
+                "stage, source_tree, result_tree, after, returncode, stderr, target "
+                "FROM checkpoint_formation WHERE execution_id = ?", (execution_id,),
+            ).fetchone()
+            return None if row is None else Formation(*row)
+        finally:
+            connection.close()
+
+    def advance_formation(self, state, formation: Formation, *, expected_revision):
+        self._replace(state, expected_revision=expected_revision, formation=formation)
+
     def candidate(self, creating_execution: str) -> Candidate | None:
         if not self.path.exists():
             return None
@@ -1832,6 +1907,7 @@ class SQLiteRuntimeStore:
         candidate: CandidateUpdate | None = None,
         source: ExecutionSource | None = None,
         cycle_discard: tuple[str, str, str] | None = None,
+        formation: Formation | None = None,
     ) -> dict[str, object] | None:
         if "accepted_integration" in state:
             raise RuntimeStoreError("obsolete accepted integration aggregate")
@@ -1851,6 +1927,41 @@ class SQLiteRuntimeStore:
                     "runtime state generation changed before intent commit"
                 )
             revision = 1 if row is None else row[0] + 1
+            if formation is not None:
+                permission = connection.execute(
+                    "SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
+                    "JOIN resource_intent r USING (cycle_id) "
+                    "JOIN resource_custody w USING (generation) "
+                    "WHERE e.execution_id = ? "
+                    "AND c.latest_execution_id = e.execution_id "
+                    "AND c.closed = 0 AND w.role = 'current' AND e.admitted_base = ?",
+                    (formation.execution_id, formation.base),
+                ).fetchone()
+                if expected_revision is None or permission is None:
+                    raise RuntimeStoreError(
+                        "formation requires exclusive current execution"
+                    )
+                values = tuple(getattr(formation, field) for field in (
+                    "execution_id", "start", "base", "index_before", "message",
+                    "purpose", "stage", "source_tree", "result_tree", "after",
+                    "returncode", "stderr", "target",
+                ))
+                if formation.stage == "admitted":
+                    connection.execute(
+                        "INSERT INTO checkpoint_formation VALUES "
+                        "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values,
+                    )
+                else:
+                    updated = connection.execute(
+                        "UPDATE checkpoint_formation SET "
+                        "start=?, base=?, index_before=?, "
+                        "message=?, purpose=?, stage=?, source_tree=?, result_tree=?, "
+                        "after=?, returncode=?, stderr=?, target=? "
+                        "WHERE execution_id=?",
+                        (*values[1:], values[0]),
+                    )
+                    if updated.rowcount != 1:
+                        raise RuntimeStoreError("formation admission missing")
             if candidate is not None or source is not None:
                 if expected_revision is None:
                     raise RuntimeStoreError("candidate requires owner revision CAS")

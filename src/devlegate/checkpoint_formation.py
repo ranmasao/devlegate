@@ -1,0 +1,122 @@
+# Copyright (c) 2026 Daniil Romanov
+# Licensed under the EUPL-1.2.
+# SPDX-License-Identifier: EUPL-1.2
+"""One native aggregate formation boundary for completion and observe-only replay."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from devlegate.execution_workspace import ExecutionCheckpoint, ExecutionWorkspaceError
+
+
+@dataclass(frozen=True)
+class Formation:
+    execution_id: str
+    start: str
+    base: str
+    index_before: str
+    message: str
+    purpose: str
+    stage: str = "admitted"
+    source_tree: str | None = None
+    result_tree: str | None = None
+    after: str | None = None
+    returncode: int | None = None
+    stderr: str | None = None
+    target: str | None = None
+
+
+def form(binding, workspace, message: str, *, retain: bool, record,
+         purpose: str = "review") -> ExecutionCheckpoint:
+    """Keep files/index in place; only the private cycle ref may be positioned.
+
+    A returned native commit result is acknowledged before publication. An
+    interrupted admission never runs hooks again, even if HEAD did not change.
+    """
+    manager = binding.manager
+    git = manager._runner
+    execution = str(binding.intent["execution_id"])
+    prior = binding.store(manager).formation(execution)
+    if prior is not None:
+        if prior.stage != "completed":
+            raise ExecutionWorkspaceError(
+                f"aggregate formation {prior.stage}; commit may have run; "
+                "preserve workspace/index and inspect before explicit disposition"
+            )
+        current = binding.require_local(clean=True)
+        if (prior.start != workspace.head or prior.base != workspace.base_head
+                or current.head != prior.after):
+            raise ExecutionWorkspaceError("settled aggregate formation differs")
+        return ExecutionCheckpoint(prior.start, prior.after,
+                                   prior.returncode == 0)
+    binding.require_worker_retirement()
+    current = binding.require_local(clean=False)
+    if current.head != workspace.head:
+        raise ExecutionWorkspaceError("worker START differs from the cycle ref")
+    # TODO: remove this hold once installation START has an independently owned
+    # temporary root through formation/retry and its last-consumer retirement.
+    # The former technical parent chain supplied that retention implicitly.
+    if (binding.intent.get("installation_attempt")
+            and current.head != workspace.base_head):
+        raise ExecutionWorkspaceError(
+            "aggregate formation after installation requires independent technical "
+            "START retention; preserving the cycle ref, files and index"
+        )
+    manager.verify_submodules(current)
+    index = git(workspace.path, "write-tree").stdout.strip()
+    intent = Formation(execution, current.head, workspace.base_head, index,
+                       message, purpose)
+    record(intent)
+    # Staging uses the real index and normal Git normalization and attributes.
+    git(workspace.path, "add", "-A")
+    source = git(workspace.path, "write-tree").stdout.strip()
+    base_tree = git(
+        workspace.path, "rev-parse", f"{intent.base}^{{tree}}",
+    ).stdout.strip()
+    start_tree = git(
+        workspace.path, "rev-parse", f"{intent.start}^{{tree}}",
+    ).stdout.strip()
+    reuse = retain and source == start_tree and source != base_tree
+    target = intent.start if reuse else intent.base
+    intent = replace(intent, stage="staged", source_tree=source, target=target)
+    record(intent)
+    if target != intent.start:
+        # No checkout/reset/read-tree: native files, ignored artifacts, submodules
+        # and the existing index survive the expected-old ref transaction.
+        git(workspace.path, "update-ref", "--no-deref", str(binding.intent["ref"]),
+            target, intent.start)
+    if source == base_tree or reuse:
+        after = intent.base if source == base_tree else intent.start
+        if target != after:
+            git(workspace.path, "update-ref", "--no-deref", str(binding.intent["ref"]),
+                after, target)
+        record(replace(intent, stage="completed", after=after, result_tree=source))
+        return ExecutionCheckpoint(intent.start, after, False)
+    intent = replace(intent, stage="commit-admitted")
+    record(intent)
+    committed = git(workspace.path, "commit", "-m", message, check=False)
+    # Keep actual native refusal/log evidence even if observing its source fails.
+    intent = replace(intent, stage="returned", returncode=committed.returncode,
+                     stderr=committed.stderr)
+    record(intent)
+    after = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
+    tree = git(workspace.path, "rev-parse", "HEAD^{tree}").stdout.strip()
+    parents = git(
+        workspace.path, "rev-list", "--parents", "-n", "1", "HEAD",
+    ).stdout.split()
+    settled_index = git(workspace.path, "write-tree").stdout.strip()
+    status = git(workspace.path, "status", "--porcelain").stdout
+    exact = (committed.returncode == 0 and parents == [after, intent.base]
+             and tree == settled_index and not status and tree != base_tree)
+    if exact:
+        manager.verify_submodules(replace(workspace, head=after))
+    record(replace(intent, stage="completed" if exact else "held", after=after,
+                   result_tree=tree, returncode=committed.returncode,
+                   stderr=committed.stderr))
+    if not exact:
+        raise ExecutionWorkspaceError(
+            "aggregate commit refused or returned an inconsistent result; "
+            f"preserving native HEAD, files and index: {committed.stderr.strip()}"
+        )
+    return ExecutionCheckpoint(intent.start, after, True)

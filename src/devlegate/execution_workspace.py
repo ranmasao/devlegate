@@ -10,7 +10,6 @@ import re
 import subprocess
 from pathlib import Path
 
-from devlegate.commit_messages import checkpoint_message
 from devlegate.git import (
     GitAncestryError,
     GitObservationError,
@@ -389,45 +388,6 @@ class ExecutionWorkspaceManager:
                     break
                 return fields[2]
         raise ExecutionWorkspaceError(f"cannot observe gitlink for submodule {path}")
-
-    def checkpoint(
-        self,
-        workspace: ExecutionWorkspace,
-        execution_id: str,
-        *,
-        title: str = "",
-        summary: str = "",
-    ) -> ExecutionCheckpoint:
-        self._validate_workspace(workspace, verify_status=False)
-        before_head = self._runner(workspace.path, "rev-parse", "HEAD").stdout.strip()
-        if before_head != workspace.head:
-            raise ExecutionWorkspaceError(
-                "execution Git history changed while worker was running"
-            )
-        self._runner(workspace.path, "add", "-A")
-        staged = self._runner(
-            workspace.path, "diff", "--cached", "--quiet", check=False
-        )
-        if staged.returncode not in {0, 1}:
-            raise ExecutionWorkspaceError(
-                f"cannot inspect staged execution changes: {staged.stderr.strip()}"
-            )
-        commit_created = staged.returncode == 1
-        if commit_created:
-            committed = self._runner(
-                workspace.path,
-                "commit",
-                "-m",
-                checkpoint_message(self.ticket_id, title, execution_id, summary),
-                check=False,
-            )
-            if committed.returncode:
-                raise ExecutionWorkspaceError(
-                    f"cannot create execution checkpoint: "
-                    f"{committed.stderr.strip() or 'unknown git error'}"
-                )
-        after_head = self._runner(workspace.path, "rev-parse", "HEAD").stdout.strip()
-        return ExecutionCheckpoint(before_head, after_head, commit_created)
 
     def _validate_workspace(
         self, workspace: ExecutionWorkspace, *, verify_status: bool = True

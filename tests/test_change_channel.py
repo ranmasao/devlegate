@@ -116,6 +116,7 @@ def test_comparisons_and_report_provenance(tmp_path):
     first = git("rev-parse", "HEAD")
     (repo / "file").write_text("last\n")
     git("add", "file")
+    git("update-ref", "HEAD", base, first)
     git("commit", "-qm", "T-1: checkpoint\n\nDevlegate-Execution: second")
     last = git("rev-parse", "HEAD")
 
@@ -125,6 +126,14 @@ def test_comparisons_and_report_provenance(tmp_path):
                                execution_id=execution)
 
     reports = [report("second", last), report("noop", first), report("first", first)]
+    from devlegate.candidate_identity import ExecutionSource
+
+    sources = {
+        item.execution_id: ExecutionSource(
+            item.execution_id, item.workspace_head, base,
+            "first" if item.workspace_head == first else "second",
+        ) for item in reports
+    }
     control = tmp_path / "control"
     control.mkdir()
 
@@ -141,6 +150,7 @@ def test_comparisons_and_report_provenance(tmp_path):
         publish(execution)
     namespace = published_checkpoint_history(
         repo, control, base, last, reports, "T-1", "task",
+        sources=sources,
     )
     assert namespace.resolve("HEAD-1").identity == first
     assert namespace.inventory()["checkpoint_count"] == 2
@@ -181,11 +191,12 @@ def test_comparisons_and_report_provenance(tmp_path):
     git("add", "product-only")
     git("commit", "-qm", "Advance product")
     current_base = git("rev-parse", "HEAD")
-    git("cherry-pick", first, last)
+    git("cherry-pick", last)
     replay = git("rev-parse", "HEAD")
     assert replay != last
     rebased = published_checkpoint_history(
         repo, control, current_base, replay, reports, "T-1", "task", allow_replay=True,
+        sources=sources,
     )
     assert rebased.resolve("HEAD").identity == last
     assert rebased.resolve("HEAD-1").identity == first

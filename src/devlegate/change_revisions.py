@@ -16,6 +16,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from devlegate.candidate_identity import ExecutionSource
+
 
 class RevisionUnavailable(ValueError):
     """A requested worker-facing revision is not available."""
@@ -48,8 +50,6 @@ class RevisionNamespace:
                  replayed_head: str | None = None):
         if not base or any(not c.identity or not c.base for c in checkpoints):
             raise ValueError("revision provenance is incomplete")
-        if len({c.identity for c in checkpoints}) != len(checkpoints):
-            raise ValueError("duplicate checkpoint identity")
         self._base = base
         self._checkpoints = tuple(checkpoints)
         self._replayed_head = replayed_head
@@ -65,7 +65,8 @@ class RevisionNamespace:
         )
         revisions.append({"label": "WORKTREE", "kind": "worktree"})
         return {"checkpoint_count": len(self._checkpoints), "revisions": revisions,
-                "head_aliases_base": not self._checkpoints}
+                "head_aliases_base": (not self._checkpoints
+                                      or self._checkpoints[-1].identity == self._base)}
 
     def resolve(self, label: str) -> Revision:
         if label == "BASE":
@@ -108,11 +109,12 @@ def published_checkpoint_history(
     ticket_id: str, branch: str, *, allow_replay: bool = False,
     displaced_checkpoint: tuple[str, Checkpoint] | None = None,
     after_control: str | None = None,
+    sources: dict[str, ExecutionSource] | None = None,
 ) -> RevisionNamespace:
     """Order real checkpoints by owner report publication, not Git parentage.
 
-    An unchanged run can report a preceding checkpoint or a technical replay
-    commit. Only the report whose execution actually authored a commit counts.
+    Native publication relations identify create/reuse/product sources. Equal-H
+    reports remain distinct executions but do not manufacture a new checkpoint.
     """
     from devlegate.change_explorer import _OBJECT, ObservationError, _git
 
@@ -150,23 +152,23 @@ def published_checkpoint_history(
         checkpoints = []
         for execution, candidate in candidates:
             obj, original_base = candidate.identity, candidate.base
-            if obj is None or obj == original_base:
+            if obj is None:
                 continue
             if not _OBJECT.fullmatch(obj) or not _OBJECT.fullmatch(original_base):
                 raise RevisionUnavailable("invalid checkpoint evidence")
-            commit = _git(
-                repo, "cat-file", "commit", obj, limit=65536, deadline=deadline,
-            )
-            message = commit.partition(b"\n\n")[2].splitlines()
-            trailer = ("Devlegate-Execution: " + execution).encode()
-            if not message or message[-1] != trailer:
-                continue  # Zero code delta or technical replay.
-            if not message[0].startswith((ticket_id + ": ").encode()):
-                raise RevisionUnavailable("checkpoint attribution unavailable")
-            _git(repo, "merge-base", "--is-ancestor", original_base, obj,
+            source = sources.get(execution) if sources is not None else None
+            if (source is None or source.checkpoint != obj
+                    or source.effective_base != original_base):
+                # Displaced, not-yet-published work has its independent operation
+                # pin supplied by the owner, not a manufactured report source.
+                if displaced_checkpoint != (execution, candidate):
+                    raise RevisionUnavailable("checkpoint attribution unavailable")
+            _git(repo, "cat-file", "-e", f"{obj}^{{commit}}",
                  limit=128, deadline=deadline)
-            if checkpoints and checkpoints[-1].identity == obj:
-                raise RevisionUnavailable("duplicate checkpoint evidence")
+            if checkpoints and checkpoints[-1] == candidate:
+                continue
+            if not checkpoints and obj == original_base:
+                continue
             checkpoints.append(candidate)
         tip = checkpoints[-1] if checkpoints else None
         if tip is not None and tip.identity == head and tip.base == base:
