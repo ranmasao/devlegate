@@ -90,7 +90,7 @@ def advance_product(repo):
     return git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("changed", [False, True, "net-zero"])
 @pytest.mark.parametrize("advanced", [False, True], ids=["same-base", "advanced-base"])
 def test_reviewed_route_effect_measurement(
     multi_commit_rework, monkeypatch, changed, advanced,
@@ -171,7 +171,11 @@ def test_reviewed_route_effect_measurement(
     monkeypatch.setattr(os, "fsync", fsync)
 
     def work(workspace, *_args, **_kwargs):
-        if changed:
+        if changed == "net-zero":
+            (workspace.path / "first.txt").unlink()
+            git(workspace.path, "add", "-u", "first.txt")
+            (workspace.path / "second.txt").unlink()
+        elif changed:
             (workspace.path / "third.txt").write_text("third contribution\n")
         return completed()
 
@@ -188,24 +192,31 @@ def test_reviewed_route_effect_measurement(
     assert binding.intent["generation"] == original_binding.intent["generation"]
     assert binding.manager.path == original_binding.manager.path
     if not advanced:
-        assert (current.workspace_head != report.workspace_head) == changed
+        assert (current.workspace_head != report.workspace_head) == bool(changed)
         assert not any("worktree" in args and any(
             op in args for op in ("add", "remove")) for args in commands)
         assert not any("checkout" in args or "reset" in args
                        or ("submodule" in args and "update" in args)
                        for args in commands)
         ref_updates = [args for args in commands if "update-ref" in args]
-        assert len(ref_updates) == int(changed)
+        assert len(ref_updates) == int(bool(changed))
         if changed:
             assert ref_updates[0] == (
                 "update-ref", "--no-deref", binding.intent["ref"],
                 current.code_base_head, report.workspace_head,
             )
-        assert git(binding.manager.path, "show", "-s", "--format=%P",
-                   current.workspace_head).stdout.strip() == current.code_base_head
+        if changed != "net-zero":
+            assert git(binding.manager.path, "show", "-s", "--format=%P",
+                       current.workspace_head).stdout.strip() == current.code_base_head
         assert not any("recovery/" in arg for args in commands for arg in args)
         assert not any(path.startswith("transfers/") or "/pins/" in path
                        for path in after - before)
+    if changed == "net-zero":
+        assert current.workspace_head == current.code_base_head
+        assert not any(args[0] == "commit" and "(completed)" not in args[-1]
+                       for args in commands)
+        assert not any(args[0] == "push" and any(
+            "candidate/" in arg for arg in args) for args in commands)
     def effect(args):
         if "ls-remote" in args:
             return "remote_read"
@@ -834,11 +845,18 @@ def test_owner_active_transfer_transaction_rollback(
             owner._execution_generation_binding().manager, subject,
         )
         before = set(target.directory.iterdir())
-        for operation in ("worker", "checkpoint"):
-            with pytest.raises(
-                ExecutionWorkspaceError, match="exact latest execution permission",
-            ):
-                target.begin_operation(operation, {})
+        with pytest.raises(
+            ExecutionWorkspaceError, match="exact latest execution permission",
+        ):
+            target.begin_operation("worker", {})
+        from devlegate.checkpoint_formation import Formation
+
+        state, revision = store.observe()
+        with pytest.raises(RuntimeStoreError, match="exclusive current execution"):
+            store.advance_formation(state, Formation(
+                target.intent["execution_id"], source.admitted_base,
+                source.admitted_base, "a" * 40, "reserved", "review",
+            ), expected_revision=revision)
         assert set(target.directory.iterdir()) == before
         from devlegate.checkpoint_candidate import CandidateError
 
@@ -1429,7 +1447,7 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         if args[0] == "update-ref":
             if pin in args:
                 name = "pin"
-            elif ref in args:
+            elif ref in args and repo == owner.repo:
                 name = "cas"
         elif args[:2] == ("worktree", "remove"):
             name = "retire"
@@ -2062,9 +2080,8 @@ def test_rework_process_loss_replays_same_admitted_handoff(
     assert final._state["rework_provenance"] == review
     head = git(prior.manager.path, "rev-parse", "HEAD").stdout.strip()
     assert head != old_head
-    assert git(prior.manager.path, "merge-base", old_head, head).stdout.strip() == (
-        old_head
-    )
+    parents = git(prior.manager.path, "show", "-s", "--format=%P", head).stdout.strip()
+    assert parents == admitted["base"]
     report = ExecutionReportStore(final.control_worktree).read(
         "T-1", admitted["execution_id"],
     )

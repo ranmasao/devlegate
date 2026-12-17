@@ -814,21 +814,19 @@ def test_checkpointing_recovery_recreates_missing_checkpoint_without_worker(
         (workspace.path / "partial.txt").write_text("preserve\n")
         return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
 
-    from devlegate.resource_binding import ResourceBinding
-
-    original_begin = ResourceBinding.begin_operation
+    original_record = devlegate._record_formation
     failed = False
 
-    def fail_once(binding, operation, details):
+    def fail_once(formation):
         nonlocal failed
-        if operation == "checkpoint" and not failed:
+        if not failed:
             failed = True
             raise ExecutionWorkspaceError("simulated checkpoint crash")
-        return original_begin(binding, operation, details)
+        return original_record(formation)
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
-    # Before the independent WAL there is no uncertain Git effect to replay.
-    monkeypatch.setattr(ResourceBinding, "begin_operation", fail_once)
+    # Before relational admission there is no uncertain Git effect to replay.
+    monkeypatch.setattr(devlegate, "_record_formation", fail_once)
     with pytest.raises(DevlegateError, match="checkpoint failed"):
         run_test_iteration(devlegate)
     assert devlegate._state["execution_stage"] == "checkpointing"
@@ -890,10 +888,7 @@ def test_checkpoint_refuses_unproven_worker_retirement_without_effects(
         args[0] in {"add", "commit", "fetch", "push", "update-ref"}
         for args in trace
     )
-    generation = state_payload(state)["execution_resource_generation"]
-    evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
-    assert not (evidence / "checkpoint-intent.json").exists()
-    assert not (evidence / "checkpoint-receipt.json").exists()
+    assert devlegate._runtime_store.formation(devlegate._state["execution_id"]) is None
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
     control = next((state / "worktrees").glob("*/control"))
     base = git(working, "rev-parse", "HEAD").stdout.strip()
@@ -950,10 +945,7 @@ def test_checkpoint_refuses_report_identity_drift_without_effects(
         args[0] in {"add", "commit", "fetch", "push", "update-ref"}
         for args in trace
     )
-    generation = state_payload(state)["execution_resource_generation"]
-    evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
-    assert not (evidence / "checkpoint-intent.json").exists()
-    assert not (evidence / "checkpoint-receipt.json").exists()
+    assert devlegate._runtime_store.formation(devlegate._state["execution_id"]) is None
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
     control = next((state / "worktrees").glob("*/control"))
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
@@ -969,23 +961,21 @@ def test_checkpoint_refuses_report_identity_drift_without_effects(
 def test_checkpoint_replay_refuses_tampered_retirement_before_effect(
     tmp_path, monkeypatch
 ):
-    from devlegate.resource_binding import ResourceBinding
-
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    original_begin = ResourceBinding.begin_operation
+    original_record = devlegate._record_formation
     failed = False
 
-    def fail_once(binding, operation, details):
+    def fail_once(formation):
         nonlocal failed
-        if operation == "checkpoint" and not failed:
+        if not failed:
             failed = True
             raise ExecutionWorkspaceError("simulated checkpoint crash")
-        return original_begin(binding, operation, details)
+        return original_record(formation)
 
-    monkeypatch.setattr(ResourceBinding, "begin_operation", fail_once)
+    monkeypatch.setattr(devlegate, "_record_formation", fail_once)
 
     def worker(workspace, _prompt, **_kwargs):
         (workspace.path / "partial.txt").write_text("preserve\n")
@@ -1018,9 +1008,7 @@ def test_checkpoint_replay_refuses_tampered_retirement_before_effect(
         args[0] in {"add", "commit", "fetch", "push", "update-ref"}
         for args in trace
     )
-    evidence = retirement.parent
-    assert not (evidence / "checkpoint-intent.json").exists()
-    assert not (evidence / "checkpoint-receipt.json").exists()
+    assert recovered._runtime_store.formation(recovered._state["execution_id"]) is None
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "partial.txt").read_text() == "preserve\n"
     assert not git(
@@ -1034,23 +1022,21 @@ def test_checkpoint_replay_refuses_tampered_retirement_before_effect(
 def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
     tmp_path, monkeypatch
 ):
-    from devlegate.resource_binding import ResourceBinding
-
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    original_begin = ResourceBinding.begin_operation
+    original_record = devlegate._record_formation
     failed = False
 
-    def fail_once(binding, operation, details):
+    def fail_once(formation):
         nonlocal failed
-        if operation == "checkpoint" and not failed:
+        if not failed:
             failed = True
             raise ExecutionWorkspaceError("simulated checkpoint crash")
-        return original_begin(binding, operation, details)
+        return original_record(formation)
 
-    monkeypatch.setattr(ResourceBinding, "begin_operation", fail_once)
+    monkeypatch.setattr(devlegate, "_record_formation", fail_once)
 
     def worker(workspace, _prompt, **_kwargs):
         (workspace.path / "partial.txt").write_text("preserve\n")
@@ -1090,8 +1076,7 @@ def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
     assert not any(
         args[0] in {"add", "commit", "fetch", "push", "update-ref"} for args in trace
     )
-    assert not (evidence / "checkpoint-intent.json").exists()
-    assert not (evidence / "checkpoint-receipt.json").exists()
+    assert recovered._runtime_store.formation(recovered._state["execution_id"]) is None
     assert not list(evidence.glob("pins/**"))
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "partial.txt").read_text() == "preserve\n"
@@ -1153,8 +1138,7 @@ def test_checkpoint_refuses_contradictory_start_before_checkpoint_intent(
     ]
     generation = state_payload(state)["execution_resource_generation"]
     evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
-    assert not (evidence / "checkpoint-intent.json").exists()
-    assert not (evidence / "checkpoint-receipt.json").exists()
+    assert devlegate._runtime_store.formation(devlegate._state["execution_id"]) is None
     assert not list(evidence.glob("pins/**"))
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "change.txt").read_text() == "worker change\n"
@@ -1215,7 +1199,7 @@ def test_checkpointing_recovery_recognizes_existing_exact_checkpoint(
             "run",
             lambda *_args: pytest.fail("dirty checkpoint recovery reran worker"),
         )
-        with pytest.raises(DevlegateError, match="ambiguous checkpoint history"):
+        with pytest.raises(DevlegateError, match="execution worktree is dirty"):
             run_test_iteration(recovered)
         assert (execution / "late-change.txt").read_text() == "must remain\n"
         assert not git(
@@ -1289,7 +1273,7 @@ def test_publishing_recovery_pushes_checkpoint_without_worker(tmp_path, monkeypa
     assert {
         name: counts[name] for name in ("fetch", "ls-remote", "push", "add", "commit")
     } == {
-            "fetch": 4, "ls-remote": 9, "push": 2, "add": 1, "commit": 1,
+            "fetch": 4, "ls-remote": 8, "push": 2, "add": 1, "commit": 1,
 
     }
     assert any(
@@ -1430,22 +1414,18 @@ def test_checkpoint_recovery_preserves_source_before_reconciliation(
             return WorkerRunResult(-2, None, None, None, interruption)
         return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
 
-    from devlegate.resource_binding import ResourceBinding
+    original_record = devlegate._record_formation
 
-    original_begin = ResourceBinding.begin_operation
-
-    def crash_before_intent(binding, operation, details):
-        if operation == "checkpoint":
-            raise ExecutionWorkspaceError("simulated checkpoint crash")
-        return original_begin(binding, operation, details)
+    def crash_before_intent(formation):
+        raise ExecutionWorkspaceError("simulated checkpoint crash")
 
     monkeypatch.setattr(
-        ResourceBinding, "begin_operation", crash_before_intent,
+        devlegate, "_record_formation", crash_before_intent,
     )
     monkeypatch.setattr(devlegate._workers, "run", worker)
     with pytest.raises(DevlegateError, match="checkpoint failed"):
         run_test_iteration(devlegate)
-    monkeypatch.setattr(ResourceBinding, "begin_operation", original_begin)
+    monkeypatch.setattr(devlegate, "_record_formation", original_record)
     interrupted = state_payload(state)
     assert interrupted["execution_stage"] == "checkpointing"
     assert interrupted.get("execution_interruption_kind") == interruption
@@ -3053,7 +3033,14 @@ def test_explicit_retry_recovers_bound_published_worktree_at_remote_head(
         worker_identity=None,
     )
     assert devlegate._state["execution_start_head"] == start
-    source = devlegate._runtime_store.execution_source(devlegate._state["execution_id"])
+    # START is the independently published predecessor; this stranded worker
+    # has not formed or published its own result yet.
+    assert devlegate._runtime_store.execution_source(
+        devlegate._state["execution_id"],
+    ) is None
+    source = devlegate._runtime_store.execution_source(
+        devlegate._execution_admission().predecessor_id,
+    )
     candidate = devlegate._runtime_store.candidate(source.candidate_execution)
     assert candidate.checkpoint == workspace.head and candidate.confirmed
     monkeypatch.setattr(

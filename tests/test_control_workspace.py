@@ -2895,8 +2895,9 @@ def test_bound_publication_no_op_checkpoint_uses_receipt(tmp_path, monkeypatch):
     start = workspace.head
     checkpoint = bind_checkpoint(engine, binding, workspace)
     assert (checkpoint.before_head, checkpoint.after_head) == (start, start)
-    receipt = binding.operation_receipt("checkpoint")
-    assert (receipt["before"], receipt["after"]) == (start, start)
+    formation = engine._runtime_store.formation(binding.intent["execution_id"])
+    assert (formation.start, formation.after) == (start, start)
+    assert formation.stage == "completed" and formation.returncode is None
     trace = _trace_git(monkeypatch)
     engine._publish_execution_branch(workspace, checkpoint.after_head)
 
@@ -3413,7 +3414,7 @@ def test_same_ticket_lineage_reuses_published_branch_for_later_attempt(
         git(execution, "log", "--format=%s")
         .stdout.splitlines()
         .count("T-1: Control ticket")
-        == 3
+        == 1
     )
     assert len(list((control / "executions/T-1").glob("*.json"))) == 3
     reports = ExecutionReportStore(control).list("T-1")

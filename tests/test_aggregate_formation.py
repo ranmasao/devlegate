@@ -69,6 +69,19 @@ def test_aggregate_return_to_base(multi_commit_rework, monkeypatch):
     assert formation.after == current.code_base_head
     assert formation.returncode is None
     assert owner._runtime_store.execution_source(current.execution_id).product_ref
+    handoff.publish_rework(owner, current)
+
+    def unchanged(workspace, _prompt, *, revisions, **_kwargs):
+        assert revisions.namespace.resolve("HEAD").identity == workspace.base_head
+        assert revisions.namespace.resolve("HEAD-1").identity == prior.workspace_head
+        assert revisions.explorer.changes("HEAD", "WORKTREE")["records"] == []
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", unchanged)
+    assert run_test_iteration(owner) == 0
+    assert read_report(owner).workspace_head == current.workspace_head
+    assert read_report(owner).execution_id != current.execution_id
+    assert not commits
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -118,6 +131,127 @@ def test_installation_forms_exact_aggregate(multi_commit_rework, monkeypatch, ch
     restarted = Devlegate(config)
     source = restarted._runtime_store.execution_source(report.execution_id)
     assert source.checkpoint == report.workspace_head
+
+
+def test_installed_worker_wip_force_retry_survives_restart(
+    multi_commit_rework, monkeypatch, tmp_path,
+):
+    from git_support import control_publisher
+    from test_force_retry import _force_command
+
+    owner, config, prior = multi_commit_rework
+    base = handoff.advance_product(owner.repo)
+    starts = []
+
+    def lost(workspace, *_args, execution_id, **_kwargs):
+        starts.append(workspace.head)
+        (workspace.path / "stranded.txt").write_text("actual installed WIP\n")
+        binding = owner._execution_generation_binding()
+        identity = {"execution_id": execution_id, "pid": 1, "pgid": 1, "sid": 1,
+                    "boot_id": "absent-test-worker", "start_time": 0}
+        binding.finish_operation("worker", {"identity": identity})
+        owner._save_state("agent_running", execution_stage="worker-running",
+                          worker_identity=identity)
+        raise OwnerLoss()
+
+    monkeypatch.setattr(owner._workers, "run", lost)
+    with pytest.raises(OwnerLoss):
+        run_test_iteration(owner)
+    execution = owner._state["execution_id"]
+    assert starts[0] != base
+    publisher = control_publisher(tmp_path)
+    git(publisher, "pull", "--ff-only", "origin", "devlegate/control")
+    ticket = publisher / "kanban/todo/T-1.md"
+    ticket.write_text(ticket.read_text() + "\nChanged after installed worker loss.\n")
+    git(publisher, "add", ".")
+    git(publisher, "commit", "-m", "amend stranded ticket")
+    git(publisher, "push", "origin", "HEAD:devlegate/control")
+    restarted = Devlegate(config)
+    monkeypatch.setattr(restarted._workers, "observe", lambda _identity: "absent")
+    with restarted._lock():
+        command = _force_command()
+        restarted._validate_operator_admission(command)
+        restarted._record_operator_admission(command)
+    formation = restarted._runtime_store.formation(execution)
+    assert formation.purpose == "force" and formation.start == starts[0]
+    assert git(owner.repo, "show", "-s", "--format=%P",
+               formation.after).stdout.strip() == base
+    pin = f"refs/devlegate/recovery/force-retry/T-1/{execution}"
+    assert git(owner.repo, "show", f"{pin}:stranded.txt").stdout == (
+        "actual installed WIP\n"
+    )
+    assert not git(owner.repo, "for-each-ref",
+                   "refs/devlegate/recovery/installation/").stdout
+    final = Devlegate(config)
+
+    def resumed(workspace, _prompt, *, revisions, **_kwargs):
+        assert revisions.namespace.resolve("HEAD").identity == formation.after
+        assert revisions.explorer.changes("HEAD", "WORKTREE")["records"] == []
+        return completed()
+
+    monkeypatch.setattr(final._workers, "run", resumed)
+    assert run_test_iteration(final) == 0
+    report = read_report(final)
+    assert report.execution_id != execution
+    assert report.execution_path == prior.execution_path
+    assert git(owner.repo, "show", f"{pin}:stranded.txt").stdout == (
+        "actual installed WIP\n"
+    )
+
+
+def test_settled_formation_replay_requires_exact_intent(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from devlegate.checkpoint_formation import form
+    from devlegate.execution_workspace import ExecutionWorkspaceError
+
+    owner, _config = owner_fixture(tmp_path, monkeypatch)
+    assert run_test_iteration(owner) == 0
+    binding = owner._execution_generation_binding()
+    formation = owner._runtime_store.formation(binding.intent["execution_id"])
+    workspace = replace(binding.require_local(clean=True), head=formation.start)
+    for purpose, message in (("force", formation.message),
+                             ("review", formation.message + "changed")):
+        with pytest.raises(ExecutionWorkspaceError, match="formation differs"):
+            form(binding, workspace, message, retain=True, purpose=purpose,
+                 record=lambda _row: pytest.fail("replay wrote formation"))
+
+
+def test_installation_pin_lost_receipt_can_be_explicitly_disposed(
+    multi_commit_rework, monkeypatch,
+):
+    from devlegate import runtime
+    from devlegate.ticket_reset import admit, advance
+
+    owner, config, prior = multi_commit_rework
+    handoff.advance_product(owner.repo)
+    original = runtime._git
+    fired = False
+
+    def interrupt(cwd, *args, **kwargs):
+        nonlocal fired
+        result = original(cwd, *args, **kwargs)
+        if (not fired and args[0] == "update-ref"
+                and any(arg.startswith("refs/devlegate/recovery/installation/")
+                        for arg in args)):
+            fired = True
+            raise OwnerLoss()
+        return result
+
+    monkeypatch.setattr(runtime, "_git", interrupt)
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: completed())
+    with pytest.raises(OwnerLoss):
+        run_test_iteration(owner)
+    execution = owner._state["execution_id"]
+    assert owner._runtime_store.formation(execution).stage == "admitted"
+    restarted = Devlegate(config)
+    admit(restarted, prior.ticket_id)
+    advance(restarted)
+    assert restarted._state["ticket_reset"]["status"] == "queued"
+    assert restarted._runtime_store.formation(execution).stage == "admitted"
+    assert not Path(prior.execution_path).exists()
+    assert not git(owner.repo, "for-each-ref",
+                   "refs/devlegate/recovery/installation/").stdout
 
 
 @pytest.mark.parametrize("behavior", ["modify", "refuse", "inconsistent", "signing"])
@@ -186,7 +320,9 @@ def test_native_commit_policy_and_hold(tmp_path, monkeypatch, behavior):
 
 
 @pytest.mark.parametrize(
-    "boundary", ["ref", "commit-before", "commit", "acknowledgement"],
+    "boundary", [
+        "ref", "commit-before", "commit", "commit-refusal", "acknowledgement",
+    ],
 )
 @pytest.mark.parametrize("advanced", [False, True])
 def test_interrupted_aggregate_never_reinvokes_hooks(
@@ -202,7 +338,10 @@ def test_interrupted_aggregate_never_reinvokes_hooks(
     common = Path(git(path, "rev-parse", "--git-common-dir").stdout.strip())
     excluded = common / "info" / "exclude"
     excluded.write_text(excluded.read_text() + "\nhook-count\n")
-    hook(owner, "pre-commit", "printf x >> hook-count\n")
+    hook(owner, "pre-commit", "printf x >> hook-count\n" + (
+        "printf 'refused before lost return\n' >&2\nexit 1\n"
+        if boundary == "commit-refusal" else ""
+    ))
     original = runtime._git
     original_record = owner._record_formation
     fired = False
@@ -216,7 +355,7 @@ def test_interrupted_aggregate_never_reinvokes_hooks(
         result = original(cwd, *args, **kwargs)
         if not fired and cwd == path and (
             (boundary == "ref" and args[0] == "update-ref")
-            or (boundary == "commit" and args[0] == "commit")
+            or (boundary in {"commit", "commit-refusal"} and args[0] == "commit")
         ):
             fired = True
             raise OwnerLoss()
@@ -240,6 +379,10 @@ def test_interrupted_aggregate_never_reinvokes_hooks(
     with pytest.raises(OwnerLoss):
         run_test_iteration(owner)
     assert fired
+    if boundary == "commit-refusal":
+        formation = owner._runtime_store.formation(owner._state["execution_id"])
+        assert formation.stage == "commit-admitted"
+        assert git(path, "rev-parse", "HEAD").stdout.strip() == formation.base
     index = git(path, "write-tree").stdout
     restarted = Devlegate(config)
     if boundary == "acknowledgement":

@@ -1,10 +1,8 @@
-# Aggregate candidate formation — implementation WIP
+# Aggregate candidate formation
 
-This is a transitional implementation inventory, not completed acceptance or an
-upgrade procedure. Fresh operational databases now use schema 17; schema 16 is
-not converted. The schema-16 route measurements in `cycle-workspace-work.md` are
-historical. The current formation boundary deliberately holds after an actual
-advanced installation until technical START retention is implemented.
+Fresh operational databases use schema 17; schema 16 is not converted. Follow the
+quiescent upgrade boundary in `DEVELOPMENT.md`. The schema-16 route measurements
+in `cycle-workspace-work.md` are historical.
 
 ## Formation and evidence
 
@@ -53,8 +51,8 @@ committed tree, provided the resulting index/tree/native workspace agree.
 | Candidate publication/delivery | No new alternate publication authority | Existing create/reuse/product-source, independent accepted delivery, leases and retirement relations |
 | Change Explorer | Commit trailer as source authority, product ancestry as checkpoint order, unique-SHA namespace restriction | Report publication order plus supplied retained source relations; consecutive equal-H reports coalesce; genuine later return to A is a checkpoint |
 | Live/source/packaging | No raw snapshot authority added | Native files/index and existing attributed historical source route; primary packaging fixture now uses real formation |
-| Advanced transfer | No aggregate transfer implementation | Existing sequential A..H source/target protocol; a single aggregate source was exercised before the retention hold described below |
-| Cleanup/roots | No archive of all technical commits introduced | Existing immutable candidate roots and operation pins remain; technical installation START retention is unfinished |
+| Advanced transfer | No aggregate transfer implementation | Existing sequential A..H source/target protocol consumes the single reviewed aggregate; installation remains independently attributed |
+| Cleanup/roots | Implicit technical START ancestry | Existing immutable candidate roots and operation pins; exact local installation START pin through formation or explicit disposal |
 
 `ResourceBinding.require_local` passes its already-read typed formation to head
 selection, rather than issuing another identical query in that uninterrupted
@@ -69,10 +67,10 @@ Fresh baseline was captured before edits with the existing schema-16 fixture:
 ./dev test tests/test_rework_handoff.py::test_reviewed_route_effect_measurement -q -s --tb=short
 ```
 
-The final same-base WIP sample uses the same instrumentation and fixture shape:
+The current sample uses the same instrumentation and fixture shape:
 
 ```sh
-./dev test tests/test_rework_handoff.py::test_reviewed_route_effect_measurement -q -s --tb=short -k same-base
+./dev test tests/test_rework_handoff.py::test_reviewed_route_effect_measurement -q -s --tb=short
 ```
 
 The fixture supplies worker results at the supervisor seam; Git, SQLite,
@@ -80,33 +78,35 @@ publication and lifecycle effects are real. Instrumentation counts actual owner
 Git launches, SQLite Python execute calls, traced SQL (including triggers),
 connection/schema work and Python fsyncs. It excludes Git's internal subprocesses
 and native Git/SQLite fsync syscalls. Remotes are local disposable repositories.
-The final sample ran concurrently with focused tests, so elapsed values are
-observations under different load, not a performance improvement claim.
+The original baseline was captured before the retained implementation, not rerun
+during this resume. Its aggregate totals below are retained historical evidence;
+no fresh old-runtime comparison or latency improvement is claimed. Current samples
+ran serially, separately from the other focused tests. Host load still differs.
 
-| Metric | Baseline unchanged / changed | WIP unchanged / changed |
+| Metric | Baseline unchanged / changed | Current unchanged / changed |
 | --- | ---: | ---: |
-| Git commands | 308 / 328 | 307 / 340 |
-| Remote read | 13 / 12 | 13 / 12 |
+| Git commands | 308 / 328 | 291 / 330 |
+| Remote read | 13 / 12 | 10 / 11 |
 | Remote write | 1 / 2 | 1 / 2 |
 | Local mutation (including fetch/write-tree) | 9 / 10 | 11 / 14 |
-| Local read | 285 / 304 | 282 / 312 |
-| SQLite connections read-only:writable | 280:16 / 283:17 | 302:19 / 310:22 |
-| Schema validations | 289 / 293 | 314 / 325 |
+| Local read | 285 / 304 | 269 / 303 |
+| SQLite connections read-only:writable | 280:16 / 283:17 | 301:19 / 312:22 |
+| Schema validations | 289 / 293 | 313 / 327 |
 | Changed rows including triggers | 30 / 33 | 36 / 43 |
 | Python fsync | 20 / 20 | 16 / 16 |
-| Elapsed seconds | 2.199 / 3.110 | 4.130 / 5.365 |
+| Elapsed seconds | 2.199 / 3.110 | 2.529 / 3.448 |
 
 Actual Git arguments, with dynamic immutable IDs shown as A/START/H and exact
 cycle-qualified refs as `<work-ref>`/`<candidate-ref>`:
 
-- Remote reads: `ls-remote origin <prior-candidate-ref>` 10 times for unchanged;
-  changed reads the prior ref three times and its new ref six times. Both read
+- Remote reads: `ls-remote origin <prior-candidate-ref>` seven times for unchanged;
+  changed reads the prior ref three times and its new ref five times. Both read
   `refs/heads/devlegate/control` twice and `refs/heads/main` once.
 - Remote writes: both execute `push origin HEAD:refs/heads/devlegate/control`.
   Changed also executes
   `push --force-with-lease=<candidate-ref>: origin H:<candidate-ref>` once.
 - Local modifications: both execute `fetch --prune origin devlegate/control`
-  twice, `fetch --prune origin main` four times and `add -A` twice. WIP additionally
+  twice, `fetch --prune origin main` four times and `add -A` twice. Formation also
   executes `write-tree` twice/three times. Changed positions the cycle ref once
   with `update-ref --no-deref <work-ref> A START` and commits the aggregate once;
   both commit the control lifecycle once. Normal checkpoint/lifecycle messages
@@ -122,55 +122,139 @@ cycle-qualified refs as `<work-ref>`/`<candidate-ref>`:
 
 Increased modifying effects are explicit tree materialization, the conditional
 cycle ref transaction, and owner transactions for intent/staging/native
-return/settlement. These have not yet been reduced to a satisfactory final cost
-boundary. Candidate availability still causes repeated endpoint pairs (8/7);
-immutable prior reports are reread 6/5 times; local resource topology is reobserved
-7/9 times. Reviewed continuation still observes product/control twice and fetches
-product twice. Those nested duplicate chains remain unfinished cost work.
+return/settlement. The final publication step no longer repeats availability just
+proved by publish/reuse/product-source; reuse validates the prior report locator
+without another nested remote read, and consumes its just-proved candidate row.
+Historical source classification reads native attribution before requiring
+candidate authority. Remaining repeated endpoint/resource, source/report and
+topology checks include independent continuation admission, worker launch,
+post-worker formation, publication effects and lifecycle boundaries. Product
+fetches also bracket preparation and execution admission. Their broad owner and
+connection restructuring remains outside this formation slice. This change
+reduces ordinary Git reads, but does **not** establish overall operational savings:
+changed-H Git, SQL connections, schema checks and modifying effects increase.
 
-WIP SQL execute verbs, unchanged/changed: PRAGMA 1009/1051, SELECT 1531/1587,
-BEGIN 146/152, INSERT 15/16, DELETE 2/2, WITH 5/5, UPDATE 18/24. Trace verbs:
-PRAGMA 329/343, SELECT 1531/1587, BEGIN 146/152, COMMIT 24/27, INSERT 22/24,
+Current SQL execute verbs, unchanged/changed: PRAGMA 1006/1057, SELECT 1521/1593,
+BEGIN 143/151, INSERT 15/16, DELETE 2/2, WITH 5/5, UPDATE 18/24. Trace verbs:
+PRAGMA 328/345, SELECT 1521/1593, BEGIN 143/151, COMMIT 24/27, INSERT 22/24,
 DELETE 2/2, WITH 5/5, UPDATE 22/34, ROLLBACK 1/1. Before-trace connection setup
-executes busy_timeout and foreign_keys 321/332 times each, journal_mode and
+executes busy_timeout and foreign_keys 320/334 times each, journal_mode and
 synchronous 19/22 times each. These include fixture identity assertions and are
 not independent durable transaction counts.
 
 Warm startup is separate: two local Git reads, two read-only/one writable SQLite
 connections, three schema validations, trace PRAGMA 4 / SELECT 16 / BEGIN 2, no
-changed rows or Python fsyncs; final elapsed 0.018–0.020 seconds. One background
+changed rows or Python fsyncs; current elapsed 0.018–0.021 seconds. One background
 cleanup pass uses 28 local reads/two remote reads, no Git mutation/write, five
 read-only/one writable connections, three validations, trace SELECT 32 / BEGIN 5 /
 COMMIT 4 / PRAGMA 4 / UPDATE 1, one changed row and no Python fsyncs; final elapsed
-0.235–0.249 seconds. Fixture startup is excluded from continuation tables.
+0.155–0.452 seconds. Fixture startup is excluded from continuation tables.
 
-## Advanced observations and unfinished boundaries
+## Advanced observations and retained technical sources
 
 The fresh baseline advanced unchanged/changed sample used 875/876 Git commands,
 39 remote reads, three remote writes, 27/28 local mutations, 806 local reads,
 440:21 read-only:writable SQLite connections, 434 schema validations, 38 changed
 rows, 52 Python fsyncs and 5.773/5.809 seconds. It replayed two technical commits.
 
-An exploratory aggregate implementation before the technical-root hold consumed
-one aggregate with the unchanged sequential transfer protocol. Both advanced
-samples used 862 Git commands (39 remote reads, three writes, 31 mutations, 789
-local reads), 482:26 SQLite connections, 481 validations, 48 changed rows, 48
-Python fsyncs and 6.837/6.676 seconds. The extra checkpoint after installation was
-an ordinary, policy-honoring aggregate commit, including for no worker edits.
-Active-transfer interruption/restart tests also passed at that intermediate
-state. These are **not final advanced-route validation**: the implicit retention
-formerly supplied by the technical parent chain still needs replacement. The
-current pre-staging hold keeps the installation ref/files/index intact instead.
+Current advanced unchanged/changed samples each use 872 Git commands: 38 remote
+reads, three writes, 33 local mutations and 798 local reads. SQLite uses 472:26
+read-only:writable connections, 471 schema validations and 48 changed rows;
+Python fsync is 55, elapsed 5.919/5.597 s. SQL execute verbs are PRAGMA 1538,
+SELECT 2443, BEGIN 228, INSERT 17, DELETE 2, WITH 5, UPDATE 28. Trace adds
+COMMIT 41, INSERT 25, UPDATE 41, ROLLBACK 11, with PRAGMA 490 and other verbs
+as executed. Before-trace pragmas follow the same per-connection accounting.
 
-Before removing that TODO, trace every live technical START consumer, preserve
-only independently needed roots through formation/forced retry and release them
-at their last consumer. Complete the existing explicit reset/discard boundary
-for held results; currently a held/uncertain formation has no automatic retry or
-invented successful outcome. Finish adapting lower-level fixtures that still
-manufacture checkpoint JSON operations, especially candidate-owner, resource,
-cleanup and recovery fixtures, and exercise force retry, DROP, RESET, abandonment,
-manual conflict resolution and cleanup through actual affected paths. The source
-packaging fixtures now use separate actual admissions and native aggregate
-formation, including subsequent staged-mode, real-wheel and submodule cases.
-SQL formation atomicity/refusal tests and the whole assignment's final
-focused validation are also outstanding.
+Advanced arguments add the existing isolated transfer's constrained `init`,
+detached `checkout`, one `cherry-pick --strategy=ort --no-edit --allow-empty
+--keep-redundant-commits H`, and local fetch of its installed result C. Those
+technical commands retain the transfer's existing hook/signing isolation; they
+are not candidate formation. Current aggregate input replaces two replayed
+technical commits with one. Installation retains its existing `worktree remove
+--force`, expected-old cycle `update-ref`, `worktree add` and recursive submodule
+initialization. It is not generalized in-place installation.
+
+Remote arguments are `ls-remote origin`: control (10), prior candidate (7), cycle
+work ref (7), workspace recovery pin (8), main (1), new candidate (5). Writes are
+create-only leased workspace-evidence push, create-only leased candidate push,
+and control push. Local fetches are control (2), main (12), installed C (1).
+Formation adds `write-tree` (3), `add -A` (one; the other is control lifecycle),
+normal `commit -m` (one; plus control lifecycle), and expected-old cycle ref
+positioning at A. The additional exact local root is
+`update-ref --no-deref refs/devlegate/recovery/installation/T/E C 000…`; it is
+conditionally deleted with `update-ref --no-deref -d <installation-ref> C`.
+The existing pin intent/local receipt adds seven Python fsyncs, no remote write.
+No ordinary candidate/tree receives such a root. The fixture prints every local
+read argument/count and its caller boundary, along with added/removed metadata.
+
+After installation scratch is released, cycle HEAD still roots C through worker
+execution and formation admission. Formation creates the operation-local pin
+before staging or positioning the cycle ref. Its consumers are staging's START
+tree comparison and uncertain formation disposition. Completed formation consumes
+START only as immutable identity; subsequent report, candidate and retirement
+checks do not dereference C. The pin is then conditionally retired. Held rows keep
+it until exact RESET disposal removes the worktree and cycle ref. Pin receipts
+remain independently attributable evidence, not perpetual object roots. Tests
+observe C in `rev-list --all` after ref positioning, without reflog or scratch
+reachability. Published H retains its independent immutable candidate root.
+
+Force retry after an installed worker loss records the independently observed
+worker retirement before the same formation boundary. The completed force result
+has its existing separate force-retry pin and successor admission; it is not a
+review result or candidate reuse. A changed ticket does not inherit stale REWORK
+authorization. Worker revisions can include this exact pinned source, just as
+they include independently pinned displaced reconciliation work.
+
+RESET observes held native HEAD/index/files under current retiring custody,
+retirement and settled-operation checks. A lost commit return may be discarded
+only with exact admitted parent/message/source-tree attribution; foreign or
+unattributable HEAD refuses. It neither settles an uncertain row as successful
+nor runs hooks again. Existing reset WAL, native lock/submodule/occupancy checks
+and expected-old deletion govern disposal and replay. Completed replay also
+requires identical purpose/message, START and A. SQL rejects missing native
+return evidence, nonzero successful completion, nonmonotonic progress, changed
+identity and settlement without current permission; owner transaction failures
+roll back coordinator and formation progress together.
+
+A local installation pin whose creation return/receipt was lost can be disposed
+only by settling its existing exact pin intent and native root before conditional
+deletion. An absent root is not recreated. Lost return from a refusing ordinary
+hook leaves HEAD=A and commit admission uncertain; tests prove restart holds,
+the hook runs once, and explicit RESET disposes without inferring nonexecution.
+
+Report-only lifecycle entries are classified using retained publication and
+execution-source relations. A disconnected report can have a real candidate;
+source-less historical zero-delta reports are skipped, and independently pinned
+displaced reconciliation sources remain checkpoints. Missing required source
+authority refuses the namespace. Real worker-channel tests cover zero-delta
+drift and advanced report-only reconciliation; consecutive identical states
+coalesce, and a genuine return to A retains its historical position.
+
+## Net-zero observations
+
+The same measurement fixture additionally deletes staged `first.txt` and
+unstaged `second.txt`, returning the aggregate to A. Those worker-side Git calls
+are test setup, excluded from owner counts. Both ordinary and advanced net-zero
+results use H=A without a product commit, hook invocation or candidate push.
+The advanced case still performs its existing installation before the worker.
+Startup/background costs have the same counts as above and no modifying Git
+effect. Ordinary/advanced net-zero measured 290/832 Git calls (remote read 10/37,
+write 1/2, local mutation 12/31, local read 267/762), 279:19 / 439:23 SQLite
+connections, 291/435 schema validations, 36/41 changed rows and 16/55 Python
+fsyncs; elapsed 2.939/5.876 s. Ordinary SQL execute verbs: PRAGMA 940, SELECT
+1425, BEGIN 139, INSERT 15, DELETE 2, WITH 5, UPDATE 18. Trace: PRAGMA 306,
+SELECT 1425, BEGIN 139, COMMIT 24, INSERT 22, DELETE 2, WITH 5, UPDATE 22,
+ROLLBACK 1. Advanced execute: PRAGMA 1421, SELECT 2269, BEGIN 216, INSERT 16,
+DELETE 2, WITH 5, UPDATE 22. Trace: PRAGMA 451, SELECT 2269, BEGIN 216,
+COMMIT 38, INSERT 23, DELETE 2, WITH 5, UPDATE 29, ROLLBACK 11.
+
+Ordinary net-zero arguments are control/main fetches (2/4), `write-tree` (2),
+`add -A` (2), cycle ref CAS START→A (1), control lifecycle commit/push (1 each).
+Reads are prior candidate (3), control (2), main (5). Advanced net-zero has the
+advanced installation arguments above, two rather than three `write-tree`s,
+no product commit/push, and main reads (5) instead of (1). Metadata gains worker
+admission/retirement, immutable report/review and advanced installation/pin
+receipts; source deletes first/second, not ignored artifacts or environment.
+The maintained fixture prints every argument group for reproduction. Hook
+refusal/signing failure and uncertain commit observations are separate safety
+regressions, not included in ordinary performance totals.

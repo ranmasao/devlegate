@@ -42,10 +42,12 @@ def test_retained_checkpoint_from_old_base_cannot_be_silently_compared():
     assert namespace.comparison("BASE", "HEAD")[1].identity == "new-checkpoint"
 
 
-def test_duplicate_or_incomplete_provenance_is_rejected():
-    with pytest.raises(ValueError):
-        RevisionNamespace(
-            "base", (Checkpoint("same", "base"), Checkpoint("same", "base"))
-        )
+def test_return_to_prior_identity_and_incomplete_provenance():
+    namespace = RevisionNamespace("base", (
+        Checkpoint("same", "base"), Checkpoint("changed", "base"),
+        Checkpoint("same", "base"),
+    ))
+    assert namespace.resolve("HEAD").identity == namespace.resolve("HEAD-2").identity
+    assert namespace.resolve("HEAD-1").identity == "changed"
     with pytest.raises(ValueError):
         RevisionNamespace("base", (Checkpoint("", "base"),))

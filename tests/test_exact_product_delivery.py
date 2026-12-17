@@ -66,16 +66,18 @@ def accepted_execution(
 
 
 @pytest.mark.parametrize(
-    "position", ["base", "between", "equal", "forward", "zero", "zero-forward"],
+    "position", [
+        "base", "aggregate", "superseded", "equal", "forward", "zero", "zero-forward",
+    ],
 )
 def test_exact_product_positions(tmp_path, monkeypatch, position):
     engine, working, state, path, original, report, between = accepted_execution(
         tmp_path, monkeypatch, zero=position.startswith("zero"),
-        multiple=position == "between",
+        multiple=position in {"aggregate", "superseded"},
     )
     base, head = report["code_base_head"], report["workspace_head"]
     product = base
-    if position == "between":
+    if position == "superseded":
         product = between[0]
     elif position in {"equal", "forward", "zero-forward"}:
         product = head
@@ -96,21 +98,38 @@ def test_exact_product_positions(tmp_path, monkeypatch, position):
         return original_push(repo, remote, refspec, **kwargs)
 
     monkeypatch.setattr(runtime, "push_refs", count_push)
+    if position == "superseded":
+        # A previous reviewed aggregate is a sibling of H, not an intermediate
+        # product ancestor. Its independent installation cannot authorize a
+        # replacement of exact accepted H by reconciliation or force-push.
+        with pytest.raises(
+            DevlegateError, match="incompatible with the exact accepted",
+        ):
+            run_test_iteration(engine)
+        assert not pushes
+        assert path.read_bytes() == original
+        assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
+        return
     assert run_test_iteration(engine) == 0
-    expected = head if position in {"base", "between"} else product
+    expected = head if position in {"base", "aggregate"} else product
     observed = git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
     assert observed == expected
     assert pushes == (
         [(f"{head}:refs/heads/main", (
             f"--force-with-lease=refs/heads/main:{product}",
         ))]
-        if position in {"base", "between"} else []
+        if position in {"base", "aggregate"} else []
     )
     assert path.read_bytes() == original
     assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
     assert engine._runtime_store.open_cycle("T-1") is None
     assert state_payload(state).get("delivery") is None
     assert git(working, "rev-list", "--merges", "--all").stdout == ""
+    if position == "aggregate":
+        assert git(working, "rev-list", "--parents", "-1", head).stdout.split() == [
+            head, base,
+        ]
+        assert git(working, "rev-list", f"{base}..{head}").stdout.split() == [head]
 
 
 def test_control_done_proof_rejects_an_additional_parent(tmp_path, monkeypatch):
@@ -198,7 +217,7 @@ def test_same_tree_is_not_exact_accepted_checkpoint(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "evidence",
-    ["intact", "checkpoint-missing", "candidate-unavailable", "wrong-generation"],
+    ["intact", "worker-missing", "candidate-unavailable", "wrong-generation"],
 )
 def test_disposable_checkout_is_not_delivery_authority(tmp_path, monkeypatch, evidence):
     engine, working, state, _path, _original, report, _between = accepted_execution(
@@ -214,8 +233,7 @@ def test_disposable_checkout_is_not_delivery_authority(tmp_path, monkeypatch, ev
         if evidence == "candidate-unavailable":
             git(working, "push", "origin", f":{report['publication_ref']}")
         else:
-            operation = "checkpoint" if evidence == "checkpoint-missing" else "worker"
-            receipt_path = next(binding.directory.glob(f"{operation}*-receipt.json"))
+            receipt_path = next(binding.directory.glob("worker*-receipt.json"))
             if evidence == "wrong-generation":
                 receipt = json.loads(receipt_path.read_text())
                 receipt["generation"] = "0" * 64

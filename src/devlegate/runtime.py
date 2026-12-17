@@ -1745,12 +1745,27 @@ class ServiceEngine:
         if registration is None:
             raise DevlegateError("retained execution workspace is not registered")
         try:
+            try:
+                binding.require_worker_retirement()
+            except UnprovenResource:
+                worker = binding.operation_receipt("worker")
+                if (worker.get("identity") != state.get("worker_identity")
+                        or self._workers.observe(state.get("worker_identity"))
+                        != "absent"):
+                    raise ExecutionWorkspaceError(
+                        "forced retry worker retirement is unproven"
+                    ) from None
+                # Forced retry retires an independently observed lost worker;
+                # normal completion records this at the supervisor return.
+                binding.record_worker_retirement()
             workspace = manager._validate_existing(
                 registration, str(state["execution_base_head"])
             )
             manager.verify_submodules(workspace)
             checkpoint = self._form_checkpoint(
-                binding, workspace, title="forced retry recovery",
+                binding, dataclasses.replace(
+                    workspace, head=self._require_worker_start(binding),
+                ), title="forced retry recovery",
                 summary=("preserve stranded worker progress before retrying "
                          "changed ticket generation"),
                 purpose="force",
@@ -1833,6 +1848,7 @@ class ServiceEngine:
                     "generation"
                 ),
             },
+            rework_provenance=None,
             handled_control_head=current_control,
             # Leave the current ticket generation unhandled so the forced
             # authorization produces the fresh execution below.
@@ -4780,9 +4796,21 @@ class ServiceEngine:
             active_resume = (self._state.get("reconciliation") or {}).get(
                 "resumed_execution_id"
             ) == execution_id
+            forced_predecessor = None
+            if pending_agent_execution:
+                predecessor_id = self._execution_admission().predecessor_id
+                if predecessor_id is not None:
+                    forced_predecessor = self._runtime_store.formation(predecessor_id)
+            forced_continuation = (
+                forced_predecessor is not None
+                and forced_predecessor.purpose == "force"
+                and forced_predecessor.stage == "completed"
+                and forced_predecessor.base == execution_base_head
+            )
             if (
                 pending_agent_execution and rework_provenance is None
                 and not zero_delta_admitted and not active_resume
+                and not forced_continuation
             ):
                 if self._latest_reviewed_rework_report(
                     selected_ticket.id, reopening=reopening,
@@ -4796,7 +4824,10 @@ class ServiceEngine:
                 not pending_agent_execution
                 and rework_provenance is None
                 and not (
-                    authorization is not None and authorization.is_zero_delta_retry
+                    authorization is not None and (
+                        authorization.is_zero_delta_retry
+                        or authorization.is_forced_retry
+                    )
                 )
             ):
                 previous_generation = self._latest_reviewed_rework_report(
@@ -6539,6 +6570,29 @@ class ServiceEngine:
                         original = self._resolve_commit_runtime(self.repo, reference)
                         if original == reconciliation.get("displaced_checkpoint"):
                             displaced = (previous, Checkpoint(original, original_base))
+            if displaced is None:
+                previous = binding.intent.get("predecessor_execution")
+                formation = (self._runtime_store.formation(previous)
+                             if isinstance(previous, str) else None)
+                if (formation is not None and formation.purpose == "force"
+                        and formation.stage == "completed"
+                        and formation.after == workspace.head
+                        and formation.base == workspace.base_head):
+                    from devlegate.abandonment_evidence import EvidenceError
+                    from devlegate.abandonment_refs import require_pin
+
+                    predecessor = ResourceBinding.for_execution(
+                        binding.manager, previous,
+                    )
+                    try:
+                        require_pin(predecessor, {
+                            "location": "local", "head": formation.after,
+                            "ref": (f"refs/devlegate/recovery/force-retry/"
+                                    f"{workspace.ticket_id}/{previous}"),
+                        })
+                    except EvidenceError as error:
+                        raise RevisionUnavailable(str(error)) from error
+                    displaced = (previous, Checkpoint(formation.after, formation.base))
             sources = {}
             report_only = set()
             for report in prior:
@@ -6548,13 +6602,12 @@ class ServiceEngine:
                         or publication.code_base_head != report.code_base_head
                         or publication.control_head != report.control_head):
                     raise RevisionUnavailable("historical report attribution differs")
-                if publication.publication_kind == "report-only":
-                    if self._runtime_store.execution_source(
-                        report.execution_id,
-                    ) is not None:
-                        raise RevisionUnavailable(
-                            "report-only source contradicts publication"
-                        )
+                source = self._runtime_store.execution_source(report.execution_id)
+                if (publication.publication_kind == "report-only"
+                        and source is None):
+                    # Report-only is a lifecycle classification: a disconnected
+                    # worker can still have a real published checkpoint. Only
+                    # source-less historical reports are not checkpoints.
                     report_only.add(report.execution_id)
                 else:
                     sources[report.execution_id] = self._require_report_source(report)
@@ -7026,6 +7079,7 @@ class ServiceEngine:
             # Reuse only an exact already-published review source in this cycle.
             # It remains a distinct execution/report/review subject, and offers
             # the prior validation attribution for independent reviewer assessment.
+            reused = False
             if source is None:
                 if previous and (
                     previous[0].publication_kind == "review"
@@ -7042,10 +7096,11 @@ class ServiceEngine:
                             head, report.code_base_head,
                             validation_execution=publication.execution_id,
                             require_validation=lambda: self._require_report_source(
-                                prior_report, available=True,
+                                prior_report,
                             ),
                             require_checkpoint=require_checkpoint,
                         )
+                        reused = True
             if source is None or source.candidate_execution == report.execution_id:
                 candidate = candidates.publish(
                     report.execution_id, head, report.code_base_head,
@@ -7055,13 +7110,23 @@ class ServiceEngine:
                     ),
                 )
             else:
-                candidate = candidates.require_available(source.candidate_execution)
+                # reuse just observed availability and committed only the new
+                # immutable attribution. An existing source after returned
+                # authority still needs its independent current observation.
+                candidate = (self._runtime_store.candidate(source.candidate_execution)
+                             if reused else candidates.require_available(
+                                 source.candidate_execution,
+                             ))
+                assert candidate is not None
             ref = candidate.ref
         report = dataclasses.replace(
             report, publication_remote=address,
             publication_ref=ref,
         )
-        self._require_report_source(report, available=True)
+        # publish/reuse/product_source above proved native availability. This
+        # uninterrupted final step checks the report locator and owner relation;
+        # it introduces no new external effect or returned authority.
+        self._require_report_source(report)
         return report
 
     def _acquire_review_disposition(

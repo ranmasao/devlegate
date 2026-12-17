@@ -145,7 +145,7 @@ def _release_installation_start(binding, formation):
     if (not binding.intent.get("installation_attempt")
             or formation.start == formation.base):
         return
-    from devlegate.abandonment_refs import require_pin
+    from devlegate.abandonment_refs import create_pin, require_pin
     from devlegate.git import resolve_ref_commit
 
     ref = _installation_ref(binding)
@@ -153,7 +153,14 @@ def _release_installation_start(binding, formation):
     current = resolve_ref_commit(manager.repo, ref, runner=manager._runner)
     if current is None:
         return  # Completed-row permission also covers a lost deletion acknowledgement.
-    require_pin(binding, {"location": "local", "ref": ref, "head": formation.start})
+    try:
+        require_pin(binding, {"location": "local", "ref": ref,
+                              "head": formation.start})
+    except FileNotFoundError:
+        # Pin creation itself can lose its acknowledgement before formation
+        # positions HEAD. Settle only its exact retained intent/native effect;
+        # this grants no commit permission and never recreates an absent pin.
+        create_pin(binding, ref, formation.start, replay=True)
     binding.require_current(retiring=True)
     manager._runner(manager.repo, "update-ref", "--no-deref", "-d", ref,
                     formation.start)
