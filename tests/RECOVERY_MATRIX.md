@@ -14,7 +14,7 @@ repositories, and worktrees.
 | worker-running, matching live | Exact worker identity is live | Keep service alive and blocked | No | No | Never signal or duplicate the live worker |
 | worker-running, absent | Exact identity is absent | Normalize process loss and use RESUME policy | No | One RESUME | Product/control generation must still match |
 | post-worker | Worker retired; result not durable | Normalize as lost outcome, then explicit/automatic RESUME | No | One RESUME | Never fabricate a worker report |
-| checkpointing | Report plus independent generation/effect journal | Checkpoint the retired worker on A before any attempt, or recognize a receipted exact checkpoint | Yes | No | Product drift preserves H but prevents stale publication; missing receipt after an attempted effect still blocks |
+| checkpointing | Worker result, independent generation/retirement and relational formation | Form the retired worker's aggregate on A before admission, or replay an exact completed formation | Yes | No | Incomplete admission, including a durable native return without settlement, holds without rerunning hooks; exact explicit disposition remains separately authorized |
 | post-checkpoint | Report and exact H durable | Re-observe product and continue publication | Yes | No | Product movement triggers reconciliation |
 | publishing before push | H and expected remote R durable | Atomically push H and its exclusive acknowledgement | Yes | No | Unexpected remote history blocks |
 | publishing after push | Exact publication intent, remote H and its atomic acknowledgement | Settle the effect and continue | Yes | No | Matching branch SHA without the acknowledgement is insufficient |
@@ -33,7 +33,7 @@ The `checkpointing` and `publishing` rows have no unbound live implementation.
 Normal execution and replay first prove the one current generation, valid
 durable start HEAD, retirement of every launched handoff generation (or install
 proof for an unlaunched transfer), report identity, independent intent, settled
-checkpoint result receipt, handoff-proved upstream predecessor and, when
+relational formation outcome, handoff-proved upstream predecessor and, when
 pending, the exact publication and marker acknowledgement intents plus a valid
 remote branch/acknowledgement pair. No pin, push or report write precedes those
 proofs. A legacy active state without that authority refuses before any fetch or
@@ -51,10 +51,13 @@ generation proof API only observes these conditions and cannot finish admission.
 
 `test_resource_binding.py` covers local replacement and creation-effect faults.
 `test_resource_binding_owner.py` exercises real owner admission, handoff receipts,
-worker group retirement, checkpoint receipts, concurrent owners and
+worker group retirement, relational formation settlement, concurrent owners and
 native conflict/abort/continue with a second rewrite after restart.
-The CLI topology tests distinguish completed receipts from an effect interrupted
-before its receipt; the latter stays diagnostic and never repeats the mutation.
+The CLI topology tests distinguish completed formation from an admitted native
+commit interrupted before acknowledgement; the latter holds without repeating
+the mutation. `test_aggregate_formation.py` also exercises interruption after a
+durable native return: explicit RESET requires the same exact base, message and
+source-tree attribution as a lost return, and preserves unattributable sources.
 Historical unbound runtime coordinates cannot be converted into fresh generation
 ownership, even if a legacy repair operation previously reconstructed the path.
 

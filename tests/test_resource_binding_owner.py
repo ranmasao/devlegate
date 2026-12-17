@@ -457,6 +457,22 @@ def test_effect_receipt_crashes_recover_exactly_or_block(
 ):
     owner, config = engine
     original = ResourceBinding.finish_operation
+    record = owner._record_formation
+    native_commits = []
+    original_git = owner._git_runtime
+
+    def git_effect(repo, *args, **kwargs):
+        result = original_git(repo, *args, **kwargs)
+        if args[:1] == ("commit",) and repo != owner.control_worktree:
+            native_commits.append(result.returncode)
+        return result
+
+    def record_formation(formation):
+        if operation == "checkpoint" and formation.stage == "completed":
+            if receipt_written:
+                record(formation)
+            raise InjectedCrash()
+        record(formation)
 
     def finish(binding, name, details):
         if name == operation:
@@ -466,23 +482,33 @@ def test_effect_receipt_crashes_recover_exactly_or_block(
         original(binding, name, details)
 
     monkeypatch.setattr(ResourceBinding, "finish_operation", finish)
+    monkeypatch.setattr(owner, "_record_formation", record_formation)
+    monkeypatch.setattr(owner, "_git_runtime", git_effect)
     with pytest.raises(InjectedCrash):
         run_test_iteration(owner)
+    if operation == "checkpoint":
+        assert native_commits == [0]
+        formation = owner._runtime_store.formation(owner._state["execution_id"])
+        assert formation.stage == ("completed" if receipt_written else "returned")
+        assert formation.returncode == 0
     monkeypatch.setattr(ResourceBinding, "finish_operation", original)
     restarted = Devlegate(config)
+    original_git = restarted._git_runtime
+    monkeypatch.setattr(restarted, "_git_runtime", git_effect)
     launches = []
     monkeypatch.setattr(restarted._workers, "run", lambda *_a, **_k: launches.append(1))
     before_head = git(owner.repo, "rev-parse", "HEAD").stdout
     result = restarted.execution_resource_proof()
     if not receipt_written:
         assert result.state != "proved"
-        assert operation in result.reason or (
+        expected_reason = "formation" if operation == "checkpoint" else operation
+        assert expected_reason in result.reason or (
             operation == "worker" and "dirty" in result.reason
         )
         with pytest.raises((DevlegateError, ExecutionWorkspaceError, OSError)):
             run_test_iteration(restarted)
     else:
-        # A durable receipt permits lifecycle recovery, never a second launch.
+        # A durable outcome permits lifecycle recovery, never a second launch.
         try:
             run_test_iteration(restarted)
         except (DevlegateError, ExecutionWorkspaceError, OSError):
@@ -490,6 +516,7 @@ def test_effect_receipt_crashes_recover_exactly_or_block(
             # because no completed report was durably recorded at this point.
             assert operation == "worker"
     assert not launches
+    assert native_commits == ([0] if operation == "checkpoint" else [])
     assert git(owner.repo, "rev-parse", "HEAD").stdout == before_head
     if receipt_written and operation != "worker":
         intent = owner._resource_intent()

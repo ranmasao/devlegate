@@ -1330,7 +1330,7 @@ def test_pending_publication_refuses_invalid_start_before_effect(
     monkeypatch.setattr(
         engine._workers, "run", lambda *_a, **_k: pytest.fail("worker replayed")
     )
-    with pytest.raises(DevlegateError, match="start HEAD|checkpoint receipt"):
+    with pytest.raises(DevlegateError, match="start HEAD"):
         run_test_iteration(engine)
 
     assert not any(

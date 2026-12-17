@@ -2859,7 +2859,7 @@ def test_bound_publication_real_git_trace(tmp_path, monkeypatch):
                    "refs/heads/devlegate/work/*", "refs/devlegate/publication/*").stdout
 
 
-def test_bound_publication_requires_checkpoint_receipt_for_unchanged_head(
+def test_bound_publication_requires_formation_outcome_for_unchanged_head(
     tmp_path, monkeypatch
 ):
     working, config, state = control_fixture(tmp_path)
@@ -2887,7 +2887,7 @@ def test_bound_publication_requires_checkpoint_receipt_for_unchanged_head(
     assert not list((control / "executions").glob("T-1/*.json"))
 
 
-def test_bound_publication_no_op_checkpoint_uses_receipt(tmp_path, monkeypatch):
+def test_bound_publication_no_op_checkpoint_uses_formation(tmp_path, monkeypatch):
     working, config, _state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     engine = Devlegate(config)

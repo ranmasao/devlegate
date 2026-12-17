@@ -713,24 +713,34 @@ def test_checkpoint_failure_during_lifecycle_drain_has_no_completion_boundary(
 ):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
 
-    def worker(_workspace, _prompt, **_kwargs):
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "implementation.txt").write_text("worker change\n")
         engine.request_lifecycle("stop", "stop-request")
         return WorkerRunResult(
             0, None, WorkerClaim("completed", "implemented", (), ()), None
         )
 
     monkeypatch.setattr(engine._workers, "run", worker)
-    monkeypatch.setattr(
-        ExecutionWorkspaceManager,
-        "checkpoint",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            ExecutionWorkspaceError("checkpoint unavailable")
-        ),
-    )
+    original_git = engine._git_runtime
+    commits = []
+
+    def fail_commit(repo, *args, **kwargs):
+        if args[:1] == ("commit",) and repo != engine.control_worktree:
+            commits.append(repo)
+            raise ExecutionWorkspaceError("checkpoint unavailable")
+        return original_git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(engine, "_git_runtime", fail_commit)
     with pytest.raises(DevlegateError, match="execution checkpoint failed"):
         run_test_iteration(engine)
     assert engine.lifecycle_intent() == "stop"
     assert engine._state["execution_stage"] == "checkpointing"
+    assert len(commits) == 1
+    assert engine._runtime_store.formation(engine._state["execution_id"]).stage == (
+        "commit-admitted"
+    )
+    assert engine._runtime_store.execution_source(engine._state["execution_id"]) is None
+    assert not (engine.control_worktree / "kanban/review/T-1.md").exists()
 
 @pytest.mark.parametrize("drain_stage", ["post-checkpoint", "publishing", "lifecycle"])
 def test_stop_at_committed_execution_stage_drains_to_idle(

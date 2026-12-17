@@ -206,8 +206,9 @@ authorization. Worker revisions can include this exact pinned source, just as
 they include independently pinned displaced reconciliation work.
 
 RESET observes held native HEAD/index/files under current retiring custody,
-retirement and settled-operation checks. A lost commit return may be discarded
-only with exact admitted parent/message/source-tree attribution; foreign or
+retirement and settled-operation checks. A lost commit return or a durable return
+interrupted before final observation may be discarded only with exact admitted
+parent/message/source-tree attribution; returncode alone grants no permission. Foreign or
 unattributable HEAD refuses. It neither settles an uncertain row as successful
 nor runs hooks again. Existing reset WAL, native lock/submodule/occupancy checks
 and expected-old deletion govern disposal and replay. Completed replay also
@@ -215,6 +216,13 @@ requires identical purpose/message, START and A. SQL rejects missing native
 return evidence, nonzero successful completion, nonmonotonic progress, changed
 identity and settlement without current permission; owner transaction failures
 roll back coordinator and formation progress together.
+
+Real ordinary-hook regressions interrupt after recording the native `returned`
+row, before observing HEAD/tree or recording completion. Restart holds without
+publication or another hook invocation. Exact attributable results permit explicit
+RESET; hook-changed source trees and foreign messages preserve HEAD, index and
+files. This disposition correction adds no ordinary-path Git or SQLite effects;
+the existing bounded attribution reads now also apply at the durable-return cut.
 
 A local installation pin whose creation return/receipt was lost can be disposed
 only by settling its existing exact pin intent and native root before conditional

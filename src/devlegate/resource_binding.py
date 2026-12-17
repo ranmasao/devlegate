@@ -1153,10 +1153,11 @@ class ResourceBinding:
         if formation.after is not None:
             allowed = {formation.after}
         if workspace.head not in allowed:
-            # A commit whose return was lost can be disposed only if the exact
-            # admitted source, message and single parent identify its native cut.
+            # A commit whose return or final observation was lost can be disposed
+            # only if the exact admitted source, message and single parent identify
+            # its native cut. A durable return alone grants no extra authority.
             git = self.manager._runner
-            if (formation.stage != "commit-admitted"
+            if (formation.stage not in {"commit-admitted", "returned"}
                     or git(workspace.path, "show", "-s", "--format=%P",
                            workspace.head).stdout.strip() != formation.base
                     or git(workspace.path, "show", "-s", "--format=%B",

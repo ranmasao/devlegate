@@ -321,7 +321,8 @@ def test_native_commit_policy_and_hold(tmp_path, monkeypatch, behavior):
 
 @pytest.mark.parametrize(
     "boundary", [
-        "ref", "commit-before", "commit", "commit-refusal", "acknowledgement",
+        "ref", "commit-before", "commit", "commit-refusal", "returned",
+        "acknowledgement",
     ],
 )
 @pytest.mark.parametrize("advanced", [False, True])
@@ -364,7 +365,8 @@ def test_interrupted_aggregate_never_reinvokes_hooks(
     def interrupt_record(formation):
         nonlocal fired
         original_record(formation)
-        if (boundary == "acknowledgement" and formation.stage == "completed"
+        if (((boundary == "acknowledgement" and formation.stage == "completed")
+             or (boundary == "returned" and formation.stage == "returned"))
                 and not fired):
             fired = True
             raise OwnerLoss()
@@ -379,6 +381,11 @@ def test_interrupted_aggregate_never_reinvokes_hooks(
     with pytest.raises(OwnerLoss):
         run_test_iteration(owner)
     assert fired
+    if boundary == "returned":
+        formation = owner._runtime_store.formation(owner._state["execution_id"])
+        assert formation.stage == "returned" and formation.returncode == 0
+        assert formation.after is None and formation.result_tree is None
+        assert git(path, "rev-parse", "HEAD").stdout.strip() != formation.base
     if boundary == "commit-refusal":
         formation = owner._runtime_store.formation(owner._state["execution_id"])
         assert formation.stage == "commit-admitted"
@@ -412,3 +419,66 @@ def test_interrupted_aggregate_never_reinvokes_hooks(
         ).stage != "completed"
         assert not git(restarted.repo, "for-each-ref", "--format=%(refname)",
                        "refs/devlegate/recovery/installation/").stdout
+
+
+@pytest.mark.parametrize("unattributable", ["hook-source", "foreign-head"])
+def test_returned_cut_disposition_preserves_unattributable_source(
+    multi_commit_rework, monkeypatch, unattributable,
+):
+    from devlegate.resource_binding import UnprovenResource
+    from devlegate.ticket_reset import admit, advance
+
+    owner, config, prior = multi_commit_rework
+    path = Path(prior.execution_path)
+    marker = path / "hook-count"
+    common = Path(git(path, "rev-parse", "--git-common-dir").stdout.strip())
+    excluded = common / "info" / "exclude"
+    excluded.write_text(excluded.read_text() + "\nhook-count\n")
+    hook(owner, "pre-commit", "printf x >> hook-count\n" + (
+        "printf 'hook source\n' > third.txt\ngit add third.txt\n"
+        if unattributable == "hook-source" else ""
+    ))
+    record = owner._record_formation
+
+    def interrupt(formation):
+        record(formation)
+        if formation.stage == "returned":
+            raise OwnerLoss()
+
+    def worker(_workspace, *_args, **_kwargs):
+        (path / "third.txt").write_text("worker source\n")
+        return completed()
+
+    monkeypatch.setattr(owner, "_record_formation", interrupt)
+    monkeypatch.setattr(owner._workers, "run", worker)
+    with pytest.raises(OwnerLoss):
+        run_test_iteration(owner)
+    execution = owner._state["execution_id"]
+    formation = owner._runtime_store.formation(execution)
+    assert formation.stage == "returned" and formation.returncode == 0
+    if unattributable == "foreign-head":
+        # A foreign child with the same base/tree still has no admitted message.
+        foreign = git(path, "commit-tree", "HEAD^{tree}", "-p", formation.base,
+                      "-m", "operator commit").stdout.strip()
+        git(path, "update-ref", "HEAD", foreign)
+    head = git(path, "rev-parse", "HEAD").stdout
+    index = git(path, "write-tree").stdout
+    content = (path / "third.txt").read_bytes()
+    restarted = Devlegate(config)
+    monkeypatch.setattr(restarted._workers, "run",
+                        lambda *_a, **_k: pytest.fail("relaunch"))
+    with pytest.raises(DevlegateError, match="formation"):
+        run_test_iteration(restarted)
+    admit(restarted, prior.ticket_id)
+    with pytest.raises(UnprovenResource, match="foreign or unattributable HEAD"):
+        advance(restarted)
+    reset = restarted._state["ticket_reset"]
+    assert reset["status"] != "queued"
+    assert reset["blocker"] == (
+        "uncertain formation has foreign or unattributable HEAD; preserve source"
+    )
+    assert git(path, "rev-parse", "HEAD").stdout == head
+    assert git(path, "write-tree").stdout == index
+    assert (path / "third.txt").read_bytes() == content
+    assert marker.read_text() == "x"
+    assert restarted._runtime_store.execution_source(execution) is None

@@ -2728,6 +2728,18 @@ def test_real_service_transaction_stage_restart_preserves_execution(
     git_fixture, monkeypatch, point
 ):
     monkeypatch.chdir(git_fixture["working"])
+    hook_count = git_fixture["tmp"] / "checkpoint-hook-count"
+    if point == "checkpoint_after_effect":
+        monkeypatch.setenv("DEVLEGATE_TEST_HOOK_COUNT", str(hook_count))
+        admin = Path(git(git_fixture["working"], "rev-parse",
+                         "--absolute-git-dir").stdout.strip())
+        hook = admin / "hooks/pre-commit"
+        hook.write_text(
+            '#!/bin/sh\ncase "$(git symbolic-ref --short HEAD)" in\n'
+            'devlegate/work/*) printf x >> "$DEVLEGATE_TEST_HOOK_COUNT" ;;\n'
+            'esac\n'
+        )
+        hook.chmod(0o755)
     service, config, engine, attempts = _recovery_execution_service(
         git_fixture, monkeypatch, point
     )
@@ -2754,8 +2766,8 @@ def test_real_service_transaction_stage_restart_preserves_execution(
             service.restart()
 
         if point == "checkpoint_after_effect":
-            # The commit is observable, but there is no independent effect
-            # receipt. A matching parent/SHA must not fabricate a success.
+            # Native commit ran, but relational formation is still admitted.
+            # A matching parent/SHA must not fabricate a completed outcome.
             service.wait_ready()
             service.stop()
             retained = _disk_state(config)
@@ -2763,7 +2775,19 @@ def test_real_service_transaction_stage_restart_preserves_execution(
             assert retained["execution_stage"] == "checkpointing"
             assert attempts.read_text().splitlines() == ["attempt"]
             observer = type(engine)(config, read_only=True)
-            assert "receipt missing" in observer.execution_resource_proof().reason
+            proof = observer.execution_resource_proof()
+            assert "aggregate formation commit-admitted" in proof.reason
+            formation = observer._runtime_store.formation(execution_id)
+            assert formation.stage == "commit-admitted" and formation.after is None
+            path = Path(proof.path)
+            assert git(path, "show", "-s", "--format=%P", "HEAD").stdout.strip() == (
+                formation.base
+            )
+            assert git(path, "rev-parse", "HEAD^{tree}").stdout.strip() == (
+                formation.source_tree
+            )
+            assert hook_count.read_text() == "x"
+            assert observer._runtime_store.execution_source(execution_id) is None
             assert not (engine.control_worktree / "kanban/review/T-1.md").exists()
             return
 
@@ -3118,8 +3142,14 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
                        published.publication_ref).stdout.split()[0] == (
                 published.workspace_head
             )
-        predecessor = published.workspace_head if published else base
-        assert git(execution, "rev-parse", f"{source}^").stdout.strip() == predecessor
+        assert git(execution, "show", "-s", "--format=%P", source).stdout.strip() == (
+            base
+        )
+        if published:
+            assert source != published.workspace_head
+            assert git(execution, "show", f"{source}:reviewed.txt").stdout == (
+                "published predecessor\n"
+            )
         assert git(execution, "show", f"{source}:implementation.txt").stdout == (
             "worker work\n"
         )
@@ -3382,8 +3412,17 @@ def test_real_service_owner_reconciles_without_cli_when_lineage_is_safe(
         assert status.stdout
         payload = json.loads(status.stdout)
         assert payload["reconciliation"]["effective_base"] == target
-        effective_base = git(execution, "rev-parse", f"HEAD~{2 if published else 1}")
-        assert effective_base.stdout.strip() == target
+        assert git(execution, "rev-parse", "HEAD").stdout.strip() == (
+            report.workspace_head
+        )
+        assert git(execution, "show", "-s", "--format=%P", "HEAD").stdout.strip() == (
+            target
+        )
+        if published:
+            assert report.workspace_head != published.workspace_head
+            assert git(execution, "show", "HEAD:reviewed.txt").stdout == (
+                "published predecessor\n"
+            )
         expected = "confirmed source\n" if case == "conflict" else "worker work\n"
         assert (execution / "implementation.txt").read_text() == expected
         pinned = git(execution, "rev-parse", pending_before["evidence_ref"]).stdout

@@ -158,16 +158,19 @@ def main() -> int:
 
         engine._git_runtime = git
     elif point == "checkpoint_after_effect":
-        from devlegate.execution_workspace import ExecutionWorkspaceManager
+        from devlegate import runtime
 
-        original_checkpoint = ExecutionWorkspaceManager.checkpoint
+        original_git = runtime._git
 
-        def checkpoint(manager, workspace, execution_id, **kwargs):
-            result = original_checkpoint(manager, workspace, execution_id, **kwargs)
-            crash()
+        def git(repo, *git_args, **kwargs):
+            result = original_git(repo, *git_args, **kwargs)
+            if (engine._state.get("execution_stage") == "checkpointing"
+                    and git_args[:1] == ("commit",)
+                    and result.returncode == 0):
+                crash()
             return result
 
-        ExecutionWorkspaceManager.checkpoint = checkpoint
+        runtime._git = git
     elif point == "publication_ack_lost":
         original_git = engine._git_runtime
 
