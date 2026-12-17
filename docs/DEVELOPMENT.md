@@ -299,6 +299,10 @@ documents the isolated preparation, installation and replay boundary shared by
 advanced-base REWORK and active reconciliation. Ordinary same-base REWORK uses
 the existing cycle workspace as described in
 [cycle workspace custody](cycle-workspace-work.md).
+Aggregate computation uses fresh schema 18; older databases and live series
+attempts are not converted. Settle them with their admitting runtime before the
+quiescent upgrade. The [aggregate computation inventory](aggregate-transfer-work.md)
+records current sources, SQL facts, retained effects and focused measurements.
 
 The real-service auto-resume topology test publishes its rework review from an
 independent clone of the remote control branch. A `none` scheduler plan at the

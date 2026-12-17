@@ -31,6 +31,7 @@ from devlegate.implementation_transfer import (
 )
 from devlegate.resource_binding import ResourceBinding
 from devlegate.runtime_state_validation import DevlegateError
+from devlegate.runtime_store import RuntimeStoreError
 
 
 def origin_digest(provenance):
@@ -50,8 +51,7 @@ def waiting_message(conflict, origin="REWORK", error=None):
     message = (
         f"{origin} waiting for source resolution: {conflict['path']} "
         f"(attempt {identity['attempt']}, A={identity['original_base']}, "
-        f"B={identity['target']}, H={identity['checkpoint']}, "
-        f"step {conflict['step'] + 1}, commit {conflict['source_commit']}); "
+        f"B={identity['target']}, H={identity['checkpoint']}); "
     )
     if conflict.get("gitlink"):
         return message + (
@@ -142,7 +142,24 @@ class TransferTransaction:
             owner.repo, owner.execution_worktree_root, self.identity,
             require_owner=owner._assert_repository_owner,
             require_source=self.require_source, runner=owner._git_runtime,
+            read_fact=self._read_fact,
+            write_fact=self._write_fact,
         )
+
+    def _write_fact(self, kind, fact):
+        store = self.owner._runtime_store
+        try:
+            store.record_transfer_fact(
+                self.identity.attempt, kind, fact, expected_revision=store.observe()[1],
+            )
+        except RuntimeStoreError as error:
+            raise ExecutionWorkspaceError(str(error)) from error
+
+    def _read_fact(self, kind):
+        try:
+            return self.owner._runtime_store.transfer_fact(self.identity.attempt, kind)
+        except RuntimeStoreError as error:
+            raise ExecutionWorkspaceError(str(error)) from error
 
     def save(self, **fields):
         progress = {**self.progress, **fields}

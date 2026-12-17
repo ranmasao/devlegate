@@ -1,8 +1,9 @@
 # Aggregate candidate formation
 
-Fresh operational databases use schema 17; schema 16 is not converted. Follow the
-quiescent upgrade boundary in `DEVELOPMENT.md`. The schema-16 route measurements
-in `cycle-workspace-work.md` are historical.
+Aggregate formation introduced schema 17; current fresh databases use schema 18
+for [aggregate transfer computation](implementation-transfer.md). Neither schema
+16 nor 17 is converted. Follow the quiescent upgrade boundary in `DEVELOPMENT.md`.
+The route measurements below are historical formation-cut evidence.
 
 ## Formation and evidence
 
@@ -51,7 +52,7 @@ committed tree, provided the resulting index/tree/native workspace agree.
 | Candidate publication/delivery | No new alternate publication authority | Existing create/reuse/product-source, independent accepted delivery, leases and retirement relations |
 | Change Explorer | Commit trailer as source authority, product ancestry as checkpoint order, unique-SHA namespace restriction | Report publication order plus supplied retained source relations; consecutive equal-H reports coalesce; genuine later return to A is a checkpoint |
 | Live/source/packaging | No raw snapshot authority added | Native files/index and existing attributed historical source route; primary packaging fixture now uses real formation |
-| Advanced transfer | No aggregate transfer implementation | Existing sequential A..H source/target protocol consumes the single reviewed aggregate; installation remains independently attributed |
+| Advanced transfer | Sequential A..H protocol subsequently retired | Current single-aggregate computation consumes the exact A/H; installation remains independently attributed; see [transfer](implementation-transfer.md) |
 | Cleanup/roots | Implicit technical START ancestry | Existing immutable candidate roots and operation pins; exact local installation START pin through formation or explicit disposal |
 
 `ResourceBinding.require_local` passes its already-read typed formation to head

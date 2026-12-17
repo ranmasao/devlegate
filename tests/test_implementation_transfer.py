@@ -58,6 +58,7 @@ def repo(tmp_path):
 @pytest.fixture
 def owner(repo, tmp_path):
     product, source, a = repo
+    facts = {}
 
     def open_transfer(h, b, *, identity=None, runner=run_git, require_source=None):
         if identity is None:
@@ -68,25 +69,35 @@ def owner(repo, tmp_path):
             assert git(source, "rev-parse", "HEAD") == admitted.checkpoint
             assert not git(source, "status", "--porcelain")
 
+        def write_fact(kind, fact):
+            key = identity.attempt, kind
+            if key in facts:
+                assert facts[key] == fact
+            facts[key] = fact
+
         return ImplementationTransfer(
             product, tmp_path / "state", identity, require_owner=lambda: None,
             require_source=require_source or source_proof, runner=runner,
+            read_fact=lambda kind: facts.get((identity.attempt, kind)),
+            write_fact=write_fact,
         )
 
     return open_transfer
 
 
-def test_multicommit_transfer_preserves_trees_sources_and_remote(repo, owner, tmp_path):
+def test_aggregate_transfer_preserves_trees_sources_and_remote(repo, owner, tmp_path):
     product, source, a = repo
     remote = tmp_path / "remote.git"
     git(tmp_path, "init", "--bare", remote)
     git(product, "remote", "add", "origin", remote)
     (source / "binary").write_bytes(bytes(range(256)))
     (source / "script").chmod(0o755)
-    one = commit(source, "binary and mode")
+    (source / "link").symlink_to("common")
+    (source / ".gitattributes").write_text("filtered text eol=crlf\n")
+    (source / "filtered").write_bytes(b"normalized\r\n")
     git(source, "mv", "old", "renamed")
     (source / "gone").unlink()
-    h = commit(source, "rename and delete")
+    h = commit(source, "aggregate binary, mode, rename and delete")
     git(product, "push", "origin", "--all")
     (product / "upstream").write_text("retained\n")
     b = commit(product, "advance")
@@ -99,16 +110,15 @@ def test_multicommit_transfer_preserves_trees_sources_and_remote(repo, owner, tm
     result = transfer.prepare()
     assert isinstance(result, TransferReady), result
     assert result.effect == TransferEffect.CHANGED and not result.externally_resolved
-    assert git(result.path, "log", "--format=%s|%ae", f"{b}..HEAD").splitlines() == [
-        git(source, "show", "-s", "--format=%s|%ae", sha) for sha in (h, one)
-    ]
+    assert git(result.path, "rev-parse", f"{result.head}^") == b
     # The exact final contribution includes binary data and mode changes.
     assert git(result.path, "diff", "--binary", "-M", b, result.head) == git(
         source, "diff", "--binary", "-M", a, h,
     )
-    assert git(result.path, "show", "HEAD:upstream") == "retained"
+    assert git(result.path, "show", f"{result.head}:upstream") == "retained"
+    assert git(result.path, "show", f"{result.head}:filtered") == "normalized"
+    assert (result.path / "link").readlink().name == "common"
     assert git(result.path, "rev-parse", f"{h}^{{commit}}") == h
-    assert git(result.path, "rev-parse", f"{one}^{{commit}}") == one
     assert git(product, "show-ref") == refs
     assert git(remote, "show-ref") == remote_refs
     assert git(source, "rev-parse", "HEAD") == h
@@ -120,7 +130,8 @@ def test_multicommit_transfer_preserves_trees_sources_and_remote(repo, owner, tm
     assert owner(h, b).prepare() == result
     # Downstream can import the exact detached candidate into the original
     # object store without first installing any branch or publishing a report.
-    git(product, "fetch", "--no-tags", "--no-write-fetch-head", result.path, "HEAD")
+    git(product, "fetch", "--no-tags", "--no-write-fetch-head",
+        result.path, result.head)
     assert git(product, "rev-parse", f"{result.head}^{{tree}}") == result.tree
     assert git(product, "show-ref") == refs
 
@@ -141,10 +152,14 @@ def test_classifies_incorporation_and_retains_exact_history(repo, owner, case, e
         h = commit(source, "work")
     if case == "canceled":
         (source / "worker").unlink()
-        h = commit(source, "cancel work")
+        git(source, "add", "-A")
+        git(source, "commit", "--amend", "--allow-empty", "--no-edit")
+        h = git(source, "rev-parse", "HEAD")
     if case == "partial":
         (source / "more").write_text("second\n")
-        h = commit(source, "more work")
+        git(source, "add", "-A")
+        git(source, "commit", "--amend", "--no-edit")
+        h = git(source, "rev-parse", "HEAD")
     if case == "ancestor":
         git(product, "merge", "--ff-only", h)
     if case == "replacement":
@@ -164,11 +179,11 @@ def test_classifies_incorporation_and_retains_exact_history(repo, owner, case, e
     if case in {"empty", "canceled", "ancestor"}:
         assert result.head == b
     elif case == "equivalent":
-        assert result.head != b
+        assert result.head == b
         assert result.tree == git(product, "rev-parse", "HEAD^{tree}")
     elif case == "partial":
-        assert git(result.path, "rev-list", "--count", f"{b}..HEAD") == "2"
-        assert git(result.path, "show", "HEAD:more") == "second"
+        assert git(result.path, "rev-list", "--count", f"{b}..{result.head}") == "1"
+        assert git(result.path, "show", f"{result.head}:more") == "second"
     if case in {"empty", "canceled", "ancestor"}:
         assert result.path is None
         assert list(transfer.root.iterdir()) == [transfer.intent]
@@ -195,7 +210,9 @@ def test_gitlink_transfer_keeps_submodule_checkouts_unchanged(repo, owner, tmp_p
     identity = TransferIdentity("owner", "T-1", "a" * 64, "b" * 64, a, h, b)
     result = owner(h, b, identity=identity).prepare()
     assert isinstance(result, TransferReady), result
-    assert git(result.path, "ls-tree", "HEAD", "sub") == f"160000 commit {second}\tsub"
+    assert git(result.path, "ls-tree", result.head, "sub") == (
+        f"160000 commit {second}\tsub"
+    )
     assert not (result.path / "sub" / ".git").exists()
     assert git(product / "sub", "rev-parse", "HEAD") == first
     assert git(source / "sub", "rev-parse", "HEAD") == second
@@ -228,12 +245,11 @@ def test_source_only_gitlink_conflict_requires_explicit_discard(repo, owner):
 def conflict_input(repo):
     product, source, _ = repo
     (source / "common").write_text("worker\n")
-    first = commit(source, "worker edits")
     (source / "follow-up").write_text("later edit\n")
-    h = commit(source, "worker follow-up")
+    h = commit(source, "worker aggregate")
     (product / "common").write_text("product\n")
     b = commit(product, "conflicting product edits")
-    return h, b, first
+    return h, b, h
 
 
 def edit_resolution(conflict):
@@ -276,7 +292,7 @@ def test_explicit_resolution_is_exact_and_attributed(repo, owner, conflict_input
     transfer = owner(h, b)
     conflict = transfer.prepare()
     assert isinstance(conflict, TransferConflict), conflict
-    assert conflict.source_commit == first and conflict.parent == b
+    assert conflict.identity.checkpoint == first and conflict.identity.target == b
     assert "<<<<<<<" in (conflict.path / "common").read_text()
     assert owner(h, b).prepare() == conflict
     assert isinstance(transfer.checkpoint_resolution(ResolutionAuthorization(
@@ -299,10 +315,13 @@ def test_explicit_resolution_is_exact_and_attributed(repo, owner, conflict_input
     result = owner(h, b).checkpoint_resolution(auth)
     assert isinstance(result, TransferReady), result
     assert result.externally_resolved and result.effect == TransferEffect.CHANGED
-    assert git(result.path, "rev-parse", "HEAD^^") == b
-    assert git(result.path, "rev-parse", "HEAD^^{tree}") == tree
-    assert git(result.path, "show", "HEAD:explanation") == "additional justified change"
-    assert git(result.path, "show", "HEAD:follow-up") == "later edit"
+    assert result.path == conflict.path
+    assert git(result.path, "rev-parse", f"{result.head}^") == b
+    assert result.tree == tree
+    assert git(result.path, "show", f"{result.head}:explanation") == (
+        "additional justified change"
+    )
+    assert git(result.path, "show", f"{result.head}:follow-up") == "later edit"
     assert git(result.path, "rev-parse", f"{h}^{{commit}}") == h
     assert git(product, "rev-parse", "HEAD") == b
     assert git(source, "rev-parse", "HEAD") == h
@@ -349,14 +368,24 @@ def test_reopen_boundaries(repo, owner, monkeypatch, boundary, after):
 
     with monkeypatch.context() as patch:
         patch.setattr(module, "_publish", interrupted_write)
+        transfer = owner(h, b, runner=interrupted_git)
+        write_fact = transfer._write_fact
+
+        def interrupted_fact(kind, fact):
+            if boundary != kind or after:
+                write_fact(kind, fact)
+            if boundary == kind:
+                raise Crash
+
+        transfer._write_fact = interrupted_fact
         with pytest.raises(Crash):
-            owner(h, b, runner=interrupted_git).prepare()
+            transfer.prepare()
     result = owner(h, b).prepare()
     assert isinstance(result, TransferReady), result
     assert result.identity == owner(h, b).identity
-    assert git(result.path, "show", "HEAD:work") == "implementation"
-    assert git(result.path, "show", "HEAD:upstream") == "advance"
-    assert git(result.path, "rev-parse", "HEAD^") == b
+    assert git(result.path, "show", f"{result.head}:work") == "implementation"
+    assert git(result.path, "show", f"{result.head}:upstream") == "advance"
+    assert git(result.path, "rev-parse", f"{result.head}^") == b
     if first_path is not None:
         assert (result.path == first_path) == (boundary == "outcome" and after)
         assert first_path.is_dir()
@@ -368,7 +397,7 @@ def test_reopen_boundaries(repo, owner, monkeypatch, boundary, after):
 
 @pytest.mark.parametrize(("command", "after"), [
     ("hash-object", False), ("hash-object", True),
-    ("checkout", True), ("cherry-pick", True),
+    ("update-ref", False), ("update-ref", True),
 ])
 def test_replay_resolution_checkpoint(repo, owner, conflict_input, command, after):
     h, b, _ = conflict_input
@@ -392,7 +421,8 @@ def test_replay_resolution_checkpoint(repo, owner, conflict_input, command, afte
     result = owner(h, b).prepare()
     assert isinstance(result, TransferReady), result
     assert result.externally_resolved
-    assert git(result.path, "rev-parse", "HEAD^^{tree}") == tree
+    assert result.tree == tree
+    assert result.path == conflict.path
 
 
 def test_foreign_path_and_same_sha_ref_are_not_adopted(owner, conflict_input):
@@ -465,6 +495,7 @@ def test_owner_and_canonical_path_are_checked_before_reservation(repo, tmp_path)
     transfer = ImplementationTransfer(
         product, tmp_path / "private", identity, require_owner=reject_owner,
         require_source=lambda _: pytest.fail("source proof ran outside owner region"),
+        read_fact=lambda _: None, write_fact=lambda *_: None,
         runner=run_git,
     )
     with pytest.raises(RuntimeError, match="owner region"):
@@ -473,10 +504,50 @@ def test_owner_and_canonical_path_are_checked_before_reservation(repo, tmp_path)
     transfer = ImplementationTransfer(
         product, source / "nested", identity, require_owner=lambda: None,
         require_source=lambda _: None, runner=run_git,
+        read_fact=lambda _: None, write_fact=lambda *_: None,
     )
     result = transfer.prepare()
     assert isinstance(result, TransferUnavailable) and "overlaps" in result.reason
     assert not transfer.root.exists()
+
+
+@pytest.mark.parametrize("boundary", ["rename", "partial-removal", "removed"])
+def test_release_replays_exact_interrupted_cleanup(repo, owner, monkeypatch, boundary):
+    product, source, _ = repo
+    (source / "work").write_text("worker\n")
+    h = commit(source, "aggregate")
+    (product / "upstream").write_text("advanced\n")
+    b = commit(product, "target")
+    transfer = owner(h, b)
+    ready = transfer.prepare()
+    assert isinstance(ready, TransferReady), ready
+    rename, remove = module.Path.rename, module.shutil.rmtree
+
+    def renamed(path, target):
+        result = rename(path, target)
+        if path == ready.path.parent:
+            raise Crash
+        return result
+
+    def removed(path, *args, **kwargs):
+        if module.Path(path).name != ready.path.parent.name + ".released":
+            return remove(path, *args, **kwargs)
+        if boundary == "partial-removal":
+            remove(path / ready.path.name)
+        else:
+            remove(path, *args, **kwargs)
+        raise Crash
+
+    with monkeypatch.context() as fault:
+        if boundary == "rename":
+            fault.setattr(module.Path, "rename", renamed)
+        else:
+            fault.setattr(module.shutil, "rmtree", removed)
+        with pytest.raises(Crash):
+            transfer.release(ready, require_consumed=lambda _: None)
+    transfer.release(ready, require_consumed=lambda _: pytest.fail("repeated handoff"))
+    assert not ready.path.parent.exists()
+    assert not ready.path.parent.with_suffix(".released").exists()
 
 
 def test_replay_from_independent_packed_source_evidence(repo, owner, conflict_input):
@@ -504,12 +575,10 @@ def test_replay_from_independent_packed_source_evidence(repo, owner, conflict_in
     assert "<<<<<<<" in (result.path / "common").read_text()
 
 
-def test_each_conflict_in_a_series_needs_its_own_approval(repo, owner):
+def test_aggregate_conflicts_have_one_exact_approval(repo, owner):
     product, source, _ = repo
     (source / "prefix").write_text("applied before the first conflict\n")
-    commit(source, "clean prefix")
     (source / "common").write_text("first conflict\n")
-    first = commit(source, "first")
     (source / "gone").write_text("second conflict\n")
     h = commit(source, "second")
     (product / "common").write_text("product common\n")
@@ -518,27 +587,18 @@ def test_each_conflict_in_a_series_needs_its_own_approval(repo, owner):
     transfer = owner(h, b)
     conflict = transfer.prepare()
     assert isinstance(conflict, TransferConflict), conflict
-    assert (conflict.step, conflict.source_commit) == (1, first)
+    assert conflict.identity.checkpoint == h
     (conflict.path / "common").write_text("first resolution\n")
-    tree = transfer.stage_resolution(conflict, ("common",))
-    first_auth = ResolutionAuthorization(conflict, tree, "first decision")
-    second = transfer.checkpoint_resolution(first_auth)
-    assert isinstance(second, TransferConflict), second
-    assert (second.step, second.source_commit) == (2, h)
-    assert second.path != conflict.path
-    assert (second.path / "common").read_text() == "first resolution\n"
-    transfer = owner(h, b)
-    assert isinstance(transfer.checkpoint_resolution(first_auth), TransferUnavailable)
-    assert transfer.prepare() == second
-    (second.path / "gone").unlink()
-    tree = transfer.stage_resolution(second, ("gone",))
+    (conflict.path / "gone").unlink()
+    tree = transfer.stage_resolution(conflict, ("common", "gone"))
     ready = transfer.checkpoint_resolution(
-        ResolutionAuthorization(second, tree, "remove the obsolete path"),
+        ResolutionAuthorization(conflict, tree, "resolve both paths"),
     )
     assert isinstance(ready, TransferReady) and ready.externally_resolved
     assert not (ready.path / "gone").exists()
     assert (ready.path / "prefix").read_text() == "applied before the first conflict\n"
-    assert git(ready.path, "rev-list", "--count", f"{b}..HEAD") == "3"
+    assert ready.path == conflict.path
+    assert git(ready.path, "rev-list", "--count", f"{b}..{ready.head}") == "1"
     assert git(source, "rev-parse", "HEAD") == h
     assert git(product, "rev-parse", "HEAD") == b
 
@@ -553,11 +613,51 @@ def test_source_non_linear_and_missing_input_are_unavailable(repo, owner):
     h = git(source, "rev-parse", "HEAD")
     invalid = owner(h, b).prepare()
     assert isinstance(invalid, TransferUnavailable)
-    assert "source lineage" in invalid.reason
+    assert "single-parent aggregate" in invalid.reason
     assert git(source, "rev-parse", "HEAD") == h
     missing = TransferIdentity("owner", "T-1", "a" * 64, "c" * 64, a, h, "1" * 40)
     result = owner(h, b, identity=missing).prepare()
     assert isinstance(result, TransferUnavailable) and missing.target in result.reason
+
+
+def test_linear_series_is_not_an_aggregate_and_same_base_is_not_a_transfer(repo, owner):
+    product, source, a = repo
+    (source / "first").write_text("first\n")
+    commit(source, "obsolete first checkpoint")
+    (source / "second").write_text("second\n")
+    h = commit(source, "obsolete second checkpoint")
+    (product / "upstream").write_text("advanced\n")
+    b = commit(product, "target")
+    transfer = owner(h, b)
+    result = transfer.prepare()
+    assert isinstance(result, TransferUnavailable)
+    assert "single-parent aggregate" in result.reason
+    assert not transfer.root.exists()
+    same = owner(h, a).prepare()
+    assert isinstance(same, TransferUnavailable)
+    assert "logical continuation" in same.reason
+
+
+def test_computation_preserves_dirty_operator_files_and_exact_index(repo, owner):
+    product, source, _ = repo
+    (source / "work").write_text("implementation\n")
+    h = commit(source, "aggregate")
+    (product / "upstream").write_text("advanced\n")
+    b = commit(product, "target")
+    (product / "common").write_text("staged operator edit\n")
+    git(product, "add", "common")
+    (product / "common").write_text("unstaged operator edit\n")
+    (product / "untracked").write_text("operator notes\n")
+    index = product / ".git/index"
+    before = index.read_bytes(), git(product, "status", "--porcelain"), git(
+        product, "show-ref",
+    )
+    ready = owner(h, b).prepare()
+    assert isinstance(ready, TransferReady), ready
+    assert (index.read_bytes(), git(product, "status", "--porcelain"),
+            git(product, "show-ref")) == before
+    assert (product / "common").read_text() == "unstaged operator edit\n"
+    assert (product / "untracked").read_text() == "operator notes\n"
 
 
 def test_concurrent_checkout_change_is_never_a_mechanical_result(repo, owner):
@@ -585,7 +685,7 @@ def test_concurrent_checkout_change_is_never_a_mechanical_result(repo, owner):
     assert isinstance(result, TransferInterrupted) and "attributable" in result.reason
     clean = owner(h, b).prepare()
     assert isinstance(clean, TransferReady) and clean.path != foreign
-    assert git(clean.path, "show", "HEAD:work") == "worker edit"
+    assert git(clean.path, "show", f"{clean.head}:work") == "worker edit"
     assert not (clean.path / "foreign").exists()
     transfer.release(clean, require_consumed=lambda _: None)
     assert git(foreign, "show", "HEAD:foreign") == "foreign edit"
@@ -644,4 +744,26 @@ def test_uncertain_conflict_and_post_authorization_edits_are_preserved(
     assert isinstance(reopened, TransferInterrupted)
     assert "tree changed" in reopened.reason
     assert extra.read_text() == "new resolvers' edits\n"
-    assert git(conflict.path, "rev-parse", "HEAD") == conflict.parent
+    assert git(conflict.path, "rev-parse", "HEAD") == conflict.identity.target
+
+
+def test_native_error_with_unmerged_material_is_unknown_not_conflict(owner, conflict_input):
+    h, b, _ = conflict_input
+    unknown = None
+
+    def failed(cwd, *args, **kwargs):
+        nonlocal unknown
+        result = run_git(cwd, *args, **kwargs)
+        if "cherry-pick" in args:
+            unknown = cwd
+            assert result.returncode == 1
+            return module.CompletedProcess(result.args, 128, "", "lost native result")
+        return result
+
+    interrupted = owner(h, b, runner=failed).prepare()
+    assert isinstance(interrupted, TransferInterrupted)
+    assert "unproved aggregate application" in interrupted.reason
+    assert "<<<<<<<" in (unknown / "common").read_text()
+    conflict = owner(h, b).prepare()
+    assert isinstance(conflict, TransferConflict) and conflict.path != unknown
+    assert "<<<<<<<" in (unknown / "common").read_text()

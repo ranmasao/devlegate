@@ -358,6 +358,31 @@ class DeliveryUpdate:
 # A workspace is owned by a cycle, never by its latest execution. Execution
 # permissions are already represented by execution.cycle_id and cycle.latest.
 _RESOURCE_SCHEMA = {
+    "transfer_aggregate": (
+        "CREATE TABLE transfer_aggregate ("
+        "attempt TEXT PRIMARY KEY NOT NULL REFERENCES workspace_installation(attempt), "
+        "base TEXT NOT NULL CHECK (length(base) = 40), "
+        "checkout TEXT NOT NULL, config_digest TEXT NOT NULL "
+        "CHECK (length(config_digest) = 64), "
+        "tree TEXT CHECK (length(tree) = 40), "
+        "head TEXT NOT NULL CHECK (length(head) = 40), "
+        "marker TEXT CHECK (length(marker) = 40))"
+    ),
+    "transfer_unmerged": (
+        "CREATE TABLE transfer_unmerged ("
+        "attempt TEXT NOT NULL REFERENCES transfer_aggregate(attempt), "
+        "path TEXT NOT NULL, stage INTEGER NOT NULL CHECK (stage IN (1, 2, 3)), "
+        "mode TEXT NOT NULL CHECK (length(mode) = 6), "
+        "object_id TEXT NOT NULL CHECK (length(object_id) = 40), "
+        "PRIMARY KEY (attempt, path, stage))"
+    ),
+    "transfer_resolution": (
+        "CREATE TABLE transfer_resolution ("
+        "attempt TEXT PRIMARY KEY NOT NULL REFERENCES transfer_aggregate(attempt), "
+        "tree TEXT NOT NULL CHECK (length(tree) = 40), "
+        "justification TEXT NOT NULL CHECK (length(justification) > 0), "
+        "source_digest TEXT CHECK (length(source_digest) = 64))"
+    ),
     "workspace_installation": (
         "CREATE TABLE workspace_installation ("
         "attempt TEXT PRIMARY KEY NOT NULL CHECK (length(attempt) = 64), "
@@ -534,6 +559,14 @@ _RESOURCE_SCHEMA = {
         "'worker admission is retained'); END"
     ),
 }
+
+for _table in ("transfer_aggregate", "transfer_unmerged", "transfer_resolution"):
+    for _action in ("UPDATE", "DELETE"):
+        _name = f"{_table}_no_{_action.lower()}"
+        _RESOURCE_SCHEMA[_name] = (
+            f"CREATE TRIGGER {_name} BEFORE {_action} ON {_table} "
+            "BEGIN SELECT RAISE(ABORT, 'aggregate transfer evidence is immutable'); END"
+        )
 
 _REGISTRATION_FIELDS = (
     "path", "head", "branch", "bare", "detached", "locked", "prunable",
@@ -806,7 +839,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 17
+    schema_version = 18
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -1682,6 +1715,109 @@ class SQLiteRuntimeStore:
 
     def advance_formation(self, state, formation: Formation, *, expected_revision):
         self._replace(state, expected_revision=expected_revision, formation=formation)
+
+    @staticmethod
+    def _transfer_fact(connection, attempt, kind):
+        if kind == "resolution":
+            row = connection.execute(
+                "SELECT tree, justification, source_digest FROM transfer_resolution "
+                "WHERE attempt = ?", (attempt,),
+            ).fetchone()
+            return None if row is None else dict(zip(
+                ("tree", "justification", "source_digest"), row, strict=True,
+            ))
+        if kind != "outcome":
+            raise RuntimeStoreError("unknown aggregate transfer fact")
+        row = connection.execute(
+            "SELECT a.base, a.checkout, a.config_digest, a.tree, a.head, "
+            "a.marker, i.target "
+            "FROM transfer_aggregate a JOIN workspace_installation i USING (attempt) "
+            "WHERE attempt = ?", (attempt,),
+        ).fetchone()
+        if row is None:
+            return None
+        base, checkout, config, tree, head, marker, target = row
+        unmerged = [f"{mode} {oid} {stage}\t{path}" for path, stage, mode, oid in
+                    connection.execute(
+                        "SELECT path, stage, mode, object_id FROM transfer_unmerged "
+                        "WHERE attempt = ? ORDER BY path, stage", (attempt,),
+                    )]
+        return {"base": base, "path": checkout, "registration": {"config": config},
+                "tree": tree, "marker": marker, "start": target, "head": head,
+                "unmerged": unmerged}
+
+    def transfer_fact(self, attempt, kind):
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            return self._transfer_fact(connection, attempt, kind)
+        finally:
+            connection.close()
+
+    def record_transfer_fact(self, attempt, kind, fact, *, expected_revision):
+        """Publish one aggregate observation/decision under existing owner authority."""
+        connection = self._connect(read_only=False)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            revision = connection.execute(
+                "SELECT revision FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            if revision is None or expected_revision != f"sqlite:{revision[0]}":
+                raise RuntimeStoreError(
+                    "owner revision changed before aggregate effect"
+                )
+            permitted = connection.execute(
+                "SELECT i.target, e.admitted_base FROM workspace_installation i "
+                "JOIN execution e ON e.execution_id = i.source_execution "
+                "JOIN resource_intent r USING (generation) "
+                "JOIN cycle c USING (cycle_id) "
+                "JOIN resource_custody s USING (generation) "
+                "WHERE i.attempt = ? AND i.candidate IS NULL AND c.closed = 0 "
+                "AND s.role = 'current' "
+                "AND c.latest_execution_id IN (i.source_execution, i.execution_id) "
+                "AND i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
+                "WHERE n.generation = i.generation)", (attempt,),
+            ).fetchone()
+            if permitted is None:
+                raise RuntimeStoreError("aggregate transfer permission differs")
+            if kind == "outcome" and (
+                fact["start"] != permitted[0] or fact["base"] != permitted[1]
+            ):
+                raise RuntimeStoreError("aggregate transfer admitted bases differ")
+            previous = self._transfer_fact(connection, attempt, kind)
+            if previous is not None:
+                if previous != fact:
+                    raise RuntimeStoreError("aggregate transfer evidence differs")
+            elif kind == "outcome":
+                connection.execute(
+                    "INSERT INTO transfer_aggregate VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (attempt, fact["base"], fact["path"],
+                     fact["registration"]["config"],
+                     fact["tree"], fact["head"], fact["marker"]),
+                )
+                for entry in fact["unmerged"]:
+                    info, _, path = entry.partition("\t")
+                    mode, oid, stage = info.split()
+                    connection.execute(
+                        "INSERT INTO transfer_unmerged VALUES (?, ?, ?, ?, ?)",
+                        (attempt, path, int(stage), mode, oid),
+                    )
+            elif kind == "resolution":
+                if not connection.execute(
+                    "SELECT 1 FROM transfer_unmerged WHERE attempt = ?", (attempt,),
+                ).fetchone():
+                    raise RuntimeStoreError("resolution requires an aggregate conflict")
+                connection.execute(
+                    "INSERT INTO transfer_resolution VALUES (?, ?, ?, ?)",
+                    (attempt, fact["tree"], fact["justification"],
+                     fact["source_digest"]),
+                )
+            else:
+                raise RuntimeStoreError("unknown aggregate transfer fact")
+            self._commit(connection)
+        finally:
+            connection.close()
 
     def candidate(self, creating_execution: str) -> Candidate | None:
         if not self.path.exists():

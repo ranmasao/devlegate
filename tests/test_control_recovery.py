@@ -2426,6 +2426,9 @@ def test_engine_reconcile_update_base_conflict_preserves_original_checkpoint(
     assert devlegate._state["reconciliation"]["status"] == "pending"
 
     candidate = Path(devlegate._state["transfer_progress"]["conflict"]["path"])
+    transfer_attempt = devlegate._state["transfer_progress"]["conflict"]["identity"][
+        "attempt"
+    ]
     (candidate / "shared.txt").write_text("explicit resolution\n")
     restarted = Devlegate(config)
     reports = ExecutionReportStore(restarted.control_worktree).list("T-1")
@@ -2459,7 +2462,9 @@ def test_engine_reconcile_update_base_conflict_preserves_original_checkpoint(
         assert not execution.exists()
         pin = git(working, "rev-parse", reconciliation["evidence_ref"])
         assert pin.stdout.strip() == original_head
-        assert not list(candidate.parent.glob("*.approval.json"))
+        assert restarted._runtime_store.transfer_fact(
+            transfer_attempt, "resolution",
+        ) is None
         assert (candidate / "shared.txt").read_text() == "explicit resolution\n"
         assert ExecutionReportStore(restarted.control_worktree).list("T-1") == reports
 

@@ -90,7 +90,7 @@ def advance_product(repo):
     return git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
-@pytest.mark.parametrize("changed", [False, True, "net-zero"])
+@pytest.mark.parametrize("changed", [False, True, "net-zero", "resolved"])
 @pytest.mark.parametrize("advanced", [False, True], ids=["same-base", "advanced-base"])
 def test_reviewed_route_effect_measurement(
     multi_commit_rework, monkeypatch, changed, advanced,
@@ -102,12 +102,44 @@ def test_reviewed_route_effect_measurement(
     owner, _config, report = multi_commit_rework
     original_binding = owner._execution_generation_binding()
     if advanced:
+        if changed == "resolved":
+            (owner.repo / "first.txt").write_text("conflicting product\n")
+            git(owner.repo, "add", "first.txt")
         advance_product(owner.repo)
     commands, statements = [], []
     sql_calls, setup_pragmas, changes = Counter(), [], []
     connections = []
     validations = []
     predicates, fsyncs = Counter(), Counter()
+    phases = {}
+
+    def phase():
+        frame = sys._getframe(1)
+        stack = []
+        while frame is not None:
+            stack.append((frame.f_globals.get("__name__", ""), frame.f_code.co_name))
+            frame = frame.f_back
+        if any(name == "install_transfer" for _, name in stack):
+            return "installation"
+        if ("devlegate.implementation_transfer", "release") in stack:
+            return "release"
+        if any(mod == "devlegate.abandonment_refs" for mod, _ in stack):
+            return "retention"
+        if any(mod == "devlegate.implementation_transfer" or name in {
+            "transfer_fact", "record_transfer_fact",
+        } for mod, name in stack):
+            return "computation_and_source_proof"
+        if ("devlegate.transfer_transaction", "_prepare") in stack:
+            return "handoff_and_import"
+        if any(mod.startswith("devlegate.") and name in {
+            "run_iteration", "_run_iteration_body", "__init__",
+            "_admit_operator_command",
+        } for mod, name in stack):
+            return "lifecycle"
+        return "test_observation"
+
+    def metric(group, key, amount=1):
+        phases.setdefault(group, Counter())[key] += amount
     original_git = runtime._git
     original_connect = SQLiteRuntimeStore._connect
     original_sqlite_connect = runtime_store.sqlite3.connect
@@ -126,6 +158,7 @@ def test_reviewed_route_effect_measurement(
 
     def fsync(descriptor):
         fsyncs[boundary()] += 1
+        metric(phase(), "python_fsync")
         return original_fsync(descriptor)
 
     class MeasuredConnection(runtime_store.sqlite3.Connection):
@@ -133,12 +166,14 @@ def test_reviewed_route_effect_measurement(
 
         def execute(self, sql, *args, **kwargs):
             sql_calls[sql.split()[0]] += 1
+            metric(phase(), "execute_" + sql.split()[0])
             if not self.traced and sql.startswith("PRAGMA"):
                 setup_pragmas.append(sql)
             return super().execute(sql, *args, **kwargs)
 
         def close(self):
             changes.append(self.total_changes)
+            metric(getattr(self, "phase", phase()), "row_changes", self.total_changes)
             return super().close()
 
     def sqlite_connect(*args, **kwargs):
@@ -146,6 +181,7 @@ def test_reviewed_route_effect_measurement(
 
     def validate(connection):
         validations.append(True)
+        metric(phase(), "schema_validations")
         return original_validate(connection)
 
     def observed_git(repo, *args, **kwargs):
@@ -153,13 +189,22 @@ def test_reviewed_route_effect_measurement(
         location = ("product" if repo == owner.repo else "control"
                     if repo == owner.control_worktree else "workspace")
         predicates[(location, args, boundary())] += 1
-        return original_git(repo, *args, **kwargs)
+        metric(phase(), "git_" + effect(args))
+        started = time.monotonic()
+        result = original_git(repo, *args, **kwargs)
+        metric(phase(), "git_seconds", time.monotonic() - started)
+        return result
 
     def connected(store, *args, **kwargs):
         connection = original_connect(store, *args, **kwargs)
         connections.append(kwargs["read_only"])
+        connection.phase = phase()
+        metric(connection.phase, "readonly" if kwargs["read_only"] else "writable")
         connection.traced = True
-        connection.set_trace_callback(lambda sql: statements.append(sql.split()[0]))
+        def trace(sql):
+            statements.append(sql.split()[0])
+            metric(connection.phase, "trace_" + sql.split()[0])
+        connection.set_trace_callback(trace)
         return connection
 
     root = owner.execution_worktree_root
@@ -180,7 +225,33 @@ def test_reviewed_route_effect_measurement(
         return completed()
 
     monkeypatch.setattr(owner._workers, "run", work)
+    def effect(args):
+        if "ls-remote" in args:
+            return "remote_read"
+        if "push" in args:
+            return "remote_write"
+        if "hash-object" in args:
+            return "local_mutation" if "-w" in args else "local_read"
+        if any(arg in {"fetch", "add", "commit", "update-ref", "checkout", "reset",
+                       "merge", "read-tree", "write-tree", "commit-tree", "update",
+                       "remove", "init", "cherry-pick"}
+               for arg in args):
+            return "local_mutation"
+        return "local_read"
+
     started = time.monotonic()
+    if advanced and changed == "resolved":
+        with pytest.raises(WorkspacePreparationBlockedError, match="source resolution"):
+            run_test_iteration(owner)
+        conflict = owner._state["transfer_progress"]["conflict"]
+        candidate = Path(conflict["path"])
+        (candidate / "first.txt").write_text("explicit resolution\n")
+        with owner._lock():
+            owner._admit_operator_command(OperatorCommand(
+                request_id="measure-resolution", method="reconcile-resolve",
+                fingerprint="measure-resolution", ticket_id="T-1", onto=str(candidate),
+                plan_digest=source_resolution_digest(candidate),
+            ))
     assert run_test_iteration(owner) == 0
     elapsed = time.monotonic() - started
     after = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()}
@@ -217,18 +288,6 @@ def test_reviewed_route_effect_measurement(
                        for args in commands)
         assert not any(args[0] == "push" and any(
             "candidate/" in arg for arg in args) for args in commands)
-    def effect(args):
-        if "ls-remote" in args:
-            return "remote_read"
-        if "push" in args:
-            return "remote_write"
-        if any(arg in {"fetch", "add", "commit", "update-ref", "checkout", "reset",
-                       "merge", "read-tree", "write-tree", "commit-tree", "update",
-                       "remove", "init", "cherry-pick"}
-               for arg in args):
-            return "local_mutation"
-        return "local_read"
-
     measurement = {"advanced": advanced, "changed": changed,
            "elapsed": elapsed, "git": len(commands),
            "git_effects": dict(Counter(effect(args) for args in commands)),
@@ -259,23 +318,26 @@ def test_reviewed_route_effect_measurement(
         "sqlite_execute", "sqlite_connections", "sqlite_schema_validations",
         "sqlite_total_row_changes_including_triggers",
     )}, "python_fsync", sum(fsyncs.values()))
+    print("transfer_phases", advanced, changed, phases)
+    for group, metrics in phases.items():
+        print("phase_summary", advanced, changed, group, dict(metrics))
     for kind in ("remote_read", "remote_write", "local_mutation"):
         for arguments, count in measurement["git_arguments"][kind]:
             print("effect", advanced, changed, kind, count, arguments)
 
     # Keep warm-state process startup and one idle cleanup pass outside the
     # continuation sample. These do not launch another execution.
-    for phase in ("startup", "background"):
+    for separate_phase in ("startup", "background"):
         git_start, sql_start = len(commands), len(statements)
         connection_start, validation_start = len(connections), len(validations)
         rows_start, fsync_start = sum(changes), sum(fsyncs.values())
         started = time.monotonic()
-        if phase == "startup":
+        if separate_phase == "startup":
             restarted = Devlegate(_config)
         else:
             with restarted._lock():
                 restarted._reconcile_workspace_backlog()
-        print("separate", phase, advanced, changed, {
+        print("separate", separate_phase, advanced, changed, {
             "elapsed": time.monotonic() - started,
             "git": len(commands) - git_start,
             "git_effects": dict(Counter(effect(args)
@@ -595,7 +657,8 @@ def test_same_base_retained_rework_refuses_unproven_handoff_before_effects(
     "generation", "incorporated", "supersede", "chain",
 ])
 def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boundary):
-    from devlegate import implementation_transfer, runtime
+    from devlegate import runtime
+    from devlegate.runtime_store import SQLiteRuntimeStore
 
     owner, config, published = multi_commit_rework
     repo = owner.repo
@@ -640,15 +703,15 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         return
 
     original_git = runtime._git
-    original_publish = implementation_transfer._publish
+    original_publish = SQLiteRuntimeStore.record_transfer_fact
     effects = []
     fired = False
 
-    def interrupt_record(path, value):
+    def interrupt_record(store, attempt, kind, value, **kwargs):
         nonlocal fired
-        original_publish(path, value)
+        original_publish(store, attempt, kind, value, **kwargs)
         if (boundary in {"candidate", "supersede"}
-                and path.name == "0.outcome.json" and not fired):
+                and kind == "outcome" and not fired):
             fired = True
             raise ProcessLoss()
 
@@ -670,7 +733,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         return result
 
     monkeypatch.setattr(runtime, "_git", interrupt_git)
-    monkeypatch.setattr(implementation_transfer, "_publish", interrupt_record)
+    monkeypatch.setattr(SQLiteRuntimeStore, "record_transfer_fact", interrupt_record)
     expected = DevlegateError if boundary == "remote" else ProcessLoss
     with pytest.raises(expected):
         run_test_iteration(owner)
@@ -1274,6 +1337,95 @@ def test_waiting_rework_refusal_survives_preliminary_plans_and_restart(
     )
 
 
+def test_aggregate_sql_lost_outcome_and_resolution_ack(
+    multi_commit_rework, monkeypatch,
+):
+    import sqlite3
+
+    from devlegate import runtime
+    from devlegate.runtime_store import SQLiteRuntimeStore
+
+    owner, config, source = multi_commit_rework
+    (owner.repo / "first.txt").write_text("conflicting product\n")
+    git(owner.repo, "add", "first.txt")
+    target = advance_product(owner.repo)
+    commands = []
+    original_git = runtime._git
+    original_record = SQLiteRuntimeStore.record_transfer_fact
+
+    def observed(repo, *args, **kwargs):
+        commands.append(args)
+        return original_git(repo, *args, **kwargs)
+
+    def lose(kind):
+        def record(store, attempt, actual, fact, **kwargs):
+            original_record(store, attempt, actual, fact, **kwargs)
+            if actual == kind:
+                raise ProcessLoss()
+        return record
+
+    monkeypatch.setattr(runtime, "_git", observed)
+    with monkeypatch.context() as fault:
+        fault.setattr(SQLiteRuntimeStore, "record_transfer_fact", lose("outcome"))
+        with pytest.raises(ProcessLoss):
+            run_test_iteration(owner)
+    owner = Devlegate(config)
+    with pytest.raises(WorkspacePreparationBlockedError, match="source resolution"):
+        run_test_iteration(owner)
+    conflict = owner._state["transfer_progress"]["conflict"]
+    attempt = conflict["identity"]["attempt"]
+    path = Path(conflict["path"])
+    (path / "first.txt").write_text("exact external resolution\n")
+    digest = source_resolution_digest(path)
+    with owner._lock():
+        owner._admit_operator_command(OperatorCommand(
+            request_id="sql-resolution", method="reconcile-resolve",
+            fingerprint="sql-resolution", ticket_id="T-1", onto=str(path),
+            plan_digest=digest,
+        ))
+    with monkeypatch.context() as fault:
+        fault.setattr(SQLiteRuntimeStore, "record_transfer_fact", lose("resolution"))
+        with pytest.raises(ProcessLoss):
+            run_test_iteration(owner)
+    with sqlite3.connect(owner._runtime_store.path) as db:
+        db.execute("PRAGMA foreign_keys = ON")
+        row = db.execute(
+            "SELECT base, checkout, tree FROM transfer_aggregate WHERE attempt = ?",
+            (attempt,),
+        ).fetchone()
+        assert row == (source.code_base_head, path.name, None)
+        assert db.execute(
+            "SELECT path, stage FROM transfer_unmerged WHERE attempt = ? "
+            "ORDER BY path, stage", (attempt,),
+        ).fetchall() == [("first.txt", 2), ("first.txt", 3)]
+        assert db.execute(
+            "SELECT source_digest FROM transfer_resolution WHERE attempt = ?",
+            (attempt,),
+        ).fetchone() == (digest,)
+        for table in ("transfer_aggregate", "transfer_unmerged", "transfer_resolution"):
+            with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+                db.execute(f"DELETE FROM {table} WHERE attempt = ?", (attempt,))
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    owner = Devlegate(config)
+    launches = []
+
+    def validate(workspace, _prompt, **_kwargs):
+        launches.append(workspace.head)
+        assert workspace.base_head == target
+        assert (workspace.path / "first.txt").read_text() == (
+            "exact external resolution\n"
+        )
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", validate)
+    assert run_test_iteration(owner) == 0
+    assert len(launches) == 1 and not path.exists()
+    assert sum("cherry-pick" in args for args in commands) == 1
+    assert sum("checkout" in args for args in commands) == 1
+    assert sum("add" in args and any(arg.startswith("--git-dir=") for arg in args)
+               for args in commands) == 1
+
+
 def test_waiting_rework_missing_binding_refuses_before_effects(
     multi_commit_rework, monkeypatch,
 ):
@@ -1347,6 +1499,9 @@ def test_reset_discards_waiting_rework_without_using_candidate(
     with pytest.raises(WorkspacePreparationBlockedError, match="waiting for source"):
         run_test_iteration(owner)
     candidate = Path(owner._state["transfer_progress"]["conflict"]["path"])
+    transfer_attempt = owner._state["transfer_progress"]["conflict"]["identity"][
+        "attempt"
+    ]
     (candidate / "first.txt").write_text("unapproved edit\n")
     retained = owner._runtime_store.cycle_candidates(source.execution_id)
     assert retained and owner._discard_has_operation_consumer("T-1")
@@ -1380,7 +1535,7 @@ def test_reset_discards_waiting_rework_without_using_candidate(
         if launches:
             break
     assert len(launches) == 1
-    assert not list(candidate.parent.glob("*.approval.json"))
+    assert owner._runtime_store.transfer_fact(transfer_attempt, "resolution") is None
     assert (candidate / "first.txt").read_text() == "unapproved edit\n"
     assert source in ExecutionReportStore(owner.control_worktree).list("T-1")
     assert all(owner._runtime_store.candidate(item).absent for item in retained)
@@ -1518,18 +1673,17 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
 def test_rework_reobserves_advancing_target_without_losing_review(
     multi_commit_rework, monkeypatch, after_installation_intent,
 ):
-    from devlegate import implementation_transfer
     from devlegate.runtime_store import SQLiteRuntimeStore
 
     owner, config, reviewed = multi_commit_rework
     repo = owner.repo
     first_base = advance_product(repo)
-    original_outcome = implementation_transfer._publish
+    original_outcome = SQLiteRuntimeStore.record_transfer_fact
     original_record = SQLiteRuntimeStore.record_installation
 
-    def outcome(path, value):
-        original_outcome(path, value)
-        if path.name == "0.outcome.json":
+    def outcome(store, attempt, kind, value, **kwargs):
+        original_outcome(store, attempt, kind, value, **kwargs)
+        if kind == "outcome":
             raise ProcessLoss()
 
     def record(store, *args, **kwargs):
@@ -1540,7 +1694,7 @@ def test_rework_reobserves_advancing_target_without_losing_review(
         if after_installation_intent:
             fault.setattr(SQLiteRuntimeStore, "record_installation", record)
         else:
-            fault.setattr(implementation_transfer, "_publish", outcome)
+            fault.setattr(SQLiteRuntimeStore, "record_transfer_fact", outcome)
         with pytest.raises(ProcessLoss):
             run_test_iteration(owner)
     first_id = owner._state["execution_id"]

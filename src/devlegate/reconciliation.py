@@ -9,16 +9,7 @@ or mutate refs, so malformed or divergent observations fail closed.
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Mapping, Sequence
-
-
-@dataclasses.dataclass(frozen=True)
-class LineageProof:
-    root: str
-    commits: tuple[str, ...]
-    valid: bool
-    reason: str
 
 
 def reconciliation_evidence_ref(ticket_id: str, execution_id: str) -> str:
@@ -63,26 +54,6 @@ def has_valid_evidence_identity(value: Mapping[str, object]) -> bool:
         )
         and value.get("displaced_evidence_ref") == canonical
     )
-
-
-def prove_linear_lineage(
-    root: str, commits: Sequence[str], parents: Mapping[str, Sequence[str]]
-) -> LineageProof:
-    """Prove a non-empty, ordered, single-parent chain from ``root``."""
-    ordered = tuple(commits)
-    if not root or not ordered:
-        return LineageProof(root, ordered, False, "lineage is empty")
-    previous = root
-    for commit in ordered:
-        commit_parents = parents.get(commit)
-        if commit_parents is None:
-            return LineageProof(root, ordered, False, "commit parent is unavailable")
-        if len(commit_parents) != 1 or commit_parents[0] != previous:
-            return LineageProof(
-                root, ordered, False, "lineage contains a merge, side branch, or gap"
-            )
-        previous = commit
-    return LineageProof(root, ordered, True, "linear lineage proven")
 
 
 def same_parent_replacement(

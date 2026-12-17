@@ -1,6 +1,6 @@
 # Cycle workspace custody and installation
 
-See the [schema-17 aggregate-candidate inventory](aggregate-candidate-work.md)
+See the [aggregate-candidate inventory](aggregate-candidate-work.md)
 for the current formation, technical-root/disposition boundaries and measurements.
 The schema-16 inventory and route samples below describe the preceding
 implementation; cycle custody and sequential installation remain in use.

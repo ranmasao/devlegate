@@ -119,30 +119,10 @@ class ActiveTransfer(TransferTransaction):
         super().require_source(identity)
 
     def require_eligible_result(self, result):
-        if result.externally_resolved or (
-            self.automatic and result.effect == TransferEffect.SOURCE_EMPTY
-            and self.identity.original_base == self.identity.checkpoint
-        ):
+        if (result.externally_resolved or result.effect == TransferEffect.CHANGED
+                or (self.automatic and result.effect == TransferEffect.SOURCE_EMPTY
+                    and self.identity.original_base == self.identity.checkpoint)):
             return
-        if result.effect == TransferEffect.CHANGED and result.path is not None:
-            def trees(path, base, head):
-                # Include the base tree; unchanged steps are meaningful only
-                # relative to their immediate parent, not to the final tree.
-                git = self.transfer._command
-                root = git(path, "rev-parse", f"{base}^{{tree}}").strip()
-                steps = git(
-                    path, "log", "--first-parent", "--reverse", "--format=%T",
-                    f"{base}..{head}", "--",
-                ).splitlines()
-                return [left != right for left, right in zip([root, *steps], steps)]
-
-            identity = self.identity
-            source = trees(self.owner.repo, identity.original_base, identity.checkpoint)
-            target = trees(result.path, identity.target, result.head)
-            if len(source) == len(target) and all(
-                not changed or replayed for changed, replayed in zip(source, target)
-            ):
-                return
         raise ExecutionWorkspaceError("reconciled execution lineage is invalid")
 
     def complete(self):

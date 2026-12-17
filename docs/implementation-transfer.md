@@ -1,5 +1,12 @@
 # Owner-held implementation transfer
 
+This is the G5c.1 aggregate computation boundary. Fresh databases use schema 18;
+older operational schemas and live series attempts are not migrated. Installation
+still uses the existing `ResourceBinding.install_transfer` materialization path.
+In-place installation is a separate cut; G5 is not complete.
+See [aggregate computation work](aggregate-transfer-work.md) for the live
+producer/reader inventory, native-route choice and comparable advanced measurements.
+
 `ImplementationTransfer` runs inside the existing serialized repository owner
 region using the owner's Git runner. The caller durably admits a unique attempt
 token before calling it. `TransferIdentity` binds the attempt to the owner,
@@ -18,16 +25,16 @@ handles worker retirement, target freshness, and publication authorization.
 
 ## Result contract
 
-- `TransferReady` names **C**, its tree, net effect, and whether any step was
-  externally resolved. C is B or a proved descendant of B. `path=None` means C
+- `TransferReady` names **C**, its tree, net effect, and whether the aggregate was
+  externally resolved. C is B or exactly one child of B. `path=None` means C
   is an exact source/target commit already in the canonical store. Otherwise
   `path` is an isolated repository whose detached HEAD is exactly C. After
   fresh owner and source checks the caller can fetch the exact C from this
   local path without updating an execution ref (and verify the resulting object
   before its own CAS and receipt boundaries). Neither kind of ready result is
   semantic approval, an execution checkpoint, or permission to start a worker.
-- `TransferConflict` identifies the attempt, workspace, series ordinal,
-  source commit, and parent at the stop. The editor changes files; the owner can
+- `TransferConflict` identifies the attempt, workspace, exact A/B/H and original
+  unmerged paths. There is no ordinal or next-segment protocol. The editor changes files; the owner can
   stage specified paths with `stage_resolution` and observe the exact fully
   staged tree with `resolution_tree`. Staging alone never constitutes approval.
   `checkpoint_resolution` requires the active conflict and an authorization
@@ -35,9 +42,9 @@ handles worker retirement, target freshness, and publication authorization.
   additional paths. Hidden or unresolved index entries, unstaged/untracked/
   ignored files, changed Git identity, and stale authorizations are refused.
   Checkpointing writes a commit object from the authorized tree and parent,
-  without relying on the editor to make commits or change refs. The next
-  segment starts from that commit in a fresh checkout. A subsequent conflict
-  has its own identity and needs its own authorization.
+  without relying on the editor to make commits or change refs. An expected-old
+  detached HEAD update roots the authorized C in this same checkout. No second
+  checkout, application or external edit is needed after resolution.
 - `TransferUnavailable` identifies a missing proof/object, unsafe request, or
   mismatched identity. Do not substitute a different source or candidate.
 - `TransferInterrupted` identifies an unsettled effect or changed authorized
@@ -47,8 +54,9 @@ handles worker retirement, target freshness, and publication authorization.
 
 ## Representation and progress
 
-`commit_range`, `commit_parents`, and `prove_linear_lineage` verify the ordered
-single-parent A..H contribution. An unchanged base is refused: ordinary reviewed
+The caller proves source permission independently of Git topology. The computation
+then requires H=A or H's complete parent tuple to be exactly `(A,)`; even an
+otherwise linear multi-commit A..H series is refused. An unchanged base is refused: ordinary reviewed
 continuation uses logical custody instead. If A/H have the
 same tree, classify `source-empty` and return B. If H is
 already in B's ancestry, return B as `already-ancestor`. These cases need Git
@@ -64,27 +72,40 @@ maintenance; an independent fetch of A/H/B would copy reachable history just
 to isolate Git state. Neither is needed here. Source retention still belongs
 to the admitted caller; an alternate is not a canonical GC pin.
 
-Cherry-pick each source commit with Git's `ort` strategy on detached HEAD,
-preserving order, author/message and empty picks. This handles binary content,
-mode changes, renames/deletions and gitlinks using Git trees. No submodules are
+Apply H once with native `cherry-pick --no-commit` on detached B. Its sole parent
+is the explicitly admitted A, so Git cannot silently choose another merge base
+for a same-parent product replacement or an authorized non-linear target. Native
+Git's default merge strategy handles binary content, attributes, modes,
+renames/deletions, symlinks and gitlinks using Git trees. No submodules are
 initialized or fetched in a candidate. Divergent gitlinks Git cannot merge
 remain conflicts; downstream materialization still verifies recursive pins.
-Compare the actual B and C trees for `changed` or `target-tree-unchanged`, even
-when different commit IDs already incorporated the change. Mechanical replay
-recomputes the same contribution; unpublished rewritten commit IDs need not
-survive recomputation (Git can assign a new committer time). A published C is
-exact and is never selected by ancestry alone.
+Compare the computed tree to B. An incorporated aggregate returns C=B without
+writing an empty commit. Otherwise one deterministic technical commit object
+has parent B and exactly the computed or authorized tree. Its detached HEAD root
+survives until import and installation custody. Technical object formation does
+not invoke review hooks or signing; fresh worker completion uses ordinary
+aggregate candidate formation with its unchanged hooks/signing policy. C is
+never a reviewed candidate or publication authorization.
 
-The previous transfer implementation used directory/repository/import/
-materialization receipts and private A/H/B refs, then intent/done records per
-pick plus conflict/approval records. A lost checkout, ref or pick acknowledgment
-could wedge every replay. The replacement's durable inventory is:
+The supported Git minimum remains 2.31. The useful tree-producing
+`merge-tree --write-tree` interface is newer (2.38), and exact explicit-base
+computation needs an interface beyond its legacy three-tree textual output.
+Adopting it would require a new minimum or another algorithm/configuration
+authority plus a separate conflict materializer. The single isolated native
+application is the smaller supported route: one init, checkout and pick, with a
+private object pool and one local import. It reuses existing retention/import
+consumers rather than adding canonical object writes or private object-copy
+protocols. Default native strategy selection also avoids requiring `ort` on
+older Git. No merge/index engine or automatic semantic resolver is introduced.
+
+The durable inventory is:
 
 | Record | Evidence and replay boundary |
 | --- | --- |
-| Attempt intent | Binds exact A/B/H and caller identity to the source object store and, only for a real transfer, the filesystem identity of the private volume and pool. Reservation publishes atomically; an unpublished random directory is never opened by replay. |
-| One outcome per segment | Binds an owned private checkout, start, exact HEAD and ready/conflict position (including the original unmerged paths) to the attempt. In a clean N-commit transfer this is one checkout, N native picks and one outcome, with no per-pick writes, fetches or pins. Immediate native Git results, parents and cleanliness are checked before publication, without durable physical identities or reflog continuity. If publication was lost, replay creates a fresh scratch from the admitted start and never adopts, resets or overwrites the previous scratch. |
-| One authorization per exposed conflict | Records the exact resolution tree and justification before writing its deterministic commit object. Repeating that write is safe; HEAD and conflict files stay in place. Revalidate the staged tree before continuing. The next outcome seals progress beyond that conflict. |
+| Attempt intent | Binds exact A/B/H and caller identity to the source object store and, only for a real transfer, the reserved private volume name and pool. Reservation publishes atomically; an unpublished random directory is never opened by replay. |
+| `transfer_aggregate` | One immutable SQL outcome keyed/FK-bound to `workspace_installation.attempt`: A, checkout name, Git configuration digest, computed tree/HEAD and native conflict marker. B and H join the installation's exact target/checkpoint. The owner checks revision, live cycle/custody and latest operation before the transaction. A lost unpublished outcome leaves unknown scratch retained; reopen computes afresh instead of adopting it. |
+| `transfer_unmerged` | Original native index entries as scalar path/stage/mode/object-ID rows, keyed by attempt/path/stage and FK-bound to the outcome. These are native index stages, not transfer ordinals. Outcome and entries publish atomically. |
+| `transfer_resolution` | At most one immutable decision, FK-bound to the aggregate attempt: staged tree, source-byte digest and justification. It precedes deterministic object formation and expected-old HEAD update. Reopen revalidates the tree/source and observes or settles this same result without another checkout or staging an already-authorized edit. |
 | Release tombstone | Records downstream custody of exact C before removing attributed, unchanged storage. Native candidate checks and the exact reserved storage name permit interrupted rename/removal settlement. If there is unpublished scratch, retain the whole volume, including its object pool; it may contain edits and is never an adoption or automatic deletion target. |
 
 Candidate directories are outside ordinary execution checkout/ref discovery;
@@ -93,6 +114,9 @@ material has no automatic release. The owner releases a ready result only after
 the lifecycle has taken durable custody of C and any still-needed source
 evidence. Abandoned scratch is retained for explicit disposition; it does not
 prevent a fresh private computation or the downstream handoff of a proved C.
+The retained attempt reservation and release tombstone are existing filesystem
+boundaries; residual operational-file consolidation belongs to its separate audit.
+The per-segment outcome/approval files and all their writers/readers are retired.
 
 ## Shared lifecycle transaction
 
@@ -104,7 +128,7 @@ the installed result used for release; the candidate and binding journals prove
 the individual effects. The old checkpoint, report, control admission and, for
 REWORK, review binding remain origin evidence. The owner retains the original
 worktree and work ref until a candidate is ready. The candidate location, A/B/H
-and conflict step appear in the service's blocked status and logs. Restart
+appear in the service's blocked status and logs. Restart
 reopens the same candidate and installation attempt.
 
 Same-base reviewed REWORK uses the existing cycle workspace instead; see
@@ -127,8 +151,8 @@ even if the candidate has advanced. The owner re-observes source, attempt and
 authority before approving the exact staged tree in the transfer journal. If
 the owner stops between these writes, it resumes from whichever evidence is
 durable. See service status for the result. Correct the edits and confirm
-again if the owner reports unresolved markers or changed content. A subsequent
-conflict needs its own confirmation. A stale target or assignment blocks handoff
+again if the owner reports unresolved markers or changed content. A new
+attempt/target cannot reuse that confirmation. A stale target or assignment blocks handoff
 and keeps the candidate. A gitlink conflict cannot be resolved by source edits.
 In either origin, `devlegate reset T-1` can explicitly discard a waiting
 transfer before installation if the exact source generation is safe to retire.
@@ -161,8 +185,10 @@ before execution-ref effects. A same-parent
 replacement or non-linear descendant requires `reconcile authorize-product`
 with the exact pending execution and agreed local/remote product commit.
 Arbitrary product rewrites are not eligible. The zero-delta automatic retry
-retains its own retirement and admission path. A mechanical replay cannot omit
-a contributing commit merely because its change already exists in B.
+retains its own retirement and admission path. Aggregate computation never omits
+an input commit based on patch equivalence. Origin-specific no-effect eligibility
+remains separate from exact computation: REWORK may consume incorporated C=B;
+active reconciliation retains its existing eligibility hold where required.
 
 Before installation, a new linear target can supersede an untouched mechanical
 attempt. The owner retains old attempt evidence and assigns a fresh installation attempt;

@@ -23,13 +23,11 @@ from devlegate.git import (
     GitObservationError,
     GitRunner,
     commit_parents,
-    commit_range,
     common_dir,
     is_ancestor,
     resolve_commit,
     worktree_paths,
 )
-from devlegate.reconciliation import prove_linear_lineage
 from devlegate.resource_binding import (
     _identity,
     _read,
@@ -105,9 +103,6 @@ class TransferReady:
 class TransferConflict:
     identity: TransferIdentity
     path: Path
-    step: int
-    parent: str
-    source_commit: str
     unmerged: tuple[str, ...]
 
 
@@ -134,7 +129,7 @@ class TransferInterrupted:
 type TransferResult = (
     TransferReady | TransferConflict | TransferUnavailable | TransferInterrupted
 )
-type _Inputs = tuple[tuple[str, ...], str, TransferEffect | None]
+type _Inputs = tuple[bool, str, TransferEffect | None]
 type _Progress = tuple[TransferReady | TransferConflict, Path | None, set[str]]
 
 
@@ -212,6 +207,8 @@ class ImplementationTransfer:
         self, repo: Path, workspace_root: Path, identity: TransferIdentity, *,
         require_owner: Callable[[], None],
         require_source: Callable[[TransferIdentity], None],
+        read_fact: Callable[[str], dict | None],
+        write_fact: Callable[[str, dict], None],
         runner: GitRunner,
     ) -> None:
         self.source = repo.absolute()
@@ -221,6 +218,8 @@ class ImplementationTransfer:
         self.released = self.root / f"{identity.attempt}.released.json"
         self._require_owner = require_owner
         self._require_source = require_source
+        self._read_fact = read_fact
+        self._write_fact = write_fact
         self._runner = runner
 
     def prepare(self) -> TransferResult:
@@ -267,7 +266,7 @@ class ImplementationTransfer:
         tree = self._staged_tree(path)
         # The original conflict paths survive a crash after staging. Recognize
         # cherry-pick labels, not bare runs of punctuation (e.g. doctest >>>).
-        oid = conflict.source_commit
+        oid = conflict.identity.checkpoint
         labels = "|".join(oid[:size] for size in range(4, len(oid) + 1))
         marker = rf"^(<{{7,}} HEAD|(>+ |\|+ parent of )({labels})( \(.*\))?)" "\r?$"
         names = sorted({record.partition("\t")[2] for record in conflict.unmerged})
@@ -289,7 +288,7 @@ class ImplementationTransfer:
         try:
             if authorization is not None:
                 conflict = authorization.conflict
-                receipt = self._check_conflict(conflict)
+                self._check_conflict(conflict)
                 if (
                     not authorization.justification.strip()
                     or "\0" in authorization.justification
@@ -299,7 +298,7 @@ class ImplementationTransfer:
                         != authorization.source_digest)
                 ):
                     raise _Unsafe("resolution authorization differs from staged tree")
-                _publish(receipt, {
+                self._write_fact("resolution", {
                     "tree": authorization.tree,
                     "justification": authorization.justification,
                     "source_digest": authorization.source_digest,
@@ -338,22 +337,13 @@ class ImplementationTransfer:
         for oid in {a, h, b}:
             if resolve_commit(self.source, oid, runner=self._git) != oid:
                 raise _Unsafe("exact admitted input object is unavailable")
-        commits = () if a == h else commit_range(
-            self.source, f"{a}..{h}", reverse=True, runner=self._git,
-        )
-        if a != h:
-            parents = {
-                c: commit_parents(self.source, c, runner=self._git) or ()
-                for c in commits
-            }
-            proof = prove_linear_lineage(a, commits, parents)
-            if not proof.valid or not commits or commits[-1] != h:
-                raise _Unsafe(f"invalid source lineage: {proof.reason}")
+        if a != h and commit_parents(self.source, h, runner=self._git) != (a,):
+            raise _Unsafe("source is not the exact admitted single-parent aggregate")
         if self._tree(self.source, a) == self._tree(self.source, h):
-            return (), b, TransferEffect.SOURCE_EMPTY
+            return False, b, TransferEffect.SOURCE_EMPTY
         if is_ancestor(self.source, h, b, runner=self._git):
-            return (), b, TransferEffect.ALREADY_ANCESTOR
-        return tuple(commits), b, None
+            return False, b, TransferEffect.ALREADY_ANCESTOR
+        return True, b, None
 
     def _observe(self, *, prepare: bool, verify_source: bool = True) -> _Progress:
         if _receipt(self.released) is not None:
@@ -373,12 +363,12 @@ class ImplementationTransfer:
                    "objects": str(objects)}
         if intent is not None and intent.get("binding") != binding:
             raise _Unsafe("transfer attempt identity or source object store changed")
-        commits, start, effect = self._inputs()
+        aggregate, start, effect = self._inputs()
         if intent is None:
             self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
             _sync_directory(self.root.parent)
             storage = None
-            if commits:
+            if aggregate:
                 directory = Path(tempfile.mkdtemp(
                     dir=self.root, prefix=f"{self.identity.attempt}-",
                 ))
@@ -387,14 +377,14 @@ class ImplementationTransfer:
                 storage = directory.name
             intent = {"binding": binding, "storage": storage}
             _publish(self.intent, intent)
-        if not commits:
+        if not aggregate:
             if intent.get("storage") is not None or effect is None:
                 raise _Unsafe("no-transfer intent differs from admitted inputs")
             tree = self._tree(self.source, start)
             ready = TransferReady(self.identity, None, start, tree, effect, False)
             return ready, None, set()
         directory = self._directory(intent)
-        return self._advance(directory, commits, start, objects, prepare=prepare)
+        return self._advance(directory, aggregate, start, objects, prepare=prepare)
 
     def _directory(self, intent: dict, *, released: bool = False) -> Path:
         storage = intent.get("storage")
@@ -481,7 +471,7 @@ class ImplementationTransfer:
             raise _Unsafe("candidate no longer matches its clean checkpoint")
 
     def _materialize(
-        self, directory: Path, objects: Path, start: str, commits: tuple[str, ...],
+        self, directory: Path, objects: Path, start: str,
     ) -> dict:
         # No fixed scratch path or Git effect is adopted on replay. Only the
         # outcome publication below makes a checkout eligible for later use.
@@ -499,111 +489,116 @@ class ImplementationTransfer:
         _sync_directory(local_objects.parent)
         registration = self._registration(path, objects)
         self._command(path, "checkout", "--detach", start, "--")
-        head = start
-        stopped = None
-        unmerged = []
         self._prove_checkout(path, objects, registration)
         self._require_clean(path)
         if resolve_commit(path, "HEAD", runner=self._git) != start:
             raise _Interrupted("candidate materialization is not attributable")
-        for applied, commit in enumerate(commits):
-            pick = self._git(
-                path, "-c", "core.abbrev=40", "cherry-pick", "--strategy=ort",
-                "--no-edit",
-                "--allow-empty", "--keep-redundant-commits", commit,
+        # H has exactly parent A: the native pick therefore uses precisely A,
+        # including when B has a different natural merge base with H.
+        pick = self._git(
+            path, "-c", "core.abbrev=40", "cherry-pick", "--no-commit",
+            self.identity.checkpoint,
+        )
+        self._prove_checkout(path, objects, registration)
+        if resolve_commit(path, "HEAD", runner=self._git) != start:
+            raise _Interrupted("aggregate application is not attributable")
+        unmerged = self._command(path, "ls-files", "--unmerged", "-z").split("\0")[:-1]
+        marker = self._marker(path)
+        if marker not in {None, self.identity.checkpoint}:
+            raise _Interrupted("aggregate application has a foreign conflict marker")
+        if pick.returncode not in (0, 1) or bool(pick.returncode) != bool(unmerged):
+            raise _Interrupted(f"unproved aggregate application: {pick.stderr.strip()}")
+        tree = None if unmerged else self._staged_tree(path)
+        head = start
+        if tree is not None and tree != self._tree(self.source, start):
+            head = self._commit_object(
+                path, tree, "Native exact aggregate reconciliation.", write=True,
             )
-            self._prove_checkout(path, objects, registration)
-            after = resolve_commit(path, "HEAD", runner=self._git)
-            if pick.returncode:
-                unmerged = self._command(path, "ls-files", "--unmerged", "-z")
-                unmerged = unmerged.split("\0")[:-1]
-                if (after == head and self._marker(path) == commit
-                        and unmerged):
-                    stopped = applied
-                    break
-                raise _Interrupted(f"unproved cherry-pick: {pick.stderr.strip()}")
-            if (
-                after is None
-                or not pick.stdout.startswith(f"[detached HEAD {after}] ")
-                or commit_parents(path, after, runner=self._git) != (head,)
-            ):
-                raise _Interrupted("mechanical checkpoint is not attributable")
+            self._command(path, "update-ref", "--no-deref", "HEAD", head, start)
+            if resolve_commit(path, "HEAD", runner=self._git) != head:
+                raise _Interrupted("aggregate result HEAD is not attributable")
             self._require_clean(path)
-            head = after
         return {"path": path.name, "registration": registration, "start": start,
-                "head": head, "stop": stopped,
-                "unmerged": unmerged}
+                "head": head, "base": self.identity.original_base,
+                "tree": tree, "marker": marker, "unmerged": unmerged}
 
     def _advance(
-        self, directory: Path, commits: tuple[str, ...], start: str,
+        self, directory: Path, aggregate: bool, start: str,
         objects: Path, *, prepare: bool,
     ) -> _Progress:
-        offset = 0
-        expected = {"objects"}
-        for segment in range(len(commits) + 1):
-            outcome = directory / f"{segment}.outcome.json"
-            approval = directory / f"{segment}.approval.json"
-            result = _receipt(outcome)
-            if result is None:
-                if not prepare:
-                    raise _Unsafe("candidate has no matching outcome evidence")
-                result = self._materialize(directory, objects, start, commits[offset:])
-                _publish(outcome, result)
-            name = result.get("path")
-            head = result.get("head")
-            if (
-                not isinstance(name, str)
+        result = self._read_fact("outcome")
+        if result is None:
+            if not prepare:
+                raise _Unsafe("candidate has no matching outcome evidence")
+            result = self._materialize(directory, objects, start)
+            self._write_fact("outcome", result)
+        name = result.get("path")
+        if (not aggregate or not isinstance(name, str)
                 or not re.fullmatch(r"candidate-[a-z0-9_]+", name)
-                or not isinstance(head, str) or not _OID.fullmatch(head)
-                or result.get("start") != start or "stop" not in result
-            ):
-                raise _Unsafe("invalid candidate outcome evidence")
-            path = directory / name
-            expected.update((outcome.name, name))
-            self._prove_checkout(path, objects, result.get("registration"))
-            if resolve_commit(path, "HEAD", runner=self._git) != head:
+                or not isinstance(result.get("head"), str)
+                or not _OID.fullmatch(result["head"])
+                or result.get("start") != start
+                or result.get("base") != self.identity.original_base):
+            raise _Unsafe("invalid aggregate outcome evidence")
+        path = directory / name
+        expected = {"objects", name}
+        self._prove_checkout(path, objects, result.get("registration"))
+        observed_head = resolve_commit(path, "HEAD", runner=self._git)
+        if self._marker(path) != result.get("marker"):
+            raise _Unsafe("candidate no longer matches the recorded conflict")
+        unmerged = result.get("unmerged")
+        if not isinstance(unmerged, list) or any(
+            not isinstance(entry, str) or not re.fullmatch(
+                r"[0-7]{6} [0-9a-f]{40} [123]\t.+", entry, re.DOTALL,
+            ) for entry in unmerged
+        ):
+            raise _Unsafe("invalid original conflict paths")
+        conflict = TransferConflict(
+            self.identity, path, tuple(unmerged),
+        )
+        target_tree = self._tree(self.source, start)
+        if not unmerged:
+            head, tree = result["head"], result.get("tree")
+            if observed_head != head or self._tree(path, head) != tree:
+                raise _Unsafe("candidate no longer matches its recorded HEAD/tree")
+            self._require_clean(path)
+            effect = (TransferEffect.TARGET_TREE_UNCHANGED if tree == target_tree
+                      else TransferEffect.CHANGED)
+            return TransferReady(
+                self.identity, path, head, tree, effect, False,
+            ), directory, expected
+        plan = self._read_fact("resolution")
+        if plan is None:
+            if observed_head != start or result["head"] != start:
                 raise _Unsafe("candidate no longer matches its recorded HEAD")
-            stop = result["stop"]
-            if stop is None:
-                self._require_clean(path)
-                tree = self._tree(path, head)
-                target_tree = self._tree(self.source, self.identity.target)
-                effect = (TransferEffect.TARGET_TREE_UNCHANGED if tree == target_tree
-                          else TransferEffect.CHANGED)
-                ready = TransferReady(
-                    self.identity, path, head, tree, effect, segment != 0,
-                )
-                return ready, directory, expected
-            if type(stop) is not int or not 0 <= stop < len(commits) - offset:
-                raise _Unsafe("invalid candidate conflict step")
-            step = offset + stop
-            unmerged = result.get("unmerged")
-            if not isinstance(unmerged, list) or not unmerged or any(
-                not isinstance(entry, str) or not re.fullmatch(
-                    r"[0-7]{6} [0-9a-f]{40} [123]\t.+", entry, re.DOTALL,
-                ) for entry in unmerged
-            ):
-                raise _Unsafe("invalid original conflict paths")
-            conflict = TransferConflict(
-                self.identity, path, step, head, commits[step], tuple(unmerged),
-            )
-            if self._marker(path) != conflict.source_commit:
-                raise _Unsafe("candidate no longer matches the recorded conflict")
-            plan = _receipt(approval)
-            if plan is None:
-                return conflict, approval, expected
-            expected.add(approval.name)
-            offset = step + 1
-            # Once the next segment is published it already retains the parent.
-            write = prepare and not (directory / f"{segment + 1}.outcome.json").exists()
-            start = self._resolution_commit(conflict, plan, write=write)
-        raise _Unsafe("candidate progress exceeds the admitted series")
+            return conflict, directory, expected
+        tree = plan.get("tree")
+        head = self._resolution_commit(
+            conflict, plan,
+            write=prepare and observed_head == start and tree != target_tree,
+            settled=observed_head != start,
+        )
+        effect = (TransferEffect.TARGET_TREE_UNCHANGED if tree == target_tree
+                  else TransferEffect.CHANGED)
+        if tree == target_tree:
+            head = start
+        elif resolve_commit(path, head, runner=self._git) != head:
+            raise _Unsafe("aggregate result object has not been settled")
+        if observed_head not in {start, head}:
+            raise _Unsafe("candidate no longer matches its authorized HEAD")
+        if observed_head != head:
+            if not prepare:
+                raise _Unsafe("authorized result HEAD has not been settled")
+            self._command(path, "update-ref", "--no-deref", "HEAD", head, start)
+            self._require_authorized_tree(path, tree)
+        return TransferReady(
+            self.identity, path, head, tree, effect, bool(unmerged),
+        ), directory, expected
 
-    def _check_conflict(self, conflict: TransferConflict) -> Path:
-        current, approval, _ = self._observe(prepare=False)
-        if current != conflict or approval is None:
+    def _check_conflict(self, conflict: TransferConflict) -> None:
+        current, _, _ = self._observe(prepare=False)
+        if current != conflict:
             raise _Unsafe("resolution authorization is stale or for another attempt")
-        return approval
 
     def _staged_tree(self, path: Path) -> str:
         if self._command(path, "ls-files", "--unmerged", "-z"):
@@ -615,31 +610,39 @@ class ImplementationTransfer:
 
     def _resolution_commit(
         self, conflict: TransferConflict, plan: dict, *, write: bool,
+        settled: bool = False,
     ) -> str:
         tree, justification = plan.get("tree"), plan.get("justification")
         if (not isinstance(tree, str) or not _OID.fullmatch(tree)
                 or not isinstance(justification, str) or not justification.strip()):
             raise _Unsafe("invalid resolution authorization evidence")
-        self._require_authorized_tree(conflict.path, tree)
+        if settled:
+            if self._status(conflict.path) or self._tree(conflict.path, "HEAD") != tree:
+                raise _Interrupted("authorized resolution changed; candidate retained")
+        else:
+            self._require_authorized_tree(conflict.path, tree)
         source = plan.get("source_digest")
         if source is not None and source_resolution_digest(conflict.path) != source:
             raise _Interrupted("authorized source changed; candidate retained")
-        content = (
-            f"tree {tree}\nparent {conflict.parent}\n"
-            "author Devlegate Transfer <transfer@devlegate.invalid> 0 +0000\n"
-            "committer Devlegate Transfer <transfer@devlegate.invalid> 0 +0000\n\n"
-            f"Resolve transfer of {conflict.source_commit}\n\n"
-            f"{justification}\n\nTransfer-Attempt: {self.identity.attempt}\n"
-        )
-        # No ref, HEAD, index or sequencer update: the next scratch checkout
-        # takes this exact object as parent. A lost write can repeat safely.
-        head = self._command(
-            conflict.path, "hash-object", *(("-w",) if write else ()),
-            "-t", "commit", "--stdin", input_text=content,
-        ).strip()
+        head = self._commit_object(conflict.path, tree, justification, write=write)
         if write:
             self._require_authorized_tree(conflict.path, tree)
         return head
+
+    def _commit_object(self, path, tree, justification, *, write):
+        content = (
+            f"tree {tree}\nparent {self.identity.target}\n"
+            "author Devlegate Transfer <transfer@devlegate.invalid> 0 +0000\n"
+            "committer Devlegate Transfer <transfer@devlegate.invalid> 0 +0000\n\n"
+            f"Reconcile aggregate {self.identity.checkpoint}\n\n"
+            f"{justification}\n\nTransfer-Attempt: {self.identity.attempt}\n"
+        )
+        # Object formation is deterministic. The owner then roots the exact result
+        # by an expected-old HEAD update, without another checkout or source edit.
+        return self._command(
+            path, "hash-object", *(("-w",) if write else ()),
+            "-t", "commit", "--stdin", input_text=content,
+        ).strip()
 
     def _require_authorized_tree(self, path: Path, tree: str) -> None:
         try:
@@ -684,9 +687,9 @@ class ImplementationTransfer:
                 # Re-prove on retries before moving a still-visible checkout.
                 bound = self._directory(evidence)
                 objects = Path(_read(self.intent)["binding"]["objects"])
-                commits, start, _ = self._inputs()
+                aggregate, start, _ = self._inputs()
                 result, _, _ = self._advance(
-                    bound, commits, start, objects, prepare=False,
+                    bound, aggregate, start, objects, prepare=False,
                 )
                 entries = sorted(p.name for p in bound.iterdir())
                 if (result != ready or entries != evidence["entries"]

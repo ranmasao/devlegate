@@ -7,10 +7,7 @@ from pathlib import Path
 import pytest
 
 from devlegate.execution_workspace import WorkspaceInspection
-from devlegate.reconciliation import (
-    prove_linear_lineage,
-    same_parent_replacement,
-)
+from devlegate.reconciliation import same_parent_replacement
 from devlegate.recovery import (
     classify_stage,
     classify_stranded_execution,
@@ -61,11 +58,7 @@ def test_recovery_binding_fails_closed_for_worker_or_result_ownership():
         validate_execution_binding(state, ticket_id="TASK-1", require_pre_worker=True)
 
 
-def test_lineage_proofs_reject_merges():
-    parents = {"a": ("root",), "b": ("a",), "merge": ("a", "other")}
-    proof = prove_linear_lineage("root", ["a", "b"], parents)
-    assert proof.valid
-    assert not prove_linear_lineage("root", ["merge"], parents).valid
+def test_same_parent_replacement_requires_exact_parent_observation():
     assert same_parent_replacement("a", "replacement", {"a": ("root",)}) is False
 
 

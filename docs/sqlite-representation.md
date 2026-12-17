@@ -2,7 +2,21 @@
 
 Resource-generation schema details below are historical through schema 14.
 Schema 16's cycle workspace and installation relations are described in the
-[current inventory](cycle-workspace-work.md). No schema migration is supplied.
+[cycle inventory](cycle-workspace-work.md). Schema 18 adds the bounded aggregate
+computation facts described in [implementation transfer](implementation-transfer.md):
+`transfer_aggregate` (attempt PK/FK, base, checkout, config digest, tree, HEAD,
+marker), `transfer_unmerged` (attempt FK, path/stage PK, mode, object ID) and
+`transfer_resolution` (attempt PK/FK, tree, justification, source digest).
+`ImplementationTransfer` produces/reads these through `TransferTransaction` and
+the existing `SQLiteRuntimeStore` owner transactions. SQL retains immutable
+rows with UPDATE/DELETE refusal, native stage and scalar length checks. The
+writer atomically publishes outcome plus entries, checks owner revision/current
+cycle/custody/latest installation and exact admitted bases, and allows one exact
+resolution only for an existing conflict. Git/source/assignment checks remain
+independent. Historical rows survive installation, release and explicit disposal;
+they do not authorize a new attempt. The lost-outcome/decision regression in
+`test_rework_handoff.py` inspects real rows, FK integrity, immutable refusal and
+restart through fresh validation. No schema migration is supplied.
 
 This is the current bounded conformance audit, rebaselined on the integrated
 resource-authorization relation. The earlier

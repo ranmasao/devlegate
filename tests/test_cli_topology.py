@@ -1929,7 +1929,9 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
                     "source_digest": payload["candidate_digest"],
                 }
                 assert crashed["mutable_receipts"]["confirm-rework"]["accepted"]
-                assert not list(candidate.parent.glob("*.approval.json"))
+                assert engine._runtime_store.transfer_fact(
+                    conflict["identity"]["attempt"], "resolution",
+                ) is None
                 assert git(source, "rev-parse", "HEAD").stdout.strip() == (
                     report.workspace_head
                 )
@@ -1953,7 +1955,9 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
                             "candidate_digest": confirmation["source_digest"],
                         }, mutable=True, request_id=confirmation["request_id"],
                     ) == {"accepted": True, "ticket_id": "T-1"}
-                    assert not list(candidate.parent.glob("*.approval.json"))
+                    assert engine._runtime_store.transfer_fact(
+                        conflict["identity"]["attempt"], "resolution",
+                    ) is None
                     assert len(attempts.read_text().splitlines()) == 2
                 finally:
                     gate.touch()

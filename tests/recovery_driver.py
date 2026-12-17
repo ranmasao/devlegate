@@ -184,16 +184,16 @@ def main() -> int:
 
         engine._git_runtime = git
     elif point == "transfer_candidate":
-        from devlegate import implementation_transfer
+        from devlegate.runtime_store import SQLiteRuntimeStore
 
-        original_outcome = implementation_transfer._publish
+        original_outcome = SQLiteRuntimeStore.record_transfer_fact
 
-        def outcome(path, value):
-            original_outcome(path, value)
-            if path.name.endswith(".outcome.json"):
+        def outcome(store, attempt, kind, value, **kwargs):
+            original_outcome(store, attempt, kind, value, **kwargs)
+            if kind == "outcome":
                 crash()
 
-        implementation_transfer._publish = outcome
+        SQLiteRuntimeStore.record_transfer_fact = outcome
     elif point in {"transfer_install_intent", "transfer_custody"}:
         from devlegate.runtime_store import SQLiteRuntimeStore
 
