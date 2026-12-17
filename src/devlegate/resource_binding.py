@@ -686,6 +686,10 @@ class ResourceBinding:
                 f"aggregate formation {formation.stage}; preserve native files/index; "
                 "explicit disposition required", local_proved=True,
             )
+        self._require_operations_settled()
+        return formation
+
+    def _require_operations_settled(self) -> None:
         for _sequence, operation, path in self._attempts():
             try:
                 self._receipt(path)
@@ -694,7 +698,6 @@ class ResourceBinding:
                     f"{operation} effect is uncertain: independent receipt missing",
                     local_proved=True,
                 ) from error
-        return formation
 
     def begin_operation(self, operation: str, details: dict[str, object]) -> None:
         """Reserve a unique stage; never reuse or overwrite an uncertain attempt."""
@@ -906,6 +909,8 @@ class ResourceBinding:
                 "checkpoint outcome is unproven: independent receipt missing",
                 local_proved=True,
             )
+        if formation.purpose != "review":
+            raise UnprovenResource("forced preservation is not a reviewed checkpoint")
         receipt = {"before": formation.start, "after": formation.after}
         if receipt.get("after") != head or (
             before is not None and receipt.get("before") != before
@@ -1115,6 +1120,54 @@ class ResourceBinding:
             raise ExecutionWorkspaceError(
                 "local execution ref differs from independent generation receipt"
             )
+        return workspace
+
+    def observe_disposition(self) -> ExecutionWorkspace:
+        """Observe an exact retired native cut for explicit RESET only.
+
+        This grants no formation/retry/publication permission. The reset owner
+        journals the observed head before removal; uncertain commit admission is
+        never cleared or reused by a successor execution.
+        """
+        formation = self.store(self.manager).formation(self.intent["execution_id"])
+        if formation is not None:
+            self.require_worker_retirement()
+        self._require_operations_settled()
+        workspace = self._observe_local(
+            clean=False, read_only=True, dirty_submodules=True,
+        )
+        if formation is None or formation.stage == "completed":
+            if workspace.head != self._head_for_formation(formation):
+                raise UnprovenResource(
+                    "disposition source differs from settled evidence"
+                )
+            return workspace
+        start = self.operation_receipt("worker").get("start")
+        if formation.start != start or formation.base != self.intent["base"]:
+            raise UnprovenResource(
+                "disposition formation differs from worker admission"
+            )
+        allowed = {formation.start}
+        if formation.target is not None:
+            allowed.add(formation.target)
+        if formation.after is not None:
+            allowed = {formation.after}
+        if workspace.head not in allowed:
+            # A commit whose return was lost can be disposed only if the exact
+            # admitted source, message and single parent identify its native cut.
+            git = self.manager._runner
+            if (formation.stage != "commit-admitted"
+                    or git(workspace.path, "show", "-s", "--format=%P",
+                           workspace.head).stdout.strip() != formation.base
+                    or git(workspace.path, "show", "-s", "--format=%B",
+                           workspace.head).stdout.rstrip("\n")
+                    != formation.message.rstrip("\n")
+                    or git(workspace.path, "rev-parse", "HEAD^{tree}").stdout.strip()
+                    != formation.source_tree):
+                raise UnprovenResource(
+                    "uncertain formation has foreign or unattributable HEAD; "
+                    "preserve source"
+                )
         return workspace
 
     def _expected_head(self) -> object:

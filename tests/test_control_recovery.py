@@ -680,33 +680,6 @@ def test_execution_start_head_is_persisted_before_worker(tmp_path, monkeypatch):
     assert run_test_iteration(devlegate) == 1
     assert state_payload(state)["phase"] == "idle"
 
-def test_checkpoint_rejects_worker_created_history_and_preserves_it(tmp_path):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    control = next((state / "worktrees").glob("*/control"))
-    base = git(working, "rev-parse", "HEAD").stdout.strip()
-    manager = ExecutionWorkspaceManager(
-        working, state / "worktrees" / next(state.glob("worktrees/*")).name, "T-1"
-    )
-    from resource_helpers import materialize_worktree
-
-    workspace = materialize_worktree(manager, base)
-    (workspace.path / "worker-commit.txt").write_text("worker history\n")
-    git(workspace.path, "add", "worker-commit.txt")
-    git(workspace.path, "commit", "-m", "worker-owned commit")
-    worker_head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-
-    with pytest.raises(ExecutionWorkspaceError, match="history changed"):
-        manager.checkpoint(workspace, "attempt-1")
-
-    assert git(workspace.path, "rev-parse", "HEAD").stdout.strip() == worker_head
-    assert (workspace.path / "worker-commit.txt").read_text() == "worker history\n"
-    assert (
-        "Devlegate checkpoint"
-        not in git(workspace.path, "log", "-1", "--pretty=%s").stdout
-    )
-    assert not (control / "executions").exists()
-
 def test_worker_created_commit_cannot_reach_lifecycle_or_publication(
     tmp_path, monkeypatch
 ):
@@ -1915,6 +1888,14 @@ def test_engine_reconciliation_and_update_base_resumes(tmp_path, monkeypatch):
     prompts = []
 
     def resumed_worker(workspace, prompt, *, revisions, **_kwargs):
+        import os
+        from test_change_channel import exchange
+
+        # This fixture supplies the worker at the supervisor seam; authorize its
+        # exact in-process PID while exercising the actual AF_UNIX channel.
+        monkeypatch.setattr(revisions, "authorized", lambda pid: pid == os.getpid())
+        request = {"operation": "revisions", "token": revisions.token}
+        assert exchange(revisions, request)["status"] == "OK"
         resumed_ids.append(resumed._state["execution_id"])
         prompts.append(prompt)
         assert revisions.namespace.resolve("HEAD").identity == (
@@ -2131,7 +2112,18 @@ def test_zero_delta_retry_replay_does_not_double_admit(
     restarted = Devlegate(config)
     calls = []
 
-    def fresh_worker(_workspace, _prompt, **_kwargs):
+    def fresh_worker(_workspace, _prompt, *, revisions, **_kwargs):
+        import os
+        from test_change_channel import exchange
+
+        monkeypatch.setattr(revisions, "authorized", lambda pid: pid == os.getpid())
+        inventory = exchange(revisions, {
+            "operation": "revisions", "token": revisions.token,
+        })
+        assert inventory["status"] == "OK"
+        assert inventory["checkpoint_count"] == 0
+        assert exchange(revisions, {"operation": "changes", "token": revisions.token,
+                                    "from": "HEAD", "to": "WORKTREE"})["records"] == []
         calls.append(restarted._state["execution_id"])
         return WorkerRunResult(
             0, None, WorkerClaim("blocked", "rechecked", (), ()), None

@@ -50,9 +50,7 @@ def _require_discardable_generation(binding):
     boundaries and Git admin locks are uncertainties, not ordinary source edits.
     """
     manager = binding.manager
-    workspace = binding.require_local(
-        clean=False, read_only=True, dirty_submodules=True,
-    )
+    workspace = binding.observe_disposition()
     admin = binding._validate_local_identity()
     allowed_gitfiles = {manager.path / ".git"}
 
@@ -164,7 +162,9 @@ def retire_ticket_generation(owner, binding):
             return
         binding.require_current(retiring=True)
         binding.retire_custody()
-        binding._require_settled()
+        # RESET is an explicit discard of the observed native cut, not settlement
+        # of an uncertain commit or permission to invoke its hooks again.
+        binding._require_operations_settled()
         if binding.is_unlaunched_transfer():
             reconciliation = owner._state.get("reconciliation") or {}
             binding.require_unlaunched_install(
@@ -179,7 +179,6 @@ def retire_ticket_generation(owner, binding):
         manager = binding.manager
         if not journal:
             workspace = _require_discardable_generation(binding)
-            binding.require_ref(workspace.head)
             reconciliation = owner._state.get("reconciliation")
             if reconciliation is not None and (
                 (reconciliation.get("resumed_execution_id")
@@ -235,9 +234,15 @@ def retire_ticket_generation(owner, binding):
             raise ValueError("reset retired worktree reappeared")
         elif stage == "local-pending":
             if local is not None:
-                binding.require_ref(local)
                 _apply_retirement_effect(owner, binding, "local", local)
                 continue
+            # The exact reset journal now proves disposal of both live roots.
+            # Formation remains held evidence, never a successful checkpoint.
+            formation = binding.store(manager).formation(binding.intent["execution_id"])
+            if formation is not None:
+                from devlegate.checkpoint_formation import _release_installation_start
+
+                _release_installation_start(binding, formation)
             following = "completed"
         else:
             raise ValueError("invalid reset retirement journal")

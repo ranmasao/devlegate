@@ -38,36 +38,40 @@ def form(binding, workspace, message: str, *, retain: bool, record,
     git = manager._runner
     execution = str(binding.intent["execution_id"])
     prior = binding.store(manager).formation(execution)
+    if prior is not None and prior.stage != "completed":
+        raise ExecutionWorkspaceError(
+            f"aggregate formation {prior.stage}; commit may have run; "
+            "preserve workspace/index and inspect before explicit disposition"
+        )
+    # This immutable owner fact was just read on this uninterrupted path. Keep
+    # native occupancy/endpoint/worker observations fresh at the effect boundary,
+    # without querying the same formation again inside require_local.
+    binding.require_worker_retirement()
+    binding._require_operations_settled()
+    current = binding._observe_local(clean=prior is not None)
+    if current.head != binding._head_for_formation(prior):
+        raise ExecutionWorkspaceError("cycle ref differs from formation source")
     if prior is not None:
-        if prior.stage != "completed":
-            raise ExecutionWorkspaceError(
-                f"aggregate formation {prior.stage}; commit may have run; "
-                "preserve workspace/index and inspect before explicit disposition"
-            )
-        current = binding.require_local(clean=True)
         if (prior.start != workspace.head or prior.base != workspace.base_head
+                or prior.message != message or prior.purpose != purpose
                 or current.head != prior.after):
             raise ExecutionWorkspaceError("settled aggregate formation differs")
+        _release_installation_start(binding, prior)
         return ExecutionCheckpoint(prior.start, prior.after,
                                    prior.returncode == 0)
-    binding.require_worker_retirement()
-    current = binding.require_local(clean=False)
     if current.head != workspace.head:
         raise ExecutionWorkspaceError("worker START differs from the cycle ref")
-    # TODO: remove this hold once installation START has an independently owned
-    # temporary root through formation/retry and its last-consumer retirement.
-    # The former technical parent chain supplied that retention implicitly.
-    if (binding.intent.get("installation_attempt")
-            and current.head != workspace.base_head):
-        raise ExecutionWorkspaceError(
-            "aggregate formation after installation requires independent technical "
-            "START retention; preserving the cycle ref, files and index"
-        )
-    manager.verify_submodules(current)
+    # _observe_local already proved the native checkout and nested submodules.
     index = git(workspace.path, "write-tree").stdout.strip()
     intent = Formation(execution, current.head, workspace.base_head, index,
                        message, purpose)
     record(intent)
+    if binding.intent.get("installation_attempt") and intent.start != intent.base:
+        from devlegate.abandonment_refs import create_pin
+
+        # Installation's released scratch workspace is no longer a root. Keep
+        # its exact START until formation has its own settled native outcome.
+        create_pin(binding, _installation_ref(binding), intent.start, replay=True)
     # Staging uses the real index and normal Git normalization and attributes.
     git(workspace.path, "add", "-A")
     source = git(workspace.path, "write-tree").stdout.strip()
@@ -91,7 +95,9 @@ def form(binding, workspace, message: str, *, retain: bool, record,
         if target != after:
             git(workspace.path, "update-ref", "--no-deref", str(binding.intent["ref"]),
                 after, target)
-        record(replace(intent, stage="completed", after=after, result_tree=source))
+        settled = replace(intent, stage="completed", after=after, result_tree=source)
+        record(settled)
+        _release_installation_start(binding, settled)
         return ExecutionCheckpoint(intent.start, after, False)
     intent = replace(intent, stage="commit-admitted")
     record(intent)
@@ -111,12 +117,43 @@ def form(binding, workspace, message: str, *, retain: bool, record,
              and tree == settled_index and not status and tree != base_tree)
     if exact:
         manager.verify_submodules(replace(workspace, head=after))
-    record(replace(intent, stage="completed" if exact else "held", after=after,
-                   result_tree=tree, returncode=committed.returncode,
-                   stderr=committed.stderr))
+    settled = replace(intent, stage="completed" if exact else "held", after=after,
+                      result_tree=tree, returncode=committed.returncode,
+                      stderr=committed.stderr)
+    record(settled)
     if not exact:
         raise ExecutionWorkspaceError(
             "aggregate commit refused or returned an inconsistent result; "
             f"preserving native HEAD, files and index: {committed.stderr.strip()}"
         )
+    _release_installation_start(binding, settled)
     return ExecutionCheckpoint(intent.start, after, True)
+
+
+def _installation_ref(binding):
+    return (f"refs/devlegate/recovery/installation/{binding.manager.ticket_id}/"
+            f"{binding.intent['execution_id']}")
+
+
+def _release_installation_start(binding, formation):
+    """Retire only after START's last native formation consumer is settled.
+
+    Later publication and worker retirement consume immutable hashes/receipts,
+    not installation objects. Held formations retain the root for disposition.
+    Published H has independent candidate custody; it is never this pin.
+    """
+    if (not binding.intent.get("installation_attempt")
+            or formation.start == formation.base):
+        return
+    from devlegate.abandonment_refs import require_pin
+    from devlegate.git import resolve_ref_commit
+
+    ref = _installation_ref(binding)
+    manager = binding.manager
+    current = resolve_ref_commit(manager.repo, ref, runner=manager._runner)
+    if current is None:
+        return  # Completed-row permission also covers a lost deletion acknowledgement.
+    require_pin(binding, {"location": "local", "ref": ref, "head": formation.start})
+    binding.require_current(retiring=True)
+    manager._runner(manager.repo, "update-ref", "--no-deref", "-d", ref,
+                    formation.start)

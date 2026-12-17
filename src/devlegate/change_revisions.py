@@ -110,6 +110,7 @@ def published_checkpoint_history(
     displaced_checkpoint: tuple[str, Checkpoint] | None = None,
     after_control: str | None = None,
     sources: dict[str, ExecutionSource] | None = None,
+    report_only: frozenset[str] = frozenset(),
 ) -> RevisionNamespace:
     """Order real checkpoints by owner report publication, not Git parentage.
 
@@ -151,6 +152,9 @@ def published_checkpoint_history(
             candidates.append(displaced_checkpoint)
         checkpoints = []
         for execution, candidate in candidates:
+            if (execution in report_only
+                    and displaced_checkpoint != (execution, candidate)):
+                continue
             obj, original_base = candidate.identity, candidate.base
             if obj is None:
                 continue

@@ -71,30 +71,53 @@ def test_aggregate_return_to_base(multi_commit_rework, monkeypatch):
     assert owner._runtime_store.execution_source(current.execution_id).product_ref
 
 
-def test_installation_root_hold_preserves_native_start(
-    multi_commit_rework, monkeypatch,
-):
-    owner, _config, _prior = multi_commit_rework
+@pytest.mark.parametrize("changed", [False, True])
+def test_installation_forms_exact_aggregate(multi_commit_rework, monkeypatch, changed):
+    from devlegate import runtime
+
+    owner, config, _prior = multi_commit_rework
     handoff.advance_product(owner.repo)
     observations = []
+    roots = []
+    original = runtime._git
+
+    def observe(cwd, *args, **kwargs):
+        result = original(cwd, *args, **kwargs)
+        if (observations and cwd == Path(_prior.execution_path)
+                and args[0] == "update-ref"):
+            start = observations[0][0]
+            # --all does not walk reflogs or unreachable loose objects. Transfer
+            # scratch has already been released before worker launch.
+            assert start in git(owner.repo, "rev-list", "--all").stdout.splitlines()
+            roots.extend(git(owner.repo, "for-each-ref", "--format=%(refname)",
+                             "--points-at", start).stdout.splitlines())
+        return result
+
+    monkeypatch.setattr(runtime, "_git", observe)
 
     def worker(workspace, *_args, **_kwargs):
         observations.append((workspace.head, git(workspace.path, "write-tree").stdout))
-        (workspace.path / "third.txt").write_text("uncommitted worker WIP\n")
+        if changed:
+            (workspace.path / "third.txt").write_text("uncommitted worker WIP\n")
         return completed()
 
     monkeypatch.setattr(owner._workers, "run", worker)
-    with pytest.raises(DevlegateError, match="technical START retention"):
-        run_test_iteration(owner)
+    assert run_test_iteration(owner) == 0
     binding = owner._execution_generation_binding()
-    start, index = observations[0]
-    assert git(binding.manager.path, "rev-parse", "HEAD").stdout.strip() == start
-    assert git(binding.manager.path, "write-tree").stdout == index
-    assert (binding.manager.path / "third.txt").read_text() == (
-        "uncommitted worker WIP\n"
-    )
-    assert owner._runtime_store.formation(owner._state["execution_id"]) is None
-    assert owner._runtime_store.execution_source(owner._state["execution_id"]) is None
+    start, _index = observations[0]
+    report = read_report(owner)
+    # Technical installation is never review reuse.
+    assert report.workspace_head != start
+    assert git(binding.manager.path, "show", "-s", "--format=%P",
+               report.workspace_head).stdout.strip() == report.code_base_head
+    assert owner._runtime_store.formation(report.execution_id).start == start
+    assert roots == [f"refs/devlegate/recovery/installation/{report.ticket_id}/"
+                     f"{report.execution_id}"]
+    assert not git(owner.repo, "for-each-ref", "--format=%(refname)",
+                   "refs/devlegate/recovery/installation/").stdout
+    restarted = Devlegate(config)
+    source = restarted._runtime_store.execution_source(report.execution_id)
+    assert source.checkpoint == report.workspace_head
 
 
 @pytest.mark.parametrize("behavior", ["modify", "refuse", "inconsistent", "signing"])
@@ -150,17 +173,30 @@ def test_native_commit_policy_and_hold(tmp_path, monkeypatch, behavior):
     assert (path / "implementation.txt").read_bytes() == before
     if behavior != "signing":
         assert (path / "hook-count").read_text() == "x"
+    else:
+        # Explicit project-policy repair, not a production signing bypass.
+        git(owner.repo, "config", "--unset", "commit.gpgSign")
+    from devlegate.ticket_reset import admit, advance
+
+    admit(restarted, "T-1")
+    advance(restarted)
+    assert restarted._state["ticket_reset"]["status"] == "queued"
+    assert restarted._runtime_store.formation(execution) == formation
+    assert not path.exists()
 
 
 @pytest.mark.parametrize(
     "boundary", ["ref", "commit-before", "commit", "acknowledgement"],
 )
+@pytest.mark.parametrize("advanced", [False, True])
 def test_interrupted_aggregate_never_reinvokes_hooks(
-    multi_commit_rework, monkeypatch, boundary,
+    multi_commit_rework, monkeypatch, boundary, advanced,
 ):
     from devlegate import runtime
 
     owner, config, prior = multi_commit_rework
+    if advanced:
+        handoff.advance_product(owner.repo)
     path = Path(prior.execution_path)
     marker = path / "hook-count"
     common = Path(git(path, "rev-parse", "--git-common-dir").stdout.strip())
@@ -220,3 +256,16 @@ def test_interrupted_aggregate_never_reinvokes_hooks(
         assert not marker.exists()
     else:
         assert marker.read_text() == "x"
+    if boundary != "acknowledgement":
+        from devlegate.ticket_reset import admit, advance
+
+        admit(restarted, prior.ticket_id)
+        advance(restarted)
+        reset = restarted._state["ticket_reset"]
+        assert reset["status"] == "queued", reset["blocker"]
+        assert not path.exists()
+        assert restarted._runtime_store.formation(
+            owner._state["execution_id"],
+        ).stage != "completed"
+        assert not git(restarted.repo, "for-each-ref", "--format=%(refname)",
+                       "refs/devlegate/recovery/installation/").stdout

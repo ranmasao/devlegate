@@ -6539,14 +6539,32 @@ class ServiceEngine:
                         original = self._resolve_commit_runtime(self.repo, reference)
                         if original == reconciliation.get("displaced_checkpoint"):
                             displaced = (previous, Checkpoint(original, original_base))
+            sources = {}
+            report_only = set()
+            for report in prior:
+                publication = self._runtime_store.publication(report.execution_id)
+                if (publication is None
+                        or publication.checkpoint != report.workspace_head
+                        or publication.code_base_head != report.code_base_head
+                        or publication.control_head != report.control_head):
+                    raise RevisionUnavailable("historical report attribution differs")
+                if publication.publication_kind == "report-only":
+                    if self._runtime_store.execution_source(
+                        report.execution_id,
+                    ) is not None:
+                        raise RevisionUnavailable(
+                            "report-only source contradicts publication"
+                        )
+                    report_only.add(report.execution_id)
+                else:
+                    sources[report.execution_id] = self._require_report_source(report)
             namespace = published_checkpoint_history(
                 workspace.path, self.control_worktree, workspace.base_head,
                 workspace.head, prior, workspace.ticket_id, workspace.branch,
                 allow_replay=reconciled_replay or isinstance(rework, dict),
                 displaced_checkpoint=displaced,
                 after_control=reopening.previous if reopening else None,
-                sources={report.execution_id: self._require_report_source(report)
-                         for report in prior},
+                sources=sources, report_only=frozenset(report_only),
             )
         except (
             ExecutionReportError, ExecutionWorkspaceError, GitAncestryError,

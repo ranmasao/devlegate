@@ -424,18 +424,97 @@ def test_unavailable_local_observation_is_unproven(resources):
     assert result.state == "unproven" and result.local_state == "unproven"
 
 
-def test_repeatable_operations_do_not_reuse_uncertain_attempts(resources):
+def test_formation_does_not_reuse_uncertain_permission(resources):
+    from devlegate.checkpoint_formation import Formation
+    from devlegate.runtime_store import RuntimeStoreError
+
     binding = resources
     workspace = binding.prepare()
-    for _ in range(3):
-        binding.begin_operation("checkpoint", {"before": workspace.head})
-        binding.finish_operation("checkpoint", {"after": workspace.head})
-        binding = ResourceBinding.for_execution(binding.manager, "execution-one")
-    assert [item[1] for item in binding._attempts()] == ["checkpoint"] * 3
-    binding.begin_operation("checkpoint", {"before": workspace.head})
+    binding.begin_operation("worker", {"start": workspace.head})
+    binding.finish_operation("worker", {"group_retired": True})
+    binding.record_worker_retirement()
+    store = binding.store(binding.manager)
+    state, revision = store.observe()
+    formation = Formation(binding.intent["execution_id"], workspace.head,
+                          workspace.base_head,
+                          run_git(workspace.path, "write-tree").stdout.strip(),
+                          "one admitted commit", "review")
+    store.advance_formation(state, formation, expected_revision=revision)
     before = snapshot(binding.manager.root.parent)
     restarted = ResourceBinding.for_execution(binding.manager, "execution-one")
-    with pytest.raises(ExecutionWorkspaceError, match="receipt missing"):
-        restarted.begin_operation("checkpoint", {"before": workspace.head})
-    assert "receipt missing" in proof(restarted).reason
+    with pytest.raises(ExecutionWorkspaceError, match="formation admitted"):
+        restarted.require_local(clean=False)
+    state, revision = store.observe()
+    with pytest.raises(RuntimeStoreError):
+        store.advance_formation(state, formation, expected_revision=revision)
+    assert "formation admitted" in proof(restarted).reason
     assert snapshot(binding.manager.root.parent) == before
+
+
+def test_formation_relational_native_evidence_rolls_back_invalid_transitions(resources):
+    from devlegate.checkpoint_formation import Formation
+
+    binding = resources
+    workspace = binding.prepare()
+    binding.begin_operation("worker", {"start": workspace.head})
+    binding.finish_operation("worker", {"group_retired": True})
+    binding.record_worker_retirement()
+    store = binding.store(binding.manager)
+    tree = run_git(workspace.path, "write-tree").stdout.strip()
+    formation = Formation(binding.intent["execution_id"], workspace.head,
+                          workspace.base_head, tree, "exact native intent", "review")
+
+    def advance(value):
+        state, revision = store.observe()
+        store.advance_formation(state, value, expected_revision=revision)
+
+    def refuse(value):
+        before = store.observe()
+        with pytest.raises(RuntimeStoreError):
+            advance(value)
+        assert store.observe() == before
+        assert store.formation(formation.execution_id) == formation
+
+    advance(formation)
+    refuse(dataclasses.replace(formation, stage="returned", returncode=0, stderr=""))
+    formation = dataclasses.replace(formation, stage="staged", source_tree=tree,
+                                    target=workspace.base_head)
+    advance(formation)
+    refuse(dataclasses.replace(formation, stage="completed", after="a" * 40,
+                               result_tree=tree, returncode=0, stderr=""))
+    formation = dataclasses.replace(formation, stage="commit-admitted")
+    advance(formation)
+    refuse(dataclasses.replace(formation, stage="returned"))
+    formation = dataclasses.replace(formation, stage="returned", returncode=1,
+                                    stderr="native refusal")
+    advance(formation)
+    refuse(dataclasses.replace(formation, stage="completed", after="a" * 40,
+                               result_tree=tree))
+    formation = dataclasses.replace(formation, stage="held", after=workspace.head,
+                                    result_tree=tree)
+    advance(formation)
+    refuse(dataclasses.replace(formation, stage="returned"))
+    refuse(dataclasses.replace(formation, purpose="force"))
+
+
+def test_formation_settlement_requires_still_current_execution(resources):
+    from resource_helpers import continue_resource
+
+    from devlegate.checkpoint_formation import Formation
+
+    binding = resources
+    workspace = binding.prepare()
+    binding.begin_operation("worker", {"start": workspace.head})
+    binding.finish_operation("worker", {"group_retired": True})
+    binding.record_worker_retirement()
+    store = binding.store(binding.manager)
+    tree = run_git(workspace.path, "write-tree").stdout.strip()
+    formation = Formation(binding.intent["execution_id"], workspace.head,
+                          workspace.base_head, tree, "exact intent", "review")
+    # Admission and successor custody are independent owner transactions. An
+    # expired execution may not establish a new formation after the handoff.
+    continue_resource(binding)
+    state, revision = store.observe()
+    with pytest.raises(RuntimeStoreError, match="exclusive current execution"):
+        store.advance_formation(state, formation, expected_revision=revision)
+    assert store.formation(formation.execution_id) is None

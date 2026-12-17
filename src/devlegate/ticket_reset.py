@@ -461,6 +461,7 @@ def admit(owner, ticket_id):
         "execution_stage"
     ) not in {
         None, "worker-launch", "worker-running", "post-worker", "pre-checkpoint",
+        "checkpointing",
         "post-checkpoint", "publishing", "post-publication",
     }:
         raise ValueError("reset blocked by pending execution checkpoint/publication")

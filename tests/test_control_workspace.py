@@ -92,7 +92,7 @@ def _settled_cleanup_workspace(
     )
     # No subprocess was launched in this isolated lifecycle-effects fixture.
     binding = ResourceBinding.for_generation(manager, execution_id, generation)
-    binding.begin_operation("worker", {"before": base})
+    binding.begin_operation("worker", {"before": base, "start": workspace.head})
     binding.finish_operation("worker", {"before": base})
     binding.record_worker_retirement()
     return workspace
@@ -990,12 +990,10 @@ def test_done_published_changed_worktree_retires_without_historical_report(
         engine.repo, engine.execution_worktree_root, "T-1",
     )
     binding = ResourceBinding.for_execution(manager, "cleanup-fixture")
-    binding.begin_operation("checkpoint", {"before": base})
     workspace.path.joinpath("published.txt").write_text("published\n")
-    assert git(workspace.path, "add", "published.txt").returncode == 0
-    assert git(workspace.path, "commit", "-m", "published execution").returncode == 0
-    head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-    binding.finish_operation("checkpoint", {"before": base, "after": head})
+    from resource_helpers import form_checkpoint
+
+    head = form_checkpoint(binding).after_head
     assert (
         git(
             workspace.path,

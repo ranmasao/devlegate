@@ -4,7 +4,9 @@
 """Candidate publication through actual owner admission, checkpoint and SQLite CAS."""
 
 import json
+import os
 from dataclasses import replace
+from unittest.mock import patch
 
 import pytest
 from _control_support import Devlegate, control_fixture, git, invoke
@@ -49,6 +51,7 @@ def admit_source_consumer(owner, origin, *, failed=False, ticket="T-2",
     """Admit an independent exact source at the real owner/SQL boundary."""
     from _control_support import admit_unprepared_execution
 
+    from devlegate.checkpoint_formation import form
     from devlegate.execution_result import build_execution_report
     with owner._lock():
         admit_unprepared_execution(
@@ -58,13 +61,23 @@ def admit_source_consumer(owner, origin, *, failed=False, ticket="T-2",
         binding = owner._execution_generation_binding()
         workspace = binding.prepare()
         binding.begin_operation("worker", {"start": workspace.head})
-        git(workspace.path, "merge", "--ff-only", origin.workspace_head)
+        git(workspace.path, "read-tree", "--reset", "-u", origin.workspace_head)
         binding.finish_operation("worker", {"group_retired": True})
         binding.record_worker_retirement()
-        binding.begin_operation("checkpoint", {"before": workspace.head})
-        binding.finish_operation("checkpoint", {
-            "before": workspace.head, "after": origin.workspace_head,
-        })
+        # Reproduce the independently authorized exact source with ordinary Git,
+        # not legacy checkpoint JSON or inferred ancestry. Equal object identity
+        # does not replace either execution's admission/publication authority.
+        dates = git(owner.repo, "show", "-s", "--format=%aI%n%cI",
+                    origin.workspace_head).stdout.splitlines()
+        with patch.dict(os.environ, GIT_AUTHOR_DATE=dates[0],
+                        GIT_COMMITTER_DATE=dates[1]):
+            checkpoint = form(
+                binding, workspace,
+                git(owner.repo, "show", "-s", "--format=%B",
+                    origin.workspace_head).stdout.rstrip("\n"),
+                retain=False, record=owner._record_formation,
+            )
+        assert checkpoint.after_head == origin.workspace_head
         report = replace(build_execution_report(
             execution_id=execution, ticket_id=ticket,
             code_base_head=origin.code_base_head,
@@ -302,7 +315,9 @@ def test_owner_commits_exact_reviewable_source(tmp_path, monkeypatch, zero):
     assert git(owner.repo, "ls-remote", "origin", "refs/heads/devlegate/work/*",
                "refs/devlegate/publication/*").stdout == ""
     binding = owner._execution_generation_binding()
-    assert [name for _, name, _ in binding._attempts()] == ["worker", "checkpoint"]
+    assert [name for _, name, _ in binding._attempts()] == ["worker"]
+    formation = owner._runtime_store.formation(report.execution_id)
+    assert formation.stage == "completed" and formation.after == report.workspace_head
     assert (binding.manager.path / "implementation.txt").exists() is not zero
 
 

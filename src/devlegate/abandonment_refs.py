@@ -31,7 +31,7 @@ from devlegate.resource_binding import (
 def prefixes(target: str) -> tuple[str, ...]:
     return tuple(f"refs/devlegate/{kind}/{target}/" for kind in (
         "executions", "reconciliation", "recovery/workspace",
-        "recovery/force-retry", "recovery/operator",
+        "recovery/force-retry", "recovery/operator", "recovery/installation",
     ))
 
 
