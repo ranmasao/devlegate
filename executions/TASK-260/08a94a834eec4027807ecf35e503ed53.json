@@ -1,0 +1,32 @@
+{
+  "code_base_head": "2af22d10d30324769196eea587b9adbbb444ba14",
+  "conclusion": "completed",
+  "control_head": "94232993747042787eb201375d2ed3267ce48270",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-260",
+  "execution_id": "08a94a834eec4027807ecf35e503ed53",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-260",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-260/08a94a834eec4027807ecf35e503ed53",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-260/08a94a834eec4027807ecf35e503ed53.md",
+  "report_sha256": "b2c59c50d5582bf9b738088308e530cf2700a71085f4f53508790ac355ae22c2",
+  "resource_generation": "696b9619d38d21cde30fdeced97e88324f2022bd3a3e1a6aa41dee8360c32725",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-260",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "This narrow corrective pass changes only tests/test_control_workspace.py and tests/test_resource_binding_owner.py relative to HEAD. Schema 16, prior production corrections, and retained measurement/evidence documents are unchanged. The malformed unrelated reconciliation test now admits done-execution and publishes using its actual generation through the existing owner-backed helper; it still requires the specific reconciliation dependency identity refusal and intact sampled worktree/ref. Recovery retains both missing/altered-token cases at all three stages, with the lifecycle-specific accepted-report workspace/admission diagnostic and unchanged control ref assertion.\n\nValidation:\n1. `./dev test -q tests/test_control_workspace.py::test_workspace_cleanup_retains_candidate_for_malformed_unrelated_provenance tests/test_resource_binding_owner.py::test_recovery_refuses_missing_or_altered_report_generation` \u2014 7 passed in 33.24s.\n2. `./dev test -q tests/test_control_workspace.py::test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution tests/test_control_workspace.py::test_workspace_cleanup_retains_matching_resolved_reconciliation tests/test_control_workspace.py::test_workspace_cleanup_retains_candidate_owned_runtime_dependencies tests/test_control_workspace.py::test_workspace_cleanup_retains_published_pending_candidate_integration tests/test_control_workspace.py::test_workspace_cleanup_revalidates_ownership_before_worktree_removal tests/test_control_workspace.py::test_workspace_cleanup_revalidates_done_state_before_worktree_removal tests/test_control_workspace.py::test_workspace_cleanup_retains_candidate_for_malformed_unrelated_provenance tests/test_resource_binding_owner.py` \u2014 38 passed in 179.02s. An initial invocation of this identical group hit the tool's 120-second timeout after 22 progress dots; the complete rerun used a 600-second limit and passed.\n3. `for attempt in {1..10}; do ./dev test -q tests/test_execution_containment.py::test_durable_provider_observes_boundary_after_provider_restart || exit $?; done` \u2014 all ten independent invocations passed (13.75, 0.82, 0.63, 0.64, 0.94, 0.72, 0.67, 0.69, 0.68, 0.76 seconds). The inherited immediate-exit launch failure was not reproduced. These bounded results neither confirm nor exclude the review's monitor/PID polling race hypothesis; no deterministic task-dependent cause was demonstrated and containment implementation/tests were not edited.\n4. `./dev lint` \u2014 All checks passed across src, tests, tools.\n5. Change Explorer `check(BASE, WORKTREE)` \u2014 complete clean result, no diagnostics, no continuation pages.\n\nNo unrestricted full suite or hosted CI was run. Independent exact hosted CI remains Reviewer-owned.",
+    "summary": "Corrected the historical cleanup regression to publish exact cycle-qualified evidence through the existing admission/publication helper. Aligned lifecycle recovery expectations with the strengthened exact-source refusal while preserving the other admission diagnostics and negative assertions."
+  },
+  "workspace_head": "26c239cd1e9a495b127fb585eaa590e75f6152e1"
+}
