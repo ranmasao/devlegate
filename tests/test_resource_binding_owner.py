@@ -527,8 +527,12 @@ def test_recovery_refuses_missing_or_altered_report_generation(
         original("agent_running", pending_execution_report=pending)
     before = git(owner.repo, "rev-parse", "devlegate/control").stdout
     restarted = Devlegate(config)
-    with pytest.raises(DevlegateError,
-                       match="resource generation.*independent admission"):
+    expected = (
+        "accepted report workspace differs from admission"
+        if stage == "lifecycle"
+        else "resource generation.*independent admission"
+    )
+    with pytest.raises(DevlegateError, match=expected):
         run_test_iteration(restarted)
     assert git(owner.repo, "rev-parse", "devlegate/control").stdout == before
 

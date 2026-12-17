@@ -2566,7 +2566,12 @@ def test_workspace_cleanup_retains_candidate_for_malformed_unrelated_provenance(
     engine = Devlegate(config)
     control = next((state / "worktrees").glob("*/control"))
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
-    workspace = _settled_cleanup_workspace(engine, checkpoint)
+    manager = ExecutionWorkspaceManager(
+        engine.repo, engine.execution_worktree_root, "T-1",
+    )
+    workspace, generation = _bound_cleanup_workspace(
+        manager, control, checkpoint, "done-execution", owner=engine,
+    )
     assert (
         git(
             working,
@@ -2576,7 +2581,10 @@ def test_workspace_cleanup_retains_candidate_for_malformed_unrelated_provenance(
         ).returncode
         == 0
     )
-    _publish_done_execution(control, workspace, "T-1", checkpoint, "done-execution")
+    _publish_done_execution(
+        control, workspace, "T-1", checkpoint, "done-execution",
+        generation=generation, owner=engine,
+    )
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
