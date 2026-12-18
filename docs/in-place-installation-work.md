@@ -310,8 +310,9 @@ No new application copy, checkout reconstruction or dependency effect is present
 As before these are structural counts, not an end-to-end latency claim.
 Cumulative production delta at this continuation is +497/-90 (net +407), tests
 +532/-34 (net +498), including retained task changes and excluding documentation.
-Representative changed-dependency/attribute measurements remain unavailable
-because those effects are still refused, not implemented.
+That sample predates the changed-attribute implementation and measurement below.
+Changed-dependency measurements remain unavailable because those effects are
+still refused, not implemented.
 
 The changed-attribute continuation above uses the existing Git client and
 supported-minimum interfaces rather than introducing an attr-source fallback.
@@ -320,13 +321,146 @@ relative external filter refusal, hidden/raw overlap, loss after unpack/cache
 invalidation/conversion and actual partial conversion I/O failure. Advanced REWORK
 also exercises these effects through the actual SQLite installation/worker path,
 with original checkout administration, ignored environment bytes and historical
-source retained. Process/IPC cuts for this new effect remain to be completed.
+source retained. The real-owner exit and IPC disposition cuts below extend this
+proof beyond Python exception injection.
+
+### Attribute effect ownership, interruption and compatible Git proof
+
+`ResourceBinding.install_transfer` now enters `observe_policies` for its
+uninterrupted application region. Immutable H/C attribute files and private empty
+indexes are created once for that region; live config/info/global attributes are
+still observed at each policy boundary. This scope ends before worker authority
+is returned. It is observation scratch, not a durable witness or raw backup.
+Native unpack and targeted restore explicitly disable submodule recursion; a
+repository's `submodule.recurse=true` cannot enlarge those admitted effects.
+
+`test_attribute_installation_real_owner_exit_reopens_exact_native_cut` forks the
+owner and uses `os._exit` immediately after real native unpack, index stat-cache
+invalidation, raw conversion, or SQL settlement. There is no Python unwinding,
+scratch cleanup or synthetic SQL rollback. A new owner acquires custody and
+continues that exact attempt without another unpack, performs only still-needed
+raw conversion, settles C, and launches the exact admitted execution once. The
+test checks the original registration/admin/path identities, ignored environment
+bytes, independent historical H, and untouched operator index.
+
+Its overlap case adds unapproved raw bytes after the lost unpack acknowledgement.
+Replay holds without changing those bytes/index or admitting a worker. Actual
+Unix-socket RESET admission runs on the serialized owner, names the exact pending
+attempt and leaves the material in place until explicit disposition. A reopened
+owner then retires only that admitted slot and independently pins H and C; the
+unsettled application remains unsettled evidence. Existing native tests also
+exercise a genuine partial conversion I/O failure and exact per-path resumption.
+
+The renewed-target RESET regression separately covers an unlaunched installed
+source H followed by a second candidate C != H, including loss after the second
+ref CAS and retirement worktree/local-ref acknowledgements. Source launch absence
+remains bound to `pending.checkpoint` H, while the journal samples physical C for
+conditional deletion. It also checks the SQL-settled/progress-not-recorded cut:
+that is not `pending_application`; RESET instructs the caller to continue the
+exact transfer to record release rather than inventing unsettled application
+authority.
+
+Supported-minimum native proof used upstream Git **2.31.8** from
+`https://www.kernel.org/pub/software/scm/git/git-2.31.8.tar.xz`, archive SHA-256
+`c7a0c77fa63de669494b10a6b2a7f85d1e9ba69add501c89e035a36ded14d1d5`.
+In an external temporary build directory, build `git`, `git-submodule`,
+`git-sh-setup`, `git-sh-i18n`, `git-submodule--helper`, `git-upload-pack` and
+`git-receive-pack` with:
+
+```sh
+make -j4 CFLAGS='-O2 -std=gnu99' NO_TCLTK=YesPlease NO_GETTEXT=YesPlease \
+  NO_CURL=YesPlease NO_EXPAT=YesPlease NO_OPENSSL=YesPlease \
+  git git-submodule git-sh-setup git-sh-i18n git-submodule--helper \
+  git-upload-pack git-receive-pack
+env PATH="$GIT_231_BUILD:$PATH" GIT_EXEC_PATH="$GIT_231_BUILD" \
+  ./dev test -q tests/test_workspace_application.py --tb=short
+```
+
+All 34 native application regressions passed with that binary, including
+attributes, partial conversion, initialized unchanged dependency/raw index
+preservation with recursion configured, and the explicit nonrecursive commands.
+The old source needs `-std=gnu99` with this host's newer C compiler; its default
+C dialect rejects Git's historical `struct thread_local` identifier. This is a
+test-tool build setting, not a product compatibility path. The native application
+proof does not claim whole-service Git-2.31 coverage or changed-gitlink support.
+
+### Refreshed equivalent route and attribute-effect sample
+
+Use the four-route command above plus
+`test_reviewed_route_effect_measurement[advanced-base-attributes]`. Serial
+Git 2.56.1 / Python 3.14.10 samples after the owner policy scope and explicit
+nonrecursive commands (attribute row refreshed after sharing its initial policy
+and conversion-scope scratch):
+
+| Metric | Unchanged | Changed | Net-zero | Resolved | Changed attributes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Whole-route Git commands | 601 | 601 | 561 | 835 | 699 |
+| Local reads / mutations | 548 / 30 | 548 / 30 | 512 / 28 | 764 / 41 | 640 / 36 |
+| Remote reads / writes | 20 / 3 | 20 / 3 | 19 / 2 | 27 / 3 | 20 / 3 |
+| Whole-route elapsed seconds | 5.169 | 5.750 | 5.264 | 6.895 | 5.603 |
+| Installation local reads / mutations / remote reads | 120 / 4 / 5 | 120 / 4 / 5 | 120 / 4 / 5 | 125 / 4 / 5 | 212 / 10 / 5 |
+| Installation Git elapsed seconds | .299 | .343 | .316 | .362 | .484 |
+
+Ordinary application counts and all prior phase SQL/row/fsync counts remain
+unchanged. The changed-attribute fixture changes root policy for unchanged worker
+blobs. Its additional 92 local reads and six mutations are confined to
+installation: enumeration/conversion of immutable attribute scope, four scratch
+empty-index creations, one targeted stat-cache invalidation and one targeted
+restore. The ordinary two-tree unpack and expected-old cycle-ref CAS remain;
+there is no worktree removal/addition, dependency initialization or full copy.
+The four scratch creations comprise shared H/C policy enumeration/conversion-scope
+comparison and the owner-region H/C policy storage. Repeated current conversion
+observations still have concrete preservation/postcondition consumers; no generic
+cache suppresses them across effects or restarts.
+
+Attribute installation has the same 30 read-only / three writable SQL connections,
+29 schema checks, three changed rows, zero Python fsyncs and statement counts as
+ordinary installation (execute: PRAGMA 101, SELECT 174, BEGIN 19, UPDATE 3;
+trace: PRAGMA 29, SELECT 174, BEGIN 19, COMMIT 5, UPDATE 6, ROLLBACK 2).
+Its whole-route SQL matches the ordinary unchanged case: 354/27 connections,
+362 validations, 49 changed rows and 52 Python fsyncs. Computation/import,
+retention/release, lifecycle and test-observation phases match the ordinary
+case above. Warm startup remains two local reads, SQL 2/1, three validations,
+no changed rows/fsyncs (.014–.024 seconds); background remains 28 local/two remote
+reads, SQL 5/1, three validations, one row and no Python fsyncs (.141–.179 seconds).
+These are equivalent effect counts, not a latency or changed-dependency claim.
+Cumulative source delta against the admitted base at this sample is production
++861/-92 (net +769), tests +1095/-37 (net +1058), excluding documentation.
+The additional native proof obligations increase code; no source-size
+simplification is claimed.
+
+### Changed-dependency continuation boundary
+
+The unconditional changed-gitlink gate remains an unfinished requirement, not a
+scope decision that those transitions are inherently unsupported. The actual
+production readers impose these additional obligations before enabling them:
+
+- An outer H/C ref does not retain gitlink commit objects. Required nested H/C
+  roots must remain independently reachable through interruption, historical
+  source packaging, forced retry and actual terminal retirement; a nested HEAD
+  inside an admin directory later removed by worktree retirement is insufficient.
+- `ResourceBinding._observe_local` calls recursive `_verify_submodules` against
+  the current physical superproject HEAD. A legitimate nested-C / outer-H cut
+  would currently refuse before reaching application replay. Replace this with
+  affected-only, attempt-bound native observations while retaining the existing
+  proofs for unchanged initialized dependencies.
+- `clean_reset._require_discardable_generation` derives module names and admitted
+  admin paths from physical `HEAD:.gitmodules` recursively. Add/remove/rename and
+  nested ref cuts need exact admitted H/C dependency effects, not a blanket
+  relaxed admin scan or deletion permission from a pending outer attempt.
+- `tools.ticket_source.prepare_submodules` obtains historical objects from
+  `modules/<committed-name>` when no live checkout is selected. Carry actual
+  independently retained nested roots through this reader and terminal cleanup;
+  merely leaving roots in candidate scratch does not meet its contract.
+
+No changed-dependency materialization or dependency-specific measurement is
+claimed by this continuation. It requires typed attempt facts, independent roots
+and observe-before-resume at each nested/index/ref cut before the gate can be
+removed safely.
 
 - Replace the changed-gitlink refusal with bounded changed/add/remove/rename
   dependency materialization, independent required roots and attempt-scoped
   typed recovery facts. Do not recursively replace dirty/occupied dependencies.
-- Complete changed-attribute process/IPC interruption/disposition proof and
-  independently exercise the supported-minimum Git binary where available.
 - Extend the now bounded explicit RESET contract to changed-dependency effects
   when their application facts are implemented; complete other affected
   disposal/status/inspection/source-packaging consumers.

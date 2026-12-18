@@ -472,3 +472,47 @@ def test_ignorestat_policy_refuses_before_native_effect(application):
         native.apply(native.identity())
     assert (admin / "index").read_bytes() == index
     assert (path / "changed").read_bytes() == b"old\n"
+
+
+def test_native_scope_excludes_unchanged_dependency_even_with_recurse_policy(
+    application, tmp_path,
+):
+    repo, original, _admin, _before, _after = application
+    dependency = tmp_path / "dependency"
+    dependency.mkdir()
+    run_git(dependency, "init", "-b", "main")
+    run_git(dependency, "config", "user.name", "Dependency Test")
+    run_git(dependency, "config", "user.email", "dependency@example.test")
+    (dependency / "content").write_bytes(b"dependency bytes\n")
+    (dependency / ".gitignore").write_text("cache\n")
+    run_git(dependency, "add", ".")
+    run_git(dependency, "commit", "-m", "dependency")
+    run_git(repo, "-c", "protocol.file.allow=always", "submodule", "add",
+            str(dependency), "dependency")
+    run_git(repo, "commit", "-am", "H with dependency")
+    before = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    path = original.with_name("dependency-cycle")
+    run_git(repo, "worktree", "add", "-b", "dependency-cycle", str(path), before)
+    run_git(path, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+    admin = Path(run_git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    (repo / "changed").write_text("new product material\n")
+    run_git(repo, "commit", "-am", "C with unchanged dependency")
+    after = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    nested = path / "dependency"
+    nested_admin = Path(run_git(nested, "rev-parse",
+                               "--absolute-git-dir").stdout.strip())
+    run_git(nested, "update-index", "--assume-unchanged", "content")
+    (nested / "content").write_bytes(b"operator raw dependency bytes\x00\xff")
+    (nested / "cache").write_bytes(b"ignored dependency environment\x00\xff")
+    index = (nested_admin / "index").read_bytes()
+    head = (nested_admin / "HEAD").read_bytes()
+    inode = (nested / "content").stat().st_ino
+    run_git(path, "config", "submodule.recurse", "true")
+    native = NativeApplication(path, admin, before, after, runner=run_git)
+    native.apply(native.identity())
+    assert native.state() == "after"
+    assert (nested / "content").read_bytes() == b"operator raw dependency bytes\x00\xff"
+    assert (nested / "cache").read_bytes() == b"ignored dependency environment\x00\xff"
+    assert (nested_admin / "index").read_bytes() == index
+    assert (nested_admin / "HEAD").read_bytes() == head
+    assert (nested / "content").stat().st_ino == inode

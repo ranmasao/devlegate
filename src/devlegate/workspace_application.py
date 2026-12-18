@@ -77,12 +77,12 @@ class NativeApplication:
                                  if entry.mode in {"100644", "100755"} and any(
                                      scope == "." or name.startswith(scope + "/")
                                      for scope in scopes)})
-            old_policy = self._attributes_at(before, candidates)
-            new_policy = self._attributes_at(after, candidates)
             with (
                 self._conversion(before, candidates) as old_conversion,
                 self._conversion(after, candidates) as new_conversion,
             ):
+                old_policy = self._attributes(old_conversion, candidates)
+                new_policy = self._attributes(new_conversion, candidates)
                 for name in candidates:
                     entry = self.attribute_trees[after].get(name)
                     if (old_policy[name] == new_policy[name] or entry is None
@@ -143,7 +143,8 @@ class NativeApplication:
         if commit in self._policy_storage and (names is None or names == self.names):
             yield self._policy_runner(*self._policy_storage[commit])
             return
-        with self._policy_files(commit, self.names if names is None else names) as files:
+        scope = self.names if names is None else names
+        with self._policy_files(commit, scope) as files:
             yield self._policy_runner(*files)
 
     @contextmanager
@@ -175,7 +176,8 @@ class NativeApplication:
             value = attributes_file.stdout.removesuffix("\0")
             if value:
                 filename = Path(value)
-                value = str(filename if filename.is_absolute() else self.path / filename)
+                value = str(filename if filename.is_absolute()
+                            else self.path / filename)
             external = ["-c", f"core.attributesFile={value}"]
 
         def observe(*args, **kwargs):
@@ -433,7 +435,8 @@ class NativeApplication:
         if state == "after":
             return
         if state == "before":
-            result = self.git("read-tree", "-m", "-u", self.before, self.after,
+            result = self.git("read-tree", "--no-recurse-submodules", "-m", "-u",
+                              self.before, self.after,
                               check=False)
             if result.returncode:
                 raise ApplicationHold(
@@ -461,7 +464,8 @@ class NativeApplication:
                     f"{self.new[n].mode} {self.new[n].object_id}\t{n}\0"
                     for n in remaining
                 ))
-                result = self.git("restore", "--worktree", "--source", self.after,
+                result = self.git("restore", "--no-recurse-submodules", "--worktree",
+                                  "--source", self.after,
                                   "--pathspec-from-file=-", "--pathspec-file-nul",
                                   input_text="".join(n + "\0" for n in remaining),
                                   check=False)

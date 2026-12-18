@@ -991,6 +991,19 @@ class ResourceBinding:
             raise UnprovenResource("transfer conditional ref has foreign/unknown value")
         application = NativeApplication(manager.path, self._admin(), checkpoint,
                                         candidate, runner=manager._runner)
+        with application.observe_policies():
+            return self._apply_transfer(
+                application, candidate, checkpoint, current, admitted_candidate,
+                applied, require_current,
+            )
+
+    def _apply_transfer(
+        self, application, candidate, checkpoint, current, admitted_candidate,
+        applied, require_current,
+    ) -> ExecutionWorkspace:
+        """Apply under the caller's uninterrupted owner/policy observation scope."""
+        manager = self.manager
+        ref = str(self.intent["ref"])
         if admitted_candidate is None:
             admitted = application.identity()
             if current != checkpoint or application.state() not in {"before", "after"}:

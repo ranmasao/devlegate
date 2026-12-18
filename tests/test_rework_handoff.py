@@ -5,10 +5,12 @@
 
 import copy
 import json
+import multiprocessing
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -132,6 +134,167 @@ def test_advanced_rework_changed_attributes_preserves_cycle_material(
                f"refs/devlegate/recovery/workspace/T-1/{reviewed.execution_id}"
                ).stdout.strip() == reviewed.workspace_head
     assert reviewed in ExecutionReportStore(owner.control_worktree).list("T-1")
+
+
+@pytest.mark.parametrize("cut", [
+    "unpack", "cache", "conversion", "settled", "overlap-reset",
+])
+def test_attribute_installation_real_owner_exit_reopens_exact_native_cut(
+    multi_commit_rework, monkeypatch, short_state_dir, cut,
+):
+    """Exit the actual owner without Python unwinding or SQLite/scratch cleanup."""
+    import devlegate.runtime as runtime
+    from devlegate.runtime_store import SQLiteRuntimeStore
+
+    owner, config, reviewed = multi_commit_rework
+    source = owner._execution_generation_binding()
+    path = source.manager.path
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    (owner.repo / ".gitattributes").write_text("*.txt text eol=crlf\n")
+    git(owner.repo, "add", ".gitattributes")
+    advance_product(owner.repo)
+    (admin / "local-ignore").write_text("environment/\n")
+    git(path, "config", "core.excludesFile", str(admin / "local-ignore"))
+    (path / "environment").mkdir()
+    (path / "environment/config").write_bytes(b"operator environment\x00\xff")
+    identity = [(p.stat().st_dev, p.stat().st_ino) for p in (path, admin)]
+    product_index = (owner.repo / ".git/index").read_bytes()
+    original_git = runtime._git
+    original_record = SQLiteRuntimeStore.record_installation
+
+    def exit_after_git(repo, *args, **kwargs):
+        result = original_git(repo, *args, **kwargs)
+        if repo == path and (
+            (cut in {"unpack", "overlap-reset"}
+             and "read-tree" in args and "-u" in args)
+            or (cut == "cache" and "update-index" in args)
+            or (cut == "conversion" and "restore" in args)
+        ):
+            os._exit(73)
+        return result
+
+    def exit_after_settlement(store, *args, **kwargs):
+        original_record(store, *args, **kwargs)
+        if cut == "settled" and kwargs.get("settled"):
+            os._exit(73)
+
+    def run_owner():
+        runtime._git = exit_after_git
+        SQLiteRuntimeStore.record_installation = exit_after_settlement
+        owner._workers.run = lambda *_a, **_k: os._exit(74)
+        run_test_iteration(owner)
+
+    process = multiprocessing.get_context("fork").Process(target=run_owner)
+    process.start()
+    try:
+        process.join(timeout=30)
+        assert process.exitcode == 73
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=10)
+    resumed = Devlegate(config)
+    execution = resumed._state["execution_id"]
+    attempt = resumed._resource_intent()["installation_attempt"]
+    candidate, applied, settled = resumed._runtime_store.installation(attempt)
+    assert settled == (cut == "settled")
+    assert applied == settled
+    assert candidate and execution != reviewed.execution_id
+    assert not resumed._runtime_store.worker_admitted(execution)
+    if cut != "settled":
+        assert git(path, "rev-parse", "HEAD").stdout.strip() == reviewed.workspace_head
+    if cut == "overlap-reset":
+        from _ipc_support import request
+
+        from devlegate.ipc_server import UnixIPCServer
+        from devlegate.ticket_reset import advance
+
+        (path / "first.txt").write_bytes(b"operator material after lost owner\x00\xff")
+        index = (admin / "index").read_bytes()
+        monkeypatch.setattr(resumed._workers, "run",
+                            lambda *_a, **_k: pytest.fail("overlap launch"))
+        with pytest.raises(WorkspacePreparationBlockedError, match="raw/index|partial"):
+            run_test_iteration(resumed)
+        assert (admin / "index").read_bytes() == index
+        assert (path / "first.txt").read_bytes() == (
+            b"operator material after lost owner\x00\xff"
+        )
+        assert not resumed._runtime_store.worker_admitted(execution)
+        # Actual socket admission crosses into the serialized owner. Admission
+        # is deliberately separated from explicit retirement, so the HOLD's raw
+        # material is still observable until the authorized disposition runs.
+        resumed.ensure_hosted_views()
+        monkeypatch.setattr(resumed, "run_iteration", lambda _intent=None: 0)
+        authority = resumed._lock()
+        stop = threading.Event()
+        server = UnixIPCServer(resumed, short_state_dir / "application.sock")
+        server.start()
+        thread = threading.Thread(target=resumed.serve, args=(stop,),
+                                  kwargs={"lock_handle": authority})
+        thread.start()
+        try:
+            response = request(server.path, "discard-attribute-overlap", "reset",
+                               {"ticket_id": "T-1"})
+            assert response.ok, response.error
+            assert response.result["accepted"]
+            assert resumed._state["ticket_reset"]["installation_attempt"] == attempt
+            assert (admin / "index").read_bytes() == index
+            assert path.exists()
+        finally:
+            stop.set()
+            resumed.wake()
+            thread.join(timeout=10)
+            server.stop()
+            authority.close()
+        assert not thread.is_alive()
+        disposed = Devlegate(config)
+        with disposed._lock():
+            advance(disposed)
+        assert disposed._state["ticket_reset"]["status"] == "queued"
+        assert not path.exists()
+        assert disposed._runtime_store.installation(attempt) == (
+            candidate, False, False,
+        )
+        for identity_execution, head in (
+            (reviewed.execution_id, reviewed.workspace_head), (execution, candidate),
+        ):
+            assert git(owner.repo, "rev-parse",
+                       f"refs/devlegate/executions/T-1/{identity_execution}"
+                       ).stdout.strip() == head
+        assert (owner.repo / ".git/index").read_bytes() == product_index
+        return
+    calls, launches = [], []
+
+    def observe(repo, *args, **kwargs):
+        calls.append(args)
+        return original_git(repo, *args, **kwargs)
+
+    def worker(workspace, _prompt, *, execution_id, **_kwargs):
+        launches.append(execution_id)
+        assert workspace.path == path
+        for name in ("first.txt", "second.txt"):
+            assert (path / name).read_bytes() == (name + "\r\n").encode()
+        assert [(p.stat().st_dev, p.stat().st_ino) for p in (path, admin)] == identity
+        assert (path / "environment/config").read_bytes() == (
+            b"operator environment\x00\xff"
+        )
+        return completed()
+
+    monkeypatch.setattr(runtime, "_git", observe)
+    monkeypatch.setattr(resumed._workers, "run", worker)
+    assert run_test_iteration(resumed) == 0
+    assert launches == [execution]
+    assert not any("read-tree" in args and "-u" in args for args in calls)
+    assert any("restore" in args for args in calls) == (cut in {"unpack", "cache"})
+    assert resumed._runtime_store.installation(attempt) == (candidate, True, True)
+    assert (owner.repo / ".git/index").read_bytes() == product_index
+    assert git(owner.repo, "rev-parse",
+               f"refs/devlegate/recovery/workspace/T-1/{reviewed.execution_id}"
+               ).stdout.strip() == reviewed.workspace_head
+    again = Devlegate(config)
+    monkeypatch.setattr(again._workers, "run",
+                        lambda *_a, **_k: pytest.fail("duplicate"))
+    assert run_test_iteration(again) == 0
 
 
 @pytest.mark.parametrize("changed", [False, True, "net-zero", "resolved", "attributes"])
@@ -465,6 +628,7 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
     (path / "dependency/ignored-cache").write_text("submodule cache")
     original = owner._execution_generation_binding()
     original.require_worker_retirement()
+    git(path, "config", "submodule.recurse", "true")
     publish_rework(owner, first)
     if advanced:
         advance_product(repo)
