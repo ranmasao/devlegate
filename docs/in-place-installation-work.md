@@ -1,9 +1,10 @@
 # In-place cycle installation: implementation WIP
 
 This is the current schema-19 application boundary. It is **not the completed
-G5c.2 milestone**. Changed gitlinks and changes to `.gitattributes` currently
-refuse before application. Attempt-scoped dependency application/recovery,
-expanded conversion proof and dependency-specific disposition remain necessary.
+G5c.2 milestone**. Changed gitlinks currently refuse before application.
+Attempt-scoped dependency application/recovery and dependency-specific disposition
+remain necessary. Changed attributes now expand the native raw-conversion scope;
+the implemented boundary and remaining process/IPC proof are described below.
 Do not treat these refusals as authorization to reconstruct the cycle checkout.
 There is no production migration or compatibility reader for schema 18.
 
@@ -36,7 +37,8 @@ CRLF/encoding/ident policy. Binary output stays binary through the existing Git
 runner and owner/shutdown wrapper. Normalized tree equality cannot substitute for
 raw equality. An external affected filter or executable post-index-change hook
 refuses before application rather than admitting unbounded external effects.
-Affected hardlinked regular files also refuse. Sparse-checkout application refuses
+Affected hardlinked regular files also refuse. `core.ignoreStat` refuses before
+effects because it can hide affected index entries. Sparse-checkout application refuses
 because a read-tree may apply sparse patterns outside the H-to-C change scope.
 Meaningful unaffected index flags
 and surviving raw/ignored files remain untouched by the two-tree operation.
@@ -47,7 +49,52 @@ No independent copy is required for this bounded supported cut: affected raw
 preimages must equal deterministic native materialization of immutable retained
 H, and unknown raw edits cannot be overwritten. There is no automatic rollback
 or attempt to restore lost material after a partial native failure. Wider
-conversion/dependency cases have not been admitted under this argument.
+dependency cases have not been admitted under this argument.
+
+### Changed attribute scope
+
+For changed `.gitattributes`, H/C tree metadata identifies the potentially
+affected subtrees and attribute ancestors. Git observes each immutable policy
+using only those ancestor attribute blobs in temporary observation storage and
+an empty private index. The child runs from that storage with the original Git
+administration and repository configuration, including info/global attributes;
+relative `core.attributesFile` retains its original meaning. Merely changing
+`--work-tree` while leaving Git's cwd in the live checkout is insufficient:
+`cat-file --filters` can still read live attributes there. No newer `attr.tree`
+or `--attr-source` interface is used. These mechanisms (`read-tree`, `check-attr`,
+`cat-file --filters`, `update-index --index-info`, pathspec-file `restore`) are
+available at the Git 2.31 minimum; this sample was exercised with Git 2.56.1,
+not an independently supplied 2.31 binary.
+
+Only regular entries whose native C blob conversion actually differs between
+H/C policies expand the raw effect set. Attribute tuple differences alone can
+overstate that set, e.g. an inactive EOL rule or an unchanged nested override.
+Unchanged gitlinks/symlinks do not acquire a conversion effect. There is no raw
+workspace scan or copy: tree metadata and immutable blobs establish scope.
+External filters refuse before conversion execution. Effective `text`, legacy
+`crlf`, `eol`, `ident` and `working-tree-encoding` are observed along with filter
+policy. Live affected attributes must match the applicable immutable policy.
+FSMonitor/untracked-cache optimizations are disabled for native proof/effects.
+
+Native unpack may use H attributes for a changed C blob and leaves equal entries
+alone. After an exact C index is observed, only exact C-blob bytes under H or C
+policy are a resumable conversion cut. A third raw value, missing entry, unsafe
+hierarchy or incomplete changed-blob unpack holds. For entries still requiring
+conversion, targeted `update-index --index-info` keeps C's mode/object while
+invalidating their stat cache; ordinary `restore --worktree --source C` receives
+only those NUL-delimited paths, without a force flag. `restore` alone can trust
+the unchanged entry's stat cache and leave H's raw bytes. Reopen reobserves
+every relevant entry and rematerializes only the remaining exact known conversion;
+completed entries, unaffected index flags and unrelated raw/ignored bytes survive.
+
+The existing attempt/C/policy intent admits these deterministic native effects;
+`applied` still requires the complete C raw/index postcondition. A separate
+per-file durable progress counter would not improve the raw observation proof.
+No preimage copy is needed: exact affected preimages and intermediate conversions
+are reproducible from independently retained H/C blobs and witnessed policy.
+Temporary observation files contain only attribute blobs and an empty index, not
+operator preimages, another registered checkout or ownership evidence. Unknown
+temporary observation remnants grant no settlement or deletion authority.
 
 ## Relational intent and observable cuts
 
@@ -88,6 +135,16 @@ authority after restart. Affected hardlink aliasing still refuses operation-loca
 existing release claim and durable absence of worker admission. Historical source,
 worker START, effective base and review attribution stay distinct. The next
 unlaunched installation can become a source without nonexistent removal evidence.
+
+For a subsequent pending installation sourced from that settled, unlaunched
+execution, explicit RESET keeps launch-absence proof bound to pending H. The
+retirement journal separately samples physical occupancy, possibly C after the
+subsequent ref CAS; its exact ref/registration lease is not weakened. Both H/C
+remain independently pinned through worktree/ref retirement acknowledgement loss.
+SQL-settled installation with transfer progress/release not yet recorded is not
+an unsettled application. RESET diagnoses that cut and asks for continuation of
+the exact current transfer to finish custody release; normal observe-first replay
+does so without another application or worker launch against a renewed target.
 
 Partial-effect HOLD itself grants no RESET/DROP/cleanup permission. Explicit
 ticket RESET now samples the exact admitted installation attempt into its
@@ -256,18 +313,20 @@ Cumulative production delta at this continuation is +497/-90 (net +407), tests
 Representative changed-dependency/attribute measurements remain unavailable
 because those effects are still refused, not implemented.
 
-The changed-attribute implementation must respect the documented Git 2.31
-minimum in `RELEASE_PACKAGING.md`. Current Git's `attr.tree`/`--attr-source`
-provides a useful immutable H/C attribute-source primitive, but silently relying
-on a newer client would change that product contract. This is a remaining design
-constraint to resolve, not evidence that scoped old-client native proof is
-impossible and not permission to change the minimum or add a compatibility engine.
+The changed-attribute continuation above uses the existing Git client and
+supported-minimum interfaces rather than introducing an attr-source fallback.
+Real native tests cover changed conversion scope, inactive/nested overrides,
+relative external filter refusal, hidden/raw overlap, loss after unpack/cache
+invalidation/conversion and actual partial conversion I/O failure. Advanced REWORK
+also exercises these effects through the actual SQLite installation/worker path,
+with original checkout administration, ignored environment bytes and historical
+source retained. Process/IPC cuts for this new effect remain to be completed.
 
 - Replace the changed-gitlink refusal with bounded changed/add/remove/rename
   dependency materialization, independent required roots and attempt-scoped
   typed recovery facts. Do not recursively replace dirty/occupied dependencies.
-- Establish the actual expanded conversion scope for changed attributes rather
-  than weakening raw-preimage checks or applying only diff filenames.
+- Complete changed-attribute process/IPC interruption/disposition proof and
+  independently exercise the supported-minimum Git binary where available.
 - Extend the now bounded explicit RESET contract to changed-dependency effects
   when their application facts are implemented; complete other affected
   disposal/status/inspection/source-packaging consumers.

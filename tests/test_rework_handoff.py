@@ -90,7 +90,51 @@ def advance_product(repo):
     return git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
-@pytest.mark.parametrize("changed", [False, True, "net-zero", "resolved"])
+def test_advanced_rework_changed_attributes_preserves_cycle_material(
+    multi_commit_rework, monkeypatch,
+):
+    owner, _config, reviewed = multi_commit_rework
+    source = owner._execution_generation_binding()
+    path = source.manager.path
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    (owner.repo / ".gitattributes").write_text("*.txt text eol=crlf\n")
+    git(owner.repo, "add", ".gitattributes")
+    target = advance_product(owner.repo)
+    # This ignored artifact is absent from every tree and ordinary clean status.
+    git(path, "config", "core.excludesFile", str(admin / "local-ignore"))
+    (admin / "local-ignore").write_text("environment/\n")
+    (path / "environment").mkdir()
+    (path / "environment/config").write_bytes(b"operator environment\x00\xff")
+    identity = [(p.stat().st_dev, p.stat().st_ino) for p in (path, admin)]
+    product_index = (owner.repo / ".git/index").read_bytes()
+    launches = []
+
+    def worker(workspace, prompt, *, execution_id, **_kwargs):
+        launches.append(execution_id)
+        assert workspace.path == path and workspace.base_head == target
+        assert "Keep both implementation commits" in prompt
+        assert [(p.stat().st_dev, p.stat().st_ino) for p in (path, admin)] == identity
+        for name in ("first.txt", "second.txt"):
+            assert (path / name).read_bytes() == (name + "\r\n").encode()
+        assert (path / "environment/config").read_bytes() == (
+            b"operator environment\x00\xff"
+        )
+        binding = owner._execution_generation_binding()
+        assert binding.installation()[1:] == (True, True)
+        assert git(path, "diff-index", "--cached", "HEAD").stdout == ""
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", worker)
+    assert run_test_iteration(owner) == 0
+    assert len(launches) == 1
+    assert (owner.repo / ".git/index").read_bytes() == product_index
+    assert git(owner.repo, "rev-parse",
+               f"refs/devlegate/recovery/workspace/T-1/{reviewed.execution_id}"
+               ).stdout.strip() == reviewed.workspace_head
+    assert reviewed in ExecutionReportStore(owner.control_worktree).list("T-1")
+
+
+@pytest.mark.parametrize("changed", [False, True, "net-zero", "resolved", "attributes"])
 @pytest.mark.parametrize("advanced", [False, True], ids=["same-base", "advanced-base"])
 def test_reviewed_route_effect_measurement(
     multi_commit_rework, monkeypatch, changed, advanced,
@@ -99,9 +143,14 @@ def test_reviewed_route_effect_measurement(
     from devlegate import runtime, runtime_store
     from devlegate.runtime_store import SQLiteRuntimeStore
 
+    if changed == "attributes" and not advanced:
+        pytest.skip("attribute installation measurement requires an advanced base")
     owner, _config, report = multi_commit_rework
     original_binding = owner._execution_generation_binding()
     if advanced:
+        if changed == "attributes":
+            (owner.repo / ".gitattributes").write_text("*.txt text eol=crlf\n")
+            git(owner.repo, "add", ".gitattributes")
         if changed == "resolved":
             (owner.repo / "first.txt").write_text("conflicting product\n")
             git(owner.repo, "add", "first.txt")
@@ -216,7 +265,10 @@ def test_reviewed_route_effect_measurement(
     monkeypatch.setattr(os, "fsync", fsync)
 
     def work(workspace, *_args, **_kwargs):
-        if changed == "net-zero":
+        if changed == "attributes":
+            for name in ("first.txt", "second.txt"):
+                assert (workspace.path / name).read_bytes() == (name + "\r\n").encode()
+        elif changed == "net-zero":
             (workspace.path / "first.txt").unlink()
             git(workspace.path, "add", "-u", "first.txt")
             (workspace.path / "second.txt").unlink()
@@ -234,7 +286,7 @@ def test_reviewed_route_effect_measurement(
             return "local_mutation" if "-w" in args else "local_read"
         if any(arg in {"fetch", "add", "commit", "update-ref", "checkout", "reset",
                        "merge", "read-tree", "write-tree", "commit-tree", "update",
-                       "remove", "init", "cherry-pick"}
+                       "remove", "init", "cherry-pick", "update-index", "restore"}
                for arg in args):
             return "local_mutation"
         return "local_read"
@@ -1886,6 +1938,102 @@ def test_rework_reobserves_advancing_target_without_losing_review(
     assert len(reports) == 3 and reviewed in reports
     final = next(r for r in reports if r.execution_id == final_id)
     assert final.code_base_head == final_base
+
+
+@pytest.mark.parametrize("cut", ["ref", "reset-worktree-ack", "reset-local-ack"])
+def test_reset_renewed_target_keeps_installed_source_identity(
+    multi_commit_rework, monkeypatch, cut,
+):
+    import devlegate.clean_reset as retirement
+    import devlegate.runtime as runtime
+    from devlegate.runtime_store import SQLiteRuntimeStore
+    from devlegate.ticket_reset import admit, advance
+
+    owner, config, reviewed = multi_commit_rework
+    advance_product(owner.repo)
+    original_record = SQLiteRuntimeStore.record_installation
+
+    def settled_ack(store, *args, **kwargs):
+        original_record(store, *args, **kwargs)
+        if kwargs.get("settled"):
+            raise ProcessLoss()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(SQLiteRuntimeStore, "record_installation", settled_ack)
+        with pytest.raises(ProcessLoss):
+            run_test_iteration(owner)
+    first_execution = owner._state["execution_id"]
+    assert (owner._state["transfer_progress"] or {}).get("candidate") is None
+    assert owner._runtime_store.pending_application(
+        reviewed.resource_generation,
+    ) is None
+    owner = Devlegate(config)
+    with owner._lock():
+        with pytest.raises(ValueError, match="installation is settled; continue"):
+            admit(owner, "T-1")
+    assert owner._state.get("ticket_reset") is None
+    # Continue the exact settled cut, release its scratch/custody evidence, and
+    # renew the target without ever launching this first installed execution.
+    git(owner.repo, "commit", "--allow-empty", "-m", "renew installed target")
+    git(owner.repo, "push", "origin", "HEAD:main")
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail("launch"))
+    assert run_test_iteration(owner) == 0
+    assert run_test_iteration(owner) == 0
+    assert owner._state["execution_id"] != first_execution
+    source = ResourceBinding.for_execution(
+        owner.recovery_workspace_manager("T-1"), first_execution,
+    )
+    checkpoint = source._expected_head()
+    source.require_unlaunched_install(checkpoint)
+    ref = str(source.intent["ref"])
+    original_git = runtime._git
+
+    def ref_ack(repo, *args, **kwargs):
+        result = original_git(repo, *args, **kwargs)
+        if args[0] == "update-ref" and ref in args and repo == owner.repo:
+            raise ProcessLoss()
+        return result
+
+    with monkeypatch.context() as fault:
+        fault.setattr(runtime, "_git", ref_ack)
+        with pytest.raises(ProcessLoss):
+            run_test_iteration(owner)
+    pending = owner._runtime_store.pending_application(reviewed.resource_generation)
+    assert pending.source_execution == first_execution
+    assert pending.checkpoint == checkpoint != pending.candidate
+    assert git(owner.repo, "rev-parse", ref).stdout.strip() == pending.candidate
+    owner = Devlegate(config)
+    with owner._lock():
+        assert admit(owner, "T-1")["accepted"]
+        if cut == "ref":
+            advance(owner)
+        else:
+            original_effect = retirement._apply_retirement_effect
+            selected = "worktree" if cut == "reset-worktree-ack" else "local"
+
+            def retirement_ack(*args, **kwargs):
+                result = original_effect(*args, **kwargs)
+                if args[2] == selected:
+                    raise ProcessLoss()
+                return result
+
+            with monkeypatch.context() as fault:
+                fault.setattr(retirement, "_apply_retirement_effect", retirement_ack)
+                with pytest.raises(ProcessLoss):
+                    advance(owner)
+            assert (owner._state["ticket_reset"]["retirement"]["head"]
+                    == pending.candidate)
+    if cut != "ref":
+        owner = Devlegate(config)
+        with owner._lock():
+            advance(owner)
+    assert owner._state["ticket_reset"]["status"] == "queued"
+    assert not source.manager.path.exists()
+    assert owner._runtime_store.installation(pending.attempt)[2] is False
+    for execution, head in ((first_execution, checkpoint),
+                            (pending.execution_id, pending.candidate)):
+        assert git(owner.repo, "rev-parse",
+                   f"refs/devlegate/executions/T-1/{execution}").stdout.strip() == head
 
 
 @pytest.mark.parametrize("change", ["edit", "unrelated", "delete", "move"])

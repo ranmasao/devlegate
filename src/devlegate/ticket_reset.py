@@ -376,6 +376,11 @@ def admit(owner, ticket_id):
         predecessor = owner._execution_generation_binding()
         transaction = ActiveTransfer.admitted(owner, predecessor, reconciliation)
         if transaction.installation_started:
+            if transaction.binding.installation()[2]:
+                raise ValueError(
+                    "native installation is settled; continue the current transfer "
+                    "to record custody release before RESET"
+                )
             application_attempt = transaction.identity.attempt
             application_source = transaction.source
             application_source.observe_disposition(
@@ -435,6 +440,11 @@ def admit(owner, ticket_id):
         )
         if not transaction.installed:
             if transaction.installation_started:
+                if transaction.binding.installation()[2]:
+                    raise ValueError(
+                        "native installation is settled; continue the current transfer "
+                        "to record custody release before RESET"
+                    )
                 application_attempt = transaction.identity.attempt
                 transaction.source.observe_disposition(
                     application_attempt=application_attempt,

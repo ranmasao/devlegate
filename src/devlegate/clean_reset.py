@@ -165,10 +165,21 @@ def retire_ticket_generation(owner, binding):
         # RESET is an explicit discard of the observed native cut, not settlement
         # of an uncertain commit or permission to invoke its hooks again.
         binding._require_operations_settled()
+        pending = None
+        if intent["installation_attempt"] is not None:
+            pending = binding.store(binding.manager).pending_application(
+                binding.intent["generation"],
+            )
+            if (pending is None
+                    or pending.attempt != intent["installation_attempt"]
+                    or pending.source_execution != binding.intent["execution_id"]):
+                raise ValueError("reset application slot changed before retirement")
         if binding.is_unlaunched_transfer():
-            reconciliation = owner._state.get("reconciliation") or {}
+            # The journal samples physical occupancy (possibly C), while launch
+            # absence belongs to the source's immutable installed checkpoint H.
+            # Keep these independent even after worktree/ref retirement ACK loss.
             binding.require_unlaunched_install(
-                journal.get("head") or reconciliation.get("worker_checkpoint"),
+                pending.checkpoint if pending is not None else binding._expected_head(),
             )
         elif binding.is_unlaunched_handoff():
             binding.require_unlaunched_handoff(
@@ -219,13 +230,8 @@ def retire_ticket_generation(owner, binding):
             raise ValueError("reset local ref changed")
         if stage == "worktree-pending":
             pins = [(binding, binding.intent["execution_id"], journal["head"])]
-            if intent["installation_attempt"] is not None:
+            if pending is not None:
                 store = binding.store(manager)
-                pending = store.pending_application(binding.intent["generation"])
-                if (pending is None
-                        or pending.attempt != intent["installation_attempt"]
-                        or pending.source_execution != binding.intent["execution_id"]):
-                    raise ValueError("reset application slot changed before retention")
                 from devlegate.resource_binding import ResourceBinding
 
                 target = ResourceBinding.from_subject(

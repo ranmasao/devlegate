@@ -4,7 +4,7 @@ This describes the G5c.1 aggregate computation boundary. Current fresh databases
 use schema 19; older operational schemas and live series attempts are not migrated.
 The [in-place installation WIP](in-place-installation-work.md) replaces physical
 retirement/recreation in `ResourceBinding.install_transfer` and records its
-remaining dependency, conversion-scope and disposition requirements. G5 is not complete.
+remaining dependency, process/IPC proof and disposition requirements. G5 is not complete.
 See [aggregate computation work](aggregate-transfer-work.md) for the live
 producer/reader inventory, native-route choice and comparable advanced measurements.
 

@@ -21,10 +21,12 @@ def application(tmp_path):
     run_git(repo, "config", "user.email", "application@example.test")
     (repo / ".gitignore").write_text("environment/\noccupied\n")
     (repo / ".gitattributes").write_text("crlf text eol=crlf\n")
-    for name in ("changed", "deleted", "mode", "survivor", "crlf"):
+    for name in ("changed", "deleted", "mode", "survivor", "crlf", "unaffected"):
         (repo / name).write_bytes(b"old\n")
     (repo / "locked").mkdir()
     (repo / "locked/entry").write_text("old\n")
+    (repo / "conversion").mkdir()
+    (repo / "conversion/entry").write_text("unchanged blob\n")
     (repo / "symlink").symlink_to("survivor")
     run_git(repo, "add", "-A")
     run_git(repo, "commit", "-m", "H")
@@ -268,3 +270,205 @@ def test_sparse_pattern_effect_is_not_authorized_by_tree_diff(application):
         native.apply(native.identity())
     assert (admin / "index").read_bytes() == index
     assert (path / "survivor").read_bytes() == b"old\n"
+
+
+@pytest.mark.parametrize("cut", ["none", "unpack", "cache", "conversion"])
+def test_changed_attributes_expand_immutable_native_conversion_scope(application, cut):
+    repo, path, admin, before, _after = application
+    (repo / ".gitattributes").write_text("crlf text eol=lf\nsurvivor text eol=crlf\n")
+    run_git(repo, "add", ".gitattributes")
+    run_git(repo, "commit", "-m", "change conversion policy, not survivor blob")
+    after = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    product_index = (repo / ".git/index").read_bytes()
+    (path / "environment").mkdir()
+    (path / "environment/config").write_bytes(b"operator ignored bytes\x00\xff")
+    (path / "unaffected").write_bytes(b"unaffected operator bytes\r\n")
+    run_git(path, "update-index", "--assume-unchanged", "unaffected")
+    inode = (path / "unaffected").stat().st_ino
+    calls = []
+
+    class Loss(BaseException):
+        pass
+
+    def runner(directory, *args, **kwargs):
+        calls.append(args)
+        result = run_git(directory, *args, **kwargs)
+        if ((cut == "unpack" and "-u" in args and "read-tree" in args)
+                or (cut == "cache" and "update-index" in args)
+                or (cut == "conversion" and "restore" in args)):
+            raise Loss()
+        return result
+
+    native = NativeApplication(path, admin, before, after, runner=runner)
+    assert {"crlf", "survivor"} <= native.expanded
+    assert "unaffected" not in native.names
+    admitted = native.identity()
+    assert native.state() == "before"
+    if cut == "none":
+        native.apply(admitted)
+    else:
+        with pytest.raises(Loss):
+            native.apply(admitted)
+        native = NativeApplication(path, admin, before, after, runner=run_git)
+        if cut == "conversion":
+            assert (path / "survivor").read_bytes() == b"old\r\n"
+            assert (path / "crlf").read_bytes() == b"new\n"
+        assert native.state() == ("after" if cut == "conversion" else "conversion")
+        native.apply(admitted)
+    assert native.state() == "after"
+    assert (path / "crlf").read_bytes() == b"new\n"
+    assert (path / "survivor").read_bytes() == b"old\r\n"
+    assert (path / "unaffected").read_bytes() == b"unaffected operator bytes\r\n"
+    assert (path / "unaffected").stat().st_ino == inode
+    assert run_git(path, "ls-files", "-v", "unaffected").stdout == "h unaffected\n"
+    assert (path / "environment/config").read_bytes() == (
+        b"operator ignored bytes\x00\xff"
+    )
+    assert (repo / ".git/index").read_bytes() == product_index
+    assert run_git(path, "rev-parse", "HEAD").stdout.strip() == before
+    assert not list(admin.glob("attribute-proof-*"))
+    assert not any("--force" in args or "--attr-source" in args for args in calls)
+
+
+@pytest.mark.parametrize("boundary", ["raw", "hidden", "filter", "after-unpack"])
+def test_changed_attributes_preserve_unapproved_expanded_material(
+    application, boundary,
+):
+    repo, path, admin, before, _after = application
+    (repo / ".gitattributes").write_text(
+        "crlf text eol=crlf\nsurvivor "
+        + ("filter=operator\n" if boundary == "filter" else "text eol=crlf\n")
+    )
+    run_git(repo, "add", ".gitattributes")
+    run_git(repo, "commit", "-m", "expand policy effect to unchanged blob")
+    after = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    marker = admin / "filter-ran"
+    run_git(path, "config", "filter.operator.smudge", f"touch {marker}")
+    if boundary == "filter":
+        with pytest.raises(ApplicationHold, match="external filter.*survivor"):
+            native = NativeApplication(path, admin, before, after, runner=run_git)
+            native.identity()
+        assert not marker.exists()
+        return
+    native = NativeApplication(path, admin, before, after, runner=run_git)
+    admitted = native.identity()
+    if boundary == "after-unpack":
+        run_git(path, "read-tree", "-m", "-u", before, after)
+    if boundary == "hidden":
+        run_git(path, "update-index", "--skip-worktree", "survivor")
+    else:
+        (path / "survivor").write_bytes(b"operator precious bytes\x00\xff")
+    index = (admin / "index").read_bytes()
+    raw = (path / "survivor").read_bytes()
+    with pytest.raises(ApplicationHold, match="raw/index|hidden"):
+        native.apply(admitted)
+    assert (path / "survivor").read_bytes() == raw
+    assert (admin / "index").read_bytes() == index
+
+
+def test_native_partial_conversion_reopens_only_exact_known_raw_material(application):
+    repo, path, admin, before, _after = application
+    (repo / ".gitattributes").write_text(
+        "crlf text eol=crlf\nconversion/entry text eol=crlf\nsurvivor text eol=crlf\n"
+    )
+    run_git(repo, "add", ".gitattributes")
+    run_git(repo, "commit", "-m", "change two unchanged raw conversions")
+    after = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    def runner(directory, *args, **kwargs):
+        result = run_git(directory, *args, **kwargs)
+        if "read-tree" in args and "-u" in args:
+            (path / "conversion").chmod(0o555)
+        return result
+
+    native = NativeApplication(path, admin, before, after, runner=runner)
+    admitted = native.identity()
+    try:
+        with pytest.raises(ApplicationHold,
+                           match="native attribute conversion interrupted"):
+            native.apply(admitted)
+        assert (path / "conversion/entry").read_bytes() == b"unchanged blob\n"
+        assert (path / "survivor").read_bytes() == b"old\r\n"
+    finally:
+        (path / "conversion").chmod(0o755)
+    calls = []
+
+    def observe(directory, *args, **kwargs):
+        calls.append((args, kwargs.get("input_text")))
+        return run_git(directory, *args, **kwargs)
+
+    native = NativeApplication(path, admin, before, after, runner=observe)
+    assert native.state() == "conversion"
+    native.apply(admitted)
+    assert native.state() == "after"
+    assert (path / "conversion/entry").read_bytes() == b"unchanged blob\r\n"
+    assert [text for args, text in calls if "restore" in args] == ["conversion/entry\0"]
+    assert not any("read-tree" in args and "-u" in args for args, _ in calls)
+
+
+def test_attribute_scope_excludes_unchanged_native_conversion(application):
+    repo, original, _admin, _before, _after = application
+    # A nested override remains effective when its ancestor policy changes.
+    (repo / "conversion/.gitattributes").write_text("* -text eol=lf\n")
+    run_git(repo, "add", "conversion/.gitattributes")
+    run_git(repo, "commit", "-m", "pin nested conversion policy")
+    before = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    path = original.with_name("nested-cycle")
+    run_git(repo, "worktree", "add", "-b", "nested-cycle", str(path), before)
+    admin = Path(run_git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    (repo / ".gitattributes").write_text("* text eol=crlf\n")
+    run_git(repo, "add", ".gitattributes")
+    run_git(repo, "commit", "-m", "change ancestor conversion")
+    after = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    nested = path / "conversion/entry"
+    nested.write_bytes(b"operator nested bytes\x00\xff")
+    run_git(path, "update-index", "--assume-unchanged", "conversion/entry")
+    native = NativeApplication(path, admin, before, after, runner=run_git)
+    assert "conversion/entry" not in native.names
+    native.apply(native.identity())
+    assert native.state() == "after"
+    assert nested.read_bytes() == b"operator nested bytes\x00\xff"
+    assert run_git(path, "ls-files", "-v", "conversion/entry").stdout == (
+        "h conversion/entry\n"
+    )
+
+
+def test_immutable_attribute_proof_keeps_relative_external_policy(application):
+    repo, path, admin, before, _after = application
+    (repo / ".gitattributes").write_text("crlf text eol=lf\n")
+    run_git(repo, "add", ".gitattributes")
+    run_git(repo, "commit", "-m", "change tracked policy with relative external filter")
+    after = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    (path / "external-policy").write_text("changed filter=operator\n")
+    run_git(path, "config", "core.attributesFile", "external-policy")
+    marker = admin / "filter-ran"
+    run_git(path, "config", "filter.operator.smudge", f"touch {marker}")
+    native = NativeApplication(path, admin, before, after, runner=run_git)
+    with pytest.raises(ApplicationHold, match="external filter.*changed"):
+        native.identity()
+    assert not marker.exists()
+
+
+def test_legacy_native_crlf_attribute_expands_raw_scope(application):
+    repo, path, admin, before, _after = application
+    run_git(path, "config", "core.eol", "crlf")
+    (repo / ".gitattributes").write_text("crlf text eol=crlf\nsurvivor crlf\n")
+    run_git(repo, "add", ".gitattributes")
+    run_git(repo, "commit", "-m", "change legacy native conversion attribute")
+    after = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    native = NativeApplication(path, admin, before, after, runner=run_git)
+    assert "survivor" in native.expanded
+    native.apply(native.identity())
+    assert (path / "survivor").read_bytes() == b"old\r\n"
+    assert native.state() == "after"
+
+
+def test_ignorestat_policy_refuses_before_native_effect(application):
+    _repo, path, admin, _before, _after = application
+    index = (admin / "index").read_bytes()
+    run_git(path, "config", "core.ignoreStat", "true")
+    native = plan(application)
+    with pytest.raises(ApplicationHold, match="ignoreStat would hide"):
+        native.apply(native.identity())
+    assert (admin / "index").read_bytes() == index
+    assert (path / "changed").read_bytes() == b"old\n"

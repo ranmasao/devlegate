@@ -12,6 +12,8 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import tempfile
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,11 +64,42 @@ class NativeApplication:
                         raise ApplicationHold(f"unsupported tracked mode at {name!r}")
                     entries[name] = Entry(mode, object_id)
         self.names = sorted(self.old.keys() | self.new.keys())
-        if any(Path(name).name == ".gitattributes" for name in self.names):
-            raise ApplicationHold(
-                "H-to-C changes .gitattributes; conversion/hierarchy scope requires "
-                "explicit disposition; preserving the existing checkout"
-            )
+        self.expanded: set[str] = set()
+        self.attribute_trees: dict[str, dict[str, Entry]] = {}
+        self._policy_storage: dict[str, tuple[Path, Path]] = {}
+        scopes = {str(Path(name).parent) for name in self.names
+                  if Path(name).name == ".gitattributes"}
+        if scopes:
+            for commit in (before, after):
+                self.attribute_trees[commit] = self._tree(commit)
+            candidates = sorted({name for tree in self.attribute_trees.values()
+                                 for name, entry in tree.items()
+                                 if entry.mode in {"100644", "100755"} and any(
+                                     scope == "." or name.startswith(scope + "/")
+                                     for scope in scopes)})
+            old_policy = self._attributes_at(before, candidates)
+            new_policy = self._attributes_at(after, candidates)
+            with (
+                self._conversion(before, candidates) as old_conversion,
+                self._conversion(after, candidates) as new_conversion,
+            ):
+                for name in candidates:
+                    entry = self.attribute_trees[after].get(name)
+                    if (old_policy[name] == new_policy[name] or entry is None
+                            or entry.mode not in {"100644", "100755"}):
+                        continue
+                    for values in (old_policy[name], new_policy[name]):
+                        self._require_no_filter(name, values)
+                    if self._converted(old_conversion, name, entry) == (
+                        self._converted(new_conversion, name, entry)
+                    ):
+                        continue
+                    for entries, commit in ((self.old, before), (self.new, after)):
+                        tree_entry = self.attribute_trees[commit].get(name)
+                        if tree_entry is not None:
+                            entries[name] = tree_entry
+                    self.expanded.add(name)
+            self.names = sorted(self.old.keys() | self.new.keys())
         if any(entry.mode == "160000" for entry in (*self.old.values(),
                                                      *self.new.values())):
             # TODO: replace this gate with attempt-scoped dependency application
@@ -77,14 +110,154 @@ class NativeApplication:
             )
 
     def git(self, *args, **kwargs):
-        return self.runner(self.path, "--no-optional-locks", *args, **kwargs)
+        return self.runner(
+            self.path, "--no-optional-locks", "-c", "core.fsmonitor=false",
+            "-c", "core.untrackedCache=false", *args, **kwargs,
+        )
+
+    def _tree(self, commit: str) -> dict[str, Entry]:
+        entries = {}
+        for record in self.git("ls-tree", "-r", "-z", commit).stdout.split("\0"):
+            if not record:
+                continue
+            metadata, separator, name = record.partition("\t")
+            fields = metadata.split()
+            if (not separator or len(fields) != 3 or Path(name).is_absolute()
+                    or any(p in {".", "..", ".git"} for p in name.split("/"))):
+                raise ApplicationHold("cannot enumerate immutable attribute scope")
+            entries[name] = Entry(fields[0], fields[2])
+        return entries
+
+    @contextmanager
+    def _conversion(self, commit: str, names: list[str] | None = None):
+        """Git 2.31-compatible immutable attributes, without a second checkout.
+
+        Only attribute blobs are materialized. An empty private index prevents
+        fallback to today's mutable index for absent/deleted attribute files.
+        Repository config/info attributes still apply, and are witnessed by the
+        effective H/C policies. This is observation scratch, never a raw backup.
+        """
+        if not self.attribute_trees:
+            yield self.git
+            return
+        if commit in self._policy_storage and (names is None or names == self.names):
+            yield self._policy_runner(*self._policy_storage[commit])
+            return
+        with self._policy_files(commit, self.names if names is None else names) as files:
+            yield self._policy_runner(*files)
+
+    @contextmanager
+    def observe_policies(self):
+        """Carry immutable attribute storage across this uninterrupted owner path.
+
+        Current config/external attributes are still read by every observation;
+        only retained H/C blobs and private empty indexes avoid repeated creation.
+        """
+        with ExitStack() as stack:
+            try:
+                for commit in self.attribute_trees:
+                    self._policy_storage[commit] = stack.enter_context(
+                        self._policy_files(commit, self.names),
+                    )
+                yield
+            finally:
+                self._policy_storage.clear()
+
+    def _policy_runner(self, root: Path, tree: Path):
+        attributes_file = self.git(
+            "config", "--null", "--path", "--get", "core.attributesFile",
+            check=False,
+        )
+        if attributes_file.returncode not in {0, 1}:
+            raise ApplicationHold("cannot observe external attribute policy")
+        external = []
+        if attributes_file.returncode == 0:
+            value = attributes_file.stdout.removesuffix("\0")
+            if value:
+                filename = Path(value)
+                value = str(filename if filename.is_absolute() else self.path / filename)
+            external = ["-c", f"core.attributesFile={value}"]
+
+        def observe(*args, **kwargs):
+            return self.runner(
+                tree, "--no-optional-locks", f"--git-dir={self.admin}",
+                f"--work-tree={tree}", "-c", "core.hooksPath=/dev/null",
+                "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+                *external, *args, index_file=root / "index", **kwargs,
+            )
+
+        return observe
+
+    @contextmanager
+    def _policy_files(self, commit: str, names: list[str]):
+        with tempfile.TemporaryDirectory(
+            prefix="attribute-proof-", dir=self.admin,
+        ) as root:
+            root = Path(root)
+            tree = root / "policy"
+            tree.mkdir()
+            ancestors = {str(parent / ".gitattributes") for name in names
+                         for parent in Path(name).parents}
+            for name, entry in self.attribute_trees[commit].items():
+                if name not in ancestors or entry.mode not in {
+                    "100644", "100755",
+                }:
+                    continue
+                target = tree / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(self.git("cat-file", "blob", entry.object_id,
+                                             output_bytes=True).stdout)
+
+            self._policy_runner(root, tree)("read-tree", "--empty")
+            yield root, tree
+
+    @staticmethod
+    def _attributes(git, names: list[str]) -> dict[str, tuple[tuple[str, str], ...]]:
+        result = {name: [] for name in names}
+        fields = git(
+            "check-attr", "-z", "--stdin", "filter", "text", "crlf", "eol", "ident",
+            "working-tree-encoding", input_text="".join(n + "\0" for n in names),
+        ).stdout.split("\0")
+        if fields[-1] != "" or len(fields) % 3 != 1:
+            raise ApplicationHold("cannot observe affected conversion policy")
+        for name, attribute, value in zip(fields[::3], fields[1::3], fields[2::3],
+                                          strict=False):
+            if name not in result:
+                raise ApplicationHold("unexpected conversion-policy path")
+            result[name].append((attribute, value))
+        return {name: tuple(values) for name, values in result.items()}
+
+    def _attributes_at(self, commit: str, names: list[str]):
+        with self._conversion(commit, names) as git:
+            return self._attributes(git, names)
+
+    @staticmethod
+    def _require_no_filter(name: str, values) -> None:
+        for attribute, value in values:
+            if attribute == "filter" and value not in {"unspecified", "unset"}:
+                raise ApplicationHold(
+                    f"external filter {value!r} on affected path {name!r}; "
+                    "raw preimage/materialization is not independently provable"
+                )
+
+    @staticmethod
+    def _converted(git, name: str, entry: Entry) -> bytes:
+        return git("cat-file", "--filters", f"--path={name}", entry.object_id,
+                   output_bytes=True).stdout
+
+    def _require_live_attributes(self, commit: str) -> None:
+        if self.attribute_trees and self._attributes(self.git, self.names) != (
+            self._attributes_at(commit, self.names)
+        ):
+            raise ApplicationHold("actual affected attributes differ from immutable "
+                                  "installation policy; preserving raw material")
 
     def identity(self) -> ApplicationIdentity:
         # Bind conversion/native index policy, not unrelated options or absolute
         # configuration paths. Logical custody survives a coherent stopped copy.
         config = self.git(
             "config", "--includes", "--null", "--get-regexp",
-            r"^(core\.(filemode|symlinks|autocrlf|eol|safecrlf|ignorecase|"
+            r"^(core\.(filemode|symlinks|autocrlf|eol|safecrlf|ignorecase|ignorestat|"
             r"protectntfs|protecthfs|precomposeunicode|sparsecheckout|"
             r"sparsecheckoutcone)|index\.sparse)$", check=False,
         )
@@ -105,6 +278,11 @@ class NativeApplication:
                 "sparse checkout can change index/material outside H-to-C paths; "
                 "preserve sparse patterns and index before explicit disposition"
             )
+        if self.names and policy.get("core.ignorestat", "false").lower() not in {
+            "false", "no", "off", "0", "",
+        }:
+            raise ApplicationHold("core.ignoreStat would hide affected native index "
+                                  "entries; preserve index before explicit disposition")
         if self.names:
             hook = Path(self.git(
                 "rev-parse", "--git-path", "hooks/post-index-change",
@@ -116,22 +294,14 @@ class NativeApplication:
                     "active post-index-change hook has unbounded workspace effects; "
                     "preserve material before explicit repository-policy disposition"
                 )
-        attributes = self.git(
-            "check-attr", "-z", "--stdin", "filter", "text", "eol", "ident",
-            "working-tree-encoding", input_text="".join(n + "\0" for n in self.names),
-        ).stdout
-        fields = attributes.split("\0")
-        if fields[-1] != "" or len(fields) % 3 != 1:
-            raise ApplicationHold("cannot observe affected conversion policy")
-        for name, attribute, value in zip(fields[::3], fields[1::3], fields[2::3],
-                                           strict=False):
-            if attribute == "filter" and value not in {"unspecified", "unset"}:
-                raise ApplicationHold(
-                    f"external filter {value!r} on affected path {name!r}; "
-                    "raw preimage/materialization is not independently provable"
-                )
+        attributes = [self._attributes_at(commit, self.names)
+                      for commit in ((self.before, self.after) if self.attribute_trees
+                                     else (self.before,))]
+        for policy_attributes in attributes:
+            for name, values in policy_attributes.items():
+                self._require_no_filter(name, values)
         return ApplicationIdentity(
-            hashlib.sha256((repr(sorted(policy.items())) + "\0" + attributes)
+            hashlib.sha256((repr(sorted(policy.items())) + "\0" + repr(attributes))
                            .encode()).hexdigest(),
         )
 
@@ -154,7 +324,7 @@ class NativeApplication:
                 )
         return result.returncode == 0
 
-    def _raw(self, name: str, entry: Entry) -> bool:
+    def _raw(self, name: str, entry: Entry, conversion=None) -> bool:
         path = self.path / name
         try:
             metadata = path.lstat()
@@ -179,12 +349,15 @@ class NativeApplication:
                     != (entry.mode == "100755")):
                 return False
             actual = path.read_bytes()
-            expected = self.git("cat-file", "--filters", f"--path={name}",
-                                entry.object_id, output_bytes=True).stdout
+            expected = self._converted(conversion or self.git, name, entry)
         return actual == expected
 
     def material(self, commit: str) -> bool:
         """Prove raw native bytes, not just status/stat-cache/normalized equality."""
+        with self._conversion(commit) as conversion:
+            return self._material(commit, conversion)
+
+    def _material(self, commit: str, conversion, old_conversion=None) -> bool:
         entries = self.old if commit == self.before else self.new
         # A tracked ancestor can become a directory (or vice versa). Inspect
         # only that affected hierarchy, including ignored occupants within it.
@@ -205,7 +378,11 @@ class NativeApplication:
                     return False
             else:
                 if name in entries:
-                    if not self._raw(name, entries[name]):
+                    if (not self._raw(name, entries[name], conversion)
+                            and not (old_conversion is not None
+                                     and name in self.expanded
+                                     and self._raw(name, entries[name],
+                                                   old_conversion))):
                         self.mismatch = f"raw bytes/type/mode differ at {name!r}"
                         return False
                 elif name in directories:
@@ -227,9 +404,14 @@ class NativeApplication:
 
     def state(self) -> str:
         if self._index(self.after) and self.material(self.after):
+            self._require_live_attributes(self.after)
             return "after"
         if self._index(self.before) and self.material(self.before):
+            self._require_live_attributes(self.before)
             return "before"
+        if self.expanded and self._index(self.after) and self._conversion_cut():
+            self._require_live_attributes(self.after)
+            return "conversion"
         raise ApplicationHold(
             "H-to-C application has overlapping raw/index material or a partial "
             f"native effect ({self.mismatch}); preserving files/index and "
@@ -237,17 +419,57 @@ class NativeApplication:
             "explicit disposition required"
         )
 
+    def _conversion_cut(self) -> bool:
+        # read-tree leaves equal entries alone and may use the pre-unpack H
+        # attributes for changed blobs. With exact C index, the only resumable
+        # bytes are each C blob under immutable H or C conversion. Any third raw
+        # value, unsafe hierarchy or partial changed-blob unpack still holds.
+        with self._conversion(self.before) as old, self._conversion(self.after) as new:
+            return self._material(self.after, new, old_conversion=old)
+
     def apply(self, admitted: ApplicationIdentity) -> None:
         self.require_identity(admitted)
-        if self.state() == "after":
+        state = self.state()
+        if state == "after":
             return
-        result = self.git("read-tree", "-m", "-u", self.before, self.after,
-                          check=False)
-        if result.returncode:
-            raise ApplicationHold(
-                "native H-to-C application refused; preserve actual files/index: "
-                + result.stderr.strip()
-            )
+        if state == "before":
+            result = self.git("read-tree", "-m", "-u", self.before, self.after,
+                              check=False)
+            if result.returncode:
+                raise ApplicationHold(
+                    "native H-to-C application refused; preserve actual files/index: "
+                    + result.stderr.strip()
+                )
+        self._require_live_attributes(self.after)
+        if self.expanded:
+            # Reobserve the exact admitted raw preimages after unpack and before
+            # targeted native conversion. No third-party edit is overwriteable.
+            if not self._index(self.after) or not self._conversion_cut():
+                raise ApplicationHold(
+                    "partial attribute application; preserve files/index",
+                )
+            with self._conversion(self.after) as conversion:
+                remaining = [name for name in sorted(self.expanded)
+                             if name in self.new
+                             and not self._raw(name, self.new[name], conversion)]
+            if remaining:
+                # Git restore otherwise trusts the unchanged entry's stat cache
+                # and can leave H's raw conversion in place despite C attributes.
+                # Invalidate only these already-proved entries, keeping exact C
+                # object/mode; normalized index and all other entries are intact.
+                self.git("update-index", "-z", "--index-info", input_text="".join(
+                    f"{self.new[n].mode} {self.new[n].object_id}\t{n}\0"
+                    for n in remaining
+                ))
+                result = self.git("restore", "--worktree", "--source", self.after,
+                                  "--pathspec-from-file=-", "--pathspec-file-nul",
+                                  input_text="".join(n + "\0" for n in remaining),
+                                  check=False)
+                if result.returncode:
+                    raise ApplicationHold(
+                        "native attribute conversion interrupted; "
+                        "preserve files/index: " + result.stderr.strip(),
+                    )
         self.require_identity(admitted)
         if self.state() != "after":
             raise ApplicationHold("native application did not prove exact C material")

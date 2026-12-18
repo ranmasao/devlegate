@@ -2877,10 +2877,14 @@ class ServiceEngine:
     def _git_runtime(
         self, repo: Path, *args: str, check: bool = True, input_text: str | None = None,
         output_bytes: bool = False,
+        index_file: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """Run Git under the foreground shutdown policy for this runtime region."""
         self._assert_repository_owner()
-        if output_bytes:
+        if index_file is not None:
+            result = _git(repo, *args, check=False, input_text=input_text,
+                          output_bytes=output_bytes, index_file=index_file)
+        elif output_bytes:
             result = _git(repo, *args, check=False, output_bytes=True)
         elif input_text is None:
             result = _git(repo, *args, check=False)
