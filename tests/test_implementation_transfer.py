@@ -747,7 +747,9 @@ def test_uncertain_conflict_and_post_authorization_edits_are_preserved(
     assert git(conflict.path, "rev-parse", "HEAD") == conflict.identity.target
 
 
-def test_native_error_with_unmerged_material_is_unknown_not_conflict(owner, conflict_input):
+def test_native_error_with_unmerged_material_is_unknown_not_conflict(
+    owner, conflict_input,
+):
     h, b, _ = conflict_input
     unknown = None
 

@@ -111,6 +111,12 @@ do not establish a speedup or slowdown. No old conflict timing is available.
 There is no overall savings claim: new explicit tree/object/HEAD effects and SQL
 outcome custody increase modifying commands, connections and schema checks.
 
+A second serial sample reproduced all four Git/SQL/fsync counts above, with
+whole-route elapsed times of 6.330 / 5.984 / 6.111 / 7.662 seconds respectively.
+Its clean computation Git time was .408–.460 seconds and resolved .775 seconds;
+startup was .019–.024 seconds and background .146–.261 seconds. These repeated
+timings illustrate sample variability, not an additional performance claim.
+
 The three clean advanced samples have identical computation/installation phases;
 net-zero describes the subsequent worker result, not an empty input H. Phase
 classification is by the actual calling boundary, so installation includes its
