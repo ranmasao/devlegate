@@ -15,7 +15,7 @@ from devlegate.runtime_store import (
     RuntimeStoreError,
     SQLiteRuntimeStore,
 )
-from devlegate.workspace_application import ApplicationIdentity
+from devlegate.workspace_application import ApplicationIdentity, DependencyIdentity
 
 
 def resource(execution="first", generation="1" * 64, **changes):
@@ -202,6 +202,42 @@ def test_admitted_application_cannot_be_superseded_into_another_effect(tmp_path)
                        match="must settle or receive exact disposition"):
         reserve(store, first, operation(first, execution="other", attempt="3" * 64))
     assert store.observe() == before
+
+
+def test_dependency_intent_is_atomic_typed_and_immutable(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "project")
+    first = resource()
+    admit(store, first)
+    materialize(store, first)
+    target = operation(first)
+    reserve(store, first, target)
+    fact = DependencyIdentity("deps/library", "1" * 40, "2" * 40, "3" * 64)
+    application = ApplicationIdentity("a" * 64, (fact,))
+    revision = store.observe()[1]
+    with pytest.raises(RuntimeStoreError, match="revision changed"):
+        store.record_installation(
+            target.installation_attempt, "f" * 40, applied=False,
+            expected_revision="sqlite:0", application=application,
+        )
+    assert store.installation(target.installation_attempt) == (None, False, False)
+    store.record_installation(
+        target.installation_attempt, "f" * 40, applied=False,
+        expected_revision=revision, application=application,
+    )
+    assert store.installation_application(target.installation_attempt) == application
+    with pytest.raises(RuntimeStoreError, match="dependency application identity"):
+        install(store, target)
+    with store._connect(read_only=False) as connection:
+        assert connection.execute("SELECT * FROM workspace_dependency").fetchall() == [
+            (target.installation_attempt, fact.path, fact.before, fact.after,
+             fact.policy, fact.effect),
+        ]
+        for statement in (
+            "DELETE FROM workspace_dependency",
+            "UPDATE workspace_dependency SET path = 'other'",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="retained|rewritten"):
+                connection.execute(statement)
     assert store.installation(target.installation_attempt) == ("f" * 40, False, False)
     with pytest.raises(RuntimeStoreError, match="permission"):
         store.admit_worker_operation(first.execution_id,

@@ -36,7 +36,11 @@ from devlegate.runtime_store import (
     RuntimeStoreError,
     SQLiteRuntimeStore,
 )
-from devlegate.workspace_application import NativeApplication
+from devlegate.workspace_application import (
+    NativeApplication,
+    dependency_administrations,
+    require_removed_dependency,
+)
 
 _OPERATIONS = ("worker",)
 
@@ -981,16 +985,22 @@ class ResourceBinding:
         # On reopen HEAD may still be H while the real index/files are already C.
         # Validate custody/topology/dependencies without interpreting status as
         # proof of either native application cut.
-        workspace = (predecessor.require_local(clean=True) if admitted_candidate is None
-                     else self._observe_local(clean=False))
+        if admitted_candidate is None:
+            workspace = predecessor.require_local(clean=True)
+        else:
+            self._validate_local_identity()
+        application = NativeApplication(manager.path, self._admin(), checkpoint,
+                                        candidate, runner=manager._runner,
+                                        retention=manager.repo)
+        if admitted_candidate is not None:
+            workspace = self._observe_local(clean=False, application=application,
+                                             identity_checked=True)
         current = resolve_ref_commit(manager.repo, ref, runner=manager._runner)
         if manager._runner(manager.repo, "symbolic-ref", "-q", ref,
                            check=False).returncode != 1:
             raise ExecutionWorkspaceError("rework branch is not a direct ref")
         if current not in {checkpoint, candidate} or workspace.head != current:
             raise UnprovenResource("transfer conditional ref has foreign/unknown value")
-        application = NativeApplication(manager.path, self._admin(), checkpoint,
-                                        candidate, runner=manager._runner)
         with application.observe_policies():
             return self._apply_transfer(
                 application, candidate, checkpoint, current, admitted_candidate,
@@ -1152,18 +1162,56 @@ class ResourceBinding:
         if formation is not None:
             self.require_worker_retirement()
         self._require_operations_settled()
-        workspace = self._observe_local(
-            clean=False, read_only=True, dirty_submodules=True,
-        )
+        dependencies = ()
+        pending = None
         if application_attempt is not None:
             pending = self.store(self.manager).pending_application(
                 self.intent["generation"],
             )
             if (pending is None or pending.attempt != application_attempt
                     or pending.source_execution != self.intent["execution_id"]
-                    or pending.checkpoint != self._head_for_formation(formation)
-                    or workspace.head not in {pending.checkpoint, pending.candidate}):
+                    or pending.checkpoint != self._head_for_formation(formation)):
                 raise UnprovenResource("reset application slot/source/ref changed")
+            dependencies = self.store(self.manager).installation_application(
+                application_attempt,
+            ).dependencies
+        workspace = self._observe_local(
+            clean=False, read_only=True, dirty_submodules=True,
+            dependency_paths=tuple(fact.path for fact in dependencies),
+        )
+        if application_attempt is not None:
+            if workspace.head not in {pending.checkpoint, pending.candidate}:
+                raise UnprovenResource("reset application slot/source/ref changed")
+            observe = read_only_status_runner(self.manager._runner)
+            verifier = ExecutionWorkspaceManager(
+                self.manager.repo, self.manager.root, self.manager.ticket_id,
+                runner=observe,
+            )
+            administrations = dependency_administrations(
+                self.manager.path, self._admin(), pending.checkpoint, dependencies,
+                runner=observe,
+            )
+            for fact in dependencies:
+                nested = self.manager.path / fact.path
+                _safe_path(nested / ".git")
+                if fact.effect == "remove" and not (nested / ".git").exists():
+                    require_removed_dependency(nested, administrations[fact.path],
+                                               fact, runner=observe)
+                    continue
+                root = observe(
+                    nested, "rev-parse", "--show-toplevel",
+                ).stdout.strip()
+                head = observe(
+                    nested, "rev-parse", "HEAD",
+                ).stdout.strip()
+                if Path(root) != nested or head not in {fact.before, fact.after}:
+                    raise UnprovenResource("reset dependency slot/ref changed")
+                verifier._verify_submodules(
+                    nested, clean=False,
+                    exclude=tuple(other.path.removeprefix(fact.path + "/")
+                                  for other in dependencies
+                                  if other.path.startswith(fact.path + "/")),
+                )
             store = self.store(self.manager)
             target = self.from_subject(
                 self.manager, store.resource_for_operation(application_attempt),
@@ -1307,10 +1355,12 @@ class ResourceBinding:
 
     def _observe_local(
         self, *, clean: bool, read_only: bool = False, dirty_submodules: bool = False,
-        preparing: bool = False,
+        preparing: bool = False, application=None, dependency_paths=(),
+        identity_checked: bool = False,
     ) -> ExecutionWorkspace:
         """Identity gate in addition to existing operation-specific authority."""
-        self._validate_local_identity(preparing=preparing)
+        if not identity_checked:
+            self._validate_local_identity(preparing=preparing)
 
         def observe(repo: Path, *args: str, **kwargs):
             result = self.manager._runner(
@@ -1355,7 +1405,11 @@ class ResourceBinding:
         # Native checkout validation just completed under the same owner, with
         # no intervening effect or returned worker authority. The independent
         # verify_submodules entry point would repeat that superproject proof.
-        manager._verify_submodules(workspace.path, clean=not dirty_submodules)
+        manager._verify_submodules(
+            workspace.path, clean=not dirty_submodules,
+            exclude=(dependency_paths if application is None
+                     else application.dependencies),
+        )
         if clean and workspace.dirty:
             raise ExecutionWorkspaceError("execution worktree is dirty")
         return workspace

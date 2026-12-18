@@ -1,10 +1,11 @@
 # In-place cycle installation: implementation WIP
 
 This is the current schema-19 application boundary. It is **not the completed
-G5c.2 milestone**. Changed gitlinks currently refuse before application.
-Attempt-scoped dependency application/recovery and dependency-specific disposition
-remain necessary. Changed attributes now expand the native raw-conversion scope;
-the implemented boundary and remaining process/IPC proof are described below.
+G5c.2 milestone**. Changed initialized and safely removable gitlinks now have
+attempt-scoped native effects and recovery. Additions and path/admin-name renames
+remain gated before application; their initialization contract is unfinished.
+Changed attributes expand the native raw-conversion scope. The implemented
+boundaries and real process/IPC proof are described below.
 Do not treat these refusals as authorization to reconstruct the cycle checkout.
 There is no production migration or compatibility reader for schema 18.
 
@@ -35,7 +36,10 @@ installation does not reinitialize them.
 Native `cat-file --filters` supplies exact affected regular-file bytes, including
 CRLF/encoding/ident policy. Binary output stays binary through the existing Git
 runner and owner/shutdown wrapper. Normalized tree equality cannot substitute for
-raw equality. An external affected filter or executable post-index-change hook
+raw equality. Targeted restore uses global `--literal-pathspecs`: NUL framing
+alone does not stop bracket/glob/magic-prefix paths selecting unrelated files.
+Scope/index diffs explicitly use `--ignore-submodules=none`; local ignore settings
+cannot hide affected gitlinks. An external affected filter or executable post-index-change hook
 refuses before application rather than admitting unbounded external effects.
 Affected hardlinked regular files also refuse. `core.ignoreStat` refuses before
 effects because it can hide affected index entries. Sparse-checkout application refuses
@@ -48,8 +52,9 @@ broadened to accept dirty sources.
 No independent copy is required for this bounded supported cut: affected raw
 preimages must equal deterministic native materialization of immutable retained
 H, and unknown raw edits cannot be overwritten. There is no automatic rollback
-or attempt to restore lost material after a partial native failure. Wider
-dependency cases have not been admitted under this argument.
+or attempt to restore lost material after a partial native failure. The bounded
+dependency extension below admits changed/removal effects under the same argument;
+addition/rename initialization is still unfinished.
 
 ### Changed attribute scope
 
@@ -160,8 +165,8 @@ acknowledgement reopens that same reset journal. No successful application or
 worker completion is synthesized: the application row remains unsettled, while
 the independently released custody records terminal disposition. Source packaging
 does not mistake that retired generation for a live pending application. Changed
-dependency transitions and their disposal still require the unfinished dependency
-contract below.
+and removal dependency disposition now uses the typed contract below; addition/
+rename initialization remains unfinished.
 
 ## Removed and retained costs
 
@@ -425,44 +430,137 @@ no changed rows/fsyncs (.014–.024 seconds); background remains 28 local/two re
 reads, SQL 5/1, three validations, one row and no Python fsyncs (.141–.179 seconds).
 These are equivalent effect counts, not a latency or changed-dependency claim.
 Cumulative source delta against the admitted base at this sample is production
-+861/-92 (net +769), tests +1095/-37 (net +1058), excluding documentation.
++761/-92 (net +669), tests +1095/-37 (net +1058), excluding documentation.
 The additional native proof obligations increase code; no source-size
 simplification is claimed.
 
-### Changed-dependency continuation boundary
+### Current changed/removal dependency boundary
 
-The unconditional changed-gitlink gate remains an unfinished requirement, not a
-scope decision that those transitions are inherently unsupported. The actual
-production readers impose these additional obligations before enabling them:
+`workspace_dependency` is an immutable installation child relation, keyed by
+`(attempt, path)`. Scalar source commit, target object, native policy and checked
+`effect` (`change` or `remove`) publish atomically with C under the existing
+revision/current-custody transaction. Removal's target is constrained to Git's
+empty tree, not represented as a fictitious commit. Inserts require admitted C
+and unapplied installation; update/delete triggers preserve the evidence.
+Replay cannot add, drop or rewrite dependency identities. The parent `applied`
+result requires every dependency's complete native postcondition too.
 
-- An outer H/C ref does not retain gitlink commit objects. Required nested H/C
-  roots must remain independently reachable through interruption, historical
-  source packaging, forced retry and actual terminal retirement; a nested HEAD
-  inside an admin directory later removed by worktree retirement is insufficient.
-- `ResourceBinding._observe_local` calls recursive `_verify_submodules` against
-  the current physical superproject HEAD. A legitimate nested-C / outer-H cut
-  would currently refuse before reaching application replay. Replace this with
-  affected-only, attempt-bound native observations while retaining the existing
-  proofs for unchanged initialized dependencies.
-- `clean_reset._require_discardable_generation` derives module names and admitted
-  admin paths from physical `HEAD:.gitmodules` recursively. Add/remove/rename and
-  nested ref cuts need exact admitted H/C dependency effects, not a blanket
-  relaxed admin scan or deletion permission from a pending outer attempt.
-- `tools.ticket_source.prepare_submodules` obtains historical objects from
-  `modules/<committed-name>` when no live checkout is selected. Carry actual
-  independently retained nested roots through this reader and terminal cleanup;
-  merely leaving roots in candidate scratch does not meet its contract.
+Affected initialized modules require detached H/C HEAD, exact safe administration
+derived from immutable `.gitmodules`, and native H/C index/raw state. Outer unpack
+disables recursion; changed modules recursively use bounded native application
+and a detached-HEAD expected-old CAS. Outer-C-index/nested-H, nested-C-index/
+nested-H and nested-C/outer-H-ref cuts reopen without repeated completed unpack.
+Unchanged dependencies retain normal verification and are never initialized again.
+A genuine partial nested unpack with third raw bytes holds in place.
 
-No changed-dependency materialization or dependency-specific measurement is
-claimed by this continuation. It requires typed attempt facts, independent roots
-and observe-before-resume at each nested/index/ref cut before the gate can be
-removed safely.
+Removal proves all affected tracked preimages and absence of untracked/ignored
+occupants within that removed module. It natively unpacks H to the empty tree,
+recursively handles required removals, and detaches only the now-empty Gitfile
+and directory. Module administration remains until actual cycle retirement.
+An interrupted empty attachment requires exact source-derived admin, detached H
+and empty index; foreign repositories/unknown occupants refuse. Cycle path,
+registration/admin and surviving ignored outer material remain intact. No copy
+is needed: overwritten/removed preimages are deterministic retained-H material;
+independent raw occupants refuse.
 
-- Replace the changed-gitlink refusal with bounded changed/add/remove/rename
-  dependency materialization, independent required roots and attempt-scoped
-  typed recovery facts. Do not recursively replace dirty/occupied dependencies.
-- Extend the now bounded explicit RESET contract to changed-dependency effects
-  when their application facts are implemented; complete other affected
-  disposal/status/inspection/source-packaging consumers.
-- Complete real process/IPC interruption and disposal coverage at these new cuts,
-  including required dependency effects, before claiming the milestone.
+Direct `refs/devlegate/dependencies/<commit>` roots in the **outer** object database
+retain nested H/C commits and recursive gitlink closures. Native object-only fetch
+and expected-absent root creation use no alternates, hardlinks or working-byte
+backup. Existing source/START pin creation extends retention to unchanged
+dependencies as well. These local refs retain objects without granting candidate,
+execution, worker or deletion authority; they remain for historical consumers.
+No new root-GC policy or remote nested-ref replication is claimed.
+If the exact admitted nested object is absent locally, acquisition may fetch that
+object from an existing module's configured origin, with no tag, FETCH_HEAD,
+recursive checkout or branch/ref update. Attempts are bounded by distinct existing
+origin URLs; unavailable exact objects hold before workspace application. The
+native regression checks that acquisition alone leaves module HEAD, refs and raw
+files unchanged before independently rooting the imported commit.
+
+Pending `ResourceBinding` replay substitutes exact affected native observations
+for physical-HEAD recursive verification, retaining normal proof elsewhere.
+Explicit RESET derives expected admin slots from admitted source mappings,
+including removed modules, and requires exact detached-H/empty-index evidence for
+an empty attachment. The existing discard scan, worker retirement/launch absence,
+sampled slot and owner revision/ref leases still govern disposal.
+`tools.ticket_source.prepare_submodules` reads independent nested roots after
+actual worktree/admin retirement and recursively keeps the outer retention source.
+Change Explorer remains structural for gitlinks; it never saves nested WIP in an
+outer checkpoint. Settled effects use normal retirement; pending ambiguity grants
+no DROP/ABANDONMENT or successor launch by inference.
+
+Native tests cover nested recursion, independent roots after actual Git worktree
+retirement and GC, historical packaging, dirty/ignored/untracked refusal, literal
+restore/replay, and genuine partial nested I/O. Service tests cover actual owner
+exit after nested index/HEAD and removal, plus real-socket RESET after overlap
+and independently authorized retirement. The CAS replay regression keeps normal
+replay and a separate `cas-reset` case for authorized pending-C RESET without
+target worker admission or publication.
+
+Minimum-Git service testing exposed an older `ls-tree --format` use in
+`git.path_object`; it now parses ordinary NUL-delimited literal `ls-tree` output.
+The source build needs `GIT_TEMPLATE_DIR=/usr/share/git-core/templates` for service
+fixtures expecting standard `info/exclude`. This is a test environment setting,
+not a product fallback. Exact validation scope/results belong in the worker report.
+
+### Refreshed dependency cost sample
+
+Use the four advanced measurement nodes above plus suffixes
+`[advanced-base-dependency]` and `[advanced-base-removed-dependency]`. These latter
+fixtures initialize an old dependency before measurement, then advance/remove its
+product gitlink. Linux / Git 2.56.1 / Python 3.14.10, serial sample:
+
+| Metric | Unchanged | Changed | Net-zero | Resolved | Changed dependency | Removed dependency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Whole-route Git | 603 | 603 | 563 | 837 | 753 | 729 |
+| Local reads / mutations | 550/30 | 550/30 | 514/28 | 766/41 | 693/37 | 671/35 |
+| Remote reads / writes | 20/3 | 20/3 | 19/2 | 27/3 | 20/3 | 20/3 |
+| Elapsed seconds | 5.029 | 6.150 | 4.698 | 6.816 | 6.210 | 5.263 |
+| Installation local reads / mutations / remote reads | 120/4/5 | 120/4/5 | 120/4/5 | 125/4/5 | 198/9/5 | 228/7/5 |
+| Installation Git seconds | .257 | .319 | .300 | .326 | .558 | .487 |
+
+Ordinary installation remains 129 calls versus reference 333. The two added
+ordinary whole-route reads enumerate immutable gitlinks for source/START pin
+retention. SQL connections/schema/statement/row/fsync counts remain those in the
+prior sample for the first four routes. Dependency routes use ordinary 354/27
+connections, 362 validations and 52 Python fsyncs, adding one dependency row:
+50 changed rows; installation 30/3, 29 validations, four changed rows. Execute
+counts add one SELECT and INSERT (whole SELECT 1890, INSERT 19; installation SELECT
+175, INSERT 1); trace adds one SELECT/two INSERT observations (whole INSERT 28).
+Other verbs match the ordinary sample. No additional SQL connection is opened.
+
+Changed dependency phases are computation/source 55/6 local reads/mutations,
+handoff/import 52/4, retention 47/4, application 198/9, release 31/0 and remaining
+lifecycle 310/14. Removal is respectively 55/6, 52/4, 40/4, 228/7, 31/0 and 265/14.
+Remote/SQL phase counts stay ordinary; the child row belongs to application.
+Test-only observation remains two SQL read connections, no Git/effect. Startup
+remains two local reads, SQL 2/1, three validations, no rows/fsync (.019–.023 s);
+background remains 28 local/two remote reads, SQL 5/1, three validations, one row,
+no fsync (.152–.170 s).
+
+Changed application adds exact C object import/root creation, import into the
+existing module, bounded nested unpack and nested HEAD CAS. Source H retention
+adds object import/root creation in retention, not checkout recreation. Removal
+adds two scoped policy empty indexes and the bounded nested empty unpack; Gitfile
+unlink/empty-directory removal are explicit filesystem effects, not hidden Git
+calls. No main-worktree remove/add, blanket submodule update, operator checkout/
+index modification or full copy occurs. Repeated module policy/raw/index reads
+prove preimages, resumable cuts and final postconditions; initialized-module
+verification in other consumers remains visible in lifecycle. No latency speedup
+is inferred.
+
+Current cumulative delta: `src` +1327/-99, tooling +9/-2, tests +1830/-47,
+including the new dependency regression file and excluding documentation. The
+previous +861 production count was incorrect; that historical sample was +761/-92.
+These are implementation/proof costs, not a source-size reduction claim.
+
+### Remaining principal unit
+
+Additions and path/admin-name renames still refuse before native application.
+Complete their exact absent-to-initialized intent/result and bounded native
+initialization/replay/disposition using independent C roots before enabling them.
+Do not use a matching initialized SHA as new workspace/worker authority or erase
+unknown new-slot occupancy. No experiment here proves those required transitions
+infeasible; their gate is unfinished implementation, not an approved scope cut.
+Add their process/IPC/collision/retention regressions and measurements, then finish
+assignment-wide focused validation.

@@ -378,7 +378,9 @@ def clone_at(origin: Path, target: Path, head: str) -> None:
     git(target, "-c", "core.hooksPath=/dev/null", "checkout", "--detach", head)
 
 
-def prepare_submodules(origin: Path, target: Path, head: str, *, live: bool) -> None:
+def prepare_submodules(origin: Path, target: Path, head: str, *, live: bool,
+                       retention: Path | None = None) -> None:
+    retention = retention or origin
     for relative, pinned in _gitlinks(target, head):
         path = str(relative)
         _safe_path(target / path)
@@ -397,6 +399,10 @@ def prepare_submodules(origin: Path, target: Path, head: str, *, live: bool) -> 
             # Submodule names need not equal their paths. Consult selected bytes.
             source = Path(text(origin, "rev-parse", "--path-format=absolute",
                                "--git-path", f"modules/{names[0]}"))
+            retained = git(retention, "rev-parse", "--verify",
+                           f"refs/devlegate/dependencies/{pinned}", check=False)
+            if retained.returncode == 0 and retained.stdout.strip() == pinned:
+                source = retention
         _safe_path(source)
         if not source.exists():
             raise TicketSourceError(f"pinned submodule objects unavailable: {path}")
@@ -405,7 +411,8 @@ def prepare_submodules(origin: Path, target: Path, head: str, *, live: bool) -> 
         clone_at(source, destination, pinned)
         git(target, "config", f"submodule.{names[0]}.url", str(destination))
         git(target, "config", f"submodule.{names[0]}.active", "true")
-        prepare_submodules(source, destination, pinned, live=live)
+        prepare_submodules(source, destination, pinned, live=live,
+                           retention=retention)
 
 
 def validate_index_metadata(live: Path, head: str) -> None:

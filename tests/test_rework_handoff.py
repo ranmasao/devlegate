@@ -61,8 +61,25 @@ def publish_rework(owner, report):
 
 
 @pytest.fixture
-def multi_commit_rework(tmp_path, monkeypatch):
+def multi_commit_rework(tmp_path, monkeypatch, request):
     repo, config, _ = control_fixture(tmp_path)
+    parameters = getattr(getattr(request.node, "callspec", None), "params", {})
+    changed = parameters.get("changed")
+    if getattr(request, "param", None) == "dependency" or changed in {
+        "dependency", "removed-dependency",
+    }:
+        monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+        dependency = tmp_path / "dependency"
+        dependency.mkdir()
+        git(dependency, "init", "-b", "main")
+        git(dependency, "config", "user.name", "Dependency Test")
+        git(dependency, "config", "user.email", "dependency@example.test")
+        (dependency / "file").write_text("old dependency\n")
+        git(dependency, "add", ".")
+        git(dependency, "commit", "-m", "dependency H")
+        git(repo, "submodule", "add", str(dependency), "dependency")
+        git(repo, "commit", "-am", "product dependency")
+        git(repo, "push", "origin", "HEAD:main")
     assert invoke(repo, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(repo)
     owner = Devlegate(config)
@@ -82,6 +99,202 @@ def multi_commit_rework(tmp_path, monkeypatch):
         )
         publish_rework(owner, report)
     return owner, config, report
+
+
+@pytest.mark.parametrize("multi_commit_rework", ["dependency"], indirect=True)
+@pytest.mark.parametrize("cut", [
+    "outer-index", "nested-index", "nested-ref", None,
+    "nested-index-exit", "nested-ref-exit", "overlap-reset-exit",
+    "remove-outer-index", "removal-exit", "removal-reset-exit",
+])
+def test_changed_dependency_advanced_rework_replays_exact_attempt(
+    multi_commit_rework, monkeypatch, short_state_dir, cut,
+):
+    import devlegate.runtime as runtime
+
+    owner, config, reviewed = multi_commit_rework
+    path = owner._execution_generation_binding().manager.path
+    nested = path / "dependency"
+    old = git(nested, "rev-parse", "HEAD").stdout.strip()
+    product_dependency = owner.repo / "dependency"
+    removing = cut in {"remove-outer-index", "removal-exit", "removal-reset-exit"}
+    if removing:
+        new = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        git(owner.repo, "rm", "-f", "dependency")
+    else:
+        (product_dependency / "file").write_text("new dependency\n")
+        git(product_dependency, "commit", "-am", "dependency C")
+        new = git(product_dependency, "rev-parse", "HEAD").stdout.strip()
+        git(owner.repo, "add", "dependency")
+    target = advance_product(owner.repo)
+    # C was created after the source module clone. The implementation must root
+    # it independently from the product module, without touching its index.
+    product_index = (owner.repo / ".git/index").read_bytes()
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    nested_admin = Path(git(nested, "rev-parse", "--absolute-git-dir").stdout.strip())
+    identity = [p.stat().st_ino for p in (path, admin, nested, nested_admin)]
+    (admin / "dependency-ignore").write_text("environment/\n")
+    environment_owner = path if removing else nested
+    git(environment_owner, "config", "core.excludesFile",
+        str(admin / "dependency-ignore"))
+    (environment_owner / "environment").mkdir()
+    (environment_owner / "environment/config").write_bytes(
+        b"independent nested bytes\x00",
+    )
+    original = runtime._git
+    fired = False
+    effects = []
+    native_cut = "nested-index" if cut == "overlap-reset-exit" else (
+        cut.removesuffix("-exit") if cut else None
+    )
+    if cut == "remove-outer-index":
+        native_cut = "outer-index"
+    from devlegate.workspace_application import NativeApplication
+
+    original_remove = NativeApplication._remove_empty_dependency
+
+    def interrupt_removal(dependency):
+        nonlocal fired
+        original_remove(dependency)
+        if cut in {"removal-exit", "removal-reset-exit"} and not fired:
+            fired = True
+            os._exit(79)
+
+    monkeypatch.setattr(NativeApplication, "_remove_empty_dependency",
+                        staticmethod(interrupt_removal))
+
+    def interrupt(directory, *args, **kwargs):
+        nonlocal fired
+        result = original(directory, *args, **kwargs)
+        if "read-tree" in args and "-u" in args:
+            effects.append(directory)
+        hit = ((native_cut == "outer-index" and directory == path
+                and "read-tree" in args and "-u" in args)
+               or (native_cut == "nested-index" and directory == nested
+                   and "read-tree" in args and "-u" in args)
+               or (native_cut == "nested-ref" and directory == nested
+                   and "update-ref" in args and "HEAD" in args))
+        if hit and not fired:
+            fired = True
+            if cut.endswith("-exit"):
+                os._exit(79)
+            raise ProcessLoss()
+        return result
+
+    monkeypatch.setattr(runtime, "_git", interrupt)
+    launches = []
+
+    def work(workspace, _prompt, *, execution_id, **_kwargs):
+        launches.append(execution_id)
+        assert workspace.path == path and workspace.base_head == target
+        if removing:
+            assert not nested.exists()
+            assert [p.stat().st_ino for p in (path, admin, nested_admin)] == (
+                identity[:2] + identity[3:]
+            )
+        else:
+            assert git(nested, "rev-parse", "HEAD").stdout.strip() == new
+            assert (nested / "file").read_text() == "new dependency\n"
+            assert [p.stat().st_ino for p in (path, admin, nested, nested_admin)] == (
+                identity
+            )
+        assert (environment_owner / "environment/config").read_bytes() == (
+            b"independent nested bytes\x00"
+        )
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", work)
+    if cut:
+        if cut.endswith("-exit"):
+            process = multiprocessing.get_context("fork").Process(
+                target=run_test_iteration, args=(owner,),
+            )
+            process.start()
+            try:
+                process.join(timeout=30)
+                assert process.exitcode == 79
+            finally:
+                if process.is_alive():
+                    process.kill()
+                    process.join(timeout=10)
+            fired = True
+            owner = Devlegate(config)
+        else:
+            with pytest.raises(ProcessLoss):
+                run_test_iteration(owner)
+        assert fired and not launches
+        attempt = owner._resource_intent()["installation_attempt"]
+        admitted = owner._runtime_store.installation_application(attempt)
+        assert [(d.path, d.before, d.after) for d in admitted.dependencies] == [
+            ("dependency", old, new),
+        ]
+        owner = Devlegate(config)
+        monkeypatch.setattr(owner._workers, "run", work)
+        if cut in {"overlap-reset-exit", "removal-reset-exit"}:
+            from _ipc_support import request
+
+            from devlegate.ipc_server import UnixIPCServer
+            from devlegate.ticket_reset import advance
+            from tools import ticket_source
+
+            execution = owner._state["execution_id"]
+            overlap = path / ".gitmodules" if removing else nested / "file"
+            overlap.write_bytes(b"operator material after nested effect\x00")
+            nested_index = (nested_admin / "index").read_bytes()
+            with pytest.raises(WorkspacePreparationBlockedError,
+                               match="raw/index|partial"):
+                run_test_iteration(owner)
+            assert not launches and not owner._runtime_store.worker_admitted(execution)
+            assert (nested_admin / "index").read_bytes() == nested_index
+            owner.ensure_hosted_views()
+            monkeypatch.setattr(owner, "run_iteration", lambda _intent=None: 0)
+            authority = owner._lock()
+            stop = threading.Event()
+            server = UnixIPCServer(owner, short_state_dir / "dependency.sock")
+            server.start()
+            thread = threading.Thread(target=owner.serve, args=(stop,),
+                                      kwargs={"lock_handle": authority})
+            thread.start()
+            try:
+                response = request(server.path, "discard-dependency-overlap", "reset",
+                                   {"ticket_id": "T-1"})
+                assert response.ok, response.error
+                assert response.result["accepted"]
+                assert owner._state["ticket_reset"]["installation_attempt"] == attempt
+                assert overlap.read_bytes() == (
+                    b"operator material after nested effect\x00"
+                )
+            finally:
+                stop.set()
+                owner.wake()
+                thread.join(timeout=10)
+                server.stop()
+                authority.close()
+            assert not thread.is_alive()
+            disposed = Devlegate(config)
+            with disposed._lock():
+                advance(disposed)
+            assert disposed._state["ticket_reset"]["status"] == "queued"
+            assert not path.exists() and not nested_admin.exists()
+            assert disposed._runtime_store.installation(attempt)[1:] == (False, False)
+            assert not disposed._runtime_store.worker_admitted(execution)
+            # Packaging after actual native admin retirement reads independent
+            # nested roots, not an outer gitlink or discarded scratch/admin.
+            target_source = short_state_dir / "historical-dependency"
+            ticket_source.clone_at(owner.repo, target_source, reviewed.workspace_head)
+            ticket_source.prepare_submodules(owner.repo, target_source,
+                                            reviewed.workspace_head, live=False)
+            assert (target_source / "dependency/file").read_text() == "old dependency\n"
+            assert (owner.repo / ".git/index").read_bytes() == product_index
+            return
+    assert run_test_iteration(owner) == 0
+    assert len(launches) == 1
+    assert effects == ([] if cut and cut.endswith("-exit") else [path, nested])
+    assert (owner.repo / ".git/index").read_bytes() == product_index
+    for pinned in ((old,) if removing else (old, new)):
+        assert git(owner.repo, "rev-parse",
+                   f"refs/devlegate/dependencies/{pinned}").stdout.strip() == pinned
+    assert reviewed in ExecutionReportStore(owner.control_worktree).list("T-1")
 
 
 def advance_product(repo):
@@ -297,7 +510,10 @@ def test_attribute_installation_real_owner_exit_reopens_exact_native_cut(
     assert run_test_iteration(again) == 0
 
 
-@pytest.mark.parametrize("changed", [False, True, "net-zero", "resolved", "attributes"])
+@pytest.mark.parametrize("changed", [
+    False, True, "net-zero", "resolved", "attributes",
+    "dependency", "removed-dependency",
+])
 @pytest.mark.parametrize("advanced", [False, True], ids=["same-base", "advanced-base"])
 def test_reviewed_route_effect_measurement(
     multi_commit_rework, monkeypatch, changed, advanced,
@@ -306,11 +522,18 @@ def test_reviewed_route_effect_measurement(
     from devlegate import runtime, runtime_store
     from devlegate.runtime_store import SQLiteRuntimeStore
 
-    if changed == "attributes" and not advanced:
-        pytest.skip("attribute installation measurement requires an advanced base")
+    if changed in {"attributes", "dependency", "removed-dependency"} and not advanced:
+        pytest.skip("material installation measurement requires an advanced base")
     owner, _config, report = multi_commit_rework
     original_binding = owner._execution_generation_binding()
     if advanced:
+        if changed == "dependency":
+            dependency = owner.repo / "dependency"
+            (dependency / "file").write_text("new dependency\n")
+            git(dependency, "commit", "-am", "dependency C")
+            git(owner.repo, "add", "dependency")
+        elif changed == "removed-dependency":
+            git(owner.repo, "rm", "-f", "dependency")
         if changed == "attributes":
             (owner.repo / ".gitattributes").write_text("*.txt text eol=crlf\n")
             git(owner.repo, "add", ".gitattributes")
@@ -428,7 +651,13 @@ def test_reviewed_route_effect_measurement(
     monkeypatch.setattr(os, "fsync", fsync)
 
     def work(workspace, *_args, **_kwargs):
-        if changed == "attributes":
+        if changed == "dependency":
+            assert (workspace.path / "dependency/file").read_text() == (
+                "new dependency\n"
+            )
+        elif changed == "removed-dependency":
+            assert not (workspace.path / "dependency").exists()
+        elif changed == "attributes":
             for name in ("first.txt", "second.txt"):
                 assert (workspace.path / name).read_bytes() == (name + "\r\n").encode()
         elif changed == "net-zero":
@@ -875,7 +1104,7 @@ def test_same_base_retained_rework_refuses_unproven_handoff_before_effects(
 
 
 @pytest.mark.parametrize("boundary", [
-    "candidate", "cas", "publication", "remote", "control",
+    "candidate", "cas", "cas-reset", "publication", "remote", "control",
     "generation", "incorporated", "supersede", "chain",
 ])
 def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boundary):
@@ -953,7 +1182,7 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         result = original_git(cwd, *args, **kwargs)
         if cas or push:
             effects.append(("cas" if cas else "publication", result.returncode))
-        if not fired and ((cas and boundary in {"cas", "control", "chain"})
+        if not fired and ((cas and boundary in {"cas", "cas-reset", "control", "chain"})
                            or (push and boundary == "publication")):
             fired = True
             assert result.returncode == 0
@@ -997,15 +1226,25 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     final_target = git(repo, "rev-parse", "HEAD").stdout.strip()
 
     restarted = Devlegate(config)
-    if boundary == "cas":
-        from devlegate.ticket_reset import admit
+    if boundary == "cas-reset":
+        from devlegate.ticket_reset import admit, advance
 
-        with restarted._lock(), pytest.raises(
-            ValueError, match="pending.*reconciliation",
-        ):
-            admit(restarted, "T-1")
+        with restarted._lock():
+            assert admit(restarted, "T-1")["accepted"]
+            assert restarted._state["ticket_reset"]["installation_attempt"] == attempt
         assert restarted._state["reconciliation"] == source
         assert restarted._state["transfer_progress"]["active_installation"] == attempt
+        assert path.exists()
+        assert git(path, "rev-parse", "HEAD").stdout.strip() != head
+        assert ExecutionReportStore(restarted.control_worktree).list("T-1") == reports
+        with restarted._lock():
+            advance(restarted)
+        assert not path.exists()
+        assert restarted._state["ticket_reset"]["status"] == "queued"
+        assert restarted._runtime_store.installation(attempt)[2] is False
+        assert ExecutionReportStore(restarted.control_worktree).list("T-1") == reports
+        assert git(repo, "rev-parse", source["evidence_ref"]).stdout.strip() == head
+        return
     launches = []
 
     def worker(workspace, prompt, *, execution_id, revisions, **_kwargs):

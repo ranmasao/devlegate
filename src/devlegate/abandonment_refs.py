@@ -69,6 +69,10 @@ def _directory(binding: ResourceBinding, ref: str) -> Path:
 def create_pin(binding: ResourceBinding, ref: str, head: str, *, replay=False) -> None:
     """Create once under an exact pin intent; never adopt a pre-intent pin."""
     binding._validate_intent()
+    from devlegate.workspace_application import retain_workspace_dependencies
+
+    retain_workspace_dependencies(binding.manager.repo, binding.manager.path, head,
+                                  runner=binding.manager._runner)
     directory = _directory(binding, ref)
     _safe_path(directory)
     runner, repo = binding.manager._runner, binding.manager.repo

@@ -343,10 +343,12 @@ class ExecutionWorkspaceManager:
                 paths.append(path)
         return paths
 
-    def _verify_submodules(self, repo: Path, *, clean=True) -> None:
+    def _verify_submodules(self, repo: Path, *, clean=True, exclude=()) -> None:
         if not clean:
             self._validate_submodule_paths(repo)
         for path in self._gitlink_paths(repo):
+            if str(path) in exclude:
+                continue  # Exact attempt-bound native proof is the caller's duty.
             candidate = repo / path
             if candidate.is_symlink() or not candidate.is_dir():
                 raise ExecutionWorkspaceError(

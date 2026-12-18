@@ -10,6 +10,10 @@ from pathlib import Path
 from devlegate.clean_preview import observe_git
 from devlegate.git import remote_ref, resolve_ref_commit
 from devlegate.resource_binding import _safe_path
+from devlegate.workspace_application import (
+    dependency_administrations,
+    require_removed_dependency,
+)
 
 
 def _submodule_names(repo, paths):
@@ -53,6 +57,18 @@ def _require_discardable_generation(binding, *, application_attempt=None):
     workspace = binding.observe_disposition(application_attempt=application_attempt)
     admin = binding._validate_local_identity()
     allowed_gitfiles = {manager.path / ".git"}
+    dependencies = {}
+    administrations = {}
+    if application_attempt is not None:
+        store = binding.store(manager)
+        pending = store.pending_application(binding.intent["generation"])
+        if pending is None or pending.attempt != application_attempt:
+            raise ValueError("reset dependency application changed")
+        facts = store.installation_application(application_attempt).dependencies
+        dependencies = {fact.path: fact for fact in facts}
+        administrations = dependency_administrations(
+            manager.path, admin, pending.checkpoint, facts, runner=observe_git,
+        )
 
     def modules(repo, parent_admin):
         manager._validate_submodule_paths(repo)
@@ -62,6 +78,12 @@ def _require_discardable_generation(binding, *, application_attempt=None):
             path = repo / relative
             gitfile = path / ".git"
             _safe_path(gitfile)
+            relative_path = str(path.relative_to(manager.path))
+            fact = dependencies.get(relative_path)
+            if fact is not None and fact.effect == "remove" and not gitfile.exists():
+                require_removed_dependency(path, administrations[relative_path], fact,
+                                           runner=observe_git)
+                continue
             if not gitfile.is_file():
                 raise ValueError("reset submodule has unproved Git administration")
             target = Path(observe_git(

@@ -140,6 +140,59 @@ def test_no_tree_effect_does_not_rewrite_index_or_files(application, same_commit
     assert (path / "changed").stat().st_ino == inode
 
 
+@pytest.mark.parametrize("replay", [False, True])
+def test_attribute_restore_uses_literal_pathspecs(application, replay):
+    repo, path, admin, _before, _after = application
+    affected = ("foo[1]", "wildcard*", ":(glob)magic?")
+    survivors = ("foo1", "wildcard1", "magic1")
+    rules = "".join(f"{name} -text\n" for name in survivors)
+    (repo / ".gitattributes").write_text("* text eol=lf\n" + rules)
+    for name in (*affected, *survivors):
+        (repo / name).write_bytes(b"committed\n")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-m", "literal names H")
+    before = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / ".gitattributes").write_text("* text eol=crlf\n" + rules)
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-m", "literal names C")
+    after = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    run_git(path, "read-tree", "--no-recurse-submodules", "-m", "-u",
+            _before, before)
+    for name in survivors:
+        run_git(path, "--literal-pathspecs", "update-index", "--assume-unchanged",
+                "--", name)
+        (path / name).write_bytes(b"unrelated raw operator bytes\x00\xff")
+
+    class ProcessLoss(Exception):
+        pass
+
+    fired = False
+
+    def runner(directory, *args, **kwargs):
+        nonlocal fired
+        result = run_git(directory, *args, **kwargs)
+        if replay and not fired and "update-index" in args and "--index-info" in args:
+            fired = True
+            raise ProcessLoss()
+        return result
+
+    native = NativeApplication(path, admin, before, after, runner=runner)
+    admitted = native.identity()
+    if replay:
+        with pytest.raises(ProcessLoss):
+            native.apply(admitted)
+        assert fired
+        native = NativeApplication(path, admin, before, after, runner=run_git)
+    native.apply(admitted)
+    assert native.state() == "after"
+    for name in affected:
+        assert (path / name).read_bytes() == b"committed\r\n"
+    for name in survivors:
+        assert (path / name).read_bytes() == b"unrelated raw operator bytes\x00\xff"
+        assert run_git(path, "--literal-pathspecs", "ls-files", "-v", "--",
+                       name).stdout == f"h {name}\n"
+
+
 def test_real_native_io_failure_keeps_partial_files_and_old_index(application):
     _repo, path, admin, _before, _after = application
     native = plan(application)

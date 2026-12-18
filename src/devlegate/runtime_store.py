@@ -418,6 +418,34 @@ _RESOURCE_SCHEMA = {
         "workspace_installation BEGIN SELECT RAISE(ABORT, "
         "'installation evidence is retained'); END"
     ),
+    "workspace_dependency": (
+        "CREATE TABLE workspace_dependency ("
+        "attempt TEXT NOT NULL REFERENCES workspace_installation(attempt), "
+        "path TEXT NOT NULL CHECK (length(path) > 0), "
+        "source_commit TEXT NOT NULL CHECK (length(source_commit) = 40), "
+        "target_object TEXT NOT NULL CHECK (length(target_object) = 40), "
+        "application_policy TEXT NOT NULL CHECK (length(application_policy) = 64), "
+        "effect TEXT NOT NULL CHECK (effect IN ('change', 'remove')), "
+        "CHECK (effect != 'remove' OR "
+        "target_object = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'), "
+        "PRIMARY KEY (attempt, path))"
+    ),
+    "workspace_dependency_no_update": (
+        "CREATE TRIGGER workspace_dependency_no_update BEFORE UPDATE ON "
+        "workspace_dependency BEGIN SELECT RAISE(ABORT, "
+        "'dependency evidence cannot be rewritten'); END"
+    ),
+    "workspace_dependency_no_delete": (
+        "CREATE TRIGGER workspace_dependency_no_delete BEFORE DELETE ON "
+        "workspace_dependency BEGIN SELECT RAISE(ABORT, "
+        "'dependency evidence is retained'); END"
+    ),
+    "workspace_dependency_insert": (
+        "CREATE TRIGGER workspace_dependency_insert BEFORE INSERT ON "
+        "workspace_dependency WHEN NOT EXISTS (SELECT 1 FROM workspace_installation "
+        "WHERE attempt = NEW.attempt AND candidate IS NOT NULL AND applied = 0) "
+        "BEGIN SELECT RAISE(ABORT, 'dependency application is not admitted'); END"
+    ),
     "workspace_installation_update": (
         "CREATE TRIGGER workspace_installation_update BEFORE UPDATE ON "
         "workspace_installation WHEN NEW.attempt != OLD.attempt "
@@ -2561,12 +2589,45 @@ class SQLiteRuntimeStore:
                     "installation effect permission or replay differs"
                 )
             if application is not None:
+                if row[0] is not None:
+                    existing = connection.execute(
+                        "SELECT path, source_commit, target_object, "
+                        "application_policy, effect "
+                        "FROM workspace_dependency WHERE attempt = ? ORDER BY path",
+                        (attempt,),
+                    ).fetchall()
+                    expected = [(fact.path, fact.before, fact.after,
+                                 fact.policy, fact.effect)
+                                for fact in application.dependencies]
+                    if [tuple(fact) for fact in existing] != expected:
+                        raise RuntimeStoreError(
+                            "dependency application identity differs",
+                        )
                 connection.execute(
                     "UPDATE workspace_installation SET application_policy = ?, "
                     "candidate = ?, applied = ?, settled = ? "
                     "WHERE attempt = ?",
                     (application.policy, candidate, applied, settled, attempt),
                 )
+                for dependency in application.dependencies:
+                    values = (dependency.before, dependency.after, dependency.policy,
+                              dependency.effect)
+                    old = connection.execute(
+                        "SELECT source_commit, target_object, "
+                        "application_policy, effect "
+                        "FROM workspace_dependency WHERE attempt = ? AND path = ?",
+                        (attempt, dependency.path),
+                    ).fetchone()
+                    if old is None:
+                        connection.execute(
+                            "INSERT INTO workspace_dependency "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (attempt, dependency.path, *values),
+                        )
+                    elif tuple(old) != values:
+                        raise RuntimeStoreError(
+                            "dependency application identity differs",
+                        )
             else:
                 connection.execute(
                     "UPDATE workspace_installation SET candidate = ?, applied = ?, "
@@ -2578,7 +2639,10 @@ class SQLiteRuntimeStore:
             connection.close()
 
     def installation_application(self, attempt: str):
-        from devlegate.workspace_application import ApplicationIdentity
+        from devlegate.workspace_application import (
+            ApplicationIdentity,
+            DependencyIdentity,
+        )
 
         connection = self._connect(read_only=True)
         try:
@@ -2589,7 +2653,12 @@ class SQLiteRuntimeStore:
             ).fetchone()
             if row is None or row[0] is None:
                 raise RuntimeStoreError("native application admission is missing")
-            return ApplicationIdentity(*row)
+            dependencies = connection.execute(
+                "SELECT path, source_commit, target_object, application_policy, effect "
+                "FROM workspace_dependency WHERE attempt = ? ORDER BY path", (attempt,),
+            ).fetchall()
+            return ApplicationIdentity(row[0], tuple(DependencyIdentity(*fact)
+                                                    for fact in dependencies))
         finally:
             connection.close()
 

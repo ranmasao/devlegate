@@ -539,7 +539,7 @@ def test_nonsemantic_statuses_fail_closed_for_ref_and_object(tmp_path, diagnosti
 def test_path_absence_uses_empty_ls_tree_output_not_diagnostic(tmp_path, diagnostic):
     def fake_runner(_cwd, *args, **_kwargs):
         assert args == (
-            "ls-tree", "-z", "--format=%(objectname)", "HEAD", "--", "missing"
+            "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", "missing"
         )
         return subprocess.CompletedProcess([], 0, "", diagnostic)
 

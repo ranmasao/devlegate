@@ -950,7 +950,7 @@ def path_object(
     path.  Invalid commits and unreadable trees remain nonzero observations.
     """
     result = runner(
-        cwd, "ls-tree", "-z", "--format=%(objectname)", commit, "--", path,
+        cwd, "--literal-pathspecs", "ls-tree", "-z", commit, "--", path,
         check=False,
     )
     if result.returncode:
@@ -961,9 +961,12 @@ def path_object(
     values = result.stdout.split("\0")
     if values == [""]:
         return None
-    if len(values) != 2 or values[1] or not _is_object_id(values[0]):
+    metadata, separator, returned_path = values[0].partition("\t")
+    fields = metadata.split()
+    if (len(values) != 2 or values[1] or not separator or returned_path != path
+            or len(fields) != 3 or not _is_object_id(fields[2])):
         raise GitObservationError("Git returned malformed path object output")
-    return values[0]
+    return fields[2]
 
 
 def ahead_behind(
