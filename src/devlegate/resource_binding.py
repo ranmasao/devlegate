@@ -959,8 +959,8 @@ class ResourceBinding:
     ) -> ExecutionWorkspace:
         """Conditionally apply exact C in the already-owned cycle checkout.
 
-        Admission binds the native policy and checkout/admin identity, not a
-        source-removal observation. A partial application is held in place.
+        Admission binds materialization policy under logical cycle custody.
+        Current native registration is reobserved; a partial effect holds in place.
         """
         if (self.intent.get("source_execution") != predecessor.intent["execution_id"]
                 or self.intent["generation"] != predecessor.intent["generation"]):
@@ -1127,7 +1127,8 @@ class ResourceBinding:
             )
         return workspace
 
-    def observe_disposition(self) -> ExecutionWorkspace:
+    def observe_disposition(self, *, application_attempt: str | None = None
+                            ) -> ExecutionWorkspace:
         """Observe an exact retired native cut for explicit RESET only.
 
         This grants no formation/retry/publication permission. The reset owner
@@ -1141,6 +1142,32 @@ class ResourceBinding:
         workspace = self._observe_local(
             clean=False, read_only=True, dirty_submodules=True,
         )
+        if application_attempt is not None:
+            pending = self.store(self.manager).pending_application(
+                self.intent["generation"],
+            )
+            if (pending is None or pending.attempt != application_attempt
+                    or pending.source_execution != self.intent["execution_id"]
+                    or pending.checkpoint != self._head_for_formation(formation)
+                    or workspace.head not in {pending.checkpoint, pending.candidate}):
+                raise UnprovenResource("reset application slot/source/ref changed")
+            store = self.store(self.manager)
+            target = self.from_subject(
+                self.manager, store.resource_for_operation(application_attempt),
+            )
+            if ((store.find_execution(pending.execution_id) is not None
+                 and store.worker_admitted(pending.execution_id))
+                    or any(name == "worker" for _, name, _ in target._attempts())):
+                raise UnprovenResource(
+                    "reset application target worker absence is unproved"
+                )
+            if self.is_unlaunched_transfer():
+                self.require_unlaunched_install(pending.checkpoint)
+            else:
+                self.require_worker_retirement()
+            # Explicit RESET may discard the sampled H/C native cut, including
+            # partial index/files. It does not settle it or permit another launch.
+            return workspace
         if formation is None or formation.stage == "completed":
             if workspace.head != self._head_for_formation(formation):
                 raise UnprovenResource(

@@ -1588,15 +1588,19 @@ def test_reset_discards_waiting_rework_without_using_candidate(
                    "refs/devlegate/publication/*").stdout
 
 
-@pytest.mark.parametrize(("point", "timing"), [
+@pytest.mark.parametrize(("point", "timing", "stopped_copy"), [
+    (point, timing, False) for point, timing in [
     ("pin", "before"), ("pin", "after"),
     ("evidence", "before"), ("evidence", "after"), ("evidence", "lost-ack"),
     ("apply", "before"), ("apply", "after"),
     ("cas", "before"), ("cas", "after"),
     ("intent", "before"), ("intent", "after"),
     ("installation", "before"), ("installation", "after"),
-])
-def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
+    ]
+] + [("apply", "before", True), ("apply", "after", True)])
+def test_rework_effect_replay(
+    multi_commit_rework, monkeypatch, point, timing, stopped_copy,
+):
     import devlegate.runtime as runtime
     from devlegate.runtime_store import SQLiteRuntimeStore
 
@@ -1677,6 +1681,28 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         with pytest.raises(ProcessLoss):
             run_test_iteration(owner)
         assert not launches
+        if stopped_copy:
+            import shutil
+
+            # A quiescent coherent copy at the same logical paths: neither SQL
+            # admission nor registration grants permanent inode continuity.
+            binding = ResourceBinding.for_execution(
+                owner.recovery_workspace_manager("T-1"),
+                source.execution_id,
+            )
+            path = binding.manager.path
+            admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+            for number, directory in enumerate((path, admin)):
+                replacement = directory.with_name(directory.name + ".copy")
+                shutil.copytree(directory, replacement, symlinks=True)
+                old_inode = directory.stat().st_ino
+                # Old administrative data must be outside Git's worktrees
+                # inventory, just as on a stopped-copy restore.
+                directory.rename(owner.repo.parent / f"stopped-copy-{number}.old")
+                replacement.rename(directory)
+                assert directory.stat().st_ino != old_inode
+            git(owner.repo, "worktree", "repair", str(path))
+            git(path, "config", "color.ui", "false")
         restarted = Devlegate(config)
         monkeypatch.setattr(restarted._workers, "run", worker)
         assert run_test_iteration(restarted) == 0
@@ -1699,6 +1725,107 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
                             (pin, source.workspace_head)):
         remote = git(owner.repo, "ls-remote", "origin", reference).stdout.split()[0]
         assert remote == head
+
+
+@pytest.mark.parametrize("cut", [
+    "before", "index", "partial", "ref", "foreign", "stale-ref",
+    "reset-worktree-ack", "reset-local-ack",
+])
+def test_reset_explicitly_disposes_admitted_application(
+    multi_commit_rework, monkeypatch, cut,
+):
+    import devlegate.runtime as runtime
+    from devlegate.ticket_reset import admit, advance
+
+    owner, config, source = multi_commit_rework
+    advance_product(owner.repo)
+    binding = ResourceBinding.for_execution(
+        owner.recovery_workspace_manager("T-1"), source.execution_id,
+    )
+    path = binding.manager.path
+    ref = str(binding.intent["ref"])
+    original = runtime._git
+
+    def interrupt(repo, *args, **kwargs):
+        selected = ("read-tree" in args if cut != "ref" else (
+            args[0] == "update-ref" and ref in args and repo == owner.repo
+        ))
+        if selected:
+            if cut != "before":
+                original(repo, *args, **kwargs)
+            raise ProcessLoss()
+        return original(repo, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(runtime, "_git", interrupt)
+        with pytest.raises(ProcessLoss):
+            run_test_iteration(owner)
+    pending = owner._runtime_store.pending_application(source.resource_generation)
+    assert pending is not None
+    if cut == "partial":
+        (path / "advanced.txt").write_bytes(
+            b"operator material after partial effect\x00"
+        )
+    elif cut == "foreign":
+        (path / "unknown-repository").mkdir()
+        git(path / "unknown-repository", "init")
+        (path / "unknown-repository/precious").write_text("preserve\n")
+    restarted = Devlegate(config)
+    with restarted._lock():
+        ack = admit(restarted, "T-1")
+        assert ack["accepted"]
+        assert (restarted._state["ticket_reset"]["installation_attempt"]
+                == pending.attempt)
+        if cut == "foreign":
+            with pytest.raises(ValueError, match="unproved repository"):
+                advance(restarted)
+            assert (path / "unknown-repository/precious").read_text() == "preserve\n"
+            assert restarted._runtime_store.installation(pending.attempt)[2] is False
+            return
+        if cut == "stale-ref":
+            git(owner.repo, "update-ref", ref, pending.candidate)
+            # A third commit, not either admitted H/C identity.
+            foreign = git(owner.repo, "rev-parse", "HEAD").stdout.strip()
+            assert foreign not in {pending.checkpoint, pending.candidate}
+            git(owner.repo, "update-ref", ref, foreign)
+            with pytest.raises(ExecutionWorkspaceError,
+                               match="slot/source/ref changed"):
+                advance(restarted)
+            assert path.exists()
+            return
+        if cut.startswith("reset-"):
+            import devlegate.clean_reset as retirement
+
+            original_effect = retirement._apply_retirement_effect
+            selected = "worktree" if cut == "reset-worktree-ack" else "local"
+
+            def lost_ack(*args, **kwargs):
+                result = original_effect(*args, **kwargs)
+                if args[2] == selected:
+                    raise ProcessLoss()
+                return result
+
+            with monkeypatch.context() as fault:
+                fault.setattr(retirement, "_apply_retirement_effect", lost_ack)
+                with pytest.raises(ProcessLoss):
+                    advance(restarted)
+        else:
+            advance(restarted)
+    if cut.startswith("reset-"):
+        restarted = Devlegate(config)
+        with restarted._lock():
+            advance(restarted)
+    assert restarted._state["ticket_reset"]["status"] == "queued"
+    assert not path.exists()
+    assert original(owner.repo, "show-ref", "--verify", "--quiet", ref,
+                    check=False).returncode == 1
+    assert restarted._runtime_store.installation(pending.attempt)[2] is False
+    assert not restarted._runtime_store.pending_installation(source.resource_generation)
+    for execution, head in ((source.execution_id, pending.checkpoint),
+                            (pending.execution_id, pending.candidate)):
+        assert git(owner.repo, "rev-parse",
+                   f"refs/devlegate/executions/T-1/{execution}").stdout.strip() == head
+    assert len(ExecutionReportStore(owner.control_worktree).list("T-1")) == 2
 
 
 @pytest.mark.parametrize("after_installation_intent", [False, True])

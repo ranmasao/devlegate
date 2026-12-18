@@ -1807,7 +1807,10 @@ def test_reconciliation_fails_closed_on_bad_evidence(
     assert state_payload(state)["execution_stage"] == "post-checkpoint"
 
 
-def test_engine_reconciliation_and_update_base_resumes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reset_cut", [None, "before", "index", "partial", "ref"])
+def test_engine_reconciliation_and_update_base_resumes(
+    tmp_path, monkeypatch, reset_cut,
+):
     from devlegate.inspection import inspect_object
 
     working, config, state = control_fixture(tmp_path)
@@ -1854,6 +1857,43 @@ def test_engine_reconciliation_and_update_base_resumes(tmp_path, monkeypatch):
         git(execution, "rev-parse", evidence).stdout.strip()
         == reconciliation["worker_checkpoint"]
     )
+
+    if reset_cut is not None:
+        from devlegate.ticket_reset import admit, advance
+
+        class LostApplication(BaseException):
+            pass
+
+        original = runtime._git
+
+        def interrupt(repo, *args, **kwargs):
+            selected = ("read-tree" in args if reset_cut != "ref" else (
+                args[0] == "update-ref" and repo == working
+                and f"refs/heads/{reconciliation['execution_branch']}" in args
+            ))
+            if selected:
+                if reset_cut != "before":
+                    original(repo, *args, **kwargs)
+                raise LostApplication()
+            return original(repo, *args, **kwargs)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(runtime, "_git", interrupt)
+            with pytest.raises(LostApplication):
+                run_test_iteration(devlegate)
+        if reset_cut == "partial":
+            (execution / "product-change.txt").write_bytes(b"operator raw partial\x00")
+        resumed = Devlegate(config)
+        with resumed._lock():
+            assert admit(resumed, "T-1")["accepted"]
+            attempt = resumed._state["ticket_reset"]["installation_attempt"]
+            assert attempt is not None
+            advance(resumed)
+        assert resumed._state["ticket_reset"]["status"] == "queued"
+        assert not execution.exists()
+        assert not resumed._runtime_store.installation(attempt)[2]
+        assert len(observed) == 1
+        return
 
     assert run_test_iteration(devlegate) == 0
     assert devlegate._state["reconciliation"]["status"] == "resolved"

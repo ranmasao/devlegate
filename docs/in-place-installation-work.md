@@ -2,8 +2,8 @@
 
 This is the current schema-19 application boundary. It is **not the completed
 G5c.2 milestone**. Changed gitlinks and changes to `.gitattributes` currently
-refuse before application. Attempt-scoped dependency application/recovery and
-explicit disposition of an ambiguous admitted application remain necessary.
+refuse before application. Attempt-scoped dependency application/recovery,
+expanded conversion proof and dependency-specific disposition remain necessary.
 Do not treat these refusals as authorization to reconstruct the cycle checkout.
 There is no production migration or compatibility reader for schema 18.
 
@@ -36,7 +36,9 @@ CRLF/encoding/ident policy. Binary output stays binary through the existing Git
 runner and owner/shutdown wrapper. Normalized tree equality cannot substitute for
 raw equality. An external affected filter or executable post-index-change hook
 refuses before application rather than admitting unbounded external effects.
-Affected hardlinked regular files also refuse. Meaningful unaffected index flags
+Affected hardlinked regular files also refuse. Sparse-checkout application refuses
+because a read-tree may apply sparse patterns outside the H-to-C change scope.
+Meaningful unaffected index flags
 and surviving raw/ignored files remain untouched by the two-tree operation.
 The existing clean-source and forced-preservation admission policies are not
 broadened to accept dirty sources.
@@ -57,8 +59,7 @@ The additional scalar columns are:
 | Fact | Writer, readers and meaning |
 | --- | --- |
 | `candidate` | Exact imported C, admitted before native mutation; existing installation/worker/source-attribution readers consume it. |
-| `application_policy` | SHA-256 witness of native Git configuration and effective affected conversion attributes; not serialized operational state or candidate authority. Recomputed before effects and settlement. |
-| `workspace_device`, `workspace_inode`, `admin_device`, `admin_inode` | Exact admitted existing checkout/admin identities. Reopen refuses replacement even at equal H/C. |
+| `application_policy` | SHA-256 witness of relevant native materialization configuration and effective affected conversion attributes; not unrelated configuration, relocation-dependent paths, serialized operational state or candidate authority. Recomputed before effects and settlement. |
 | `applied` | Owner observed exact C normalized index and affected raw material. It is not a source-removal or worker-completion observation. |
 | `settled` | Correct cycle ref, native index/material and existing dependency postconditions were observed. Actual execution admission remains separate. |
 
@@ -72,20 +73,38 @@ attempt supersession retains the existing permission rules.
 Reopen observes first. Exact H index/raw material may finish its admitted native
 application. Exact C index/raw material skips read-tree and may finish the H-to-C
 ref CAS or settle its lost acknowledgement. A mixture, unknown index, foreign
-ref, replaced checkout/admin or changed policy holds, preserving actual files,
+ref, unsafe current registration/topology or changed materialization policy holds, preserving actual files,
 index and independent roots. Neither a clean HEAD nor C's tree alone settles an
 application. An `applied` result whose actual material changes cannot be reapplied.
+
+Custody is logical, not durable device/inode continuity. A coherent stopped copy
+with repaired registration and exact admitted H or C material can reopen the same
+attempt. Current registration, reverse registration, common directory, direct
+ref, locks, index and raw material are still observed. Uninterrupted preservation
+tests assert unchanged inodes as evidence of absent replacement effects, not as
+authority after restart. Affected hardlink aliasing still refuses operation-locally.
 
 `require_unlaunched_install` consumes `applied`/settled evidence plus the exact
 existing release claim and durable absence of worker admission. Historical source,
 worker START, effective base and review attribution stay distinct. The next
 unlaunched installation can become a source without nonexistent removal evidence.
 
-The present partial-effect HOLD intentionally grants no new RESET/DROP/cleanup
-permission. Existing explicit disposition readers have not yet been extended to
-all these cuts; in particular pending active installation RESET still refuses.
-This is unfinished worker work, not an instruction to delete evidence or infer
-disposal permission from the attempt.
+Partial-effect HOLD itself grants no RESET/DROP/cleanup permission. Explicit
+ticket RESET now samples the exact admitted installation attempt into its
+immutable, revision-CAS-bound intent. It uses the independently retired source
+execution, proves target worker admission/journal absence and current registered
+H/C direct-ref occupancy, and keeps the existing dirty-discard scan for unknown
+repositories, special files, mounts, unsafe module administration and locks.
+The existing reset WAL samples the observed registration/head before retirement,
+then reobserves that slot before each effect. Stale/foreign slots refuse. Before
+removal it roots both exact H and imported C separately through existing pin
+receipts; C does not replace the source execution's H pin. A lost removal/ref
+acknowledgement reopens that same reset journal. No successful application or
+worker completion is synthesized: the application row remains unsettled, while
+the independently released custody records terminal disposition. Source packaging
+does not mistake that retired generation for a live pending application. Changed
+dependency transitions and their disposal still require the unfinished dependency
+contract below.
 
 ## Removed and retained costs
 
@@ -103,7 +122,8 @@ pin observations; source/worker provenance; direct-ref CAS; current registered
 checkout identity; native H/C index/material checks; recursive unchanged
 dependency validation; and exact scratch release validation. Raw checks currently
 repeat within the bounded application path, and regular-file mode policy is read
-per checked entry. These are local cost follow-ups, not a generic proof cache or
+per checked entry in that historical sample; current code reads it once with the
+other materialization policy. These are local cost follow-ups, not a generic proof cache or
 new Git client. The existing four-route measurement in
 `tests/test_rework_handoff.py::test_reviewed_route_effect_measurement` remains the
 reproducible comparison; historical schema-18 results are in
@@ -162,7 +182,8 @@ commands are two fresh product fetches in assignment checks, the native two-tree
 application and the expected-old cycle-ref transition. There is no checkout
 removal/addition, dependency initialization, installation write-tree or full
 workspace copy. Five repeated hook/policy checks and the bounded repeated raw/index
-checks are included, rather than omitted as testing overhead.
+checks are included, rather than omitted as testing overhead. These historical
+WIP counts precede the policy-only replay correction below.
 
 Computation retains one isolated init, detached B checkout, aggregate no-commit
 pick, tree/object/HEAD formation and one exact local import. The actual resolution
@@ -204,13 +225,51 @@ mechanism/cost reduction, not a code-size reduction or complete G5 acceptance.
 
 ## Remaining proof and implementation
 
+### Policy-only replay / explicit RESET continuation sample
+
+The same four-route command above was rerun after removing durable physical
+witnesses and binding only relevant materialization policy. The fixture and
+effect classification are unchanged; these routes do not execute RESET.
+
+| Metric | Unchanged | Changed | Net-zero | Resolved |
+| --- | ---: | ---: | ---: | ---: |
+| Whole-route Git commands | 601 | 601 | 561 | 835 |
+| Local reads / mutations | 548 / 30 | 548 / 30 | 512 / 28 | 764 / 41 |
+| Remote reads / writes | 20 / 3 | 20 / 3 | 19 / 2 | 27 / 3 |
+| Whole-route elapsed seconds | 5.367 | 5.399 | 5.296 | 7.064 |
+| Installation local reads / mutations / remote reads | 120 / 4 / 5 | 120 / 4 / 5 | 120 / 4 / 5 | 125 / 4 / 5 |
+| Installation Git elapsed seconds | .267 | .327 | .352 | .339 |
+
+Installation is now 129 clean / 134 resolved Git calls. Reading file-mode policy
+once instead of per affected regular entry removes two clean / seven resolved
+reads compared with the earlier WIP sample. All SQL connection, schema-validation,
+statement/trace/row and Python-fsync counts in that sample remain identical.
+Computation/import, retention, storage release and remaining lifecycle phase
+counts are unchanged; the difference is entirely in installation local reads.
+Warm startup remains two local reads, SQL 2/1, three validations and no changed
+rows/fsyncs (.011–.024 seconds). Background remains 28 local/two remote reads,
+SQL 5/1, three validations, one row and no Python fsyncs (.122–.182 seconds).
+No new application copy, checkout reconstruction or dependency effect is present.
+As before these are structural counts, not an end-to-end latency claim.
+Cumulative production delta at this continuation is +497/-90 (net +407), tests
++532/-34 (net +498), including retained task changes and excluding documentation.
+Representative changed-dependency/attribute measurements remain unavailable
+because those effects are still refused, not implemented.
+
+The changed-attribute implementation must respect the documented Git 2.31
+minimum in `RELEASE_PACKAGING.md`. Current Git's `attr.tree`/`--attr-source`
+provides a useful immutable H/C attribute-source primitive, but silently relying
+on a newer client would change that product contract. This is a remaining design
+constraint to resolve, not evidence that scoped old-client native proof is
+impossible and not permission to change the minimum or add a compatibility engine.
+
 - Replace the changed-gitlink refusal with bounded changed/add/remove/rename
   dependency materialization, independent required roots and attempt-scoped
   typed recovery facts. Do not recursively replace dirty/occupied dependencies.
 - Establish the actual expanded conversion scope for changed attributes rather
   than weakening raw-preimage checks or applying only diff filenames.
-- Carry explicit partial-application disposition through RESET and the affected
-  disposal/status/inspection/source-packaging boundaries with exact sampled
-  custody/retirement/CAS; retain refusal for foreign/unknown occupants.
+- Extend the now bounded explicit RESET contract to changed-dependency effects
+  when their application facts are implemented; complete other affected
+  disposal/status/inspection/source-packaging consumers.
 - Complete real process/IPC interruption and disposal coverage at these new cuts,
   including required dependency effects, before claiming the milestone.

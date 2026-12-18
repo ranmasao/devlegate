@@ -64,7 +64,7 @@ def reserve(store, source, target):
 def install(store, target, *, applied=False, settled=False, candidate="f" * 40):
     store.record_installation(target.installation_attempt, candidate,
                               applied=applied, settled=settled,
-                              application=ApplicationIdentity("a" * 64, 1, 2, 1, 3),
+                              application=ApplicationIdentity("a" * 64),
                               expected_revision=store.observe()[1])
 
 
@@ -161,7 +161,7 @@ def test_installation_has_independent_identity_and_monotonic_replay(tmp_path):
     install(store, target, applied=True, settled=True)
     install(store, target, applied=True, settled=True)
     assert store.installation_application(target.installation_attempt) == (
-        ApplicationIdentity("a" * 64, 1, 2, 1, 3)
+        ApplicationIdentity("a" * 64)
     )
     admit(store, target, cycle=first.execution_id)
     admitted = store.resource_for_execution(target.execution_id)
@@ -175,16 +175,15 @@ def test_installation_has_independent_identity_and_monotonic_replay(tmp_path):
             "SELECT count(*) FROM resource_intent",
         ).fetchone() == (1,)
         assert connection.execute(
-            "SELECT candidate, application_policy, workspace_device, workspace_inode, "
-            "admin_device, admin_inode, applied, settled FROM workspace_installation",
-        ).fetchone() == ("f" * 40, "a" * 64, 1, 2, 1, 3, 1, 1)
+            "SELECT candidate, application_policy, applied, settled "
+            "FROM workspace_installation",
+        ).fetchone() == ("f" * 40, "a" * 64, 1, 1)
         for statement in (
             "DELETE FROM workspace_installation",
             "UPDATE workspace_installation SET target = '" + "a" * 40 + "'",
             "UPDATE workspace_installation SET candidate = '" + "a" * 40 + "'",
             "UPDATE workspace_installation SET settled = 0",
             "UPDATE workspace_installation SET application_policy = '" + "b" * 64 + "'",
-            "UPDATE workspace_installation SET workspace_inode = 99",
         ):
             with pytest.raises(sqlite3.IntegrityError, match="retained|rewritten"):
                 connection.execute(statement)

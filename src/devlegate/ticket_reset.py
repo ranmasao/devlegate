@@ -87,6 +87,7 @@ def _validate(state):
         "admission_sha256",
         "fresh_execution_id", "fresh_generation", "fresh_configuration",
         "cycle_execution_id", "binding_execution",
+        "installation_attempt",
     } == set(intent):
         raise ValueError("invalid durable ticket reset fields")
     if intent["schema"] != SCHEMA or intent["status"] not in STAGES:
@@ -96,6 +97,11 @@ def _validate(state):
         or not re.fullmatch(r"[0-9a-f]{64}", intent["binding"])
     ):
         raise ValueError("invalid reset resource generation reference")
+    if intent["installation_attempt"] is not None and (
+        intent["binding"] is None or not isinstance(intent["installation_attempt"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", intent["installation_attempt"])
+    ):
+        raise ValueError("invalid reset application slot")
     prior = intent["prior_execution"]
     if prior is not None and (
         not isinstance(prior, dict)
@@ -158,6 +164,7 @@ def _immutable(intent):
         "schema", "operation_id", "ticket_id", "control", "blob", "source",
         "source_state", "prior_execution", "prior_reports", "binding",
         "admission_revision", "cycle_execution_id", "binding_execution",
+        "installation_attempt",
     )}
 
 
@@ -331,6 +338,8 @@ def admit(owner, ticket_id):
             raise ValueError(f"reset blocked by pending owner transaction: {key}")
     reconciliation = owner._state.get("reconciliation")
     transfer = owner._state.get("transfer_progress") or {}
+    application_attempt = None
+    application_source = None
     settled_human_install = reconciliation is not None and (
         reconciliation.get("status") == "resolved"
         and reconciliation.get("automatic") is True
@@ -356,7 +365,8 @@ def admit(owner, ticket_id):
             and reconciliation["ticket_id"] == ticket_id
             and owner._bound_ticket_id() == ticket_id
             and isinstance(active_binding, str)
-            and isinstance(transfer.get("conflict"), dict)
+            and (isinstance(transfer.get("conflict"), dict)
+                 or owner._runtime_store.installation(active_binding)[0] is not None)
         ):
             raise ValueError(
                 "reset blocked by pending owner transaction: reconciliation"
@@ -366,10 +376,13 @@ def admit(owner, ticket_id):
         predecessor = owner._execution_generation_binding()
         transaction = ActiveTransfer.admitted(owner, predecessor, reconciliation)
         if transaction.installation_started:
-            raise ValueError(
-                "reset blocked while active transfer installation is settling"
+            application_attempt = transaction.identity.attempt
+            application_source = transaction.source
+            application_source.observe_disposition(
+                application_attempt=application_attempt,
             )
-        transaction.require_source(transaction.identity)
+        else:
+            transaction.require_source(transaction.identity)
     reports = ExecutionReportStore(owner.control_worktree).list(ticket_id)
     current = owner._bound_ticket_id() == ticket_id
     reopening = owner._ticket_reopening(head, ticket_id)
@@ -408,6 +421,8 @@ def admit(owner, ticket_id):
     binding = owner._resource_intent() if (
         current
     ) else None
+    if application_source is not None:
+        binding = copy.deepcopy(application_source.intent)
     rework = owner._state.get("rework_provenance")
     if (isinstance(rework, dict) and binding is not None
             and binding.get("transfer_origin") is not None
@@ -420,10 +435,14 @@ def admit(owner, ticket_id):
         )
         if not transaction.installed:
             if transaction.installation_started:
-                raise ValueError("reset blocked while REWORK installation is settling")
+                application_attempt = transaction.identity.attempt
+                transaction.source.observe_disposition(
+                    application_attempt=application_attempt,
+                )
             # The unlaunched attempt has no managed checkout of its own. Reset
             # may discard its exact reviewed source, not adopt arbitrary material.
-            transaction.require_source(transaction.identity)
+            else:
+                transaction.require_source(transaction.identity)
             binding = copy.deepcopy(transaction.source.intent)
     if binding is None and not current:
         candidates = []
@@ -494,6 +513,7 @@ def admit(owner, ticket_id):
         "prior_reports": [r.execution_id for r in reports],
         "binding": binding["generation"] if binding is not None else None,
         "binding_execution": binding["execution_id"] if binding is not None else None,
+        "installation_attempt": application_attempt,
         "cycle_execution_id": cycle.execution_id if cycle is not None else None,
         "retirement": {}, "transaction": None, "blocker": None,
         "admission_revision": revision,
@@ -580,6 +600,13 @@ def _binding(owner, intent):
     # Complete absence proves a nonconflicting namespace without authorizing
     # any deletion or adopting an unbound historical generation.
     if _namespace_absent(owner, manager):
+        if binding is not None and intent["retirement"].get("status") in {
+            "worktree-pending", "local-pending", "completed",
+        }:
+            # Lost final-ref ACK still needs the exact retirement WAL to release
+            # custody; absence alone is neither settlement nor a new owner.
+            binding._validate_intent()
+            return binding
         return None
     if intent["binding"] is not None:
         binding._validate_intent()

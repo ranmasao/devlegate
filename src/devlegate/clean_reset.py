@@ -43,14 +43,14 @@ def _submodule_names(repo, paths):
     return mapping
 
 
-def _require_discardable_generation(binding):
+def _require_discardable_generation(binding, *, application_attempt=None):
     """Bound dirty discard to this checkout and its proved module admin tree.
 
     Do not follow content symlinks. Unknown repositories, special files, mount
     boundaries and Git admin locks are uncertainties, not ordinary source edits.
     """
     manager = binding.manager
-    workspace = binding.observe_disposition()
+    workspace = binding.observe_disposition(application_attempt=application_attempt)
     admin = binding._validate_local_identity()
     allowed_gitfiles = {manager.path / ".git"}
 
@@ -178,9 +178,12 @@ def retire_ticket_generation(owner, binding):
             binding.require_worker_retirement()
         manager = binding.manager
         if not journal:
-            workspace = _require_discardable_generation(binding)
+            workspace = _require_discardable_generation(
+                binding, application_attempt=intent["installation_attempt"],
+            )
             reconciliation = owner._state.get("reconciliation")
-            if reconciliation is not None and (
+            if (intent["installation_attempt"] is None
+                    and reconciliation is not None) and (
                 (reconciliation.get("resumed_execution_id")
                  if reconciliation["status"] == "resolved"
                  else reconciliation["execution_id"]) != binding.intent["execution_id"]
@@ -215,14 +218,31 @@ def retire_ticket_generation(owner, binding):
         ):
             raise ValueError("reset local ref changed")
         if stage == "worktree-pending":
-            owner._receipt_code_pin(
-                binding,
-                f"refs/devlegate/executions/{intent['ticket_id']}/"
-                f"{binding.intent['execution_id']}",
-                journal["head"],
-            )
+            pins = [(binding, binding.intent["execution_id"], journal["head"])]
+            if intent["installation_attempt"] is not None:
+                store = binding.store(manager)
+                pending = store.pending_application(binding.intent["generation"])
+                if (pending is None
+                        or pending.attempt != intent["installation_attempt"]
+                        or pending.source_execution != binding.intent["execution_id"]):
+                    raise ValueError("reset application slot changed before retention")
+                from devlegate.resource_binding import ResourceBinding
+
+                target = ResourceBinding.from_subject(
+                    manager, store.resource_for_operation(pending.attempt),
+                )
+                pins = [(binding, pending.source_execution, pending.checkpoint),
+                        (target, pending.execution_id, pending.candidate)]
+            for subject, execution, head in pins:
+                owner._receipt_code_pin(
+                    subject,
+                    f"refs/devlegate/executions/{intent['ticket_id']}/{execution}",
+                    head,
+                )
             if not absent:
-                workspace = _require_discardable_generation(binding)
+                workspace = _require_discardable_generation(
+                    binding, application_attempt=intent["installation_attempt"],
+                )
                 if workspace.head != journal["head"] or registrations.get(
                     manager.path.resolve()
                 ) != journal["registration"]:

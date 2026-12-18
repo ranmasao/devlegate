@@ -20,6 +20,16 @@ from devlegate.candidate_identity import (
 )
 from devlegate.checkpoint_formation import Formation
 
+
+@dataclass(frozen=True)
+class PendingApplication:
+    attempt: str
+    source_execution: str
+    checkpoint: str
+    candidate: str
+    execution_id: str
+
+
 # These declarations are also the fresh-schema boundary. No conversion of an
 # older operational database is permitted, including a partially created schema.
 _ADMISSION_SCHEMA = {
@@ -396,16 +406,10 @@ _RESOURCE_SCHEMA = {
         "checkpoint TEXT NOT NULL CHECK (length(checkpoint) = 40), "
         "candidate TEXT CHECK (length(candidate) = 40), "
         "application_policy TEXT CHECK (length(application_policy) = 64), "
-        "workspace_device INTEGER, workspace_inode INTEGER, "
-        "admin_device INTEGER, admin_inode INTEGER, "
         "applied INTEGER NOT NULL DEFAULT 0 CHECK (applied IN (0, 1)), "
         "settled INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0, 1)), "
-        "CHECK ((candidate IS NULL AND application_policy IS NULL "
-        "AND workspace_device IS NULL AND workspace_inode IS NULL "
-        "AND admin_device IS NULL AND admin_inode IS NULL) OR "
-        "(candidate IS NOT NULL AND application_policy IS NOT NULL "
-        "AND workspace_device IS NOT NULL AND workspace_inode IS NOT NULL "
-        "AND admin_device IS NOT NULL AND admin_inode IS NOT NULL)), "
+        "CHECK ((candidate IS NULL AND application_policy IS NULL) OR "
+        "(candidate IS NOT NULL AND application_policy IS NOT NULL)), "
         "CHECK (applied = 0 OR candidate IS NOT NULL), "
         "CHECK (settled = 0 OR applied = 1))"
     ),
@@ -424,11 +428,7 @@ _RESOURCE_SCHEMA = {
         "OR NEW.origin != OLD.origin OR NEW.checkpoint != OLD.checkpoint "
         "OR (OLD.candidate IS NOT NULL AND NEW.candidate IS NOT OLD.candidate) "
         "OR (OLD.application_policy IS NOT NULL AND "
-        "(NEW.application_policy IS NOT OLD.application_policy "
-        "OR NEW.workspace_device IS NOT OLD.workspace_device "
-        "OR NEW.workspace_inode IS NOT OLD.workspace_inode "
-        "OR NEW.admin_device IS NOT OLD.admin_device "
-        "OR NEW.admin_inode IS NOT OLD.admin_inode)) "
+        "NEW.application_policy IS NOT OLD.application_policy) "
         "OR NEW.applied < OLD.applied OR NEW.settled < OLD.settled "
         "BEGIN SELECT RAISE(ABORT, 'installation evidence cannot be rewritten'); END"
     ),
@@ -2413,10 +2413,28 @@ class SQLiteRuntimeStore:
         try:
             self._validate_schema(connection)
             row = connection.execute(
-                "SELECT settled FROM workspace_installation WHERE generation = ? "
-                "ORDER BY rowid DESC LIMIT 1", (generation,),
+                "SELECT i.settled FROM workspace_installation i "
+                "JOIN resource_custody s USING (generation) "
+                "WHERE i.generation = ? AND s.role != 'released' "
+                "ORDER BY i.rowid DESC LIMIT 1", (generation,),
             ).fetchone()
             return row is not None and not row[0]
+        finally:
+            connection.close()
+
+    def pending_application(self, generation: str) -> PendingApplication | None:
+        """Latest admitted, unsettled effect; this grants no disposal permission."""
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                "SELECT attempt, source_execution, checkpoint, candidate, execution_id "
+                "FROM workspace_installation WHERE generation = ? "
+                "AND rowid = (SELECT max(rowid) FROM workspace_installation "
+                "WHERE generation = ?) AND candidate IS NOT NULL AND settled = 0",
+                (generation, generation),
+            ).fetchone()
+            return PendingApplication(*row) if row is not None else None
         finally:
             connection.close()
 
@@ -2545,12 +2563,9 @@ class SQLiteRuntimeStore:
             if application is not None:
                 connection.execute(
                     "UPDATE workspace_installation SET application_policy = ?, "
-                    "workspace_device = ?, workspace_inode = ?, admin_device = ?, "
-                    "admin_inode = ?, candidate = ?, applied = ?, settled = ? "
+                    "candidate = ?, applied = ?, settled = ? "
                     "WHERE attempt = ?",
-                    (application.policy, application.workspace_device,
-                     application.workspace_inode, application.admin_device,
-                     application.admin_inode, candidate, applied, settled, attempt),
+                    (application.policy, candidate, applied, settled, attempt),
                 )
             else:
                 connection.execute(
@@ -2569,8 +2584,7 @@ class SQLiteRuntimeStore:
         try:
             self._validate_schema(connection)
             row = connection.execute(
-                "SELECT application_policy, workspace_device, workspace_inode, "
-                "admin_device, admin_inode FROM workspace_installation "
+                "SELECT application_policy FROM workspace_installation "
                 "WHERE attempt = ?", (attempt,),
             ).fetchone()
             if row is None or row[0] is None:

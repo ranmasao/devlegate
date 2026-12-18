@@ -25,10 +25,6 @@ class ApplicationHold(ExecutionWorkspaceError):
 @dataclass(frozen=True)
 class ApplicationIdentity:
     policy: str
-    workspace_device: int
-    workspace_inode: int
-    admin_device: int
-    admin_inode: int
 
 
 @dataclass(frozen=True)
@@ -41,6 +37,8 @@ class NativeApplication:
     def __init__(self, path: Path, admin: Path, before: str, after: str, *, runner):
         self.path, self.admin = path, admin
         self.before, self.after, self.runner = before, after, runner
+        self.filemode = True
+        self.symlinks = True
         self.mismatch = "index differs from both exact H/C trees"
         self.old: dict[str, Entry] = {}
         self.new: dict[str, Entry] = {}
@@ -82,7 +80,31 @@ class NativeApplication:
         return self.runner(self.path, "--no-optional-locks", *args, **kwargs)
 
     def identity(self) -> ApplicationIdentity:
-        config = self.git("config", "--includes", "--null", "--list").stdout
+        # Bind conversion/native index policy, not unrelated options or absolute
+        # configuration paths. Logical custody survives a coherent stopped copy.
+        config = self.git(
+            "config", "--includes", "--null", "--get-regexp",
+            r"^(core\.(filemode|symlinks|autocrlf|eol|safecrlf|ignorecase|"
+            r"protectntfs|protecthfs|precomposeunicode|sparsecheckout|"
+            r"sparsecheckoutcone)|index\.sparse)$", check=False,
+        )
+        if config.returncode not in {0, 1}:
+            raise ApplicationHold("cannot observe native materialization policy")
+        policy = dict(record.split("\n", 1) if "\n" in record else (record, "true")
+                      for record in config.stdout.split("\0") if record)
+        self.filemode = policy.get("core.filemode", "true").lower() not in {
+            "false", "no", "off", "0", "",
+        }
+        self.symlinks = policy.get("core.symlinks", "true").lower() not in {
+            "false", "no", "off", "0", "",
+        }
+        if self.names and policy.get("core.sparsecheckout", "false").lower() not in {
+            "false", "no", "off", "0", "",
+        }:
+            raise ApplicationHold(
+                "sparse checkout can change index/material outside H-to-C paths; "
+                "preserve sparse patterns and index before explicit disposition"
+            )
         if self.names:
             hook = Path(self.git(
                 "rev-parse", "--git-path", "hooks/post-index-change",
@@ -108,16 +130,15 @@ class NativeApplication:
                     f"external filter {value!r} on affected path {name!r}; "
                     "raw preimage/materialization is not independently provable"
                 )
-        workspace, admin = self.path.stat(), self.admin.stat()
         return ApplicationIdentity(
-            hashlib.sha256((config + "\0" + attributes).encode()).hexdigest(),
-            workspace.st_dev, workspace.st_ino, admin.st_dev, admin.st_ino,
+            hashlib.sha256((repr(sorted(policy.items())) + "\0" + attributes)
+                           .encode()).hexdigest(),
         )
 
     def require_identity(self, admitted: ApplicationIdentity) -> None:
         if self.identity() != admitted:
             raise ApplicationHold(
-                "application checkout/admin or conversion policy changed"
+                "application materialization policy changed"
             )
 
     def _index(self, commit: str) -> bool:
@@ -140,18 +161,22 @@ class NativeApplication:
         except FileNotFoundError:
             return False
         if entry.mode == "120000":
-            if not stat.S_ISLNK(metadata.st_mode):
-                return False
-            actual = os.fsencode(os.readlink(path))
+            if self.symlinks:
+                if not stat.S_ISLNK(metadata.st_mode):
+                    return False
+                actual = os.fsencode(os.readlink(path))
+            else:
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                    return False
+                actual = path.read_bytes()
             expected = self.git("cat-file", "blob", entry.object_id,
                                 output_bytes=True).stdout
         else:
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 return False
-            executable = self.git("config", "--bool", "core.filemode",
-                                  check=False).stdout.strip() != "false"
-            if (executable
-                    and bool(metadata.st_mode & 0o111) != (entry.mode == "100755")):
+            if (self.filemode
+                    and bool(metadata.st_mode & stat.S_IXUSR)
+                    != (entry.mode == "100755")):
                 return False
             actual = path.read_bytes()
             expected = self.git("cat-file", "--filters", f"--path={name}",

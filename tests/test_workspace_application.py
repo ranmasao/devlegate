@@ -220,3 +220,51 @@ def test_filter_gate_precedes_native_conversion(application):
         native.apply(native.identity())
     assert not marker.exists()
     assert (admin / "index").read_bytes() == index
+
+
+def test_replay_binds_materialization_policy_only(application):
+    _repo, path, _admin, _before, _after = application
+    native = plan(application)
+    admitted = native.identity()
+    run_git(path, "config", "color.ui", "always")
+    run_git(path, "config", "user.name", "Unrelated identity change")
+    native.apply(admitted)
+    assert native.state() == "after"
+    run_git(path, "config", "core.autocrlf", "true")
+    with pytest.raises(ApplicationHold, match="materialization policy"):
+        plan(application).apply(admitted)
+
+
+def test_git_executable_bit_is_owner_execute(application):
+    _repo, path, _admin, _before, _after = application
+    # Group execute alone is not Git's tracked executable mode.
+    (path / "mode").chmod(0o654)
+    native = plan(application)
+    native.apply(native.identity())
+    assert native.state() == "after"
+
+
+def test_native_symlink_materialization_with_core_symlinks_false(application):
+    repo, original, _admin, before, after = application
+    run_git(repo, "config", "core.symlinks", "false")
+    path = original.with_name("cycle-no-symlinks")
+    run_git(repo, "worktree", "add", "-b", "cycle-no-symlinks", str(path), before)
+    admin = Path(run_git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    native = NativeApplication(path, admin, before, after, runner=run_git)
+    native.apply(native.identity())
+    assert not (path / "symlink").is_symlink()
+    assert (path / "symlink").read_bytes() == b"added"
+    assert native.state() == "after"
+
+
+def test_sparse_pattern_effect_is_not_authorized_by_tree_diff(application):
+    _repo, path, admin, _before, _after = application
+    run_git(path, "config", "core.sparseCheckout", "true")
+    (admin / "info").mkdir(exist_ok=True)
+    (admin / "info/sparse-checkout").write_text("/survivor\n")
+    index = (admin / "index").read_bytes()
+    native = plan(application)
+    with pytest.raises(ApplicationHold, match="outside H-to-C paths"):
+        native.apply(native.identity())
+    assert (admin / "index").read_bytes() == index
+    assert (path / "survivor").read_bytes() == b"old\n"
