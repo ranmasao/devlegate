@@ -1,9 +1,10 @@
 # Owner-held implementation transfer
 
-This is the G5c.1 aggregate computation boundary. Fresh databases use schema 18;
-older operational schemas and live series attempts are not migrated. Installation
-still uses the existing `ResourceBinding.install_transfer` materialization path.
-In-place installation is a separate cut; G5 is not complete.
+This describes the G5c.1 aggregate computation boundary. Current fresh databases
+use schema 19; older operational schemas and live series attempts are not migrated.
+The [in-place installation WIP](in-place-installation-work.md) replaces physical
+retirement/recreation in `ResourceBinding.install_transfer` and records its
+remaining dependency, conversion-scope and disposition requirements. G5 is not complete.
 See [aggregate computation work](aggregate-transfer-work.md) for the live
 producer/reader inventory, native-route choice and comparable advanced measurements.
 
@@ -168,8 +169,8 @@ can show the displaced H against A and the installed contribution against B.
 
 Before local installation, the owner pins H locally and publishes immutable
 evidence. The exact operation intent binds C to the source before
-effects; observed source retirement, conditional ref update and native target
-materialization precede transactional installation settlement. Actual execution
+effects; proved native index/raw application, conditional ref update and exact
+dependency validation precede transactional installation settlement. Actual execution
 admission remains separate. No inode reservation or generation lock is used.
 Installation changes workspace contents, not cycle custody or a remote publication slot.
 

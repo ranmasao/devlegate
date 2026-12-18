@@ -2875,11 +2875,14 @@ class ServiceEngine:
             raise ShutdownInterrupted
 
     def _git_runtime(
-        self, repo: Path, *args: str, check: bool = True, input_text: str | None = None
+        self, repo: Path, *args: str, check: bool = True, input_text: str | None = None,
+        output_bytes: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         """Run Git under the foreground shutdown policy for this runtime region."""
         self._assert_repository_owner()
-        if input_text is None:
+        if output_bytes:
+            result = _git(repo, *args, check=False, output_bytes=True)
+        elif input_text is None:
             result = _git(repo, *args, check=False)
         else:
             result = _git(repo, *args, check=False, input_text=input_text)

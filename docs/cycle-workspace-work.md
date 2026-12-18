@@ -2,8 +2,10 @@
 
 See the [aggregate-candidate inventory](aggregate-candidate-work.md)
 for the current formation, technical-root/disposition boundaries and measurements.
-The schema-16 inventory and route samples below describe the preceding
-implementation; cycle custody and sequential installation remain in use.
+The schema-16 inventory and route samples below are historical. Cycle custody
+remains in use; physical replacement installation is superseded by the
+schema-19 [in-place installation WIP](in-place-installation-work.md), which also
+lists the remaining requirements before G5 can be complete.
 
 This inventory describes the native schema-16 replacement. Earlier schema-14
 generation handoffs and schema-15 advanced-base refusals are historical, not live
@@ -45,7 +47,7 @@ slot. Replaying a released DONE workspace checks exact native absence; a foreign
 occupant refuses. REOPEN acquires a different slot and preserves historical
 reports and independently accepted product delivery.
 
-## Actual installation and replay
+## Historical schema-16 installation and replay
 
 `workspace_installation` retains an independent `attempt` primary key, the cycle
 workspace FK (`generation`), exact `source_execution` FK and `checkpoint`, unique

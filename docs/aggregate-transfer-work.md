@@ -1,7 +1,8 @@
 # Aggregate reconciliation computation (G5c.1)
 
-This cut replaces computation, not persistent cycle-workspace installation. G5
-is not complete. The [live transfer contract](implementation-transfer.md) describes
+This is the historical schema-18 computation cut and its measurements. Current
+installation is the schema-19 [in-place WIP](in-place-installation-work.md); its
+remaining requirements mean G5 is not complete. The [live transfer contract](implementation-transfer.md) describes
 the exact A/H/B and manual-resolution boundaries. Fresh schema 18 refuses older
 operational databases without migration; use the quiescent upgrade boundary in
 `DEVELOPMENT.md` and settle old attempts with their admitting runtime.
@@ -15,7 +16,7 @@ operational databases without migration; use the quiescent upgrade boundary in
 | Report-only / zero delta | `ZeroDeltaTransfer` requires its exact retired report-only execution and H=A; source-empty classification returns B without scratch. Active report-only reconciliation retains its independent source/report proof. |
 | Forced preservation | Ordinary and force purposes share `checkpoint_formation.form`: H=A or exactly one child of effective A. The independent force-retry pin and successor admission remain authority; forced WIP is not a reviewed candidate. |
 | Installed, unlaunched renewed target | `require_unlaunched_install` proves actual settled installation, exact release claim/head/base and absence of worker admission. Active and REWORK renewed-target paths pin that C independently and use the prior installation's B as the next A. Tree/ancestry alone cannot grant source permission. Fresh worker START, immutable admission, historical report and review still have distinct identities. |
-| Installation / release | The existing transaction imports exact C locally, retains/publishes the source evidence, and calls the existing `install_transfer`; its expected-old cycle ref, removal/registration, submodule verification and settlement stay authoritative. Only downstream custody permits candidate-storage release. No technical candidate is pushed remotely. |
+| Installation / release | The transaction imports exact C locally, retains/publishes the source evidence, and calls `install_transfer`; current native application evidence is described in the in-place WIP. Only downstream custody permits candidate-storage release. No technical candidate is pushed remotely. |
 | Reset / discard / abandonment / cleanup | Existing source-retirement, custody, pending-operation and native installation proofs remain. The existing release tombstone is still read by unlaunched-install attribution. Unknown scratch is retained, including the shared object pool; resetting a waiting transfer does not approve or erase resolver edits. |
 | Status / IPC / historical source | Conflict identity is now attempt/path/A/B/H, with native unmerged paths internally and gitlink refusal in presentation. There is no step/parent/source-commit copy. Confirmation still binds exact source bytes and request receipt. Change Explorer and source packaging consume the same attributed report/source/installation evidence, not transfer ordinals. |
 

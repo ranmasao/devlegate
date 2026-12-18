@@ -291,15 +291,13 @@ class TransferTransaction:
 
         def require_current(*, publishing=False):
             self.require_before_install()
-            if self.transfer.observe() != result:
-                raise ExecutionWorkspaceError("candidate changed before handoff")
+            self.require_pin()
 
         workspace = binding.install_transfer(
             self.source, identity.original_base, identity.checkpoint, result.head,
             require_current=require_current,
             require_source_retirement=self.require_source_retirement,
         )
-        require_current()
         self.require_published_pin()
         self.require_assignment()
         self.save_installed({
@@ -319,7 +317,12 @@ class TransferTransaction:
 
     def release(self, result, workspace):
         def require_consumed(ready):
-            if self.binding.require_local(clean=False).head != ready.head:
+            # The existing checkout was just proved by install_transfer (or the
+            # installed replay branch). Only owner SQL progress intervened; no
+            # worker authority or native checkout effect has been returned.
+            head, applied, settled = self.binding.installation(current=True)
+            if (not applied or not settled or head != ready.head
+                    or workspace.head != ready.head):
                 raise ExecutionWorkspaceError("transfer candidate custody differs")
 
         if result.head != workspace.head:

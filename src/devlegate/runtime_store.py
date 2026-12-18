@@ -395,10 +395,19 @@ _RESOURCE_SCHEMA = {
         "origin TEXT NOT NULL, "
         "checkpoint TEXT NOT NULL CHECK (length(checkpoint) = 40), "
         "candidate TEXT CHECK (length(candidate) = 40), "
-        "source_removed INTEGER NOT NULL DEFAULT 0 CHECK (source_removed IN (0, 1)), "
+        "application_policy TEXT CHECK (length(application_policy) = 64), "
+        "workspace_device INTEGER, workspace_inode INTEGER, "
+        "admin_device INTEGER, admin_inode INTEGER, "
+        "applied INTEGER NOT NULL DEFAULT 0 CHECK (applied IN (0, 1)), "
         "settled INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0, 1)), "
-        "CHECK (source_removed = 0 OR candidate IS NOT NULL), "
-        "CHECK (settled = 0 OR source_removed = 1))"
+        "CHECK ((candidate IS NULL AND application_policy IS NULL "
+        "AND workspace_device IS NULL AND workspace_inode IS NULL "
+        "AND admin_device IS NULL AND admin_inode IS NULL) OR "
+        "(candidate IS NOT NULL AND application_policy IS NOT NULL "
+        "AND workspace_device IS NOT NULL AND workspace_inode IS NOT NULL "
+        "AND admin_device IS NOT NULL AND admin_inode IS NOT NULL)), "
+        "CHECK (applied = 0 OR candidate IS NOT NULL), "
+        "CHECK (settled = 0 OR applied = 1))"
     ),
     "workspace_installation_no_delete": (
         "CREATE TRIGGER workspace_installation_no_delete BEFORE DELETE ON "
@@ -414,7 +423,13 @@ _RESOURCE_SCHEMA = {
         "OR NEW.control != OLD.control OR NEW.spec_blob != OLD.spec_blob "
         "OR NEW.origin != OLD.origin OR NEW.checkpoint != OLD.checkpoint "
         "OR (OLD.candidate IS NOT NULL AND NEW.candidate IS NOT OLD.candidate) "
-        "OR NEW.source_removed < OLD.source_removed OR NEW.settled < OLD.settled "
+        "OR (OLD.application_policy IS NOT NULL AND "
+        "(NEW.application_policy IS NOT OLD.application_policy "
+        "OR NEW.workspace_device IS NOT OLD.workspace_device "
+        "OR NEW.workspace_inode IS NOT OLD.workspace_inode "
+        "OR NEW.admin_device IS NOT OLD.admin_device "
+        "OR NEW.admin_inode IS NOT OLD.admin_inode)) "
+        "OR NEW.applied < OLD.applied OR NEW.settled < OLD.settled "
         "BEGIN SELECT RAISE(ABORT, 'installation evidence cannot be rewritten'); END"
     ),
     "resource_intent": (
@@ -839,7 +854,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 18
+    schema_version = 19
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -2318,6 +2333,16 @@ class SQLiteRuntimeStore:
 
     @staticmethod
     def _record_installation_intent(connection, resource, admission):
+        pending = connection.execute(
+            "SELECT attempt FROM workspace_installation WHERE generation = ? "
+            "AND candidate IS NOT NULL AND settled = 0 ORDER BY rowid DESC LIMIT 1",
+            (resource.generation,),
+        ).fetchone()
+        if pending is not None and pending[0] != resource.installation_attempt:
+            raise RuntimeStoreError(
+                "admitted native application must settle or receive exact disposition "
+                "before another installation"
+            )
         source = SQLiteRuntimeStore._admission(connection, resource.source_execution)
         row = connection.execute(
             "SELECT r.generation, c.latest_execution_id, c.closed, s.role "
@@ -2370,7 +2395,7 @@ class SQLiteRuntimeStore:
                 "WHERE n.generation = i.generation)" if current else ""
             )
             row = connection.execute(
-                "SELECT candidate, source_removed, settled "
+                "SELECT candidate, applied, settled "
                 "FROM workspace_installation i "
                 f"WHERE attempt = ? {scope}", (attempt,),
             ).fetchone()
@@ -2486,8 +2511,8 @@ class SQLiteRuntimeStore:
             connection.close()
 
     def record_installation(
-        self, attempt: str, candidate: str, *, retired: bool,
-        expected_revision: str, settled: bool = False,
+        self, attempt: str, candidate: str, *, applied: bool,
+        expected_revision: str, settled: bool = False, application=None,
     ) -> None:
         connection = self._connect(read_only=False)
         try:
@@ -2501,7 +2526,7 @@ class SQLiteRuntimeStore:
                     "owner revision changed before installation effect"
                 )
             row = connection.execute(
-                "SELECT i.candidate, i.source_removed, i.settled "
+                "SELECT i.candidate, i.applied, i.settled "
                 "FROM workspace_installation i "
                 "JOIN resource_intent r USING (generation) "
                 "JOIN cycle c USING (cycle_id) "
@@ -2513,15 +2538,44 @@ class SQLiteRuntimeStore:
                 (attempt,),
             ).fetchone()
             if (row is None or row[0] not in {None, candidate}
-                    or row[1] > retired or row[2] > settled):
+                    or row[1] > applied or row[2] > settled):
                 raise RuntimeStoreError(
                     "installation effect permission or replay differs"
                 )
-            connection.execute(
-                "UPDATE workspace_installation SET candidate = ?, source_removed = ?, "
-                "settled = ? WHERE attempt = ?", (candidate, retired, settled, attempt),
-            )
+            if application is not None:
+                connection.execute(
+                    "UPDATE workspace_installation SET application_policy = ?, "
+                    "workspace_device = ?, workspace_inode = ?, admin_device = ?, "
+                    "admin_inode = ?, candidate = ?, applied = ?, settled = ? "
+                    "WHERE attempt = ?",
+                    (application.policy, application.workspace_device,
+                     application.workspace_inode, application.admin_device,
+                     application.admin_inode, candidate, applied, settled, attempt),
+                )
+            else:
+                connection.execute(
+                    "UPDATE workspace_installation SET candidate = ?, applied = ?, "
+                    "settled = ? WHERE attempt = ?",
+                    (candidate, applied, settled, attempt),
+                )
             self._commit(connection)
+        finally:
+            connection.close()
+
+    def installation_application(self, attempt: str):
+        from devlegate.workspace_application import ApplicationIdentity
+
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            row = connection.execute(
+                "SELECT application_policy, workspace_device, workspace_inode, "
+                "admin_device, admin_inode FROM workspace_installation "
+                "WHERE attempt = ?", (attempt,),
+            ).fetchone()
+            if row is None or row[0] is None:
+                raise RuntimeStoreError("native application admission is missing")
+            return ApplicationIdentity(*row)
         finally:
             connection.close()
 

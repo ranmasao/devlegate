@@ -36,6 +36,7 @@ from devlegate.runtime_store import (
     RuntimeStoreError,
     SQLiteRuntimeStore,
 )
+from devlegate.workspace_application import NativeApplication
 
 _OPERATIONS = ("worker",)
 
@@ -619,13 +620,13 @@ class ResourceBinding:
         except RuntimeStoreError as error:
             raise UnprovenResource(str(error)) from error
 
-    def _record_installation(self, candidate: str, *, retired: bool,
-                             settled: bool = False) -> None:
+    def _record_installation(self, candidate: str, *, applied: bool,
+                             settled: bool = False, application=None) -> None:
         store = self.store(self.manager)
         try:
             store.record_installation(
-                self.intent["installation_attempt"], candidate, retired=retired,
-                settled=settled,
+                self.intent["installation_attempt"], candidate, applied=applied,
+                settled=settled, application=application,
                 expected_revision=store.observe()[1],
             )
         except RuntimeStoreError as error:
@@ -876,14 +877,14 @@ class ResourceBinding:
                     f"installed transfer evidence missing: {path.name}"
                 ) from error
 
-        head, retired, settled = self.installation()
+        head, applied, settled = self.installation()
         claim = evidence(self.manager.root / "transfers" / (
             f"{self.intent['installation_attempt']}.released.json"
         )).get("claim")
         identity = claim.get("identity") if isinstance(claim, dict) else None
         if (
             not isinstance(identity, dict)
-            or not retired
+            or not applied
             or not settled
             or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
             or (checkpoint is not None and head != checkpoint)
@@ -956,7 +957,11 @@ class ResourceBinding:
         self, predecessor: ResourceBinding, previous_base: str, checkpoint: str,
         candidate: str, *, require_current, require_source_retirement=None,
     ) -> ExecutionWorkspace:
-        """Install an exact candidate under an independently journaled handoff."""
+        """Conditionally apply exact C in the already-owned cycle checkout.
+
+        Admission binds the native policy and checkout/admin identity, not a
+        source-removal observation. A partial application is held in place.
+        """
         if (self.intent.get("source_execution") != predecessor.intent["execution_id"]
                 or self.intent["generation"] != predecessor.intent["generation"]):
             raise ExecutionWorkspaceError("transfer resource predecessor differs")
@@ -964,63 +969,63 @@ class ResourceBinding:
         (require_source_retirement or predecessor.require_worker_retirement)()
         manager = self.manager
         ref = str(self.intent["ref"])
-        before = checkpoint
         self.require_current()
-        admitted_candidate, retired, settled = self.installation(current=True)
+        admitted_candidate, applied, settled = self.installation(current=True)
         if settled:
             workspace = self.require_local(clean=True)
             if workspace.head != candidate or admitted_candidate != candidate:
                 raise UnprovenResource("installed transfer candidate differs")
             return workspace
-        if admitted_candidate is None:
-            source = predecessor.require_local(clean=True)
-            if source.head != checkpoint:
-                raise ExecutionWorkspaceError("reviewed source changed before install")
-            require_current()
-            self._record_installation(candidate, retired=False)
-        elif admitted_candidate != candidate:
+        if admitted_candidate is not None and admitted_candidate != candidate:
             raise ExecutionWorkspaceError("candidate installation identity differs")
-        registrations = manager._registrations()
-        if any(p != manager.path and item.get("branch") == manager.branch
-               for p, item in registrations.items()):
-            raise ExecutionWorkspaceError("rework branch registered elsewhere")
+        # On reopen HEAD may still be H while the real index/files are already C.
+        # Validate custody/topology/dependencies without interpreting status as
+        # proof of either native application cut.
+        workspace = (predecessor.require_local(clean=True) if admitted_candidate is None
+                     else self._observe_local(clean=False))
         current = resolve_ref_commit(manager.repo, ref, runner=manager._runner)
         if manager._runner(manager.repo, "symbolic-ref", "-q", ref,
                            check=False).returncode != 1:
             raise ExecutionWorkspaceError("rework branch is not a direct ref")
-        # An explicit source-removal observation disambiguates same-head installs.
-        if not retired:
-            if manager.path in registrations:
-                source = predecessor.require_local(clean=True)
-                if source.head != checkpoint:
-                    raise ExecutionWorkspaceError("reviewed source changed")
+        if current not in {checkpoint, candidate} or workspace.head != current:
+            raise UnprovenResource("transfer conditional ref has foreign/unknown value")
+        application = NativeApplication(manager.path, self._admin(), checkpoint,
+                                        candidate, runner=manager._runner)
+        if admitted_candidate is None:
+            admitted = application.identity()
+            if current != checkpoint or application.state() not in {"before", "after"}:
+                raise UnprovenResource("reviewed source changed before install")
+            require_current()
+            self._record_installation(candidate, applied=False, application=admitted)
+        else:
+            admitted = self.store(manager).installation_application(
+                self.intent["installation_attempt"],
+            )
+        application.require_identity(admitted)
+        state = application.state()
+        if state != "after":
+            if applied or current != checkpoint:
+                raise UnprovenResource(
+                    "admitted native result changed; preserve actual files/index"
+                )
+            if admitted_candidate is not None:
                 require_current()
-                manager.retire(source, checkpoint)
-            if manager.path.exists() or manager.path in manager._registrations():
-                raise UnprovenResource("transfer source retirement is ambiguous")
-            if current != before:
-                raise UnprovenResource("transfer source ref changed before retirement")
-            self._record_installation(candidate, retired=True)
-        if current == before and current != candidate:
+            application.apply(admitted)
+        # Complete native index/raw material is independently observable even
+        # when the read-tree acknowledgement or this SQL acknowledgement is lost.
+        if not applied:
+            self._record_installation(candidate, applied=True)
+        if current != candidate:
             require_current()
             manager._runner(manager.repo, "update-ref", "--no-deref", ref,
-                            candidate, before or "")
-            current = resolve_ref_commit(manager.repo, ref, runner=manager._runner)
-        if current != candidate:
-            raise UnprovenResource("transfer conditional ref effect differs")
-        if manager.path not in manager._registrations():
-            if manager.path.exists():
-                raise UnprovenResource("transfer checkout is ambiguous; preserve files")
-            require_current()
-            manager.path.parent.mkdir(parents=True, exist_ok=True)
-            manager._runner(manager.repo, "worktree", "add", str(manager.path),
-                            manager.branch)
-            manager._prepare_submodules(manager.path)
+                            candidate, checkpoint)
+        application.require_identity(admitted)
+        if application.state() != "after":
+            raise UnprovenResource("native installation postcondition changed")
         workspace = self._observe_local(clean=True)
         if workspace.head != candidate:
             raise UnprovenResource("installed transfer checkpoint differs")
-        require_current()
-        self._record_installation(candidate, retired=True, settled=True)
+        self._record_installation(candidate, applied=True, settled=True)
         return workspace
 
     def prepare_handoff(
@@ -1181,7 +1186,7 @@ class ResourceBinding:
                 raise UnprovenResource("aggregate formation is unsettled")
             return formation.after
         if self.intent.get("installation_attempt"):
-            candidate, _removed, settled = self.installation()
+            candidate, _applied, settled = self.installation()
             if candidate is not None and settled:
                 return candidate
             return self.intent["source_checkpoint"]

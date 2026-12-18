@@ -1,0 +1,216 @@
+# In-place cycle installation: implementation WIP
+
+This is the current schema-19 application boundary. It is **not the completed
+G5c.2 milestone**. Changed gitlinks and changes to `.gitattributes` currently
+refuse before application. Attempt-scoped dependency application/recovery and
+explicit disposition of an ambiguous admitted application remain necessary.
+Do not treat these refusals as authorization to reconstruct the cycle checkout.
+There is no production migration or compatibility reader for schema 18.
+
+## Native application and authority
+
+The existing `TransferTransaction` still computes/imports exact C and independently
+retains H. Active update-base, advanced reviewed REWORK, report-only/zero-delta
+and renewed targets share `ResourceBinding.install_transfer`. Same-base
+continuation and independent candidate delivery retain their existing paths.
+The source execution, worker retirement, cycle custody, assignment/target and
+exact candidate authority remain separate obligations.
+
+Installation does not retire custody, remove/add the checkout, initialize all
+submodules, reset, clean, or copy the workspace. It uses
+`git read-tree -m -u H C` followed by an expected-old direct cycle-ref update.
+Native files/index are already C before the ref transaction. The original path,
+registration and administrative directory remain in place. H=C and different
+commits with equal trees skip read-tree; H=C also skips the ref update.
+
+`NativeApplication` derives the affected set from the actual H-to-C raw tree
+change, without rename inference. It checks affected index flags, actual native
+raw preimages, modes and symlinks, and the affected hierarchy, including ignored
+occupants inside a directory that would be replaced. Unchanged paths are not
+copied or hashed for extra witnesses. Native index validation is read-only.
+Unchanged initialized dependencies use the existing recursive verification;
+installation does not reinitialize them.
+
+Native `cat-file --filters` supplies exact affected regular-file bytes, including
+CRLF/encoding/ident policy. Binary output stays binary through the existing Git
+runner and owner/shutdown wrapper. Normalized tree equality cannot substitute for
+raw equality. An external affected filter or executable post-index-change hook
+refuses before application rather than admitting unbounded external effects.
+Affected hardlinked regular files also refuse. Meaningful unaffected index flags
+and surviving raw/ignored files remain untouched by the two-tree operation.
+The existing clean-source and forced-preservation admission policies are not
+broadened to accept dirty sources.
+
+No independent copy is required for this bounded supported cut: affected raw
+preimages must equal deterministic native materialization of immutable retained
+H, and unknown raw edits cannot be overwritten. There is no automatic rollback
+or attempt to restore lost material after a partial native failure. Wider
+conversion/dependency cases have not been admitted under this argument.
+
+## Relational intent and observable cuts
+
+The existing `workspace_installation` row still binds attempt, cycle workspace,
+source execution/checkpoint, target execution/base, assignment and origin.
+`source_removed` and its source-removal/recreation constraints are removed.
+The additional scalar columns are:
+
+| Fact | Writer, readers and meaning |
+| --- | --- |
+| `candidate` | Exact imported C, admitted before native mutation; existing installation/worker/source-attribution readers consume it. |
+| `application_policy` | SHA-256 witness of native Git configuration and effective affected conversion attributes; not serialized operational state or candidate authority. Recomputed before effects and settlement. |
+| `workspace_device`, `workspace_inode`, `admin_device`, `admin_inode` | Exact admitted existing checkout/admin identities. Reopen refuses replacement even at equal H/C. |
+| `applied` | Owner observed exact C normalized index and affected raw material. It is not a source-removal or worker-completion observation. |
+| `settled` | Correct cycle ref, native index/material and existing dependency postconditions were observed. Actual execution admission remains separate. |
+
+Candidate and application identity publish together under the existing owner
+revision/current-permission transaction. SQL checks require complete application
+identity with C, C before `applied`, and `applied` before settlement. Immutable
+identity and monotonic/no-delete triggers retain these facts. A different
+installation cannot supersede an admitted unsettled application. Untouched
+attempt supersession retains the existing permission rules.
+
+Reopen observes first. Exact H index/raw material may finish its admitted native
+application. Exact C index/raw material skips read-tree and may finish the H-to-C
+ref CAS or settle its lost acknowledgement. A mixture, unknown index, foreign
+ref, replaced checkout/admin or changed policy holds, preserving actual files,
+index and independent roots. Neither a clean HEAD nor C's tree alone settles an
+application. An `applied` result whose actual material changes cannot be reapplied.
+
+`require_unlaunched_install` consumes `applied`/settled evidence plus the exact
+existing release claim and durable absence of worker admission. Historical source,
+worker START, effective base and review attribution stay distinct. The next
+unlaunched installation can become a source without nonexistent removal evidence.
+
+The present partial-effect HOLD intentionally grants no new RESET/DROP/cleanup
+permission. Existing explicit disposition readers have not yet been extended to
+all these cuts; in particular pending active installation RESET still refuses.
+This is unfinished worker work, not an instruction to delete evidence or infer
+disposal permission from the attempt.
+
+## Removed and retained costs
+
+Removed installation mechanisms are source retirement, absence reobservations,
+worktree registration/rematerialization, blanket dependency initialization and
+their source-removal SQL observation. Candidate-current callbacks no longer
+reopen the same immutable computation at every nested native boundary. Imported
+C/tree and its exact authorization are carried along the uninterrupted owner
+path. Storage release consumes the just-proved checkout and committed application
+settlement instead of repeating all checkout/source/dependency proofs.
+
+Retained observations have concrete consumers: assignment/remote freshness at
+application/ref boundaries and returned authority; independent local/remote H
+pin observations; source/worker provenance; direct-ref CAS; current registered
+checkout identity; native H/C index/material checks; recursive unchanged
+dependency validation; and exact scratch release validation. Raw checks currently
+repeat within the bounded application path, and regular-file mode policy is read
+per checked entry. These are local cost follow-ups, not a generic proof cache or
+new Git client. The existing four-route measurement in
+`tests/test_rework_handoff.py::test_reviewed_route_effect_measurement` remains the
+reproducible comparison; historical schema-18 results are in
+[aggregate computation work](aggregate-transfer-work.md).
+
+## Comparable four-route observation
+
+Reproduce the existing fixture without unrelated routes:
+
+```sh
+./dev test -q -s \
+  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-False]' \
+  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-True]' \
+  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-net-zero]' \
+  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-resolved]' \
+  --tb=short
+```
+
+One serial Linux / Git 2.56.1 / Python 3.14.10 sample of this WIP:
+
+| Whole advanced route | Unchanged | Changed | Net-zero worker result | Real resolution |
+| --- | ---: | ---: | ---: | ---: |
+| Git commands, schema 18 reference → current | 870 → 603 | 870 → 603 | 830 → 563 | 1111 → 842 |
+| Local read / mutation | 550 / 30 | 550 / 30 | 514 / 28 | 771 / 41 |
+| Remote read / write | 20 / 3 | 20 / 3 | 19 / 2 | 27 / 3 |
+| SQLite read-only / writable connections | 354 / 27 | 354 / 27 | 321 / 24 | 499 / 33 |
+| Schema validations | 362 | 362 | 326 | 505 |
+| Changed rows including triggers | 49 | 49 | 42 | 56 |
+| Python fsyncs | 52 | 52 | 52 | 52 |
+| Elapsed seconds | 6.740 | 6.406 | 5.116 | 7.720 |
+
+The fixture instrumentation is unchanged. The schema-18 reference is retained
+historical evidence, not a rerun of an old runtime. Native Git children and
+Git/SQLite-internal fsyncs remain excluded. Local remotes are disposable; worker
+outcomes are supplied at the supervisor seam. Measurements include fixture
+identity observations and owner resolution admission, not real hosted transport
+latency. These counts establish removed work; the elapsed samples do not establish
+an end-to-end speedup. This fixture has no changed dependency or changed attributes
+and does not establish support for those refused cases.
+
+The three clean advanced routes share these transfer phases. Here SQL is RO/W,
+remote is read/write, and row changes include triggers:
+
+| Boundary, clean / resolved | Local reads | Local mutations | Remote | SQL | Schema checks | Row changes | Python fsync | Git elapsed seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Computation + source proof | 50 / 179 | 6 / 11 | 1:0 / 5:0 | 18:1 / 92:2 | 19 / 94 | 1 / 4 | 11 / 11 | .414–.418 / .850 |
+| Handoff + exact import | 52 / 86 | 4 / 6 | 5:0 / 8:0 | 28:1 / 47:2 | 23 / 39 | 1 / 2 | 0 / 0 | .182–.222 / .317 |
+| Retention/pin | 30 / 30 | 2 / 2 | 2:1 / 2:1 | 4:0 / 4:0 | 4 / 4 | 0 / 0 | 20 / 20 | .120–.138 / .122 |
+| Installation | 122 / 132 | 4 / 4 | 5:0 / 5:0 | 30:3 / 30:3 | 29 / 29 | 3 / 3 | 0 / 0 | .259–.359 / .329 |
+| Exact storage release | 31 / 35 | 0 / 0 | 0:0 / 0:0 | 3:0 / 5:0 | 3 / 5 | 0 / 0 | 5 / 5 | .082–.100 / .088 |
+
+Installation is 131 clean Git calls versus the reference 333: the old 305 local
+reads / 9 local mutations / 19 remote reads become 122 / 4 / 5. SQL connections
+become 30/3 versus 132/3 and schema checks 29 versus 125. The four modifying
+commands are two fresh product fetches in assignment checks, the native two-tree
+application and the expected-old cycle-ref transition. There is no checkout
+removal/addition, dependency initialization, installation write-tree or full
+workspace copy. Five repeated hook/policy checks and the bounded repeated raw/index
+checks are included, rather than omitted as testing overhead.
+
+Computation retains one isolated init, detached B checkout, aggregate no-commit
+pick, tree/object/HEAD formation and one exact local import. The actual resolution
+adds its existing source stage and exact authorization checks. Source retention
+still creates the independent local pin and leased remote pin; later worker
+formation independently roots C through START's last consumer. Metadata retains
+attempt/release files, pin evidence, worker/checkpoint/report/review records and
+the new scalar installation row; no backup/preimage file is created. Scratch
+release remains independent and does not erase unknown resolver storage.
+
+Remaining clean lifecycle contributes 265 local reads, 14 mutations, 7/2 remote
+reads/writes, 269/22 SQL connections, 282 validations, 44 changed rows and 16 Python
+fsyncs. Net-zero lifecycle contributes 229/12 local reads/mutations, 6/1 remote,
+236/19 connections, 246 checks and 37 rows; resolved contributes 309/18, 7/2,
+319/26, 332 checks and 47 rows. Separate test identity observation contributes
+two read-only SQL connections, two checks, no Git and no row changes in every case.
+
+Whole clean SQL execute verbs are PRAGMA 1197, SELECT 1889, BEGIN 184, INSERT 18,
+DELETE 2, WITH 5, UPDATE 28; trace verbs are PRAGMA 381, SELECT 1889, BEGIN 184,
+COMMIT 38, INSERT 26, DELETE 2, WITH 5, UPDATE 41, ROLLBACK 7. Net-zero execute
+verbs are PRAGMA 1080, SELECT 1715, BEGIN 172, INSERT 17, DELETE 2, WITH 5, UPDATE
+22; trace adds COMMIT 35, INSERT 24, UPDATE 29, ROLLBACK 7 with PRAGMA 342 and
+the corresponding other counts. Resolved execute verbs are PRAGMA 1658, SELECT
+2613, BEGIN 245, INSERT 21, DELETE 2, WITH 6, UPDATE 32; trace adds COMMIT 49,
+INSERT 29, UPDATE 45, ROLLBACK 10 with PRAGMA 528. These are Python/trace calls,
+not counts of independent transactions. The fixture prints per-phase verbs too.
+Installation itself uses 101 execute PRAGMAs, 174 SELECTs, 19 BEGINs and three
+UPDATEs; trace records 29 PRAGMAs, 174 SELECTs, 19 BEGINs, five COMMITs, six UPDATEs
+and two ROLLBACKs, unchanged between clean and resolved.
+
+Warm startup is separate: two local reads, 2/1 SQL connections, three validations,
+no changed rows/fsyncs, .022–.024 seconds. Background is 28 local/two remote reads,
+no Git mutation, 5/1 connections, three validations, one row and no Python fsyncs,
+.118–.188 seconds. These do not launch a worker. Source/test delta at this WIP
+boundary, including new files and excluding documentation, is production
+364 added / 70 removed (net +294) and tests 313 added / 29 removed (net +284).
+The extra code supplies native proof/refusal and SQL constraints; this is a
+mechanism/cost reduction, not a code-size reduction or complete G5 acceptance.
+
+## Remaining proof and implementation
+
+- Replace the changed-gitlink refusal with bounded changed/add/remove/rename
+  dependency materialization, independent required roots and attempt-scoped
+  typed recovery facts. Do not recursively replace dirty/occupied dependencies.
+- Establish the actual expanded conversion scope for changed attributes rather
+  than weakening raw-preimage checks or applying only diff filenames.
+- Carry explicit partial-application disposition through RESET and the affected
+  disposal/status/inspection/source-packaging boundaries with exact sampled
+  custody/retirement/CAS; retain refusal for foreign/unknown occupants.
+- Complete real process/IPC interruption and disposal coverage at these new cuts,
+  including required dependency effects, before claiming the milestone.

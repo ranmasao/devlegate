@@ -15,6 +15,7 @@ from devlegate.runtime_store import (
     RuntimeStoreError,
     SQLiteRuntimeStore,
 )
+from devlegate.workspace_application import ApplicationIdentity
 
 
 def resource(execution="first", generation="1" * 64, **changes):
@@ -60,9 +61,10 @@ def reserve(store, source, target):
     }, target, expected_revision=store.observe()[1])
 
 
-def install(store, target, *, retired=False, settled=False, candidate="f" * 40):
+def install(store, target, *, applied=False, settled=False, candidate="f" * 40):
     store.record_installation(target.installation_attempt, candidate,
-                              retired=retired, settled=settled,
+                              applied=applied, settled=settled,
+                              application=ApplicationIdentity("a" * 64, 1, 2, 1, 3),
                               expected_revision=store.observe()[1])
 
 
@@ -113,7 +115,7 @@ def test_commit_failure_rolls_back_exact_facts(tmp_path, monkeypatch, boundary):
     if boundary in {"link", "effect"}:
         reserve(store, first, target)
     if boundary == "link":
-        install(store, target, retired=True, settled=True)
+        install(store, target, applied=True, settled=True)
     before = store.observe()
 
     def fail(_connection):
@@ -153,11 +155,14 @@ def test_installation_has_independent_identity_and_monotonic_replay(tmp_path):
     install(store, target)
     with pytest.raises(RuntimeStoreError, match="replay differs"):
         install(store, target, candidate="a" * 40)
-    install(store, target, retired=True)
+    install(store, target, applied=True)
     with pytest.raises(RuntimeStoreError, match="replay differs"):
         install(store, target)
-    install(store, target, retired=True, settled=True)
-    install(store, target, retired=True, settled=True)
+    install(store, target, applied=True, settled=True)
+    install(store, target, applied=True, settled=True)
+    assert store.installation_application(target.installation_attempt) == (
+        ApplicationIdentity("a" * 64, 1, 2, 1, 3)
+    )
     admit(store, target, cycle=first.execution_id)
     admitted = store.resource_for_execution(target.execution_id)
     assert admitted.authorization.effective_base == target.effective_base
@@ -169,14 +174,39 @@ def test_installation_has_independent_identity_and_monotonic_replay(tmp_path):
         assert connection.execute(
             "SELECT count(*) FROM resource_intent",
         ).fetchone() == (1,)
+        assert connection.execute(
+            "SELECT candidate, application_policy, workspace_device, workspace_inode, "
+            "admin_device, admin_inode, applied, settled FROM workspace_installation",
+        ).fetchone() == ("f" * 40, "a" * 64, 1, 2, 1, 3, 1, 1)
         for statement in (
             "DELETE FROM workspace_installation",
             "UPDATE workspace_installation SET target = '" + "a" * 40 + "'",
             "UPDATE workspace_installation SET candidate = '" + "a" * 40 + "'",
             "UPDATE workspace_installation SET settled = 0",
+            "UPDATE workspace_installation SET application_policy = '" + "b" * 64 + "'",
+            "UPDATE workspace_installation SET workspace_inode = 99",
         ):
             with pytest.raises(sqlite3.IntegrityError, match="retained|rewritten"):
                 connection.execute(statement)
+
+
+def test_admitted_application_cannot_be_superseded_into_another_effect(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "project")
+    first = resource()
+    admit(store, first)
+    materialize(store, first)
+    target = operation(first)
+    reserve(store, first, target)
+    install(store, target)
+    before = store.observe()
+    with pytest.raises(RuntimeStoreError,
+                       match="must settle or receive exact disposition"):
+        reserve(store, first, operation(first, execution="other", attempt="3" * 64))
+    assert store.observe() == before
+    assert store.installation(target.installation_attempt) == ("f" * 40, False, False)
+    with pytest.raises(RuntimeStoreError, match="permission"):
+        store.admit_worker_operation(first.execution_id,
+                                     expected_revision=store.observe()[1])
 
 
 def test_superseded_operation_cannot_mutate_or_retarget(tmp_path):
@@ -197,12 +227,12 @@ def test_superseded_operation_cannot_mutate_or_retarget(tmp_path):
     with pytest.raises(RuntimeStoreError, match="generation changed"):
         store.reserve_resource(store.load(), new, expected_revision=stale)
     assert store.resource_for_operation(old.installation_attempt).admission is None
-    install(store, new, retired=True, settled=True)
+    install(store, new, applied=True, settled=True)
     admit(store, new, cycle=first.execution_id)
     store.settle({"phase": "idle"}, (new.execution_id,),
                  expected_revision=store.observe()[1])
     with pytest.raises(RuntimeStoreError, match="permission"):
-        install(store, new, retired=True, settled=True)
+        install(store, new, applied=True, settled=True)
 
 
 @pytest.mark.parametrize("admit_before_install", [False, True])
@@ -223,7 +253,7 @@ def test_worker_requires_settled_linked_installation(tmp_path, admit_before_inst
         with pytest.raises(sqlite3.IntegrityError, match="permission"):
             connection.execute("INSERT INTO execution_worker_admission VALUES (?)",
                                (execution,))
-    install(store, target, retired=True, settled=True)
+    install(store, target, applied=True, settled=True)
     if not admit_before_install:
         with pytest.raises(RuntimeStoreError, match="permission"):
             store.admit_worker_operation(first.execution_id,

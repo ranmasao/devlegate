@@ -351,8 +351,9 @@ def test_reviewed_route_effect_measurement(
 
 
 @pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("advanced", [False, True], ids=["same-base", "advanced-base"])
 def test_real_reviewed_worker_preserves_workspace_and_submodule(
-    tmp_path, monkeypatch, changed,
+    tmp_path, monkeypatch, changed, advanced,
 ):
     from devlegate import runtime
 
@@ -413,6 +414,8 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
     original = owner._execution_generation_binding()
     original.require_worker_retirement()
     publish_rework(owner, first)
+    if advanced:
+        advance_product(repo)
     commands = []
     original_git = runtime._git
 
@@ -422,18 +425,19 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
 
     monkeypatch.setattr(runtime, "_git", observed_git)
     assert run_test_iteration(owner) == 0
+    start = owner._execution_generation_binding().operation_receipt("worker")["start"]
     assert json.loads(observed.read_text()) == {
         "inode": inode, "submodule_inode": submodule_inode,
-        "head": first.workspace_head,
+        "head": start,
     }
     second = owner._published_report(owner._state["execution_id"])[1]
     assert second.execution_id != first.execution_id
-    assert (second.workspace_head != first.workspace_head) == changed
+    assert (second.workspace_head != first.workspace_head) == (changed or advanced)
     source = owner._runtime_store.execution_source(second.execution_id)
     assert source.candidate_execution == (
-        second.execution_id if changed else first.execution_id
+        second.execution_id if changed or advanced else first.execution_id
     )
-    if not changed:
+    if not changed and not advanced:
         assert source.validation_execution == first.execution_id
     assert owner._execution_generation_binding().intent["predecessor_execution"] == (
         first.execution_id
@@ -472,12 +476,14 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
         ).fetchone() is None
     assert not any("worktree" in args and any(op in args for op in ("add", "remove"))
                    for args in commands)
-    assert not any("checkout" in args or "reset" in args
-                   or ("submodule" in args and "update" in args) for args in commands)
-    assert len([args for args in commands if "update-ref" in args]) == int(changed)
+    assert not any(("checkout" in args and "--detach" not in args) or "reset" in args
+                    or ("submodule" in args and "update" in args) for args in commands)
+    if not advanced:
+        assert len([args for args in commands if "update-ref" in args]) == int(changed)
     assert git(path, "show", "-s", "--format=%P",
                third.workspace_head).stdout.strip() == third.code_base_head
-    assert not any("recovery/" in arg for args in commands for arg in args)
+    if not advanced:
+        assert not any("recovery/" in arg for args in commands for arg in args)
     control = owner.control_worktree
     git(control, "mv", "kanban/review/T-1.md", "kanban/accepted/T-1.md")
     git(control, "commit", "-m", "accept exact reviewed implementation")
@@ -678,6 +684,12 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
     target, head = source["observed_product"], source["worker_checkpoint"]
     ref = f"refs/heads/{source['execution_branch']}"
     path = Path(source["execution_path"])
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    identities = (path.stat().st_ino, admin.stat().st_ino)
+    common = Path(git(path, "rev-parse", "--git-common-dir").stdout.strip())
+    excluded = common / "info/exclude"
+    excluded.write_text(excluded.read_text() + "\nactive-environment\n")
+    (path / "active-environment").write_bytes(b"independent environment\x00\xff")
     assert "execution_remote_head" not in source
     count = git(path, "rev-list", "--count", f"{source['original_base']}..HEAD").stdout
     assert count == "1\n"
@@ -829,6 +841,10 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         assert final_execution != intent["execution_id"]
     assert run_test_iteration(restarted) == 0
     assert launches == [final_execution]
+    assert (path.stat().st_ino, admin.stat().st_ino) == identities
+    assert (path / "active-environment").read_bytes() == (
+        b"independent environment\x00\xff"
+    )
     # Installation(s), then aggregate formation positions the same cycle ref on B.
     assert effects.count(("cas", 0)) == (3 if boundary == "chain" else 2)
     assert effects.count(("publication", 0)) == 1
@@ -948,6 +964,7 @@ def test_owner_active_transfer_transaction_rollback(
 
 @pytest.mark.parametrize(("source_kind", "advanced"), [
     ("no-op", False), ("no-op", True), ("incorporated", True),
+    ("exact-incorporated", True), ("same-tree-incorporated", True),
 ])
 def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind, advanced):
     from devlegate import runtime
@@ -958,7 +975,7 @@ def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind, advance
     owner = Devlegate(config)
 
     def first(workspace, _prompt, **_kwargs):
-        if source_kind == "incorporated":
+        if "incorporated" in source_kind:
             (workspace.path / "implementation.txt").write_text("already included\n")
         return completed()
 
@@ -966,9 +983,15 @@ def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind, advance
     assert run_test_iteration(owner) == 0
     control = owner.control_worktree
     source = ExecutionReportStore(control).list("T-1")[0]
-    if source_kind == "incorporated":
+    if "incorporated" in source_kind:
         git(repo, "merge", "--ff-only", source.workspace_head)
-    target = (advance_product(repo) if advanced else source.code_base_head)
+    if source_kind == "same-tree-incorporated":
+        git(repo, "commit", "--allow-empty", "-m", "same tree advanced identity")
+    if source_kind in {"exact-incorporated", "same-tree-incorporated"}:
+        git(repo, "push", "origin", "HEAD:main")
+        target = git(repo, "rev-parse", "HEAD").stdout.strip()
+    else:
+        target = advance_product(repo) if advanced else source.code_base_head
     publish_rework(owner, source)
     launches = []
 
@@ -997,6 +1020,11 @@ def test_rework_tree_already_present(tmp_path, monkeypatch, source_kind, advance
         assert new.resource_generation == source.resource_generation
         assert new.execution_path == source.execution_path
     assert new.workspace_head == new.code_base_head == target
+    if source_kind in {"exact-incorporated", "same-tree-incorporated"}:
+        assert not any("read-tree" in args for args in commands)
+        ref = f"refs/heads/{source.execution_branch}"
+        updates = [args for args in commands if "update-ref" in args and ref in args]
+        assert len(updates) == int(source_kind == "same-tree-incorporated")
     if not advanced:
         assert not owner._resource_intent().get("transfer_origin")
         assert not list((owner.execution_worktree_root / "transfers").glob("*.json"))
@@ -1563,9 +1591,9 @@ def test_reset_discards_waiting_rework_without_using_candidate(
 @pytest.mark.parametrize(("point", "timing"), [
     ("pin", "before"), ("pin", "after"),
     ("evidence", "before"), ("evidence", "after"), ("evidence", "lost-ack"),
-    ("retire", "before"), ("retire", "after"),
+    ("apply", "before"), ("apply", "after"),
     ("cas", "before"), ("cas", "after"),
-    ("register", "before"), ("register", "after"),
+    ("intent", "before"), ("intent", "after"),
     ("installation", "before"), ("installation", "after"),
 ])
 def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
@@ -1604,10 +1632,10 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
                 name = "pin"
             elif ref in args and repo == owner.repo:
                 name = "cas"
-        elif args[:2] == ("worktree", "remove"):
-            name = "retire"
-        elif args[:2] == ("worktree", "add"):
-            name = "register"
+        elif "read-tree" in args:
+            name = "apply"
+        elif args[:2] in {("worktree", "remove"), ("worktree", "add")}:
+            pytest.fail("live installation must preserve its registered worktree")
         elif args[0] == "push":
             if any(arg.endswith(f":{pin}") for arg in args):
                 name = "evidence"
@@ -1620,7 +1648,11 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         def effect():
             return original_settle(store, *args, **kwargs)
 
-        return boundary("installation", effect) if kwargs.get("settled") else effect()
+        if kwargs.get("settled"):
+            return boundary("installation", effect)
+        if kwargs.get("application") is not None:
+            return boundary("intent", effect)
+        return effect()
 
     launches = []
 
@@ -1650,7 +1682,7 @@ def test_rework_effect_replay(multi_commit_rework, monkeypatch, point, timing):
         assert run_test_iteration(restarted) == 0
     assert state_at_fault is not None and launches == [state_at_fault["execution_id"]]
     assert calls.count(point) == (2 if timing == "before" else 1)
-    for effect in ("retire", "cas", "register"):
+    for effect in ("apply", "cas"):
         expected = 2 if timing == "before" and effect == point else 1
         assert calls.count(effect) == expected
     reports = ExecutionReportStore(owner.control_worktree).list("T-1")

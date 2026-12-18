@@ -29,7 +29,8 @@ def _stderr(result: subprocess.CompletedProcess[str]) -> str:
 
 
 def run_git(
-    cwd: Path, *args: str, check: bool = True, input_text: str | None = None
+    cwd: Path, *args: str, check: bool = True, input_text: str | None = None,
+    output_bytes: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run Git in ``cwd`` with reproducible diagnostics.
 
@@ -42,7 +43,7 @@ def run_git(
     return subprocess.run(
         ["git", "-C", str(cwd), *args],
         input=input_text,
-        text=True,
+        text=not output_bytes,
         capture_output=True,
         check=check,
         env=environment,
