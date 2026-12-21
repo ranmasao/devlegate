@@ -50,6 +50,7 @@ def admit_source_consumer(owner, origin, *, failed=False, ticket="T-2",
                           execution="independent-source", share=True):
     """Admit an independent exact source at the real owner/SQL boundary."""
     from _control_support import admit_unprepared_execution
+    from native_worker_support import run_native_worker
 
     from devlegate.checkpoint_formation import form
     from devlegate.execution_result import build_execution_report
@@ -60,10 +61,9 @@ def admit_source_consumer(owner, origin, *, failed=False, ticket="T-2",
         git(owner.control_worktree, "push", "origin", owner.control_branch)
         binding = owner._execution_generation_binding()
         workspace = binding.prepare()
-        binding.begin_operation("worker", {"start": workspace.head})
+        run_native_worker(binding, workspace.head,
+                          provider=owner._workers.containment_provider)
         git(workspace.path, "read-tree", "--reset", "-u", origin.workspace_head)
-        binding.finish_operation("worker", {"group_retired": True})
-        binding.record_worker_retirement()
         # Reproduce the independently authorized exact source with ordinary Git,
         # not legacy checkpoint JSON or inferred ancestry. Equal object identity
         # does not replace either execution's admission/publication authority.
@@ -315,7 +315,7 @@ def test_owner_commits_exact_reviewable_source(tmp_path, monkeypatch, zero):
     assert git(owner.repo, "ls-remote", "origin", "refs/heads/devlegate/work/*",
                "refs/devlegate/publication/*").stdout == ""
     binding = owner._execution_generation_binding()
-    assert [name for _, name, _ in binding._attempts()] == ["worker"]
+    assert binding.worker_attempt().attempt == 1
     formation = owner._runtime_store.formation(report.execution_id)
     assert formation.stage == "completed" and formation.after == report.workspace_head
     assert (binding.manager.path / "implementation.txt").exists() is not zero

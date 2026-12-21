@@ -21,7 +21,7 @@ from devlegate.execution_workspace import (
 )
 from devlegate.git import is_ancestor, path_object, remote_ref, resolve_ref_commit
 from devlegate.operational_log import service_log
-from devlegate.resource_binding import ResourceBinding, UnprovenResource
+from devlegate.resource_binding import ResourceBinding
 from devlegate.tickets import (
     is_canonical_ticket_name,
     parse_ticket_text,
@@ -87,7 +87,7 @@ def _validate(state):
         "admission_sha256",
         "fresh_execution_id", "fresh_generation", "fresh_configuration",
         "cycle_execution_id", "binding_execution",
-        "installation_attempt",
+        "installation_attempt", "worker_launch_id",
     } == set(intent):
         raise ValueError("invalid durable ticket reset fields")
     if intent["schema"] != SCHEMA or intent["status"] not in STAGES:
@@ -102,10 +102,15 @@ def _validate(state):
         or not re.fullmatch(r"[0-9a-f]{64}", intent["installation_attempt"])
     ):
         raise ValueError("invalid reset application slot")
+    if intent["worker_launch_id"] is not None and (
+        intent["binding"] is None or not isinstance(intent["worker_launch_id"], str)
+        or not re.fullmatch(r"[0-9a-f]{32}", intent["worker_launch_id"])
+    ):
+        raise ValueError("invalid reset worker attempt reference")
     prior = intent["prior_execution"]
     if prior is not None and (
         not isinstance(prior, dict)
-        or set(prior) - {"reset_launch_evidence"} != {
+        or set(prior) != {
             "execution_id", "execution_resource_generation", "phase",
         }
     ):
@@ -164,7 +169,7 @@ def _immutable(intent):
         "schema", "operation_id", "ticket_id", "control", "blob", "source",
         "source_state", "prior_execution", "prior_reports", "binding",
         "admission_revision", "cycle_execution_id", "binding_execution",
-        "installation_attempt",
+        "installation_attempt", "worker_launch_id",
     )}
 
 
@@ -524,6 +529,7 @@ def admit(owner, ticket_id):
         "binding": binding["generation"] if binding is not None else None,
         "binding_execution": binding["execution_id"] if binding is not None else None,
         "installation_attempt": application_attempt,
+        "worker_launch_id": None,
         "cycle_execution_id": cycle.execution_id if cycle is not None else None,
         "retirement": {}, "transaction": None, "blocker": None,
         "admission_revision": revision,
@@ -531,17 +537,18 @@ def admit(owner, ticket_id):
         "fresh_configuration": None,
     }
     intent["admission_sha256"] = canonical_digest(_immutable(intent))
-    identity = owner._state.get("worker_identity") if current else None
-    if isinstance(identity, dict) and identity.get("containment_id"):
-        worker_binding = owner._execution_generation_binding()
-        worker = worker_binding.operation_receipt("worker")
-        launch = owner._workers.containment_provider.launch_evidence(
-            worker_binding.worker_launch_key(worker),
-        )
-        if launch["containment"] != identity["containment_id"]:
-            raise ValueError("reset worker launch-root identity differs")
-        intent["prior_execution"]["reset_launch_evidence"] = launch
-        intent["admission_sha256"] = canonical_digest(_immutable(intent))
+    if binding is not None:
+        worker_binding = _reserved_binding(owner, intent)
+        worker = worker_binding.find_worker_attempt()
+        identity = owner._state.get("worker_identity") if current else None
+        if identity is not None and (worker is None or worker.identity != identity):
+            raise ValueError("reset worker identity differs from native attempt")
+        if worker is not None:
+            if (owner._workers.launch_evidence(worker.launch_id)
+                    != worker.launch_evidence):
+                raise ValueError("reset worker launch-root identity differs")
+            intent["worker_launch_id"] = worker.launch_id
+            intent["admission_sha256"] = canonical_digest(_immutable(intent))
     owner._save_state(
         str(owner._state["phase"]), ticket_reset=intent,
         expected_store_revision=revision,
@@ -673,44 +680,43 @@ def advance(owner):
             raise ValueError("reset prior execution or generation no longer matches")
         if intent["status"] == "stopping-worker":
             prior = intent["prior_execution"]
-            if prior is not None:
-                execution_id = prior.get("execution_id")
-                if owner._workers.owns(execution_id):
-                    return
+            execution_id = prior.get("execution_id") if prior is not None else None
+            if owner._workers.owns(execution_id):
+                return
+            if intent["binding"] is not None:
+                binding = _reserved_binding(owner, intent)
+                binding._validate_intent()
+                worker = binding.find_worker_attempt()
+                if (None if worker is None else worker.launch_id) != (
+                    intent["worker_launch_id"]
+                ):
+                    raise ValueError("reset worker attempt differs from admission")
                 from devlegate.runtime_state_validation import (
                     _worker_identity_from_value,
                 )
 
-                identity = _worker_identity_from_value(
-                    owner._state.get("worker_identity"), execution_id,
-                )
-                if identity is not None:
-                    proved = False
-                    if intent["binding"] is not None:
-                        binding = _reserved_binding(owner, intent)
-                        binding._validate_intent()
-                        try:
-                            binding.require_worker_retirement()
-                            proved = True
-                        except UnprovenResource:
-                            pass
-                    if not proved:
-                        if intent["binding"] is None:
-                            raise ValueError("reset worker launch binding is missing")
+                if worker is not None:
+                    identity = _worker_identity_from_value(
+                        worker.identity, worker.execution_id,
+                    )
+                    projected = owner._state.get("worker_identity")
+                    if (execution_id == worker.execution_id and projected is not None
+                            and projected != worker.identity):
+                        raise ValueError(
+                            "reset worker identity differs from native attempt",
+                        )
+                    if not worker.settled:
+                        if identity is None:
+                            raise ValueError("worker retirement cannot be proved")
                         owner._workers.retire(
                             identity,
-                            launch_id=binding.worker_launch_key(
-                                binding.operation_receipt("worker"),
-                            ),
-                            evidence=prior.get("reset_launch_evidence"),
+                            launch_id=worker.launch_id,
+                            evidence=worker.launch_evidence,
                         )
-                elif owner._state.get("execution_stage") in {
-                    "worker-launch", "worker-running",
-                }:
-                    raise ValueError("worker retirement cannot be proved")
-                if intent["binding"] is not None and prior.get("phase") != "idle":
-                    binding = _reserved_binding(owner, intent)
-                    binding._validate_intent()
+                        owner._record_worker_effect(binding.record_worker_retirement)
+                    else:
+                        owner._require_handoff_worker_retirement(binding)
+                if prior is not None and prior.get("phase") != "idle":
                     unlaunched = binding.is_unlaunched_transfer()
                     if unlaunched:
                         binding.require_unlaunched_install()
@@ -721,24 +727,13 @@ def advance(owner):
                         # Waiting REWORK targets the retired reviewed generation.
                         # Its own pending execution never reached worker admission.
                         binding.require_worker_retirement()
-                    elif prior.get("phase") == "agent_pending" and not any(
-                        operation == "worker"
-                        for _sequence, operation, _path in binding._attempts()
-                    ):
-                        # Launch is WAL-ordered after this operation. Its absence
-                        # proves this pre-worker attempt never owned a process.
-                        binding.begin_operation("worker", {"reset_not_launched": True})
-                        binding.finish_operation("worker", {"reset_not_launched": True})
+                    elif (prior.get("phase") == "agent_pending"
+                          and binding.find_worker_attempt() is None):
+                        # The serialized owner admits SQL before launch. RESET
+                        # disposes this never-launched subject without inventing
+                        # a worker identity, completion or retirement fact.
+                        unlaunched = True
                     if not unlaunched:
-                        if binding.operation_pending("worker"):
-                            binding.finish_operation("worker", {"reset": True,
-                                                                 "group_retired": True})
-                        receipt = binding.operation_receipt("worker")
-                        retirement = binding.directory / (
-                            f"worker-retired.{receipt['sequence']:08d}.json"
-                        )
-                        if not retirement.exists():
-                            binding.record_worker_retirement()
                         binding.require_worker_retirement()
             _save(owner, intent, status="retiring-old-generation", blocker=None)
             intent = owner._state["ticket_reset"]

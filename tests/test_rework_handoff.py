@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from _control_support import Devlegate, control_fixture, git, invoke
+from native_worker_support import run_native_worker
 from runtime_helpers import run_test_iteration
 
 from devlegate.execution_result import ExecutionReport, ExecutionReportStore
@@ -1034,6 +1035,71 @@ def test_reviewed_route_effect_measurement(
         })
 
 
+def test_closed_admission_keeps_advanced_installation_and_exact_real_retry(
+    multi_commit_rework, monkeypatch, tmp_path,
+):
+    from devlegate.worker_attempt import WorkerAttemptState
+    from devlegate.worker_supervisor import WorkerSupervisor
+
+    owner, config, prior = multi_commit_rework
+    target = advance_product(owner.repo)
+    original_admit = ResourceBinding.admit_worker
+    starts = []
+
+    def admission(binding, start, launch_id, launch):
+        assert binding.is_unlaunched_transfer()
+        binding.require_unlaunched_install()
+        starts.append(start)
+        return original_admit(binding, start, launch_id, launch)
+
+    def closed(*args, **kwargs):
+        owner._workers.begin_drain()
+        return WorkerSupervisor.run(owner._workers, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ResourceBinding, "admit_worker", admission)
+        patch.setattr(owner._workers, "run", closed)
+        assert run_test_iteration(owner) == 0
+    binding = owner._execution_generation_binding()
+    first = binding.worker_attempt()
+    assert first.state == WorkerAttemptState.CLOSED
+    assert first.start == starts[0] != target
+    assert not binding.is_unlaunched_transfer()
+    with pytest.raises(ExecutionWorkspaceError, match="launch absence is unproved"):
+        binding.require_unlaunched_install()
+    assert owner._runtime_store.formation(first.execution_id) is None
+    worker = tmp_path / "advanced-reporting-worker"
+    launches = tmp_path / "advanced-launches"
+    worker.write_text(
+        f"#!{sys.executable}\n"
+        "import json,pathlib,sys,time\n"
+        "assert sys.stdin.read()\n"
+        f"with pathlib.Path({str(launches)!r}).open('a') as log: log.write('launch\\n')\n"
+        "pathlib.Path('third.txt').write_text('real advanced retry\\n')\n"
+        "time.sleep(.1)\n"
+        "print(json.dumps({'type':'tool_use','part':{'type':'tool',"
+        "'tool':'devlegate_report','state':{'status':'completed','input':{"
+        "'outcome':'completed','summary':'advanced retry','remaining':[],"
+        "'questions':[]}}}}))\n",
+    )
+    worker.chmod(0o700)
+    restarted = Devlegate(config)
+    restarted._workers.opencode_bin = str(worker)
+    assert run_test_iteration(restarted) == 0
+    final = restarted._execution_generation_binding().worker_attempt()
+    assert final.execution_id == first.execution_id
+    assert final.attempt == 2 and final.launch_id != first.launch_id
+    assert final.start == first.start
+    assert final.state == WorkerAttemptState.RETIRED
+    assert launches.read_text() == "launch\n"
+    report = ExecutionReportStore(restarted.control_worktree).read(
+        "T-1", final.execution_id,
+    )
+    assert report.resource_generation == prior.resource_generation
+    assert report.code_base_head == target
+    assert restarted._runtime_store.formation(final.execution_id).start == first.start
+
+
 @pytest.mark.parametrize("changed", [False, True])
 @pytest.mark.parametrize("advanced", [False, True], ids=["same-base", "advanced-base"])
 def test_real_reviewed_worker_preserves_workspace_and_submodule(
@@ -1110,7 +1176,7 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
 
     monkeypatch.setattr(runtime, "_git", observed_git)
     assert run_test_iteration(owner) == 0
-    start = owner._execution_generation_binding().operation_receipt("worker")["start"]
+    start = owner._execution_generation_binding().worker_attempt().start
     assert json.loads(observed.read_text()) == {
         "inode": inode, "submodule_inode": submodule_inode,
         "head": start,
@@ -1151,7 +1217,7 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
         ).fetchone() == ("current",)
         assert connection.execute("SELECT count(*) FROM execution").fetchone() == (3,)
         assert connection.execute(
-            "SELECT count(*) FROM execution_worker_admission",
+            "SELECT count(*) FROM worker_attempt",
         ).fetchone() == (3,)
         assert connection.execute(
             "SELECT count(*) FROM report_publication",
@@ -1253,17 +1319,15 @@ def test_same_base_retained_rework_keeps_independent_worker_start(
     binding = ResourceBinding.for_execution(
         owner.recovery_workspace_manager("T-1"), reconciliation["execution_id"]
     )
-    assert binding.operation_receipt("worker")["start"] == start
+    assert binding.worker_attempt().start == start
     binding.require_checkpoint_result(checkpoint, before=start)
 
     (repo / "operator-edit.txt").unlink()
     assert run_test_iteration(owner) == 0
     assert calls == [start]
     settled = owner._execution_generation_binding()
-    operations = [name for _sequence, name, _path in settled._attempts()]
-    assert operations == ["worker"]
+    assert settled.worker_attempt().attempt == 1
     assert owner._runtime_store.formation(current.execution_id).stage == "completed"
-    assert "publication" not in operations
     assert owner._state["reconciliation"]["status"] == "resolved"
     review = owner.control_worktree / "kanban/review/T-1.md"
     assert review.is_file()
@@ -1276,71 +1340,6 @@ def test_same_base_retained_rework_keeps_independent_worker_start(
     assert git(
         repo, "ls-remote", "origin", settled_report.publication_ref,
     ).stdout.split()[0] == checkpoint
-
-
-@pytest.mark.parametrize("retirement", ["missing", "contradictory"])
-def test_same_base_retained_rework_refuses_unproven_handoff_before_effects(
-    multi_commit_rework, monkeypatch, retirement,
-):
-    owner, _config, _rework_report = multi_commit_rework
-    repo = owner.repo
-
-    def work(workspace, _prompt, **_kwargs):
-        (workspace.path / "third.txt").write_text("retained rework\n")
-        (repo / "operator-edit.txt").write_text("temporary drift\n")
-        return completed()
-
-    monkeypatch.setattr(owner._workers, "run", work)
-    assert run_test_iteration(owner) == 1
-    reconciliation = copy.deepcopy(owner._state["reconciliation"])
-    manager = owner.recovery_workspace_manager("T-1")
-    current = ResourceBinding.for_execution(manager, reconciliation["execution_id"])
-    receipt = next(current.directory.glob("worker-retired.*.json"))
-    if retirement == "missing":
-        receipt.unlink()
-    else:
-        payload = json.loads(receipt.read_text())
-        payload["worker"]["start"] = "f" * 40
-        receipt.write_text(json.dumps(payload, indent=2) + "\n")
-    (repo / "operator-edit.txt").unlink()
-
-    observations = []
-    original_observe = owner._observe_product_generation
-
-    def observed_product(*args, **kwargs):
-        observations.append(args)
-        if len(observations) > 1:
-            pytest.fail("unproven continuation fetched the product generation")
-        return original_observe(*args, **kwargs)
-
-    monkeypatch.setattr(owner, "_observe_product_generation", observed_product)
-    writes = []
-    original_save = owner._save_state
-
-    def observed_save(phase, **fields):
-        writes.append((phase, fields))
-        return original_save(phase, **fields)
-
-    monkeypatch.setattr(owner, "_save_state", observed_save)
-    execution_ref = f"refs/heads/{reconciliation['execution_branch']}"
-    product_ref = "refs/heads/main"
-    control_ref = "devlegate/control"
-    execution_remote = git(repo, "ls-remote", "origin", execution_ref).stdout
-    product_remote = git(repo, "ls-remote", "origin", product_ref).stdout
-    control_remote = git(repo, "ls-remote", "origin", control_ref).stdout
-    evidence_pin = git(repo, "show-ref", reconciliation["evidence_ref"]).stdout
-    reports = ExecutionReportStore(owner.control_worktree).list("T-1")
-
-    with pytest.raises(WorkspacePreparationBlockedError, match="retirement"):
-        run_test_iteration(owner)
-    assert len(observations) == 1
-    assert not writes
-    assert owner._state["reconciliation"] == reconciliation
-    assert git(repo, "ls-remote", "origin", execution_ref).stdout == execution_remote
-    assert git(repo, "ls-remote", "origin", product_ref).stdout == product_remote
-    assert git(repo, "ls-remote", "origin", control_ref).stdout == control_remote
-    assert git(repo, "show-ref", reconciliation["evidence_ref"]).stdout == evidence_pin
-    assert ExecutionReportStore(owner.control_worktree).list("T-1") == reports
 
 
 @pytest.mark.parametrize("boundary", [
@@ -1555,8 +1554,8 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         intermediate = ResourceBinding(binding.manager, intent)
         assert intermediate.is_unlaunched_transfer()
         intermediate.require_unlaunched_install()
-        assert not list(intermediate.directory.glob("worker-retired.*.json"))
-        with pytest.raises(ExecutionWorkspaceError, match="worker outcome is unknown"):
+        assert intermediate.find_worker_attempt() is None
+        with pytest.raises(ExecutionWorkspaceError, match="worker launch admission"):
             intermediate.require_worker_retirement()
         release = binding.manager.root / "transfers" / (
             f"{intent['installation_attempt']}.released.json"
@@ -1618,11 +1617,11 @@ def test_owner_active_transfer_transaction_rollback(
         target = ResourceBinding.from_subject(
             owner._execution_generation_binding().manager, subject,
         )
-        before = set(target.directory.iterdir())
+        before = set(target.directory.glob("*"))
         with pytest.raises(
-            ExecutionWorkspaceError, match="exact latest execution permission",
+            ExecutionWorkspaceError, match="worker attempt admission|worker launch",
         ):
-            target.begin_operation("worker", {})
+            run_native_worker(target)
         from devlegate.checkpoint_formation import Formation
 
         state, revision = store.observe()
@@ -1631,7 +1630,7 @@ def test_owner_active_transfer_transaction_rollback(
                 target.intent["execution_id"], source.admitted_base,
                 source.admitted_base, "a" * 40, "reserved", "review",
             ), expected_revision=revision)
-        assert set(target.directory.iterdir()) == before
+        assert set(target.directory.glob("*")) == before
         from devlegate.checkpoint_candidate import CandidateError
 
         with owner._lock(), pytest.raises(
@@ -1818,7 +1817,7 @@ def test_ordinary_logical_handoff_restart(
 
 
 @pytest.mark.parametrize("change", [
-    "unretired", "checkpoint", "foreign", "dirty", "unknown", "control", "candidate",
+    "checkpoint", "foreign", "dirty", "unknown", "control", "candidate",
 ])
 def test_same_base_pending_refuses_changed_source(
     multi_commit_rework, monkeypatch, change,
@@ -1833,9 +1832,7 @@ def test_same_base_pending_refuses_changed_source(
         assert run_test_iteration(owner) == 0
     admission = owner._execution_admission()
     path = source.manager.path
-    if change == "unretired":
-        next(source.directory.glob("worker-retired.*.json")).unlink()
-    elif change == "checkpoint":
+    if change == "checkpoint":
         (path / "second.txt").write_text("unauthorized checkpoint\n")
         git(path, "add", "second.txt")
         git(path, "commit", "-m", "unauthorized source checkpoint")
@@ -1933,7 +1930,7 @@ def test_reset_releases_ordinary_handoff_owner(
 
 
 @pytest.mark.parametrize("change", [
-    "product", "control", "remote", "unretired", "foreign", "edited",
+    "product", "control", "remote", "foreign", "edited",
 ])
 def test_waiting_rework_refuses_stale_or_unowned_handoff(
     multi_commit_rework, monkeypatch, change,
@@ -1971,14 +1968,6 @@ def test_waiting_rework_refuses_stale_or_unowned_handoff(
         git(repo, "push", f"--force-with-lease={ref}:{source.workspace_head}",
             "origin", f"HEAD:{ref}")
         expected = "confirmed candidate disappeared or was replaced"
-    elif change == "unretired":
-        # Missing independent group retirement must refuse even though the
-        # successor's pending state has no worker identity of its own.
-        prior = ResourceBinding.for_execution(
-            owner._execution_generation_binding().manager, source.execution_id,
-        )
-        next(prior.directory.glob("worker-retired.*.json")).unlink()
-        expected = "retirement is unproven"
     elif change == "foreign":
         git(original, "switch", "--detach")
         expected = "candidate refused"
@@ -3080,14 +3069,18 @@ def interrupted_rework(tmp_path, monkeypatch):
     git(control, "commit", "-m", "request rework")
     git(control, "push", "origin", "devlegate/control")
 
-    def lost_worker(workspace, prompt, *, execution_id, identity_handler, **_kwargs):
+    def lost_worker(workspace, prompt, *, execution_id, identity_handler, **kwargs):
         assert "Keep all interrupted progress." in prompt
-        helper = subprocess.Popen(
+        boundary = owner._workers.containment_provider.create(kwargs["launch_id"])
+        helper = boundary.spawn(
             [sys.executable, "-c", "import time; time.sleep(60)"],
             start_new_session=True,
         )
         try:
-            identity_handler(_capture_worker_identity(helper, execution_id))
+            identity_handler(_capture_worker_identity(
+                helper, execution_id, boundary.identity,
+            ))
+            boundary.acknowledge_identity()
             (workspace.path / "implementation.txt").write_text("dirty tracked WIP\n")
             (workspace.path / "untracked.txt").write_text("dirty untracked WIP\n")
             (workspace.path / "staged.txt").write_text("staged WIP\n")
@@ -3099,6 +3092,8 @@ def interrupted_rework(tmp_path, monkeypatch):
         finally:
             os.killpg(helper.pid, signal.SIGKILL)
             helper.wait(timeout=10)
+            assert boundary.wait_empty(5)
+            boundary.destroy()
         raise ProcessLoss()
 
     monkeypatch.setattr(owner._workers, "run", lost_worker)
@@ -3108,7 +3103,7 @@ def interrupted_rework(tmp_path, monkeypatch):
     assert owner._state["phase"] == "agent_running"
     assert prior.require_local(clean=False).head == owner._state["execution_start_head"]
     assert owner._state["transfer_progress"] is None
-    assert not list(prior.directory.glob("worker-retired.*.json"))
+    assert not prior.worker_attempt().settled
     return owner, config, prior, copy.deepcopy(owner._state["rework_provenance"])
 
 
@@ -3138,7 +3133,7 @@ def test_rework_process_loss_replays_same_admitted_handoff(
     assert resumed._state["phase"] == "agent_pending"
     assert resumed._state["rework_provenance"] == review
     assert git(prior.manager.path, "rev-parse", "HEAD").stdout.strip() == old_head
-    assert len(list(prior.directory.glob("worker-retired.*.json"))) == 1
+    assert prior.worker_attempt().settled
     monkeypatch.setattr(ResourceBinding, "prepare_handoff", original_handoff)
 
     # Safe unrelated control drift must not mask replay of authorized worker WIP.
@@ -3230,7 +3225,7 @@ def test_pending_rework_retry_reobserves_predecessor_worker(
         run_test_iteration(pending)
     assert pending._resource_intent() == admitted
     assert (prior.manager.path / "untracked.txt").read_text() == "dirty untracked WIP\n"
-    assert not list(prior.directory.glob("worker-retired.*.json"))
+    assert prior.worker_attempt().settled
 
 
 def test_repeated_rework_process_loss_keeps_workspace_and_exact_execution(

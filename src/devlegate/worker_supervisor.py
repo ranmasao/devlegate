@@ -939,18 +939,33 @@ class WorkerSupervisor:
             raise WorkerSupervisionError("worker launch-root evidence is unavailable")
         if evidence["containment"] != identity.containment_id:
             raise WorkerSupervisionError("worker containment identity changed")
+        recover = getattr(self.containment_provider, "recover_launch", None)
+        if recover is None:
+            raise WorkerSupervisionError(
+                "worker retirement cannot be proved: recovery provider unavailable"
+            )
         leader = observe_worker_identity(identity, exact_leader=True)
         if leader not in {"matching-live", "absent"}:
             raise WorkerSupervisionError("worker process identity is indeterminate")
         # A reused PID is absence of the captured leader, not permission to
         # signal its replacement. With no matching leader the provider may only
         # observe the exact launch boundary; a populated boundary must HOLD.
-        if self.containment_provider.recover_launch(
+        if recover(
             launch_id, evidence,
             pid=identity.pid if leader == "matching-live" else None,
             terminate=leader == "matching-live",
         ) != "absent":
             raise WorkerSupervisionError("worker containment remains populated")
+        # An empty/missing boundary does not prove that the captured leader
+        # retired: it may have escaped or the boundary may contradict /proc.
+        # Never turn that contradiction into cleanup permission.
+        deadline = time.monotonic() + WORKER_TERMINATION_TIMEOUT
+        while observe_worker_identity(identity, exact_leader=True) != "absent":
+            if time.monotonic() >= deadline:
+                raise WorkerSupervisionError(
+                    "worker leader retirement is unproven despite absent containment"
+                )
+            time.sleep(0.01)
 
     def run(
         self,

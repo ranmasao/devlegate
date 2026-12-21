@@ -1,11 +1,7 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-"""Staged native worker facts against real cycle/custody and SQLite boundaries.
-
-TODO: remove fixture-only schema installation when the live launch boundary and
-all retained readers switch atomically to worker_attempt.
-"""
+"""Native worker facts against production cycle/custody and SQLite boundaries."""
 
 import ast
 import sqlite3
@@ -23,7 +19,6 @@ from devlegate.execution_containment import (
 )
 from devlegate.runtime_store import SQLiteRuntimeStore
 from devlegate.worker_attempt import (
-    WORKER_ATTEMPT_SCHEMA,
     WorkerAttempt,
     WorkerAttemptError,
     WorkerAttemptState,
@@ -58,9 +53,6 @@ def native(tmp_path):
     admit(store, subject)
     materialize(store, subject)
     connection = store._connect(read_only=False)
-    for declaration in WORKER_ATTEMPT_SCHEMA.values():
-        connection.execute(declaration)
-    connection.commit()
     try:
         yield store, subject, connection
     finally:
@@ -120,8 +112,8 @@ def test_closed_admission_and_failed_launch_retry_have_distinct_immutable_keys(n
     assert read_attempt(connection, subject.execution_id) == third
     assert closed.settled and failed.settled and not third.settled
     assert connection.execute(
-        "SELECT count(*) FROM execution_worker_admission",
-    ).fetchone() == (0,)  # The staged model needs no second admission effect.
+        "SELECT count(*) FROM sqlite_master WHERE name = 'execution_worker_admission'",
+    ).fetchone() == (0,)
 
 
 @pytest.mark.parametrize("state", [WorkerAttemptState.ADMITTED,

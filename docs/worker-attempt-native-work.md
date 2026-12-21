@@ -1,212 +1,202 @@
-# Worker attempt persistence: staged implementation
+# Native worker attempts after G5
 
-## Status and boundary
+## Production boundary
 
-This is unfinished post-G5 work for TASK-258. `worker_attempt.py` contains a
-typed relational model and owner transaction primitives. Its declarations are
-**not installed by the production store**, and no live owner calls these
-primitives. Tests install them explicitly alongside the existing fresh schema.
-The worker JSON protocol and `execution_worker_admission` remain live. There is
-no migration, old-file adapter, or external-data cleanup.
+Fresh schema 20 replaces `execution_worker_admission` and the worker operation
+JSON family. There is no migration, old-file reader, history synthesis or external
+file cleanup. Quiesce an incompatible installation with its admitting runtime;
+preserve its SQLite/WAL, WIP and independent evidence. TASK-258 still owns the
+other persistence families and final conformance; this is its worker slice.
 
-The live supervisor now distinguishes a definitively rejected `Popen` from an
-unknown spawn acknowledgement. `ExecutionContainment.spawn` raises
-`ContainmentSpawnRejected` only when `Popen` raises an OS initialization error
-after reaping its child. `_run_opencode` additionally observes the exact boundary
-empty and destroys it before returning a retryable, not-started retired result.
-An ordinary provider error cannot authorize boundary destruction or a retry;
-`WorkerSupervisor.run` no longer treats a missing started callback as retirement
-proof after allocation failure. A joiner that started and then failed workload
-exec remains a started lifetime, even without captured process identity.
+`worker_attempt.py` defines the typed facts and constraints installed by
+`SQLiteRuntimeStore`. `ResourceBinding` now exposes worker-specific native
+admission, identity, settlement and historical queries. The generic operation
+dispatcher, intent/receipt serializer, directory enumeration, sequence
+reconstruction and journal-derived allocation key are removed. A worker launch
+does not create a binding directory. Pin/transfer producers still need the
+shared safe-path and immutable-file helpers; they remain separate owners.
 
-These are live process-proof corrections needed by the native `launch-failed`
-transition, **not the owner persistence switch**. The store still does not install
-the staged tables, and no worker file mechanism has been removed. The RESET
-failure/reopen/retry regression now uses the real supervisor, a real rejected
-`Popen`, kernel cgroup retirement and a real reporting worker rather than mocked
-retirement booleans. It proves one workload launch under the same execution after
-reopen and checks its report and Git contribution. Real cgroup tests additionally
-cover a populated rejected-spawn boundary and a started joiner exec failure;
-durable test-provider processes cover lost spawn acknowledgement and foreign
-allocation without inferred retirement. Real cgroup tests skip explicitly on
-hosts without delegation.
+### Facts and transactions
 
-The live implementation launcher now passes a distinct launch allocation key to
-`WorkerSupervisor.run`. Process identity, report, prompt and log attribution keep
-the execution ID. Watchdog root observations, lifecycle retirement and RESET's
-captured launch evidence select the same exact allocation key. Retirement checks
-the captured leader's boot/start/group/session before allowing the provider to
-signal it; an absent or reused PID permits observation only, never termination
-of its replacement. A second simultaneous launch cannot replace the supervisor's
-active entry for the same execution.
-
-**Transitional only:** while the old journal is still authoritative, the key is
-derived from its immutable execution/sequence pair, without another persisted
-record or new journal field. `ResourceBinding.worker_launch_key` must be deleted
-when the native attempt's `launch_id` becomes the sole allocation key. This is
-not a file-to-SQL switch or a supported old-file compatibility path.
-
-Do not install the new schema or switch just the launch writer: every retained
-reader and the runtime worker projection must switch at the same boundary.
-The staged model does not itself enforce the existing execution-admission,
-custody-release, RESET, publication, or aggregate-state transaction boundaries.
-Its isolated constraint tests are not evidence of live lifecycle conformance.
-
-## Model derived from the launch/return consumers
-
-`runtime._record_worker_identity` captures identity before the supervisor's
-optional acknowledgement. The launch `finally` block separately records
-retirement. `WorkerAdmissionClosed` has no process; a returned run can instead
-report no process started, a fast process without captured identity, or an
-identified process. These are different outcomes.
-
-| Native fact | Columns / invariant |
+| Relation / transition | Required fact and permission |
 | --- | --- |
-| `worker_attempt` admission | Exact execution FK (therefore immutable cycle), resource generation FK, per-execution attempt ordinal, unique launch key, immutable START, admission owner revision, expected containment and launch root/device/inode/boot |
-| Captured identity | PID = PGID = SID, process start time, and admission's exact execution/boot/containment; initially absent and subsequently immutable |
-| Known outcome | `admitted` is unknown; `identified` is not retired; `closed` means admission closed before launch; `launch-failed` means safely observed failed launch; `fast-exit` requires known return code and independently proved retirement; `retired` retains captured identity and optionally a known return code |
-| `worker_attempt_stall` | Exact execution/attempt FK, decision owner revision, finite nonnegative idle interval, containment device/inode; launch/root/process facts are referenced rather than serialized again |
+| `worker_attempt`: admission | Execution FK (therefore immutable cycle), resource generation FK, positive per-execution attempt ordinal, unique 32-hex `launch_id`, immutable technical START, admission owner revision, expected containment ID, launch-root device/inode/path and boot. An immediate owner-CAS transaction commits before external allocation/spawn. The open cycle's exact latest execution, current custody and linked settled installation are required. |
+| `admitted` → `identified` | Exact execution/boot/containment match; captured PID = PGID = SID and process birth become immutable. The owner's commit precedes its identity acknowledgement. |
+| `admitted` → `closed` | Supervisor admission closed before allocation/process. Only this state and a proved rejected launch permit a subsequent attempt in the same execution. |
+| `admitted` → `launch-failed` | A definitively rejected `Popen`, with the exact allocated boundary independently proved empty and destroyed. Missing callbacks, allocation errors or unknown spawn acknowledgements do not establish this outcome. |
+| `admitted` → `fast-exit` | A process started but exited before captured identity; a known return code and independently proved containment retirement are required. This is a started lifetime, not retry permission. |
+| `identified` → `retired` | Exact independently observed leader and containment retirement; preserve identity and any known return code. Recovery/RESET can leave return code unknown. A SQL row never proves present OS liveness or absence. |
+| `worker_attempt_stall` | Exact execution/attempt FK, decision owner revision, finite nonnegative idle interval and containment device/inode. Process, root and launch facts are referenced, not serialized again. This one native transaction is the watchdog decision; there is no second aggregate decision write. |
 
-Only closed admission or safely failed launch permits another attempt under the
-same execution. A fast exit or retired process does not grant another launch.
-An attempted admission is not an unlaunched installation, even when it closes.
-No state implies success or a worker claim. Unknown remains HOLD.
+Admissions/updates reject stale owner revisions, foreign identities, conflicting
+completion, identity replacement, duplicate facts and invalid lifecycle/custody
+permission. Terminal outcomes cannot be overwritten or deleted. Historical
+queries grant no historical mutation permission. Formation admission additionally
+requires the latest exact attempt's START and a started, retired lifetime; a
+closed or failed launch cannot authorize checkpoint formation.
 
-The launch-root device/inode and boot fields describe the delegated containment
-root for its native process-proof consumer. They are not a workspace continuity
-witness. They cannot establish cross-boot retirement, justify a destructive
-stopped-copy cleanup, or turn a missing process/containment into a retryable
-failed launch. Native integration must keep this boundary explicit.
+The coordinator retains scheduler stages and unrelated interruption/report state.
+It stores **no process identity** (a null pre-worker marker is harmless) and no
+duplicate `worker_stalled` decision. `SQLiteRuntimeStore._read` reconstructs those
+transient scheduler/status projections from the exact native attempt and stall
+in the same SQLite snapshot as the aggregate. Inactive aggregate reads do not
+query worker facts. A committed identity whose aggregate acknowledgement was
+lost projects `worker-running`; a proved fast exit projects `post-worker`.
+Closed/rejected launch acknowledgement loss projects the pending admission.
+The admitted-but-unidentified external window remains HOLD. Local workspace
+checks read formation and worker facts in one snapshot/connection rather than
+repeating schema validation for two independent reads.
 
-`admit_attempt`, `identify_attempt`, `advance_attempt`, and `record_stall` begin
-an immediate transaction and compare the current owner revision. Commit remains
-the existing store's responsibility, before external effects/acknowledgement.
-Identity, outcome, and stall writes reject stale subjects, replacement and
-conflicting completion; rollback is explicit on failure. Reads permit historical
-subjects. Triggers deny historical mutation after current execution/custody
-permission changes. Operator disposition is not yet implemented and is not
-implicitly authorized by these primitives.
+Native write failures enter the existing owner's uncertain-write gate. They grant
+no launch, fallback signal, checkpoint or cleanup permission. Restart observes
+committed native facts and the OS instead of replaying the external action.
+A lost semantic worker claim is not reconstructed from a return code: the existing
+process-loss policy may authorize a **new execution** preserving WIP, never a
+second started attempt in the old execution. Closed/proved-rejected launches
+instead retain the same execution and admit a distinct launch key.
 
-Tests cover actual SQLite rollback, independent connections and fresh-process
-reads across committed/uncommitted identity and retirement cuts. The real cgroup
-test separately captures `/proc` identity and observes exact containment empty
-and leader absence before recording retirement. A row is never used as proof
-that the OS is currently absent. Constraint-only tests use synthetic identity
-values and make no OS-liveness claim.
+### Independent process and disposition boundary
 
-### Process boundary to preserve
+The supervisor still serializes its launch gate against drain, refuses concurrent
+registration for an execution and allocates containment using the admitted
+`launch_id`. Identity, reports, prompts and logs retain execution attribution.
+Linux joins the cgroup before workload exec. Its optional later identity
+acknowledgement is **not** a production pre-exec barrier; cooperative test-provider
+acknowledgement files must not be mistaken for one.
 
-`WorkerSupervisor.run` closes admission under its supervisor lock and registers
-the execution before `ContainmentProvider.create`/spawn. Production
-`ExecutionContainment.spawn` runs an isolated joiner that joins the cgroup before
-exec. It does **not** wait for durable identity registration before executing
-workload code. `_run_opencode` starts prompt delivery before capturing identity;
-its later `acknowledge_identity` call is optional. The durable deterministic test
-provider supplies an acknowledgement file for cooperative test workers, not a
-production execution barrier. Keep the supervisor admission gate, exact native
-containment and conservative unknown-outcome behavior; do not assume that test
-acknowledgement files establish a production guarantee.
+Restart retirement checks the captured leader's boot/start/group/session before
+giving the provider signalling permission. A reused PID is not permission to
+signal its replacement. After the provider reports absence, the supervisor also
+waits boundedly for exact leader absence. A live captured leader outside an
+empty/missing boundary is contradictory evidence: HOLD without signalling or
+recording retirement. Unknown root, membership, leader or descendant state also
+holds. Ordinary return still independently waits for leader and containment;
+stdout EOF, matching Git HEAD or an empty Python registry proves none of these.
 
-The live launcher uses the distinct attempt allocation key for retries, while
-process identity and reports retain the execution ID. RESET reopen, lifecycle
-retirement and stall observation use that same key, rather than an execution-only
-containment path. Analysis workers retain their independent one-shot analysis
-execution allocation contract. Native integration must replace the transitional
-journal-derived key with the exact admitted row's immutable `launch_id` at all
-these call sites together. No additional key needs to be added to coordinator
-JSON or to RESET's immutable admission.
+RESET's immutable disposition names its exact resource/execution/cycle and the
+selected native `worker_launch_id` (null when no launch was admitted). It verifies
+that reference and the native identity before retirement, including after owner
+reopen; it does not derive permission from an allocation key alone or from the
+aggregate's empty identity projection. Already-settled attempts are re-observed
+before disposition. A never-launched RESET writes no synthetic attempt, identity,
+return or retirement. Attempted admission, including a closed gate, is not an
+unlaunched advanced installation. Unknown launch outcome preserves the workspace.
 
-## Actual post-G5 file inventory
+### Actual reader switch
 
-Paths below are relative to their owning state/workspace root. Classification
-describes the intended worker slice or a remaining TASK-258 investigation, not
-authorization to change another protocol.
+The native binding queries serve workspace-head source selection, unlaunched
+installation/handoff, reviewed continuation, forced retry, formation/publication,
+recovery/quiescence, RESET, drop/abandonment/terminal cleanup and the indirect
+historical inspection, Change Explorer and source-packaging paths. Those paths
+no longer read or discover worker operation files. Actual OS observation remains
+in supervisor/runtime recovery, handoff, watchdog and lifecycle boundaries.
+Old file-mutation fixtures are retired; still-valid WIP, independent-root,
+source/report and refusal tests use native facts or real pre-commit cuts.
 
-| Family | Actual producer / consumer / authority / lifetime | Disposition |
+## Durable operational file inventory
+
+Paths are relative to their owning state/workspace root. Retention describes the
+actual consumer, not permission to delete external evidence.
+
+| Family | Producer / consumer / authority / lifetime | Disposition |
 | --- | --- | --- |
-| `bindings/.../worker-intent.json`, `worker.<sequence>-intent.json`, corresponding receipts, `worker-retired.*.json`, `worker-stall.*.json` | `ResourceBinding.begin_operation`, `finish_operation`, retirement/stall methods; owner runtime, RESET and indirect recovery/formation/cleanup/source readers. Owner launch/identity/outcome authority retained for historical execution proofs. `_attempts` enumerates directories and reconstructs sequence. | Remove, together with generic worker operation dispatch, discovery and receipt validation. Replace unique facts with native attempts; delete no pre-existing external files. **Still live.** |
-| `execution_worker_admission` in SQLite | `runtime_store.admit_worker_operation`; workspace-head producer selection, unlaunched classification and formation admission. Exact cycle/custody permission, but no launch identity or retry ordering. | Replace with attempt existence/identity queries, not a second admission effect. **Still live.** |
-| Runtime worker fields in `runtime_state.payload` | `runtime._save_state`, recovery/status/IPC; `worker_identity`, execution stage and interruption fields currently participate in owner decisions as well as display. | Remove duplicated identity/outcome authority at integration. Retain only justified scheduler/projection state with documented transaction coupling. Do not remove unrelated aggregate state mechanically. |
-| Pin `intent.json`, `local.json`, `remote-intent.json`, `remote.json` | `abandonment_refs.create_pin` / `publish_pin`; `require_pin`, runtime drop/force/recovery and abandonment publication/inspection. Exact generation/ref/head and optional remote endpoint prove pin creation/publication. Retained while preservation evidence is needed. | Separate effect owner: inventory and propose native unique pin facts later; keep actual Git refs/objects. No pin changes in this slice. |
-| `transfers/<attempt>.json`, `<attempt>.released.json`, scratch directory and released grave | `implementation_transfer.ReworkTransfer._observe` / `release`; active/sequential transfer callers and `ResourceBinding.require_unlaunched_install`. Scratch identity, consumed candidate and attributed release; native Git/index content has its own postconditions. | Separate effect owner: later deduplicate against relational aggregate/reconciliation/application facts. Preserve scratch content needed for unresolved work; do not relocate it merely to eliminate JSON. |
-| `prompts/<execution>.json` | `worker_prompt.write_worker_prompt_artifact` and `mark_worker_prompt_sent`; runtime and explicit prompt inspection. Private exact payload/components, digest, review binding and delivery diagnostic. Written before delivery, atomically updated after successful stdin delivery. | Justified private content/diagnostic exception. Not launch, retirement, success or retry authority. Keep content and attribution. |
-| Real cgroup membership/events/kill interface | `ExecutionContainment`, supervisor, watchdog and observe-first recovery. Kernel boundary and device/inode identity, not owner journal files. Lifetime is the allocated containment, through proved empty and destruction. | Preserve independent native observation, exact leader/group/descendant handling, and refusal on foreign/replaced/indeterminate identity. |
-| Durable deterministic provider's state, `.pid`, `.exit`, `.members`, `.identity-ack` | `execution_containment` test monitor and cooperative CLI fixtures; test-only process handoff/diagnostics surviving test owner restart. `.identity-ack` is a cooperative test boundary. | Test handoff exception, not enduring production owner authority. Do not translate it into SQL or claim a production gate from it. |
-| Generated worker tools/config, evidence manifests and sockets | `worker_supervisor`, `evidence_worker`, change/blackboard/evidence channels; live worker reads payload or sends authenticated owner requests. Temporary workspace/tool directory and channel lifetime. | Payload/IPC handoff exception; owner remains the database writer. Do not store authentication handoffs as attempt facts. |
-| `lifecycle/<state-key>.<request-digest>.json` and latest-outcome file | `daemon` / `lifecycle_receipt`; CLI exact stop/restart waiter and native-install inventory. Exact instance/request outcome and across-exec handoff; writes are serialized by authority fd. | Separate host-process boundary; retain here. Later evaluate latest-view deduplication independently of worker facts. A lifecycle file does not replace worker retirement observations. |
-| Service diagnostic JSON, host installation JSON, project alias registry | `service_diagnostics`, `host_installation`, `project_registry`; CLI/installation/status readers. Diagnostics and user/host configuration outlive individual executions. | Justified separate lifetimes; not worker attempt authority. No change here. |
-| Execution reports, reset audit, abandonment manifests and drop disposition blobs/refs | `execution_result`, ticket reset, abandonment publication/evidence, runtime drop paths; published control Git and inspection/source consumers. Durable published evidence or retained Git preservation artifacts. | Keep actual Git evidence/content. Do not classify Git JSON blobs as the removed local operation journal. |
-| Operational/service/worker logs and SQLite WAL/SHM | Operational logging and SQLite; diagnostic readers and native database recovery. | Preserve logs and database durability mechanisms; they are not parallel worker authority. |
+| Former `bindings/.../worker-intent.json`, numbered attempts, receipts, `worker-retired.*.json`, `worker-stall.*.json` | Former generic `ResourceBinding` operation writers and owner/recovery/cleanup/historical readers. | **Removed** with discovery, serialization and duplicated admission. Unique facts are native typed relations, not a SQL journal. Existing external files are untouched and unread. |
+| Native worker facts and aggregate projection | Owner-only SQLite transactions; supervisor/runtime, resource/source/history consumers. Retained exact admission/identity/outcome/stall observations. | **Deduplicated**: replaces both the old admission relation and file protocol; removes stored aggregate process identity and stall decision. Not current external liveness proof. |
+| Pin `intent.json`, `local.json`, `remote-intent.json`, `remote.json` | `abandonment_refs.create_pin` / `publish_pin`; `require_pin`, drop/force/recovery and abandonment publication/inspection. Exact generation/ref/head/remote attribution retained as preservation evidence. | **Remaining slice**: native unique pin effect facts; preserve actual Git refs/objects. No pin protocol change here. |
+| `transfers/<attempt>.json`, `<attempt>.released.json`, scratch directory and released grave | `implementation_transfer.ReworkTransfer._observe` / `release`, transfer callers and unlaunched-install proof. Scratch identity, consumed candidate and release attribution; native Git/index content has independent postconditions. | **Remaining slice**: deduplicate against relational aggregate/reconciliation/application facts. Preserve unresolved scratch content; do not relocate it just to eliminate JSON. |
+| `prompts/<execution>.json` | `worker_prompt` writes exact private payload/components/digest/review binding and constructed/sent diagnostics; `prompt_journal` validates bounded explicit inspection. Retained by exact execution. | **Content exception**. Delivery diagnostics confer no launch, retirement, success or retry authority. |
+| Kernel cgroup membership/events/kill files | `ExecutionContainment`, supervisor, watchdog and recovery; actual boundary/device/inode observations through independently proved retirement and normal boundary destruction. | **Native observation exception**. Retain exact leader/group/descendant and foreign/replaced/indeterminate refusal gates. |
+| Test provider state, `.pid`, `.exit`, `.members`, `.identity-ack` | Durable deterministic monitor and cooperative CLI fixtures; process handoff/diagnostics surviving test owner restart. | **Test-only handoff exception**. Not enduring production owner facts; no SQL writer is handed to the process. |
+| Worker tool/config files, evidence manifests, sockets and analysis scratch | Supervisor, `evidence_worker`, change/blackboard/evidence channels; exact content or authenticated IPC endpoints, bounded by worker/channel lifetime. | **Payload/handoff exception**. Analysis remains its separate one-shot protocol; no analysis/pin/transfer redesign here. |
+| `lifecycle/<state-key>.<request-digest>.json` and latest-outcome file | Host daemon/lifecycle receipt writer under authority fd; CLI exact stop/restart waiter and native-install inventory. Instance/request outcome and across-exec handoff outlive the retiring owner. | **Separate host-process boundary**. Later evaluate latest-view deduplication independently; host receipt is not worker-retirement proof. |
+| Diagnostic/installation JSON and project alias registry | `service_diagnostics`, `host_installation`, `project_registry`; CLI/installation/status and host/user configuration consumers. | **Separate configuration/diagnostic lifetime**. No worker authority. |
+| Generated project-template source manifest | `agent_protocol` source/template installation and upgrade readers. Identifies generated payload sources. | **Content/configuration exception**, not operational launch permission. |
+| Execution reports, reviews, reset audit, abandonment manifests and drop disposition blobs/refs | Execution-result and lifecycle writers; published control Git plus inspection/source/cleanup consumers. Immutable published evidence or retained preservation artifacts. | **Git content exception**. Preserve actual artifacts and attribution; these are not the removed local operation journal. |
+| Operational/service/worker logs and SQLite WAL/SHM | Logging and SQLite durability/recovery; diagnostic and native database consumers. | **Justified content/native durability**. Preserve. Other coordinator/reconciliation/analysis JSON in SQLite remains owned by its existing protocol. |
 
-Shared `_read`, `_write_once`, `_publish_once`, `_safe_path` and directory fsync
-helpers in `resource_binding.py` still have concrete pin/transfer callers.
-Removing worker discovery does not justify deleting those helpers wholesale.
+Remaining TASK-258 slices, in order: (1) pin ownership/local/remote publication
+facts, (2) scratch-transfer intent/release deduplication against existing native
+facts, (3) final producer/consumer conformance and justified content/host handoff
+exceptions. These are proposals, not changes adopted in this worker slice.
 
-## Reader switch checklist and remaining slices
+## Comparable effect measurement
 
-The native model is not a completed worker-family replacement. Next implement a
-single live boundary covering:
+`tools/measure_worker_attempt_protocol.py` reuses the existing disposable
+Git/control fixtures and SQLite/Git trace instrumentation. It runs real contained
+reporting workers for ordinary launch/retirement, closed admission plus retry in
+the same execution, and owner loss after identity commit followed by independent
+process exit, reopen and WIP continuation in a new execution. Startup, external
+exit and background cleanup are separately bracketed. Run once per source tree
+in a fresh process, with materialized existing NanoYAML sources:
 
-1. Replace the old admission schema at the fresh-schema boundary, wire store
-   transactions and exact launch-key queries, and remove old SQL predicates.
-2. Switch runtime/supervisor admission, capture, return, retry, watchdog and
-   shutdown persistence; replace the implemented transitional allocation key
-   derivation with the admitted native attempt's `launch_id`.
-   Replace duplicated aggregate worker authority and resolve acknowledgement
-   loss by observing the exact native attempt plus OS, never blind replay.
-3. Switch `ResourceBinding` and its workspace-head/unlaunched predicates;
-   `checkpoint_formation`, `reviewed_continuation`, `active_transfer`,
-   `transfer_transaction`, `recovery_workspace`, `recovery`, `clean_reset`,
-   `ticket_reset`, abandonment admission, terminal/drop cleanup and runtime
-   recovery/force/review paths. Preserve authorized RESET's exact resource/cycle
-   disposition without manufacturing a launch/receipt for a never-launched row.
-4. Audit status/IPC, `inspection` explicit prompt/source reads and
-   `change_explorer` source selection. Inspection reconstructs the resource
-   subject; the indirect `require_local`/expected-head paths must not retain a
-   hidden journal read. Rewrite old receipt-mutation tests as real native
-   boundary regressions, retaining useful WIP/independent-root protections.
-5. Remove the worker file implementation and stale current documentation only
-   after every live and retained path has switched. Run the required focused
-   owner/process/IPC/Git/SQLite/lifecycle and historical checks.
+```sh
+python3 tools/measure_worker_attempt_protocol.py --source SOURCE \
+  --fixtures NEW_DISPOSABLE_DIRECTORY --output RESULT_JSON
+```
 
-Then propose separate TASK-258 slices for pin ownership/publication facts,
-scratch-transfer intent/release deduplication, and final conformance of the
-remaining justified content/host handoff exceptions. These are not changes
-authorized by the present worker slice.
+The comparable admitted baseline is product
+`6a73d2c92fa174109ed94f7708cabbafcea98c84` (schema 19), materialized with
+`git archive`, not a production migration. The worker reports retain exact
+commands/results. Measurements count owner Python metadata/JSON/fsync/discovery
+calls, Git subprocesses, SQLite connections/trace callbacks/changed rows/schema
+validations and elapsed time. They exclude Git/SQLite/kernel internal syscalls,
+child-process internals and fixture construction. Trace callbacks can repeat a
+statement for triggers; row effects include trigger effects. Timing is a local
+sample, not a latency guarantee.
 
-## Measurement boundary
+One sequential Linux/Python 3.14 sample with real delegated cgroups (baseline →
+native), excluding fixture creation and the separately reported phases:
 
-No production mechanism has been eliminated yet: the new module is unimported
-by live launch/inspection code. Production worker-journal discovery, serialization,
-fsync, Git and SQL costs therefore have **no implemented persistence delta**. The new tests
-add native table/trigger installation and real process/SQLite-cut coverage; the
-fixture schema installation is test-only overhead.
+| Owner interval | Seconds | Worker file reads / writes | Glob calls / worker entries | JSON file load / dump calls | Python fsync | stat / lstat calls | scandir |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Ordinary launch, retirement, formation and publication | 3.963 → 3.898 | 65/3 → 0/0 | 50/41 → 0/0 | 65/5 → 0/2 | 24 → 15 | 365/6140 → 353/4762 | 82 → 32 |
+| Closed admission | 1.354 → 1.204 | 2/2 → 0/0 | 10/1 → 0/0 | 2/3 → 0/1 | 12 → 5 | 135/2200 → 140/2102 | 29 → 19 |
+| Retry after reopen, same execution | 3.963 → 3.695 | 118/3 → 0/0 | 54/95 → 0/0 | 118/5 → 0/2 | 21 → 15 | 407/7491 → 368/5053 | 86 → 32 |
+| Recovery and continuation after independently observed exit | 5.171 → 4.924 | 93/4 → 0/0 | 68/59 → 0/0 | 92/6 → 0/2 | 24 → 15 | 431/7945 → 417/6015 | 108 → 40 |
 
-Comparable before/after measurements remain required for ordinary
-launch/retirement, closed-admission or failed-launch retry, and recovery /
-continuation. Bound measurement to each owner effect after fixture/startup
-preparation; separately count filesystem metadata/discovery, JSON operations,
-file/directory fsync, Git reads/mutations, SQL connections/statements/affected
-rows/schema validation and elapsed time. Report startup/background/test costs
-separately. Do not label structural source counts or these staged SQL tests as
-measured live performance improvement.
+Remaining JSON file dumps above are prompt payload/delivery diagnostics. Other
+owner JSON `loads` calls fall 79→16, 6→5, 131→15 and 104→15 respectively;
+`dumps` calls stay 42, 25, 41 and 41. `json.load` internally invokes `loads`, so
+these API counters must not be added as independent serialized documents.
 
-The rejected-spawn correction adds a bounded native emptiness observation before
-destruction on a definitively rejected launch. Unknown provider failures now
-preserve the boundary instead of attempting destruction. Ordinary launch/return
-has no added observation from this correction. These are structural effect
-differences, not the required comparable launch/retry/recovery measurements;
-those measurements remain outstanding with the live persistence replacement.
+| Same owner interval | SQL connections | SQL trace callbacks | SQL row effects | Schema validations | Git subprocesses |
+| --- | --- | --- | --- | --- | --- |
+| Ordinary | 258 → 273 | 2306 → 2469 | 50 → 52 | 251 → 266 | 295 → 292 |
+| Closed | 82 → 83 | 746 → 768 | 20 → 21 | 79 → 80 | 118 → 115 |
+| Retry | 287 → 302 | 2504 → 2675 | 34 → 37 | 279 → 294 | 298 → 295 |
+| Recovery/continuation | 313 → 339 | 2719 → 2985 | 37 → 40 | 303 → 329 | 349 → 346 |
 
-The attempt-key change adds no durable record, SQL call, discovery scan or fsync
-to the existing journal transaction. RESET and stall consumers derive the key
-from the receipt they already read. It does add an independent `/proc` leader
-observation before restart retirement may signal a captured PID. These are
-structural observations, not before/after cost measurements. The closed-admission
-regression now exercises the real supervisor drain gate and a real reporting
-worker after reopen, rather than manufacturing a closed-admission exception and
-a successful result. The failed-launch RESET regression observes two distinct
-real cgroup allocations under the same execution and exactly one workload launch.
-The retirement regression separately proves that a live worker survives both a
-foreign launch key and mismatched captured process birth before exact authorized
-retirement. None of these checks establishes completion of the native switch.
+The three eliminated Git commands in each interval are one `rev-parse` and two
+`remote` reads formerly needed by the file-effect directory path. Mutating Git
+command counts are unchanged: ordinary has two commits/two pushes/one update-ref,
+closed has no commit/push and one update-ref, retry/recovery have two commits/two
+pushes and no update-ref. Fetch counts are 4, 2, 4 and 6 respectively, unchanged;
+worktree, submodule, staging and tree-writing command counts are also unchanged.
+
+Native SQL costs **increase**: unique admission/identity/outcome writes replace
+file effects, active aggregate reads reconstruct native worker projections, and
+workspace reads acquire coherent snapshots. Commit counts are 29→31, 10→11,
+26→29 and 28→31. This is not a general SQLite tuning change or a claimed latency
+speedup. Exactly one process runs for ordinary and closed/retry; closed/retry now
+retains two distinct native attempts instead of one admission plus numbered files.
+Recovery retains two exact execution/attempt rows and runs one original worker
+plus one policy-authorized continuation, with no replay of the original launch.
+
+Separately: fresh owner startup used 2 connections/2 schema validations/3 Git
+commands and 100→105 SQL callbacks (new declarations), with 9 stat/79 lstat calls
+and no Python JSON/fsync/discovery effect. Its three baseline/native timings were
+2.518/2.776, 2.413/2.870 and 2.422/2.557 seconds. Reopen used 4 connections/4 schema
+validations/3 Git commands, 37→37 callbacks after a closed admission and 37→39
+after identified owner loss; timings were 0.025/0.016 and 0.026/0.027 seconds.
+External exit took 0.174/0.170 seconds, one remaining event JSON decode, and no
+Git/SQL effect. Ordinary background had no effect; retry/recovery background used
+6 connections, 60 callbacks, 1 row effect, 3 schema validations and 30 Git commands
+on both versions (0.167/0.207 and 0.192/0.192 seconds).
+
+Test-only delta is separate: owner fixtures use the existing durable deterministic
+provider, and native lower-boundary fixtures run real contained processes instead
+of manufacturing retirement receipts. Its monitor/handoff files and subprocess
+costs are not production effects in the Linux measurement. Native constraint,
+restart/rollback and real owner/process/IPC regressions replace obsolete mutable
+worker-file corruption tests. No production pin, transfer or analysis protocol
+was changed to obtain these results.

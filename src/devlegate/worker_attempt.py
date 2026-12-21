@@ -51,6 +51,20 @@ class WorkerAttempt:
     returncode: int | None = None
 
     @property
+    def identity(self) -> dict[str, object] | None:
+        if self.pid is None:
+            return None
+        return {"execution_id": self.execution_id, "pid": self.pid,
+                "pgid": self.pgid, "sid": self.sid, "boot_id": self.launch_boot,
+                "start_time": self.process_start, "containment_id": self.containment_id}
+
+    @property
+    def launch_evidence(self) -> dict[str, object]:
+        return {"root": self.launch_root,
+                "identity": [self.root_device, self.root_inode],
+                "boot": self.launch_boot, "containment": self.containment_id}
+
+    @property
     def settled(self) -> bool:
         return self.state in {
             WorkerAttemptState.CLOSED, WorkerAttemptState.LAUNCH_FAILED,
@@ -210,10 +224,6 @@ def read_stall(
     return None if row is None else WorkerStall(*row)
 
 
-# These declarations are deliberately not installed in the production schema
-# yet. TODO: replace execution_worker_admission and its live ResourceBinding
-# writers/readers together, then install these declarations at the fresh-schema
-# boundary. A partially switched launch protocol would create two authorities.
 WORKER_ATTEMPT_SCHEMA = {
     "worker_attempt": (
         "CREATE TABLE worker_attempt ("

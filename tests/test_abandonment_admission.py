@@ -7,6 +7,7 @@ import dataclasses
 import json
 
 import pytest
+from native_worker_support import run_native_worker
 from test_abandonment import (
     PATHS,
     commit,
@@ -211,7 +212,7 @@ def test_same_sha_foreign_worktree_is_not_adopted(admission_case):
         resources(admission_case)
 
 
-def bound_resources(case, *, owner=None):
+def bound_resources(case, *, owner=None, retire=True):
     product, control, base, head, root = case
     manager = ExecutionWorkspaceManager(product, root, "A-TARGET")
     binding = ResourceBinding.plan(
@@ -228,9 +229,7 @@ def bound_resources(case, *, owner=None):
 
         commit_resource_plan(binding)
     workspace = binding.prepare()
-    binding.begin_operation("worker", {"start": base})
-    binding.finish_operation("worker", {"start": base, "group_retired": True})
-    binding.record_worker_retirement()
+    run_native_worker(binding, base, retire=retire)
     report = build_execution_report(
         execution_id="2" * 32, ticket_id="A-TARGET", code_base_head=base,
         control_head=head, execution_branch=manager.branch,
@@ -260,13 +259,10 @@ def test_dirty_owned_generation_is_observed_without_disposal(admission_case):
 
 
 def test_lost_retirement_or_contradictory_registration_blocks(admission_case):
-    binding = bound_resources(admission_case)
-    retirement = next(binding.directory.glob("worker-retired.*.json"))
-    saved = retirement.read_bytes()
-    retirement.unlink()
+    binding = bound_resources(admission_case, retire=False)
     with pytest.raises(EvidenceError, match="retirement is unproven"):
         resources(admission_case)
-    retirement.write_bytes(saved)
+    binding.record_worker_retirement()
     manager = binding.manager
     # Native contradictory topology remains detectable independently of the
     # worker receipt. Same-name/same-SHA administrative replacement is outside
@@ -314,9 +310,7 @@ def test_historical_same_head_report_does_not_select_live_custody(admission_case
     )
     commit_resource_plan(binding)
     binding.prepare_handoff(previous)
-    binding.begin_operation("worker", {"start": binding.intent["base"]})
-    binding.finish_operation("worker", {"group_retired": True})
-    binding.record_worker_retirement()
+    run_native_worker(binding, binding.intent["base"])
     reports = ExecutionReportStore(admission_case[1])
     report = reports.list("A-TARGET")[0]
     reports.write(dataclasses.replace(

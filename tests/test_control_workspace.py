@@ -61,9 +61,7 @@ def _bound_cleanup_workspace(manager, control, base, execution_id, *, owner=None
         commit_resource_plan(binding)
     workspace = binding.prepare()
     if owner is None:
-        binding.begin_operation("worker", {"before": base})
-        binding.finish_operation("worker", {"before": base})
-        binding.record_worker_retirement()
+        run_native_worker(binding, workspace.head)
     if owner is not None:
         owner._save_state("idle", clear_execution=True)
     else:
@@ -90,11 +88,8 @@ def _settled_cleanup_workspace(
     workspace, generation = _bound_cleanup_workspace(
         manager, engine.control_worktree, base, execution_id, owner=engine,
     )
-    # No subprocess was launched in this isolated lifecycle-effects fixture.
     binding = ResourceBinding.for_generation(manager, execution_id, generation)
-    binding.begin_operation("worker", {"before": base, "start": workspace.head})
-    binding.finish_operation("worker", {"before": base})
-    binding.record_worker_retirement()
+    run_native_worker(binding, workspace.head)
     return workspace
 
 
@@ -2911,7 +2906,7 @@ def test_bound_publication_no_op_checkpoint_uses_formation(tmp_path, monkeypatch
         working, "ls-remote", "origin", "refs/heads/devlegate/candidate/*",
         "refs/devlegate/publication/*",
     ).stdout
-    assert binding.operation_receipt("worker")["identity"]["execution_id"] == (
+    assert binding.worker_attempt().identity["execution_id"] == (
         binding.intent["execution_id"]
     )
 
@@ -2986,35 +2981,6 @@ def test_bound_publication_pending_settles_exact_effect_once(
     assert git(
         workspace.path, "log", "--all", "--format=%s"
     ).stdout.splitlines().count("T-1: Control ticket") == 1
-
-
-@pytest.mark.parametrize("tamper", ["missing", "contradictory"])
-def test_handoff_authority_requires_predecessor_worker_retirement(
-    tmp_path, monkeypatch, tamper
-):
-    working, config, _state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    engine = Devlegate(config)
-    original = ResourceBinding.prepare_handoff
-    observed = []
-
-    def interrupt(binding, prior, **kwargs):
-        retirement = next(prior.directory.glob("worker-retired.*.json"))
-        if tamper == "missing":
-            retirement.unlink()
-        else:
-            payload = json.loads(retirement.read_text())
-            payload["worker"]["identity"]["pid"] = 999
-            retirement.write_text(json.dumps(payload) + "\n")
-        observed.extend((binding, prior))
-        return original(binding, prior, **kwargs)
-
-    monkeypatch.setattr(ResourceBinding, "prepare_handoff", interrupt)
-    with pytest.raises(ExecutionWorkspaceError, match="worker"):
-        prepare_bound_publication_with_predecessor(engine)
-    binding, prior = observed
-    assert prior.custody()[0] == "current"
-    assert binding.custody()[0] == "current"
 
 
 def test_normal_handoff_authority_keeps_predecessor_retirement(

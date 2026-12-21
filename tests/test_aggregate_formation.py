@@ -144,12 +144,15 @@ def test_installed_worker_wip_force_retry_survives_restart(
     starts = []
 
     def lost(workspace, *_args, execution_id, **_kwargs):
+        from native_worker_support import run_native_worker
+
         starts.append(workspace.head)
         (workspace.path / "stranded.txt").write_text("actual installed WIP\n")
         binding = owner._execution_generation_binding()
-        identity = {"execution_id": execution_id, "pid": 1, "pgid": 1, "sid": 1,
-                    "boot_id": "absent-test-worker", "start_time": 0}
-        binding.finish_operation("worker", {"identity": identity})
+        identity = run_native_worker(
+            binding, retire=False, provider=owner._workers.containment_provider,
+            admitted=True,
+        ).identity
         owner._save_state("agent_running", execution_stage="worker-running",
                           worker_identity=identity)
         raise OwnerLoss()
@@ -167,7 +170,6 @@ def test_installed_worker_wip_force_retry_survives_restart(
     git(publisher, "commit", "-m", "amend stranded ticket")
     git(publisher, "push", "origin", "HEAD:devlegate/control")
     restarted = Devlegate(config)
-    monkeypatch.setattr(restarted._workers, "observe", lambda _identity: "absent")
     with restarted._lock():
         command = _force_command()
         restarted._validate_operator_admission(command)

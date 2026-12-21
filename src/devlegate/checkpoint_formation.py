@@ -47,7 +47,6 @@ def form(binding, workspace, message: str, *, retain: bool, record,
     # native occupancy/endpoint/worker observations fresh at the effect boundary,
     # without querying the same formation again inside require_local.
     binding.require_worker_retirement()
-    binding._require_operations_settled()
     current = binding._observe_local(clean=prior is not None)
     if current.head != binding._head_for_formation(prior):
         raise ExecutionWorkspaceError("cycle ref differs from formation source")

@@ -23,11 +23,91 @@ from devlegate.resource_binding import ResourceBinding
 from devlegate.runtime import DevlegateError
 from devlegate.runtime_store import RuntimeStoreError
 from devlegate.worker_egress import WorkerClaim, WorkerRunResult
-from devlegate.worker_supervisor import WorkerProcessIdentity
+from devlegate.worker_supervisor import _capture_worker_identity
 
 
 class InjectedCrash(BaseException):
     pass
+
+
+@pytest.mark.parametrize("cut", ["before-native", "after-native"])
+def test_real_owner_loss_around_identity_ack_holds_exact_live_attempt(
+    engine, monkeypatch, cut,
+):
+    import subprocess
+    import sys
+
+    from devlegate.worker_attempt import WorkerAttemptState
+
+    owner, config = engine
+    provider = owner._workers.containment_provider
+    running, launches = [], []
+    save = owner._save_state
+    identify = ResourceBinding.identify_worker
+
+    def save_cut(phase, **fields):
+        if cut == "after-native" and fields.get("execution_stage") == "worker-running":
+            raise InjectedCrash()
+        return save(phase, **fields)
+
+    def identify_cut(binding, identity):
+        if cut == "before-native":
+            raise InjectedCrash()
+        return identify(binding, identity)
+
+    def lost(workspace, _prompt, **kwargs):
+        launches.append(kwargs["launch_id"])
+        (workspace.path / "unacknowledged-wip").write_bytes(b"preserved\x00")
+        boundary = provider.create(kwargs["launch_id"])
+        process = boundary.spawn(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        running.append((boundary, process))
+        kwargs["identity_handler"](_capture_worker_identity(
+            process, kwargs["execution_id"], boundary.identity,
+        ))
+        pytest.fail("owner acknowledged the injected identity cut")
+
+    monkeypatch.setattr(owner, "_save_state", save_cut)
+    monkeypatch.setattr(ResourceBinding, "identify_worker", identify_cut)
+    monkeypatch.setattr(owner._workers, "run", lost)
+    try:
+        with pytest.raises(InjectedCrash):
+            run_test_iteration(owner)
+        binding = owner._execution_generation_binding()
+        worker = binding.worker_attempt()
+        assert worker.launch_id == launches[0]
+        assert worker.state == (WorkerAttemptState.ADMITTED if cut == "before-native"
+                                else WorkerAttemptState.IDENTIFIED)
+        restored = Devlegate(config)
+        monkeypatch.setattr(
+            restored._workers, "run", lambda *_a, **_k: pytest.fail("duplicate launch"),
+        )
+        with pytest.raises((DevlegateError, ExecutionWorkspaceError)):
+            run_test_iteration(restored)
+        assert len(launches) == 1
+        assert binding.worker_attempt() == worker
+        assert provider.observe(worker.containment_id) == "matching-live"
+        assert running[0][1].poll() is None
+        assert (binding.manager.path / "unacknowledged-wip").read_bytes() == (
+            b"preserved\x00"
+        )
+        with owner._runtime_store._connect(read_only=True) as connection:
+            assert connection.execute(
+                "SELECT count(*) FROM worker_attempt",
+            ).fetchone() == (1,)
+            payload = json.loads(connection.execute(
+                "SELECT payload FROM runtime_state",
+            ).fetchone()[0])
+            assert payload.get("worker_identity") is None
+    finally:
+        for boundary, process in running:
+            boundary.force_terminate()
+            process.wait(timeout=5)
+            assert boundary.wait_empty(5)
+            boundary.destroy()
 
 
 @pytest.mark.parametrize("boundary", ["ref-only", "materialized"])
@@ -456,10 +536,26 @@ def test_effect_receipt_crashes_recover_exactly_or_block(
     engine, monkeypatch, operation, receipt_written
 ):
     owner, config = engine
-    original = ResourceBinding.finish_operation
+    original = ResourceBinding.settle_worker
     record = owner._record_formation
     native_commits = []
     original_git = owner._git_runtime
+
+    def worker(workspace, _prompt, **kwargs):
+        from native_worker_support import run_native_worker
+
+        (workspace.path / "implementation.txt").write_text("implementation\n")
+        run_native_worker(
+            owner._execution_generation_binding(), retire=False, admitted=True,
+            identify=operation != "worker",
+            provider=owner._workers.containment_provider,
+            identity_handler=kwargs["identity_handler"],
+        )
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "implemented", (), ()), None,
+        )
+
+    monkeypatch.setattr(owner._workers, "run", worker)
 
     def git_effect(repo, *args, **kwargs):
         result = original_git(repo, *args, **kwargs)
@@ -474,14 +570,14 @@ def test_effect_receipt_crashes_recover_exactly_or_block(
             raise InjectedCrash()
         record(formation)
 
-    def finish(binding, name, details):
-        if name == operation:
+    def finish(binding, launch_id, state, returncode=None):
+        if operation == "worker":
             if receipt_written:
-                original(binding, name, details)
+                original(binding, launch_id, state, returncode)
             raise InjectedCrash()
-        original(binding, name, details)
+        original(binding, launch_id, state, returncode)
 
-    monkeypatch.setattr(ResourceBinding, "finish_operation", finish)
+    monkeypatch.setattr(ResourceBinding, "settle_worker", finish)
     monkeypatch.setattr(owner, "_record_formation", record_formation)
     monkeypatch.setattr(owner, "_git_runtime", git_effect)
     with pytest.raises(InjectedCrash):
@@ -491,12 +587,28 @@ def test_effect_receipt_crashes_recover_exactly_or_block(
         formation = owner._runtime_store.formation(owner._state["execution_id"])
         assert formation.stage == ("completed" if receipt_written else "returned")
         assert formation.returncode == 0
-    monkeypatch.setattr(ResourceBinding, "finish_operation", original)
+    monkeypatch.setattr(ResourceBinding, "settle_worker", original)
     restarted = Devlegate(config)
     original_git = restarted._git_runtime
     monkeypatch.setattr(restarted, "_git_runtime", git_effect)
     launches = []
-    monkeypatch.setattr(restarted._workers, "run", lambda *_a, **_k: launches.append(1))
+    original_execution = owner._state["execution_id"]
+
+    def resumed(workspace, _prompt, **kwargs):
+        from native_worker_support import run_native_worker
+
+        launches.append(kwargs["execution_id"])
+        assert kwargs["execution_id"] != original_execution
+        run_native_worker(
+            restarted._execution_generation_binding(), retire=False, admitted=True,
+            provider=restarted._workers.containment_provider,
+            identity_handler=kwargs["identity_handler"],
+        )
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "resumed", (), ()), None,
+        )
+
+    monkeypatch.setattr(restarted._workers, "run", resumed)
     before_head = git(owner.repo, "rev-parse", "HEAD").stdout
     result = restarted.execution_resource_proof()
     if not receipt_written:
@@ -515,8 +627,10 @@ def test_effect_receipt_crashes_recover_exactly_or_block(
             # Worker-return recovery may still require an explicit disposition
             # because no completed report was durably recorded at this point.
             assert operation == "worker"
-    assert not launches
-    assert native_commits == ([0] if operation == "checkpoint" else [])
+    assert len(launches) == int(receipt_written and operation == "worker")
+    assert native_commits == (
+        [0] if receipt_written or operation == "checkpoint" else []
+    )
     assert git(owner.repo, "rev-parse", "HEAD").stdout == before_head
     if receipt_written and operation != "worker":
         intent = owner._resource_intent()
@@ -656,15 +770,19 @@ def test_worker_handoff_receipt_precedes_runtime_identity(engine, monkeypatch):
 
     def save(phase, **fields):
         if fields.get("execution_stage") == "worker-running":
-            receipt = owner._execution_generation_binding().operation_receipt("worker")
-            assert receipt["identity"] == fields["worker_identity"]
+            receipt = owner._execution_generation_binding().worker_attempt()
+            assert receipt.identity == fields["worker_identity"]
             observed.append(receipt)
         return original(phase, **fields)
 
     def worker(_workspace, _prompt, *, execution_id, identity_handler, **_kwargs):
-        identity_handler(WorkerProcessIdentity(
-            execution_id, 1, 1, 1, "test-prior-boot", 0,
-        ))
+        from native_worker_support import run_native_worker
+
+        run_native_worker(
+            owner._execution_generation_binding(), retire=False, admitted=True,
+            provider=owner._workers.containment_provider,
+            identity_handler=identity_handler,
+        )
         return WorkerRunResult(
             0, None, WorkerClaim("completed", "implemented", (), ()), None,
         )
@@ -673,33 +791,6 @@ def test_worker_handoff_receipt_precedes_runtime_identity(engine, monkeypatch):
     monkeypatch.setattr(owner._workers, "run", worker)
     assert run_test_iteration(owner) == 0
     assert len(observed) == 1
-
-
-def test_post_worker_requires_independent_group_retirement(engine, monkeypatch):
-    owner, config = engine
-    original = owner._save_state
-
-    def crash_after_retirement(phase, **fields):
-        original(phase, **fields)
-        if fields.get("execution_stage") == "post-worker":
-            raise InjectedCrash()
-
-    monkeypatch.setattr(owner, "_save_state", crash_after_retirement)
-    with pytest.raises(InjectedCrash):
-        run_test_iteration(owner)
-    binding = owner._execution_generation_binding()
-    binding.require_worker_retirement()
-    retired = next(binding.directory.glob("worker-retired.*.json"))
-    retired.unlink()
-    restarted = Devlegate(config)
-    monkeypatch.setattr(
-        restarted._workers, "run",
-        lambda *_args, **_kwargs: pytest.fail("unproven retirement launched worker"),
-    )
-    head = git(binding.manager.path, "rev-parse", "HEAD").stdout
-    with pytest.raises(DevlegateError, match="group retirement is unproven"):
-        run_test_iteration(restarted)
-    assert git(binding.manager.path, "rev-parse", "HEAD").stdout == head
 
 
 def test_lifecycle_retirement_rejects_generation_identity_mismatch(engine, monkeypatch):
@@ -712,40 +803,33 @@ def test_lifecycle_retirement_rejects_generation_identity_mismatch(engine, monke
             raise InjectedCrash()
 
     def worker(_workspace, _prompt, *, execution_id, identity_handler, **_kwargs):
-        identity_handler(WorkerProcessIdentity(
-            execution_id, 11, 11, 11, "test-boot", 1, "test-containment",
-        ))
+        from native_worker_support import run_native_worker
+
+        run_native_worker(
+            owner._execution_generation_binding(), retire=False, admitted=True,
+            provider=owner._workers.containment_provider,
+            identity_handler=identity_handler,
+        )
         return WorkerRunResult(
             0, None, WorkerClaim("completed", "implemented", (), ()), None,
         )
 
     monkeypatch.setattr(owner, "_save_state", crash_after_post_worker)
-    monkeypatch.setattr(
-        owner._workers, "launch_evidence",
-        lambda _execution_id: {"containment": "test-containment"},
-    )
     monkeypatch.setattr(owner._workers, "run", worker)
     with pytest.raises(InjectedCrash):
         run_test_iteration(owner)
     monkeypatch.setattr(owner, "_save_state", original_save)
     binding = owner._execution_generation_binding()
-    original_identity = dict(binding.operation_receipt("worker")["identity"])
+    original_identity = dict(binding.worker_attempt().identity)
     altered = dict(original_identity)
     altered["containment_id"] = "foreign-containment"
-    with owner._lock():
-        original_save(
-            "agent_running", execution_stage="worker-running", worker_identity=altered,
-        )
-    monkeypatch.setattr(owner._workers, "observe", lambda _identity: "absent")
-    monkeypatch.setattr(
-        "devlegate.runtime.observe_worker_identity", lambda *_args, **_kwargs: "absent"
-    )
+    owner._state.update(execution_stage="worker-running", worker_identity=altered)
 
     with pytest.raises(
         DevlegateError, match="identity differs from the current generation"
     ):
         owner.require_lifecycle_retirement()
-    assert binding.operation_receipt("worker")["identity"] == original_identity
+    assert binding.worker_attempt().identity == original_identity
 
 
 def test_admission_preserves_archived_branch_worktree_and_evidence(engine):

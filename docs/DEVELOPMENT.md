@@ -118,9 +118,9 @@ The host writes exact lifecycle evidence under `STATE_DIR/lifecycle`, keyed by
 the state key and a digest of the IPC instance and canonical request ID. The
 existing state-key-only file is the latest-outcome view used by native-install
 inventory. IPC acknowledgements and SIGTERM do not publish `accepted` files.
-`completed` for stop records proved worker retirement: the bound generation
-WAL's worker-retired receipt, an exact identity and containment observation of
-absence, or a durable WAL showing no launch was admitted. The client separately
+`completed` for stop records proved worker retirement: the exact native attempt's
+settled supervisor observation, an exact identity and containment observation of
+absence, or native admission facts showing no launch was admitted. The client separately
 requires release of the owner lock and, for a managed unit, manager inactivity
 with no main process or job. `failed` is a refusal, even if the endpoint and
 lock disappear. Missing or indeterminate proof is not success. Internal restart
@@ -154,7 +154,7 @@ used for retirement is bound to the current generation's receipt and launch
 containment; a mismatched identity is refused.
 
 Stranded active execution normalization has one rule: only a current generation
-with a matching worker operation receipt, a proven absent worker for
+with an exact native worker attempt, a proven absent worker for
 `worker-running`, or a recorded retirement for `post-worker` may be normalized.
 Stage-less and `pre-checkpoint` rows are never adapted or migrated into retry
 authority; missing `worker_identity` markers are never backfilled, and retry
@@ -299,7 +299,9 @@ documents the isolated preparation, installation and replay boundary shared by
 advanced-base REWORK and active reconciliation. Ordinary same-base REWORK uses
 the existing cycle workspace as described in
 [cycle workspace custody](cycle-workspace-work.md).
-Aggregate computation and current in-place installation use fresh schema 19;
+Aggregate computation, in-place installation and native worker attempts use
+fresh schema 20; the worker boundary and remaining file inventory are in
+[native worker attempts](worker-attempt-native-work.md). For installation,
 see [the application inventory](in-place-installation-work.md) for supported cuts
 and dependency/disposition proof boundaries. Older databases and live series
 attempts are not converted. Settle them with their admitting runtime before the

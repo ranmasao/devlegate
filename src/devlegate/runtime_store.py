@@ -19,6 +19,19 @@ from devlegate.candidate_identity import (
     ExecutionSource,
 )
 from devlegate.checkpoint_formation import Formation
+from devlegate.worker_attempt import (
+    WORKER_ATTEMPT_SCHEMA,
+    WorkerAttempt,
+    WorkerAttemptError,
+    WorkerAttemptState,
+    WorkerStall,
+    admit_attempt,
+    advance_attempt,
+    identify_attempt,
+    read_attempt,
+    read_stall,
+    record_stall,
+)
 
 
 @dataclass(frozen=True)
@@ -101,8 +114,11 @@ _ADMISSION_SCHEMA = {
         "OR EXISTS (SELECT 1 FROM checkpoint_formation "
         "WHERE execution_id = NEW.execution_id) "
         "OR NOT EXISTS (SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
-        "JOIN execution_worker_admission w USING (execution_id) "
+        "JOIN worker_attempt w USING (execution_id) "
         "WHERE e.execution_id = NEW.execution_id AND e.admitted_base = NEW.base "
+        "AND w.start = NEW.start AND w.state IN ('retired', 'fast-exit') "
+        "AND w.attempt = (SELECT max(a.attempt) FROM worker_attempt a "
+        "WHERE a.execution_id = e.execution_id) "
         "AND c.latest_execution_id = e.execution_id AND c.closed = 0) "
         "BEGIN SELECT RAISE(ABORT, 'formation requires admitted worker and base'); END"
     ),
@@ -576,37 +592,6 @@ _RESOURCE_SCHEMA = {
         "CREATE INDEX resource_custody_live ON resource_custody(generation) "
         "WHERE role != 'released'"
     ),
-    "execution_worker_admission": (
-        "CREATE TABLE execution_worker_admission ("
-        "execution_id TEXT PRIMARY KEY NOT NULL REFERENCES execution(execution_id))"
-    ),
-    "execution_worker_admission_current": (
-        "CREATE TRIGGER execution_worker_admission_current BEFORE INSERT "
-        "ON execution_worker_admission WHEN NOT EXISTS ("
-        "SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
-        "JOIN resource_intent w ON w.cycle_id = e.cycle_id "
-        "JOIN resource_custody r ON r.generation = w.generation "
-        "WHERE e.execution_id = NEW.execution_id AND c.closed = 0 "
-        "AND c.latest_execution_id = e.execution_id AND r.role = 'current' "
-        "AND NOT EXISTS (SELECT 1 FROM workspace_installation i "
-        "WHERE i.generation = r.generation AND (i.settled = 0 "
-        "OR NOT EXISTS (SELECT 1 FROM execution t "
-        "WHERE t.execution_id = i.execution_id AND t.cycle_id = e.cycle_id)) "
-        "AND i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
-        "WHERE n.generation = i.generation))) "
-        "BEGIN SELECT RAISE(ABORT, "
-        "'worker requires exact live execution permission'); END"
-    ),
-    "execution_worker_admission_no_update": (
-        "CREATE TRIGGER execution_worker_admission_no_update BEFORE UPDATE "
-        "ON execution_worker_admission BEGIN SELECT RAISE(ABORT, "
-        "'worker admission is immutable'); END"
-    ),
-    "execution_worker_admission_no_delete": (
-        "CREATE TRIGGER execution_worker_admission_no_delete BEFORE DELETE "
-        "ON execution_worker_admission BEGIN SELECT RAISE(ABORT, "
-        "'worker admission is retained'); END"
-    ),
 }
 
 for _table in ("transfer_aggregate", "transfer_unmerged", "transfer_resolution"):
@@ -888,7 +873,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 19
+    schema_version = 20
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -943,7 +928,10 @@ class SQLiteRuntimeStore:
         ).fetchone()
         if authority is None:
             raise RuntimeStoreError("runtime database authority schema is incomplete")
-        declarations = _ADMISSION_SCHEMA | _RESOURCE_SCHEMA | CANDIDATE_SCHEMA
+        declarations = (
+            _ADMISSION_SCHEMA | _RESOURCE_SCHEMA | CANDIDATE_SCHEMA
+            | WORKER_ATTEMPT_SCHEMA
+        )
         observed = dict(connection.execute(
             "SELECT name, sql FROM sqlite_master WHERE name IN ("
             + ", ".join("?" for _ in declarations) + ")", tuple(declarations),
@@ -984,6 +972,7 @@ class SQLiteRuntimeStore:
             )
             for declaration in (
                 _ADMISSION_SCHEMA | _RESOURCE_SCHEMA | CANDIDATE_SCHEMA
+                | WORKER_ATTEMPT_SCHEMA
             ).values():
                 connection.execute(declaration)
         if version != SQLiteRuntimeStore.schema_version:
@@ -1046,6 +1035,36 @@ class SQLiteRuntimeStore:
             if pending is not None:
                 state["delivery"] = pending
             execution_id = state.get("execution_id")
+            if state.get("worker_identity") is not None:
+                raise RuntimeStoreError(
+                    "runtime payload contains duplicate worker authority",
+                )
+            worker = (read_attempt(connection, execution_id)
+                      if isinstance(execution_id, str)
+                      and state.get("phase") == "agent_running" else None)
+            if worker is not None:
+                state["worker_identity"] = None
+            if (worker is not None and state.get("phase") == "agent_running"
+                    and read_stall(connection, execution_id, worker.attempt)
+                    is not None):
+                state["execution_interruption_kind"] = "worker_stalled"
+            if (state.get("phase") == "agent_running" and state.get("execution_stage")
+                    in {"worker-launch", "worker-running"} and worker is not None):
+                # This transient scheduler/status projection is read in the same
+                # snapshot as the owner aggregate. It is never stored again.
+                state["execution_start_head"] = worker.start
+                if worker.state in {WorkerAttemptState.IDENTIFIED,
+                                    WorkerAttemptState.RETIRED}:
+                    state["execution_stage"] = "worker-running"
+                    state["worker_identity"] = worker.identity
+                elif worker.state == WorkerAttemptState.FAST_EXIT:
+                    state["execution_stage"] = "post-worker"
+                elif worker.state in {WorkerAttemptState.CLOSED,
+                                      WorkerAttemptState.LAUNCH_FAILED}:
+                    state.update(
+                        phase="agent_pending", execution_stage=None,
+                        execution_start_head=None, pending_execution_report=None,
+                    )
             admission = closed = None
             if execution_id is not None:
                 admission = self._admission(connection, execution_id)
@@ -1753,12 +1772,29 @@ class SQLiteRuntimeStore:
         connection = self._connect(read_only=True)
         try:
             self._validate_schema(connection)
-            row = connection.execute(
-                "SELECT execution_id, start, base, index_before, message, purpose, "
-                "stage, source_tree, result_tree, after, returncode, stderr, target "
-                "FROM checkpoint_formation WHERE execution_id = ?", (execution_id,),
-            ).fetchone()
-            return None if row is None else Formation(*row)
+            return self._formation(connection, execution_id)
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _formation(connection, execution_id):
+        row = connection.execute(
+            "SELECT execution_id, start, base, index_before, message, purpose, "
+            "stage, source_tree, result_tree, after, returncode, stderr, target "
+            "FROM checkpoint_formation WHERE execution_id = ?", (execution_id,),
+        ).fetchone()
+        return None if row is None else Formation(*row)
+
+    def workspace_effects(
+        self, execution_id: str,
+    ) -> tuple[Formation | None, WorkerAttempt | None]:
+        """One snapshot for the local workspace's formation and worker boundary."""
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN")
+            return (self._formation(connection, execution_id),
+                    read_attempt(connection, execution_id))
         finally:
             connection.close()
 
@@ -2117,7 +2153,12 @@ class SQLiteRuntimeStore:
         if "accepted_integration" in state:
             raise RuntimeStoreError("obsolete accepted integration aggregate")
         payload = json.dumps({key: value for key, value in state.items()
-                              if key != "delivery"}, sort_keys=True)
+                              if key != "delivery" and (
+                                  key != "worker_identity" or value is None
+                              ) and (
+                                  key != "execution_interruption_kind"
+                                  or value != "worker_stalled"
+                              )}, sort_keys=True)
         connection = None
         try:
             connection = self._connect(read_only=False)
@@ -2477,7 +2518,7 @@ class SQLiteRuntimeStore:
         try:
             self._validate_schema(connection)
             row = connection.execute(
-                "SELECT EXISTS (SELECT 1 FROM execution_worker_admission w "
+                "SELECT EXISTS (SELECT 1 FROM worker_attempt w "
                 "WHERE w.execution_id = a.execution_id) "
                 "FROM execution a WHERE a.execution_id = ?",
                 (execution_id,),
@@ -2506,59 +2547,57 @@ class SQLiteRuntimeStore:
                 "LEFT JOIN workspace_installation i ON i.execution_id = e.execution_id "
                 "WHERE a.execution_id = ? AND e.rowid < a.rowid "
                 "AND (i.attempt IS NOT NULL OR EXISTS (SELECT 1 "
-                "FROM execution_worker_admission w "
+                "FROM worker_attempt w "
                 "WHERE w.execution_id = e.execution_id)) "
                 "ORDER BY e.rowid DESC", (execution_id,),
             ).fetchall())
         finally:
             connection.close()
 
-    def admit_worker_operation(
-        self, execution_id: str, *, expected_revision: str,
+    def worker_attempt(self, execution_id: str) -> WorkerAttempt | None:
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            return read_attempt(connection, execution_id)
+        finally:
+            connection.close()
+
+    def worker_stall(self, execution_id: str, attempt: int) -> WorkerStall | None:
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            return read_stall(connection, execution_id, attempt)
+        finally:
+            connection.close()
+
+    def admit_worker_attempt(self, admission: WorkerAttempt) -> None:
+        self._worker_effect(admit_attempt, admission)
+
+    def identify_worker_attempt(
+        self, admission: WorkerAttempt, identity, *, expected_revision: str,
+    ) -> WorkerAttempt:
+        return self._worker_effect(identify_attempt, admission, identity,
+                                   expected_revision=expected_revision)
+
+    def advance_worker_attempt(
+        self, before: WorkerAttempt, after: WorkerAttempt, *, expected_revision: str,
     ) -> None:
-        """Retain launch admission even if its independent process WAL is lost."""
+        self._worker_effect(advance_attempt, before, after,
+                            expected_revision=expected_revision)
+
+    def record_worker_stall(self, stall: WorkerStall) -> None:
+        self._worker_effect(record_stall, stall)
+
+    def _worker_effect(self, effect, *args, **kwargs):
         connection = self._connect(read_only=False)
         try:
             self._validate_schema(connection)
-            connection.execute("BEGIN IMMEDIATE")
-            revision = connection.execute(
-                "SELECT revision FROM runtime_state WHERE id = 1",
-            ).fetchone()
-            if revision is None or expected_revision != f"sqlite:{revision[0]}":
-                raise RuntimeStoreError(
-                    "owner revision changed before worker admission"
-                )
-            row = connection.execute(
-                "SELECT a.execution_id, EXISTS "
-                "(SELECT 1 FROM execution_worker_admission w "
-                "WHERE w.execution_id = a.execution_id) "
-                "FROM execution a JOIN cycle c USING (cycle_id) "
-                "JOIN resource_intent r ON r.cycle_id = a.cycle_id "
-                "JOIN resource_custody s ON s.generation = r.generation "
-                "WHERE a.execution_id = ? AND c.closed = 0 "
-                "AND c.latest_execution_id = a.execution_id AND s.role = 'current' "
-                "AND NOT EXISTS (SELECT 1 FROM workspace_installation i "
-                "WHERE i.generation = r.generation "
-                "AND i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
-                "WHERE n.generation = i.generation) "
-                "AND (i.settled = 0 OR NOT EXISTS (SELECT 1 FROM execution t "
-                "WHERE t.execution_id = i.execution_id AND t.cycle_id = a.cycle_id)))",
-                (execution_id,),
-            ).fetchone()
-            if row is None:
-                raise RuntimeStoreError(
-                    "worker operation requires exact live execution permission"
-                )
-            if not row[1]:
-                connection.execute(
-                    "INSERT INTO execution_worker_admission VALUES (?)", (row[0],),
-                )
-                self._commit(connection)
-        except sqlite3.Error as error:
+            result = effect(connection, *args, **kwargs)
+            self._commit(connection)
+            return result
+        except (sqlite3.Error, WorkerAttemptError) as error:
             connection.rollback()
-            raise RuntimeStoreError(
-                f"cannot admit worker operation: {error}"
-            ) from error
+            raise RuntimeStoreError(f"cannot record worker effect: {error}") from error
         finally:
             connection.close()
 

@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from native_worker_support import run_native_worker
+
 from devlegate.runtime_store import AdmissionRequest
 
 
@@ -40,7 +42,7 @@ def commit_resource_plan(binding):
     )
 
 
-def continue_resource(binding):
+def continue_resource(binding, *, retire=True):
     """Admit a separate retired-worker execution over the same native slot."""
     from devlegate.resource_binding import ResourceBinding
 
@@ -52,9 +54,7 @@ def continue_resource(binding):
     )
     commit_resource_plan(successor)
     workspace = successor.prepare_handoff(binding)
-    successor.begin_operation("worker", {"start": workspace.head})
-    successor.finish_operation("worker", {"group_retired": True})
-    successor.record_worker_retirement()
+    run_native_worker(successor, workspace.head, retire=retire)
     return successor
 
 

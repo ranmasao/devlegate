@@ -846,9 +846,8 @@ def test_checkpointing_recovery_recreates_missing_checkpoint_without_worker(
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "partial.txt").read_text() == "preserve\n"
 
-@pytest.mark.parametrize("retirement", ["missing", "contradictory"])
 def test_checkpoint_refuses_unproven_worker_retirement_without_effects(
-    tmp_path, monkeypatch, retirement
+    tmp_path, monkeypatch,
 ):
     from devlegate.resource_binding import ResourceBinding
 
@@ -856,20 +855,10 @@ def test_checkpoint_refuses_unproven_worker_retirement_without_effects(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    original_record = ResourceBinding.record_worker_retirement
-
-    def record(binding):
-        if retirement == "missing":
-            trace.clear()
-            return
-        original_record(binding)
-        path = next(binding.directory.glob("worker-retired.*.json"))
-        payload = json.loads(path.read_text())
-        payload["worker"]["extra"] = "tampered-retirement"
-        path.write_text(json.dumps(payload, indent=2) + "\n")
+    def record(binding, launch_id, outcome, returncode=None):
         trace.clear()
 
-    monkeypatch.setattr(ResourceBinding, "record_worker_retirement", record)
+    monkeypatch.setattr(ResourceBinding, "settle_worker", record)
     trace = []
     original_git = runtime_module._git
 
@@ -879,8 +868,13 @@ def test_checkpoint_refuses_unproven_worker_retirement_without_effects(
 
     monkeypatch.setattr(runtime_module, "_git", traced)
 
-    def worker(workspace, _prompt, **_kwargs):
+    def worker(workspace, _prompt, **kwargs):
         (workspace.path / "implementation.txt").write_text("worker change\n")
+        run_native_worker(
+            devlegate._execution_generation_binding(), retire=False, admitted=True,
+            provider=devlegate._workers.containment_provider,
+            identity_handler=kwargs["identity_handler"],
+        )
         return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
@@ -960,67 +954,6 @@ def test_checkpoint_refuses_report_identity_drift_without_effects(
     assert not list((control / "executions").glob("T-1/*.json"))
 
 
-def test_checkpoint_replay_refuses_tampered_retirement_before_effect(
-    tmp_path, monkeypatch
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    devlegate = Devlegate(config)
-    original_record = devlegate._record_formation
-    failed = False
-
-    def fail_once(formation):
-        nonlocal failed
-        if not failed:
-            failed = True
-            raise ExecutionWorkspaceError("simulated checkpoint crash")
-        return original_record(formation)
-
-    monkeypatch.setattr(devlegate, "_record_formation", fail_once)
-
-    def worker(workspace, _prompt, **_kwargs):
-        (workspace.path / "partial.txt").write_text("preserve\n")
-        return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
-
-    monkeypatch.setattr(devlegate._workers, "run", worker)
-    with pytest.raises(DevlegateError, match="checkpoint failed"):
-        run_test_iteration(devlegate)
-    retirement = next(devlegate._execution_generation_binding().directory.glob(
-        "worker-retired.*.json",
-    ))
-    retirement.unlink()
-    recovered = Devlegate(config)
-    monkeypatch.setattr(
-        recovered._workers,
-        "run",
-        lambda *_args: pytest.fail("checkpoint recovery reran worker"),
-    )
-    trace = []
-    original_git = runtime_module._git
-
-    def traced(repo, *args, check=True):
-        trace.append(tuple(args))
-        return original_git(repo, *args, check=check)
-
-    monkeypatch.setattr(runtime_module, "_git", traced)
-    with pytest.raises(DevlegateError, match="worker group retirement is unproven"):
-        run_test_iteration(recovered)
-    assert not any(
-        args[0] in {"add", "commit", "fetch", "push", "update-ref"}
-        for args in trace
-    )
-    assert recovered._runtime_store.formation(recovered._state["execution_id"]) is None
-    execution = next((state / "worktrees").glob("*/work/T-1/*"))
-    assert (execution / "partial.txt").read_text() == "preserve\n"
-    assert not git(
-        execution, "ls-remote", "origin", "refs/heads/devlegate/work/T-1"
-    ).stdout.strip()
-    control = next((state / "worktrees").glob("*/control"))
-    assert (control / "kanban/todo/T-1.md").exists()
-    assert not list((control / "executions").glob("T-1/*.json"))
-
-
 def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
     tmp_path, monkeypatch
 ):
@@ -1050,14 +983,14 @@ def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
     assert failed
 
     evidence = devlegate._execution_generation_binding().directory
-    retirement = next(evidence.glob("worker-retired.*.json"))
-    for path in (evidence / "worker-intent.json", evidence / "worker-receipt.json"):
-        payload = json.loads(path.read_text())
-        payload["start"] = "1" * 40
-        path.write_text(json.dumps(payload, indent=2) + "\n")
-    payload = json.loads(retirement.read_text())
-    payload["worker"]["start"] = "1" * 40
-    retirement.write_text(json.dumps(payload, indent=2) + "\n")
+    binding = devlegate._execution_generation_binding()
+    worker = binding.worker_attempt()
+    with binding.store(binding.manager)._connect(read_only=False) as connection:
+        with pytest.raises(sqlite3.IntegrityError,
+                           match="invalid worker attempt transition"):
+            connection.execute("UPDATE worker_attempt SET start = ?", ("1" * 40,))
+    assert binding.worker_attempt() == worker
+    devlegate._save_state("agent_running", execution_start_head="1" * 40)
 
     recovered = Devlegate(config)
     monkeypatch.setattr(
@@ -1102,21 +1035,12 @@ def test_checkpoint_refuses_contradictory_start_before_checkpoint_intent(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    original_begin = ResourceBinding.begin_operation
-    original_finish = ResourceBinding.finish_operation
+    original_begin = ResourceBinding.admit_worker
 
-    def wrong_start(binding, operation, details):
-        if operation == "worker":
-            details = {**details, "start": "1" * 40}
-        return original_begin(binding, operation, details)
+    def wrong_start(binding, start, launch_id, launch):
+        return original_begin(binding, "1" * 40, launch_id, launch)
 
-    def wrong_finish(binding, operation, details):
-        if operation == "worker":
-            details = {**details, "start": "1" * 40}
-        return original_finish(binding, operation, details)
-
-    monkeypatch.setattr(ResourceBinding, "begin_operation", wrong_start)
-    monkeypatch.setattr(ResourceBinding, "finish_operation", wrong_finish)
+    monkeypatch.setattr(ResourceBinding, "admit_worker", wrong_start)
     trace = []
     original_git = runtime_module._git
 
@@ -2255,9 +2179,7 @@ def test_zero_delta_retry_reuses_admitted_id_after_worker_launch_crash(
         pending["fresh_execution_id"]
     )
     closed_binding = restarted._execution_generation_binding()
-    closed_key = closed_binding.worker_launch_key(
-        closed_binding.operation_receipt("worker"),
-    )
+    closed_key = closed_binding.worker_attempt().launch_id
 
     replay = Devlegate(config)
     ids = []
@@ -2971,8 +2893,9 @@ def test_explicit_retry_recovers_agent_running_with_fresh_identity(
             devlegate._execution_generation_binding().intent["generation"]
         )
         predecessor.require_ref(workspace.head)
-        with pytest.raises(ExecutionWorkspaceError, match="exact latest execution"):
-            predecessor.begin_operation("worker", {})
+        with pytest.raises(ExecutionWorkspaceError,
+                           match="invalid worker attempt admission"):
+            run_native_worker(predecessor)
         predecessor.require_worker_retirement()
         return WorkerRunResult(1, None, None, None)
 
@@ -3101,7 +3024,7 @@ def test_explicit_retry_recovers_bound_published_worktree_at_remote_head(
     )
     binding = devlegate._execution_generation_binding()
     binding.record_worker_retirement()
-    start = binding.operation_receipt("worker")["start"]
+    start = binding.worker_attempt().start
     devlegate._save_state(
         "agent_running",
         execution_stage="post-worker",

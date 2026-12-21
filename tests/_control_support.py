@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 
 import pytest
+from native_worker_support import run_native_worker
 
 from git_support import clone_world, control_publisher
 
@@ -194,9 +195,8 @@ def persist_agent_running(
     if checkpointed:
         from resource_helpers import form_checkpoint
 
-        binding.begin_operation("worker", {"start": workspace.head})
-        binding.finish_operation("worker", {"group_retired": True})
-        binding.record_worker_retirement()
+        run_native_worker(binding, workspace.head,
+                          provider=devlegate._workers.containment_provider)
         (workspace.path / "prior-checkpoint.txt").write_text("prior checkpoint\n")
         head = form_checkpoint(binding).after_head
         if publish:
@@ -230,21 +230,13 @@ def persist_agent_running(
         execution_path=str(workspace.path),
         execution_id=execution_id,
         execution_resource_generation=binding.intent["generation"],
-        worker_identity={
-            "execution_id": execution_id,
-            "pid": 1,
-            "pgid": 1,
-            "sid": 1,
-            "boot_id": "test-prior-boot",
-            "start_time": 0,
-        },
+        worker_identity=None,
         **({"execution_start_head": execution_start_head} if record_start else {}),
     )
-    binding.begin_operation("worker", {"start": workspace.head})
-    if record_handoff:
-        binding.finish_operation("worker", {
-            "identity": devlegate._state["worker_identity"],
-        })
+    worker = run_native_worker(binding, workspace.head, retire=False,
+                               identify=record_handoff,
+                               provider=devlegate._workers.containment_provider)
+    devlegate._state["worker_identity"] = worker.identity
     return workspace, control
 
 def persist_stranded_worker(
@@ -277,13 +269,8 @@ def prepare_bound_publication(engine, *, execution_id="publication-proof"):
     )
     admit_binding(engine, binding)
     workspace = binding.prepare()
-    binding.begin_operation("worker", {"start": workspace.head})
-    identity = {
-        "execution_id": execution_id, "pid": 1, "pgid": 1, "sid": 1,
-        "boot_id": "test-publication-boot", "start_time": 0,
-    }
-    binding.finish_operation("worker", {"identity": identity})
-    binding.record_worker_retirement()
+    run_native_worker(binding, workspace.head,
+                      provider=engine._workers.containment_provider)
     report = dataclasses.replace(
         build_execution_report(
             execution_id=execution_id, ticket_id="T-1", code_base_head=base,
@@ -339,13 +326,8 @@ def prepare_bound_publication_with_predecessor(engine):
     })
     admit_binding(engine, binding, preceding_execution=prior.intent["execution_id"])
     workspace = binding.prepare_handoff(prior)
-    binding.begin_operation("worker", {"start": workspace.head})
-    identity = {
-        "execution_id": binding.intent["execution_id"], "pid": 1, "pgid": 1,
-        "sid": 1, "boot_id": "test-publication-boot", "start_time": 0,
-    }
-    binding.finish_operation("worker", {"identity": identity})
-    binding.record_worker_retirement()
+    run_native_worker(binding, workspace.head,
+                      provider=engine._workers.containment_provider)
     report = dataclasses.replace(
         build_execution_report(
             execution_id=binding.intent["execution_id"], ticket_id="T-1",

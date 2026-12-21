@@ -355,7 +355,13 @@ def test_real_retirement_binds_launch_key_and_captured_process_birth(tmp_path):
         with pytest.raises(ContainmentError, match="root or boot identity changed"):
             supervisor.retire(identity, launch_id=uuid.uuid4().hex, evidence=launch)
         assert process.poll() is None
+        # A restarted owner is not this child's parent. Model its independent
+        # reaper so /proc absence, rather than a zombie, is observable.
+        reaper = threading.Thread(target=process.wait)
+        reaper.start()
         supervisor.retire(identity, launch_id=launch_id, evidence=launch)
+        reaper.join(5)
+        assert not reaper.is_alive()
         assert process.wait(timeout=5) is not None
         assert provider.observe(identity.containment_id) == "absent"
         assert not boundary.path.exists()
@@ -366,6 +372,39 @@ def test_real_retirement_binds_launch_key_and_captured_process_birth(tmp_path):
             process.wait(timeout=5)
             assert boundary.wait_empty(5)
             boundary.destroy()
+
+
+def test_absent_boundary_does_not_prove_live_captured_leader_retired(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr("devlegate.worker_supervisor.WORKER_TERMINATION_TIMEOUT", 0.1)
+    launch_id = uuid.uuid4().hex
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        start_new_session=True,
+    )
+    launch = {"containment": f"cgroup:{tmp_path / 'missing-boundary'}"}
+
+    class AbsentBoundary(LinuxCgroupContainmentProvider):
+        # Keep the actual Linux observe/recover composition. Only root discovery
+        # is injected, so this also runs without cgroup delegation.
+        def launch_evidence(self, key):
+            assert key == launch_id
+            return launch
+
+    provider = AbsentBoundary()
+    supervisor = WorkerSupervisor("unused", "model", "", containment_provider=provider)
+    try:
+        identity = _capture_worker_identity(process, uuid.uuid4().hex,
+                                            launch["containment"])
+        assert provider.observe(identity.containment_id) == "absent"
+        with pytest.raises(WorkerSupervisionError,
+                           match="leader retirement is unproven"):
+            supervisor.retire(identity, launch_id=launch_id, evidence=launch)
+        assert process.poll() is None
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
 
 
 def test_real_rejected_spawn_does_not_retire_populated_boundary(tmp_path, monkeypatch):

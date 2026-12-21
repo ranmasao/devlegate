@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from native_worker_support import run_native_worker
 from resource_helpers import commit_resource_plan
 
 from devlegate.execution_workspace import (
@@ -65,9 +66,7 @@ def snapshot(root):
 
 
 def retire_worker(binding, head):
-    binding.begin_operation("worker", {"start": head})
-    binding.finish_operation("worker", {"group_retired": True})
-    binding.record_worker_retirement()
+    run_native_worker(binding, head)
 
 
 def retry_binding(previous):
@@ -183,7 +182,8 @@ def test_new_execution_does_not_create_another_workspace_claim(resources):
         for table in ("resource_intent", "resource_custody"):
             count = connection.execute(f"SELECT count(*) FROM {table}").fetchone()
             assert count == (1,)
-    with pytest.raises(ExecutionWorkspaceError, match="worker outcome is unknown"):
+    with pytest.raises(ExecutionWorkspaceError,
+                       match="worker launch admission is missing"):
         duplicate.prepare_handoff(binding)
 
 
@@ -303,16 +303,16 @@ def test_retry_continuation_has_no_custody_transaction(resources, monkeypatch):
     assert previous.directory != binding.directory
     assert snapshot(workspace.path) == before
     assert run_git(workspace.path, "show", ":source").stdout == "staged WIP\n"
-    with pytest.raises(ExecutionWorkspaceError, match="latest execution permission"):
-        previous.begin_operation("worker", {})
+    with pytest.raises(ExecutionWorkspaceError,
+                       match="invalid worker attempt admission"):
+        run_native_worker(previous)
     assert snapshot(workspace.path) == before
 
 
 def test_retry_requires_retirement_and_stale_cas_preserves_claims(resources):
     previous = resources
     workspace = previous.prepare()
-    previous.begin_operation("worker", {"start": workspace.head})
-    previous.finish_operation("worker", {})
+    run_native_worker(previous, workspace.head, retire=False)
     binding = retry_binding(previous)
     commit_resource_plan(binding)
     with pytest.raises(ExecutionWorkspaceError, match="retirement is unproven"):
@@ -430,9 +430,7 @@ def test_formation_does_not_reuse_uncertain_permission(resources):
 
     binding = resources
     workspace = binding.prepare()
-    binding.begin_operation("worker", {"start": workspace.head})
-    binding.finish_operation("worker", {"group_retired": True})
-    binding.record_worker_retirement()
+    run_native_worker(binding, workspace.head)
     store = binding.store(binding.manager)
     state, revision = store.observe()
     formation = Formation(binding.intent["execution_id"], workspace.head,
@@ -456,9 +454,7 @@ def test_formation_relational_native_evidence_rolls_back_invalid_transitions(res
 
     binding = resources
     workspace = binding.prepare()
-    binding.begin_operation("worker", {"start": workspace.head})
-    binding.finish_operation("worker", {"group_retired": True})
-    binding.record_worker_retirement()
+    run_native_worker(binding, workspace.head)
     store = binding.store(binding.manager)
     tree = run_git(workspace.path, "write-tree").stdout.strip()
     formation = Formation(binding.intent["execution_id"], workspace.head,
@@ -504,9 +500,7 @@ def test_formation_settlement_requires_still_current_execution(resources):
 
     binding = resources
     workspace = binding.prepare()
-    binding.begin_operation("worker", {"start": workspace.head})
-    binding.finish_operation("worker", {"group_retired": True})
-    binding.record_worker_retirement()
+    run_native_worker(binding, workspace.head)
     store = binding.store(binding.manager)
     tree = run_git(workspace.path, "write-tree").stdout.strip()
     formation = Formation(binding.intent["execution_id"], workspace.head,

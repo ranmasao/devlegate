@@ -763,6 +763,7 @@ class DurableDeterministicContainmentProvider:
     def launch_evidence(self, execution_id: str) -> dict:
         metadata = self.root.stat()
         return {"containment": f"deterministic:{execution_id}",
+                "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                 "root": str(self.root), "identity": [metadata.st_dev, metadata.st_ino]}
 
     def observe_bound(self, launch: dict, stamp: list[int]) -> str:

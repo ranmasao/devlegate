@@ -18,6 +18,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from native_worker_support import run_native_worker
 
 from devlegate.execution_result import build_execution_report
 from devlegate.execution_workspace import (
@@ -139,9 +140,7 @@ def ticket(tmp_path, monkeypatch, isolated_git):
 
     commit_resource_plan(binding)
     binding.prepare()
-    binding.begin_operation("worker", {})
-    binding.finish_operation("worker", {"identity": {"execution_id": "execution-one"}})
-    binding.record_worker_retirement()
+    run_native_worker(binding)
     (manager.path / "source.py").write_text("ticket code\n")
     (manager.path / "tools/package_arch.py").write_text(
         builder.replace("caller-old", "ticket-new")
@@ -223,8 +222,9 @@ def unchanged(binding):
         source.git(repo, "show-ref").stdout,
         (status.returncode, status.stdout, status.stderr),
         (binding._admin() / "index").read_bytes(),
-        {path.name: path.read_bytes() for path in binding.directory.iterdir()
+        {path.name: path.read_bytes() for path in binding.directory.glob("*")
          if path.is_file()},
+        binding.store(binding.manager).observe(), binding.find_worker_attempt(),
     )
 
 
@@ -367,11 +367,13 @@ def test_wip_snapshot_captures_bytes_modes_and_new_files(ticket, tmp_path):
     assert repeated["build_head"] == report["build_head"]
 
 
-@pytest.mark.parametrize("fault", ["active", "uncertain", "foreign", "missing"])
+@pytest.mark.parametrize("fault", ["active", "uncertain", "foreign"])
 def test_resolution_rejects_unproved_resources_without_mutation(ticket, fault):
     _repo, _config, _locator, binding = ticket
     if fault == "active":
-        next(binding.directory.glob("worker-retired.*.json")).unlink()
+        from resource_helpers import continue_resource
+
+        ticket[-1] = continue_resource(binding, retire=False)
     elif fault == "uncertain":
         from devlegate.checkpoint_formation import Formation
 
@@ -385,8 +387,6 @@ def test_resolution_rejects_unproved_resources_without_mutation(ticket, fault):
         ), expected_revision=revision)
     elif fault == "foreign":
         run_git(binding.manager.path, "switch", "-c", "foreign")
-    else:
-        (binding.directory / "worker-receipt.json").unlink()
     before = unchanged(binding)
     with pytest.raises((ExecutionWorkspaceError, FileNotFoundError, ValueError)):
         select(ticket)
