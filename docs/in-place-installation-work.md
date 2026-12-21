@@ -628,20 +628,20 @@ suffixes `False`, `True`, `net-zero`, `resolved`, `attributes`, `dependency`,
 `--tb=short`; all remain the existing fixture/instrumentation, with config setter
 arguments now correctly classified as local mutations. Counts include owner Git
 children launched through its runner, not Git's internal subprocesses or fsyncs.
-Serial Linux / Git 2.56.1 / Python 3.14.10 samples (addition/rename refreshed after
-removing unnecessary policy projection for already-existing module admins):
+Serial Linux / Git 2.56.1 / Python 3.14.10 sample, refreshed after the dependency
+origin/configuration and composed-cut corrections:
 
 | Route | Git | Local read/write | Remote read/write | Owner elapsed s | Installation read/write/remote-read | Installation Git s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Unchanged | 603 | 550/30 | 20/3 | 4.984 | 120/4/5 | .286 |
-| Changed | 603 | 550/30 | 20/3 | 5.009 | 120/4/5 | .277 |
-| Net-zero | 563 | 514/28 | 19/2 | 4.746 | 120/4/5 | .247 |
-| Resolved | 837 | 766/41 | 27/3 | 8.962 | 125/4/5 | .246 |
-| Attributes | 701 | 642/36 | 20/3 | 7.907 | 212/10/5 | .450 |
-| Changed dependency | 753 | 693/37 | 20/3 | 8.465 | 198/9/5 | .515 |
-| Removed dependency | 729 | 671/35 | 20/3 | 6.055 | 228/7/5 | .573 |
-| Added dependency | 847 | 780/44 | 20/3 | 5.962 | 237/16/5 | .523 |
-| Renamed dependency | 884 | 822/39 | 20/3 | 6.475 | 327/11/5 | .762 |
+| Unchanged | 603 | 550/30 | 20/3 | 5.766 | 120/4/5 | .319 |
+| Changed | 603 | 550/30 | 20/3 | 5.674 | 120/4/5 | .286 |
+| Net-zero | 563 | 514/28 | 19/2 | 5.549 | 120/4/5 | .301 |
+| Resolved | 837 | 766/41 | 27/3 | 7.381 | 125/4/5 | .341 |
+| Attributes | 701 | 642/36 | 20/3 | 6.053 | 212/10/5 | .590 |
+| Changed dependency | 760 | 700/37 | 20/3 | 7.222 | 205/9/5 | .603 |
+| Removed dependency | 734 | 676/35 | 20/3 | 6.096 | 233/7/5 | .578 |
+| Added dependency | 852 | 784/45 | 20/3 | 5.583 | 241/17/5 | .568 |
+| Renamed dependency | 891 | 829/39 | 20/3 | 6.609 | 334/11/5 | .899 |
 
 Ordinary installation remains 129 versus historical 333 Git calls, with 30/3 SQL
 connections, 29 schema validations and three changed rows versus historical
@@ -650,6 +650,17 @@ connections, 29 schema validations and three changed rows versus historical
 sample enumerate immutable gitlinks for source/START roots; no new application
 reads occur. Attribute conversion remains the same 227-command installation.
 No end-to-end latency improvement is inferred from these local samples.
+
+Against the preceding dependency sample, installation now adds seven reads for
+change/rename, five for removal, and four reads plus one config write for addition.
+Their consumers are immutable dependency URL/name resolution, the enclosing origin
+for relative URLs, and usable `core.worktree`/`remote.origin.url` configuration.
+These are scoped to affected modules. A remote-only missing object also needs an
+exact-ID fetch from its immutable origin before admission; this local-object
+measurement does not represent that network cost. Relative URL resolution uses
+Git's own `submodule init` in a disposable policy-only repository, with no checkout
+or fetch there. Ordinary installation, computation/import, retention/release,
+SQL counts and startup/background argument classes are unchanged.
 
 Add/rename computation/source is 55/6 local reads/writes; handoff/import 52/4;
 retention respectively 50/4 and 47/4; release 31/0; remaining lifecycle 355/14 and
@@ -673,14 +684,63 @@ trace INSERT 2/4, with all other statement counts ordinary. No additional SQL
 connection is introduced. Test observation remains two read-only SQL connections,
 no Git or changed rows. Startup remains two local reads, SQL 2/1, three validations,
 no rows/fsyncs; background 28 local/two remote reads, SQL 5/1, three validations,
-one row and no Python fsyncs. Refreshed startup elapsed .015–.024 s, background
-.130–.205 s. These remain outside route elapsed/application counts.
+one row and no Python fsyncs. Startup/background elapsed remains outside route
+elapsed/application counts.
 
 Final cumulative editable source delta against the admitted base: `src`
-+1603/-102, tools +9/-2 (combined production +1612/-104), tests +2187/-47,
++1712/-102, tools +9/-2 (combined production +1721/-104), tests +2490/-48,
 excluding documentation. The previously reported +861/-92 was erroneous; the
 historical pre-dependency sample was +761/-92. These are added safety/proof
 obligations, not a source-size simplification claim. Supported-minimum validation
 now includes 97 native tests and eight representative dependency owner/IPC tests
 with the retained Git 2.31.8 build, including literal pathspec replay. This does
 not assert whole-service or hosted CI compatibility from a native-only fixture.
+
+### Subsequent dependency lifecycle and composed native cuts
+
+New attachments have explicit usable `core.worktree` and the origin resolved from
+the exact applicable immutable `.gitmodules`. Gitfiles and worktree configuration
+use relative paths between the owned module administration and its checkout.
+Stopped copies retaining that relative layout therefore remain coherent without
+rewriting nested metadata. Only the exact Gitfile just created by native init is
+relativized; existing attachments are independently checked, never adopted from
+an equal SHA. A same-admin rename checks that configured worktree is exactly the
+old or destination slot, observes a completed config write after lost ACK, and
+exclusively creates the new attachment. Incomplete new initialization remains
+HOLD; pending intent alone grants no permission to overwrite an occupied admin.
+
+Recursive same-admin rename carries the independently proved removed dependency
+into each corresponding addition. When the old parent is absent, exact detached
+HEAD/empty-index reads use an existing administration directory as the Git
+worktree context, after separately proving absence/emptiness of the actual old
+slot. No working-tree mutation runs in that substitute context. Relocated nested
+attachments are checked against the exact inherited administration. This avoids
+mistaking legitimate inner admins for foreign occupancy or making observation
+depend on an already removed parent directory.
+
+Object acquisition does not require the operator product checkout to contain a
+new module. For an exact missing C gitlink, fetch only that object ID from its
+immutable URL under the current transport policy, retain its independent root in
+the outer object DB, and recurse through its immutable mappings. Relative URLs
+resolve against the enclosing origin, including newly added nested modules.
+The operator checkout/index and initialized dependencies remain untouched.
+Inaccessible or policy-denied origins HOLD before application, with the object ID
+and immutable-origin/transport diagnosis. No branch fetch or protocol override is
+introduced. The existing local-source path still avoids unnecessary remote fetch.
+
+An outer exact-C index may coexist with both old expanded conversion bytes and
+individually proved dependency H/C cuts. The dependency-cut predicate accepts the
+product of those existing states: each expanded C blob must have exactly H- or
+C-policy bytes, and each affected dependency must independently prove its allowed
+native cut. Continuation finishes dependencies and then targeted native conversion,
+without repeating outer unpack. Third raw bytes, unknown index, occupied slots or
+unproved nested material remain HOLD with files/index and roots preserved.
+
+The added real-Git regressions cover native add/settlement followed by later
+same-admin rename with and without initialized recursion, loss after outer index,
+worktree config and added index, copied attachment coherence, remote-only relative
+recursive addition followed by a genuinely missing nested-object advancement,
+transport denial/unavailability, and combined conversion plus change/add/remove/
+rename cuts with independent raw/index refusal. These 24 cases also pass with
+Git 2.31.8. The inspection fault selector observes global literal-pathspec options
+while retaining distinct historical prior-review proof failures.

@@ -110,7 +110,9 @@ def dependency_url(git, commit, path, object_id, *, parent_url, runner):
     if not url.startswith(("./", "../")):
         return url
     if not parent_url:
-        raise ApplicationHold(f"relative dependency URL has no parent origin at {path!r}")
+        raise ApplicationHold(
+            f"relative dependency URL has no parent origin at {path!r}",
+        )
     with tempfile.TemporaryDirectory(prefix="dependency-url-") as temporary:
         policy = Path(temporary)
         runner(policy, "-c", "init.templateDir=", "init")
@@ -122,7 +124,9 @@ def dependency_url(git, commit, path, object_id, *, parent_url, runner):
         result = runner(policy, "--literal-pathspecs", "submodule", "init", "--",
                         path, check=False)
         if result.returncode:
-            raise ApplicationHold(f"cannot resolve immutable dependency URL at {path!r}")
+            raise ApplicationHold(
+                f"cannot resolve immutable dependency URL at {path!r}",
+            )
         return runner(policy, "config", "--get", f"submodule.{name}.url").stdout.strip()
 
 
@@ -141,7 +145,9 @@ def require_removed_dependency(path, admin, fact, *, runner):
         raise ApplicationHold("removed dependency has foreign/unknown occupants")
 
     def git(*args, **kwargs):
-        return runner(admin, f"--git-dir={admin}", f"--work-tree={path}",
+        # This is an administration/index proof, not a worktree operation. A
+        # recursively removed slot can have no surviving parent to resolve.
+        return runner(admin, f"--git-dir={admin}", f"--work-tree={admin}",
                       *args, **kwargs)
 
     if (git("symbolic-ref", "-q", "HEAD", check=False).returncode != 1
@@ -206,8 +212,9 @@ def retain_dependency_root(repo, object_id, sources, *, runner, retained, origin
                                 check=False)
                 if result.returncode:
                     raise ApplicationHold(
-                        f"exact dependency object {object_id} unavailable from immutable "
-                        "origin under current transport policy; preserve checkout"
+                        f"exact dependency object {object_id} unavailable from "
+                        "immutable origin under current transport policy; "
+                        "preserve checkout"
                     )
                 source = repo
         if source is None:
@@ -262,7 +269,7 @@ class NativeApplication:
                  retention: Path | None = None, product: Path | None = None,
                   retained: set[str] | None = None,
                   admitted: ApplicationIdentity | None = None,
-                  origin: str | None = None, reused=None, relocated_to=None):
+                  origin: str | None = None, relocated_to=None):
         self.path, self.admin = path, admin
         self.before, self.after, self.runner = before, after, runner
         self.filemode = True
@@ -462,7 +469,7 @@ class NativeApplication:
                                  input_text="").stdout.strip() != _EMPTY_TREE:
                     raise ApplicationHold("cannot prepare exact empty dependency tree")
             root = nested_runner(nested, "rev-parse", "--show-toplevel").stdout.strip()
-            if Path(root) != nested:
+            if (nested / ".git").exists() and Path(root) != nested:
                 raise ApplicationHold(f"foreign dependency checkout at {name!r}")
             if nested_runner(nested, "symbolic-ref", "-q", "HEAD",
                            check=False).returncode != 1:
@@ -474,8 +481,10 @@ class NativeApplication:
                 nested, nested_admin, old.object_id, new.object_id,
                 runner=nested_runner, retention=self.retention,
                 product=self.product / name, retained=self.retained,
-                origin=self._dependency_url(before if removing else after, name,
-                                            old.object_id if removing else new.object_id),
+                origin=self._dependency_url(
+                    before if removing else after, name,
+                    old.object_id if removing else new.object_id,
+                ),
                 relocated_to=destination,
                 admitted=(ApplicationIdentity(
                     next(fact.policy for fact in admitted.dependencies
@@ -492,7 +501,8 @@ class NativeApplication:
         def run(directory, *args, **kwargs):
             if directory == path and not (path / ".git").exists():
                 return self.runner(
-                    path.parent, f"--git-dir={admin}", f"--work-tree={path}",
+                    admin, f"--git-dir={admin}",
+                    f"--work-tree={path if path.parent.is_dir() else admin}",
                     *args, **kwargs,
                 )
             return self.runner(directory, *args, **kwargs)
@@ -1076,10 +1086,12 @@ class NativeAddition(NativeApplication):
                    "--stdin", input_text="")
         self.template = template
         if admin.exists() and runner(
-            retention, f"--git-dir={admin}", "cat-file", "-e", f"{after}^{{commit}}",
+            retention, f"--git-dir={admin}", f"--work-tree={retention}",
+            "cat-file", "-e", f"{after}^{{commit}}",
             check=False,
         ).returncode:
-            runner(retention, f"--git-dir={admin}", "fetch", "--no-tags",
+            runner(retention, f"--git-dir={admin}", f"--work-tree={retention}",
+                   "fetch", "--no-tags",
                    "--no-write-fetch-head", "--no-recurse-submodules",
                    str(retention), after)
 
@@ -1167,10 +1179,14 @@ class NativeAddition(NativeApplication):
                         "relocated dependency has foreign worktree config",
                     )
                 if configured != self.path:
-                    self.git("config", "core.worktree", str(self.path))
+                    self.git("config", "core.worktree", os.path.relpath(
+                        self.path, self.destination,
+                    ))
                 # Exclusive Gitfile creation never replaces an operator file.
                 with (self.path / ".git").open("x") as attachment:
-                    attachment.write(f"gitdir: {self.destination}\n")
+                    attachment.write(
+                        f"gitdir: {os.path.relpath(self.destination, self.path)}\n",
+                    )
             else:
                 if self.destination.exists():
                     raise ApplicationHold(
@@ -1182,7 +1198,20 @@ class NativeAddition(NativeApplication):
                     self.retention, "-c", "init.templateDir=", "init",
                     "--separate-git-dir", str(self.destination), str(self.path),
                 )
-                self.git("config", "core.worktree", str(self.path))
+                # init writes an absolute Gitfile even with a relative argument.
+                # Relativize only the exact attachment just created under this
+                # admitted absent-slot effect, keeping stopped copies coherent.
+                with (self.path / ".git").open("r+") as attachment:
+                    if attachment.read() != f"gitdir: {self.destination}\n":
+                        raise ApplicationHold("new dependency attachment changed")
+                    attachment.seek(0)
+                    attachment.write(
+                        f"gitdir: {os.path.relpath(self.destination, self.path)}\n",
+                    )
+                    attachment.truncate()
+                self.git("config", "core.worktree", os.path.relpath(
+                    self.path, self.destination,
+                ))
                 self.git("config", "remote.origin.url", self.origin)
                 self.git("fetch", "--no-tags", "--no-write-fetch-head",
                          "--no-recurse-submodules", str(self.retention), self.after)

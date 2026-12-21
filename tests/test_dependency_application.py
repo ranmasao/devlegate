@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Real native dependency effect boundaries."""
 
+import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -612,7 +614,9 @@ def test_rename_reopens_after_worktree_config_before_attachment(added_dependency
     def runner(directory, *args, **kwargs):
         calls.append(args)
         result = run_git(directory, *args, **kwargs)
-        if args[-3:] == ("config", "core.worktree", str(path / "new")):
+        if args[-3:] == ("config", "core.worktree", os.path.relpath(
+            path / "new", admin / "modules/dep",
+        )):
             raise ProcessLoss()
         return result
 
@@ -627,5 +631,303 @@ def test_rename_reopens_after_worktree_config_before_attachment(added_dependency
                                 retention=repo, admitted=admitted)
     resumed.apply(admitted)
     assert resumed.state() == "after"
-    assert sum(args[-3:] == ("config", "core.worktree", str(path / "new"))
-               for args in calls) == 1
+    assert sum(args[-3:] == ("config", "core.worktree", os.path.relpath(
+        path / "new", admin / "modules/dep",
+    ))
+                for args in calls) == 1
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+@pytest.mark.parametrize("cut", [None, "outer-index", "attachment", "nested-index"])
+@pytest.mark.parametrize("added_dependency", ["add"], indirect=True)
+def test_native_added_dependency_later_renames_same_admin(
+    added_dependency, tmp_path, recursive, cut,
+):
+    repo, path, admin, before, after, _old, git = added_dependency
+    if recursive:
+        git(repo / "new", "config", "user.name", "Nested Rename")
+        git(repo / "new", "config", "user.email", "nested@example.test")
+        git(repo / "new", "submodule", "add", str(tmp_path / "sub"), "inner")
+        git(repo / "new", "commit", "-am", "recursive source")
+        git(repo, "commit", "-am", "recursive source")
+        after = git(repo, "rev-parse", "HEAD").stdout.strip()
+    first = NativeApplication(path, admin, before, after, runner=run_git,
+                              retention=repo)
+    first.apply(first.identity())
+    assert first.state() == "after"
+    git(path, "update-ref", "HEAD", after, before)
+    dependency_admin = Path(git(path / "new", "rev-parse",
+                                "--absolute-git-dir").stdout.strip())
+    assert git(path / "new", "config", "--path", "--get", "core.worktree").stdout
+    assert git(path / "new", "remote", "get-url", "origin").stdout.strip() == str(
+        tmp_path / "sub",
+    )
+    first_copy = tmp_path / "first-copy"
+    first_copy.mkdir()
+    shutil.copytree(repo, first_copy / "repo")
+    shutil.copytree(path, first_copy / "cycle")
+    for relative in (["new", "new/inner"] if recursive else ["new"]):
+        copied = first_copy / "cycle" / relative
+        assert git(copied, "rev-parse", "--show-toplevel").stdout.strip() == str(copied)
+    git(repo, "mv", "new", "renamed")
+    git(repo, "commit", "-am", "later rename")
+    target = git(repo, "rev-parse", "HEAD").stdout.strip()
+    calls = []
+    fired = False
+
+    class ProcessLoss(Exception):
+        pass
+
+    def interrupt(directory, *args, **kwargs):
+        nonlocal fired
+        calls.append((directory, args))
+        result = run_git(directory, *args, **kwargs)
+        if not fired and (
+            (cut == "outer-index" and directory == path and "read-tree" in args)
+            or (cut == "attachment" and args[-3:-1] == ("config", "core.worktree"))
+            or (cut == "nested-index" and "read-tree" in args and "-u" in args
+                and f"--work-tree={path / 'renamed'}" in args)
+        ):
+            fired = True
+            raise ProcessLoss()
+        return result
+
+    application = NativeApplication(path, admin, after, target, runner=interrupt,
+                                    retention=repo)
+    admitted = application.identity()
+    if cut:
+        with pytest.raises(ProcessLoss):
+            application.apply(admitted)
+        assert fired
+    else:
+        application.apply(admitted)
+    resumed = NativeApplication(path, admin, after, target, runner=run_git,
+                                retention=repo, admitted=admitted)
+    resumed.apply(admitted)
+    assert resumed.state() == "after"
+    assert not (path / "new").exists()
+    assert Path(git(path / "renamed", "rev-parse", "--absolute-git-dir").stdout.strip()
+                ) == dependency_admin
+    assert (path / "renamed/file").read_text() == "C\n"
+    if recursive:
+        assert (path / "renamed/inner/file").read_text() == "C\n"
+    # Native relative attachment/config remains coherent in a stopped copy of
+    # the complete repository and its owned cycle, without rewriting metadata.
+    git(path, "update-ref", "HEAD", target, after)
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    shutil.copytree(repo, restored / "repo")
+    shutil.copytree(path, restored / "cycle")
+    # The outer worktree's registration is outside the module attachment contract.
+    # Route it explicitly; all nested Gitfiles/core.worktree must work as copied.
+    for relative in (["renamed", "renamed/inner"] if recursive else ["renamed"]):
+        copied = restored / "cycle" / relative
+        assert git(copied, "rev-parse", "--show-toplevel").stdout.strip() == str(copied)
+
+
+@pytest.mark.parametrize(("cut", "availability"), [
+    (False, "available"), (True, "available"),
+    (False, "unavailable"), (False, "denied"),
+])
+def test_remote_only_recursive_addition_and_later_advancement(
+    dependency, tmp_path, cut, availability,
+):
+    repo, before, _after, _old, _new, git = dependency
+    git(repo, "update-ref", "HEAD", before)
+    canonical = tmp_path / "canonical"
+    git(tmp_path, "clone", str(repo), str(canonical))
+    git(repo, "remote", "add", "origin", str(canonical))
+    git(canonical, "config", "user.name", "Canonical")
+    git(canonical, "config", "user.email", "canonical@example.test")
+    module = tmp_path / "new-module"
+    inner = tmp_path / "inner"
+    for location in (inner, module):
+        location.mkdir()
+        git(location, "init", "-b", "main")
+        git(location, "config", "user.name", "Dependency")
+        git(location, "config", "user.email", "dependency@example.test")
+        (location / "file").write_text("new independent object\n")
+        git(location, "add", ".")
+        git(location, "commit", "-m", "new independent object")
+    inner_head = git(inner, "rev-parse", "HEAD").stdout.strip()
+    git(module, "config", "-f", ".gitmodules", "submodule.inner.path", "inner")
+    git(module, "config", "-f", ".gitmodules", "submodule.inner.url", "../inner")
+    git(module, "update-index", "--add", "--cacheinfo", f"160000,{inner_head},inner")
+    git(module, "add", ".gitmodules")
+    git(module, "commit", "-m", "nested dependency without local initialization")
+    module_head = git(module, "rev-parse", "HEAD").stdout.strip()
+    git(canonical, "config", "-f", ".gitmodules", "submodule.new.path", "new")
+    git(canonical, "config", "-f", ".gitmodules", "submodule.new.url", "../new-module")
+    git(canonical, "update-index", "--add", "--cacheinfo", f"160000,{module_head},new")
+    git(canonical, "add", ".gitmodules")
+    git(canonical, "commit", "-m", "remote product adds dependency")
+    target = git(canonical, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "fetch", "--no-recurse-submodules", "origin", target)
+    path = tmp_path / "cycle"
+    git(repo, "worktree", "add", "--detach", str(path), before)
+    git(path, "submodule", "update", "--init", "--recursive")
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    operator_index = (repo / ".git/index").read_bytes()
+    operator_modules = (repo / ".gitmodules").read_bytes()
+    for commit in (module_head, inner_head):
+        assert git(repo, "cat-file", "-e", f"{commit}^{{commit}}",
+                   check=False).returncode
+    calls = []
+    if availability == "unavailable":
+        module.rename(tmp_path / "offline-module")
+
+    class ProcessLoss(Exception):
+        pass
+
+    def runner(directory, *args, **kwargs):
+        calls.append((directory, args))
+        policy = (("-c", "protocol.file.allow=never")
+                  if availability == "denied" and "fetch" in args else ())
+        result = git(directory, *policy, *args, **kwargs)
+        if cut and "read-tree" in args and "-u" in args and (
+            f"--work-tree={path / 'new/inner'}" in args
+        ):
+            raise ProcessLoss()
+        return result
+
+    if availability != "available":
+        cycle_index = (admin / "index").read_bytes()
+        with pytest.raises(ApplicationHold,
+                           match="unavailable from immutable origin.*policy"):
+            NativeApplication(path, admin, before, target, runner=runner,
+                              retention=repo, product=repo)
+        assert (admin / "index").read_bytes() == cycle_index
+        assert not (path / "new").exists()
+        assert not (admin / "modules/new").exists()
+        assert git(path, "rev-parse", "HEAD").stdout.strip() == before
+        assert (repo / ".git/index").read_bytes() == operator_index
+        assert (repo / ".gitmodules").read_bytes() == operator_modules
+        return
+    application = NativeApplication(path, admin, before, target, runner=runner,
+                                    retention=repo, product=repo)
+    admitted = application.identity()
+    if cut:
+        with pytest.raises(ProcessLoss):
+            application.apply(admitted)
+    else:
+        application.apply(admitted)
+    application = NativeApplication(path, admin, before, target, runner=git,
+                                    retention=repo, product=repo, admitted=admitted)
+    application.apply(admitted)
+    assert application.state() == "after"
+    git(path, "update-ref", "HEAD", target, before)
+    for relative, origin in (("new", module), ("new/inner", inner)):
+        assert git(path / relative, "remote", "get-url", "origin").stdout.strip() == (
+            str(origin)
+        )
+    (inner / "file").write_text("subsequent nested object\n")
+    git(inner, "commit", "-am", "subsequent nested object")
+    next_inner = git(inner, "rev-parse", "HEAD").stdout.strip()
+    git(module, "update-index", "--cacheinfo", f"160000,{next_inner},inner")
+    git(module, "commit", "-m", "subsequent dependency")
+    next_module = git(module, "rev-parse", "HEAD").stdout.strip()
+    git(canonical, "update-index", "--cacheinfo", f"160000,{next_module},new")
+    git(canonical, "commit", "-m", "subsequent remote product")
+    next_target = git(canonical, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "fetch", "--no-recurse-submodules", "origin", next_target)
+    assert git(repo, "cat-file", "-e", f"{next_inner}^{{commit}}",
+               check=False).returncode
+    later = NativeApplication(path, admin, target, next_target, runner=git,
+                              retention=repo, product=repo)
+    later.apply(later.identity())
+    assert later.state() == "after"
+    assert (path / "new/inner/file").read_text() == "subsequent nested object\n"
+    for commit in (module_head, inner_head, next_module, next_inner):
+        assert git(repo, "rev-parse",
+                   f"refs/devlegate/dependencies/{commit}").stdout.strip() == commit
+    assert not (repo / "new").exists()
+    assert (repo / ".git/index").read_bytes() == operator_index
+    assert (repo / ".gitmodules").read_bytes() == operator_modules
+    assert git(repo, "rev-parse", "HEAD").stdout.strip() == before
+    fetches = [args for _directory, args in calls if "fetch" in args]
+    assert fetches
+    assert all("--no-recurse-submodules" in args and len(args[-1]) == 40
+               for args in fetches)
+
+
+@pytest.mark.parametrize("effect", ["change", "add", "remove", "rename"])
+@pytest.mark.parametrize("unknown", [None, "raw", "index"])
+def test_attribute_conversion_composes_with_dependency_cuts(
+    dependency, tmp_path, effect, unknown,
+):
+    repo, before, _after, _old, new, git = dependency
+    git(repo, "update-ref", "HEAD", before)
+    (repo / ".gitattributes").write_text("*.txt -text\n")
+    (repo / "expanded.txt").write_bytes(b"expanded unchanged blob\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "source attributes")
+    before = git(repo, "rev-parse", "HEAD").stdout.strip()
+    if effect == "change":
+        git(repo, "update-index", "--cacheinfo", f"160000,{new},dep")
+    elif effect == "add":
+        git(repo, "config", "-f", ".gitmodules", "submodule.added.path", "added")
+        git(repo, "config", "-f", ".gitmodules", "submodule.added.url",
+            str(tmp_path / "sub"))
+        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{new},added")
+    elif effect == "remove":
+        git(repo, "rm", "-f", "dep")
+    else:
+        git(repo, "mv", "dep", "renamed")
+    (repo / ".gitattributes").write_text("*.txt text eol=crlf\n")
+    git(repo, "add", ".gitattributes", ".gitmodules")
+    git(repo, "commit", "-m", "dependency and expanded conversion")
+    after = git(repo, "rev-parse", "HEAD").stdout.strip()
+    path = tmp_path / "cycle"
+    git(repo, "worktree", "add", "--detach", str(path), before)
+    git(path, "submodule", "update", "--init", "--recursive")
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    (path / "environment").mkdir()
+    precious = path / "environment/config"
+    precious.write_bytes(b"ignored independent bytes\x00\xff")
+    (repo / ".git/info").mkdir(exist_ok=True)
+    (repo / ".git/info/exclude").write_text("environment/\n")
+    assert git(path, "check-ignore", "environment/config").returncode == 0
+    outer_unpacks = 0
+
+    class ProcessLoss(Exception):
+        pass
+
+    def interrupt(directory, *args, **kwargs):
+        nonlocal outer_unpacks
+        result = run_git(directory, *args, **kwargs)
+        if directory == path and "read-tree" in args and "-u" in args:
+            outer_unpacks += 1
+            raise ProcessLoss()
+        return result
+
+    application = NativeApplication(path, admin, before, after, runner=interrupt,
+                                    retention=repo)
+    admitted = application.identity()
+    assert application.expanded == {"expanded.txt"}
+    with pytest.raises(ProcessLoss):
+        application.apply(admitted)
+    assert (path / "expanded.txt").read_bytes() == b"expanded unchanged blob\n"
+    if unknown == "raw":
+        (path / "expanded.txt").write_bytes(b"operator third raw bytes\n")
+    elif unknown == "index":
+        (path / "expanded.txt").write_bytes(b"operator third indexed bytes\n")
+        git(path, "add", "expanded.txt")
+    actual_index = (admin / "index").read_bytes()
+    actual_raw = (path / "expanded.txt").read_bytes()
+    resumed = NativeApplication(path, admin, before, after, runner=interrupt,
+                                retention=repo, admitted=admitted)
+    if unknown:
+        with pytest.raises(ApplicationHold, match="raw/index|partial"):
+            resumed.apply(admitted)
+        assert (admin / "index").read_bytes() == actual_index
+        assert (path / "expanded.txt").read_bytes() == actual_raw
+    else:
+        assert resumed.state() == "dependency"
+        resumed.apply(admitted)
+        assert resumed.state() == "after"
+        assert (path / "expanded.txt").read_bytes() == b"expanded unchanged blob\r\n"
+        expected = {"change": "dep", "add": "added", "rename": "renamed"}.get(effect)
+        if expected:
+            assert (path / expected / "file").read_text() in {"H\n", "C\n"}
+    assert outer_unpacks == 1
+    assert precious.read_bytes() == b"ignored independent bytes\x00\xff"
