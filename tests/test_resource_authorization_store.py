@@ -204,14 +204,18 @@ def test_admitted_application_cannot_be_superseded_into_another_effect(tmp_path)
     assert store.observe() == before
 
 
-def test_dependency_intent_is_atomic_typed_and_immutable(tmp_path):
+@pytest.mark.parametrize("effect", ["change", "add", "remove"])
+def test_dependency_intent_is_atomic_typed_and_immutable(tmp_path, effect):
     store = SQLiteRuntimeStore(tmp_path, "project")
     first = resource()
     admit(store, first)
     materialize(store, first)
     target = operation(first)
     reserve(store, first, target)
-    fact = DependencyIdentity("deps/library", "1" * 40, "2" * 40, "3" * 64)
+    empty = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    fact = DependencyIdentity("deps/library", empty if effect == "add" else "1" * 40,
+                              empty if effect == "remove" else "2" * 40,
+                              "3" * 64, effect)
     application = ApplicationIdentity("a" * 64, (fact,))
     revision = store.observe()[1]
     with pytest.raises(RuntimeStoreError, match="revision changed"):

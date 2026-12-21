@@ -4,8 +4,8 @@ See the [aggregate-candidate inventory](aggregate-candidate-work.md)
 for the current formation, technical-root/disposition boundaries and measurements.
 The schema-16 inventory and route samples below are historical. Cycle custody
 remains in use; physical replacement installation is superseded by the
-schema-19 [in-place installation WIP](in-place-installation-work.md), which also
-lists the remaining requirements before G5 can be complete.
+schema-19 [in-place installation contract](in-place-installation-work.md), including
+its supported dependency effects, recovery and independent disposition proofs.
 
 This inventory describes the native schema-16 replacement. Earlier schema-14
 generation handoffs and schema-15 advanced-base refusals are historical, not live

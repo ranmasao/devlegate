@@ -12,7 +12,6 @@ from devlegate.git import remote_ref, resolve_ref_commit
 from devlegate.resource_binding import _safe_path
 from devlegate.workspace_application import (
     dependency_administrations,
-    require_removed_dependency,
 )
 
 
@@ -68,21 +67,29 @@ def _require_discardable_generation(binding, *, application_attempt=None):
         dependencies = {fact.path: fact for fact in facts}
         administrations = dependency_administrations(
             manager.path, admin, pending.checkpoint, facts, runner=observe_git,
+            target=pending.candidate,
         )
 
     def modules(repo, parent_admin):
         manager._validate_submodule_paths(repo)
-        paths = manager._gitlink_paths(repo)
-        names = _submodule_names(repo, paths)
+        prefix = str(repo.relative_to(manager.path))
+        prefix = "" if prefix == "." else prefix + "/"
+        direct = {relative.removeprefix(prefix) for relative in dependencies
+                  if relative.startswith(prefix) and not any(
+                      relative.startswith(other + "/") for other in dependencies
+                      if other != relative and other.startswith(prefix))}
+        paths = set(manager._gitlink_paths(repo)) | {Path(name) for name in direct}
+        names = _submodule_names(repo, [p for p in paths if str(p) not in direct])
         for relative in paths:
             path = repo / relative
             gitfile = path / ".git"
             _safe_path(gitfile)
             relative_path = str(path.relative_to(manager.path))
             fact = dependencies.get(relative_path)
-            if fact is not None and fact.effect == "remove" and not gitfile.exists():
-                require_removed_dependency(path, administrations[relative_path], fact,
-                                           runner=observe_git)
+            if (fact is not None and not gitfile.exists()
+                    and fact.effect in {"remove", "add"}):
+                # observe_disposition already proved the exact empty/relocated
+                # native slot and its admitted administrative relationship.
                 continue
             if not gitfile.is_file():
                 raise ValueError("reset submodule has unproved Git administration")
@@ -90,7 +97,9 @@ def _require_discardable_generation(binding, *, application_attempt=None):
                 path, "rev-parse", "--absolute-git-dir",
             ).stdout.strip())
             _safe_path(target)
-            if target != parent_admin / "modules" / names[str(relative)]:
+            expected = (administrations[relative_path] if fact is not None else
+                        parent_admin / "modules" / names[str(relative)])
+            if target != expected:
                 raise ValueError("reset submodule Git directory is outside generation")
             allowed_gitfiles.add(gitfile)
             modules(path, target)

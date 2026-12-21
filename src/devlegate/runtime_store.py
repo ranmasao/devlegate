@@ -425,9 +425,15 @@ _RESOURCE_SCHEMA = {
         "source_commit TEXT NOT NULL CHECK (length(source_commit) = 40), "
         "target_object TEXT NOT NULL CHECK (length(target_object) = 40), "
         "application_policy TEXT NOT NULL CHECK (length(application_policy) = 64), "
-        "effect TEXT NOT NULL CHECK (effect IN ('change', 'remove')), "
+        "effect TEXT NOT NULL CHECK (effect IN ('change', 'remove', 'add')), "
+        "CHECK (effect != 'add' OR "
+        "source_commit = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'), "
+        "CHECK (effect = 'add' OR "
+        "source_commit != '4b825dc642cb6eb9a060e54bf8d69288fbee4904'), "
         "CHECK (effect != 'remove' OR "
         "target_object = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'), "
+        "CHECK (effect = 'remove' OR "
+        "target_object != '4b825dc642cb6eb9a060e54bf8d69288fbee4904'), "
         "PRIMARY KEY (attempt, path))"
     ),
     "workspace_dependency_no_update": (

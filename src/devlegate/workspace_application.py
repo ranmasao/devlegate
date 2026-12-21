@@ -71,10 +71,11 @@ def dependency_name(git, commit: str, path: str) -> str:
     return names[0]
 
 
-def dependency_administrations(path, admin, source, facts, *, runner):
+def dependency_administrations(path, admin, source, facts, *, runner, target=None):
     """Derive module slots from admitted immutable source mappings, not new HEAD."""
     slots = {"": admin}
     commits = {"": source}
+    targets = {"": target}
     for fact in sorted(facts, key=lambda fact: (fact.path.count("/"), fact.path)):
         parent = max((name for name in slots
                       if not name or fact.path.startswith(name + "/")), key=len)
@@ -82,10 +83,11 @@ def dependency_administrations(path, admin, source, facts, *, runner):
         name = dependency_name(
             lambda *args, **kwargs: runner(
                 path, f"--git-dir={slots[parent]}", *args, **kwargs,
-            ), commits[parent], relative,
+            ), targets[parent] if fact.effect == "add" else commits[parent], relative,
         )
         slots[fact.path] = slots[parent] / "modules" / name
         commits[fact.path] = fact.before
+        targets[fact.path] = fact.after
     del slots[""]
     return slots
 
@@ -208,7 +210,8 @@ def retain_workspace_dependencies(repo, path, head, *, runner):
 class NativeApplication:
     def __init__(self, path: Path, admin: Path, before: str, after: str, *, runner,
                  retention: Path | None = None, product: Path | None = None,
-                 retained: set[str] | None = None):
+                 retained: set[str] | None = None,
+                 admitted: ApplicationIdentity | None = None):
         self.path, self.admin = path, admin
         self.before, self.after, self.runner = before, after, runner
         self.filemode = True
@@ -218,12 +221,18 @@ class NativeApplication:
         self.retained = set() if retained is None else retained
         self.dependencies: dict[str, NativeApplication] = {}
         self.removals: set[str] = set()
+        self.additions: set[str] = set()
+        self.relocated: set[str] = set()
         self.mismatch = "index differs from both exact H/C trees"
         self.old: dict[str, Entry] = {}
         self.new: dict[str, Entry] = {}
-        fields = self.git("diff-tree", "--no-commit-id", "--raw", "-r", "-z",
-                          "--no-renames", "--ignore-submodules=none",
-                          before, after).stdout.split("\0")
+        difference = self.git("diff-tree", "--no-commit-id", "--raw", "-r", "-z",
+                              "--no-renames", "--ignore-submodules=none",
+                              before, after, check=False)
+        if difference.returncode:
+            raise ApplicationHold("cannot observe exact H-to-C material: "
+                                  + difference.stderr.strip())
+        fields = difference.stdout.split("\0")
         if fields[-1] != "" or len(fields) % 2 != 1:
             raise ApplicationHold("cannot enumerate exact H-to-C material")
         for metadata, name in zip(fields[::2], fields[1::2], strict=False):
@@ -256,9 +265,9 @@ class NativeApplication:
         self.expanded: set[str] = set()
         self.attribute_trees: dict[str, dict[str, Entry]] = {}
         self._policy_storage: dict[str, tuple[Path, Path]] = {}
-        if after == _EMPTY_TREE:
-            # A completed removed dependency has no live worktree in which Git
-            # can observe attributes. Carry its exact immutable policies instead.
+        if _EMPTY_TREE in {before, after}:
+            # Added/removed dependencies may have no live attribute source.
+            # Carry exact immutable policies instead of reading an absent slot.
             self.attribute_trees = {commit: self._tree(commit)
                                     for commit in (before, after)}
         scopes = {str(Path(name).parent) for name in self.names
@@ -294,16 +303,40 @@ class NativeApplication:
                             entries[name] = tree_entry
                     self.expanded.add(name)
             self.names = sorted(self.old.keys() | self.new.keys())
-        for name in self.names:
+        # Retire old slots first when an immutable mapping moves a module while
+        # retaining its administrative name. Both effects remain independently
+        # represented; no raw directory is moved or copied.
+        for name in sorted(self.names, key=lambda n: n not in self.old):
             old, new = self.old.get(name), self.new.get(name)
             if not any(e is not None and e.mode == "160000" for e in (old, new)):
                 continue
             removing = new is None and old is not None and old.mode == "160000"
-            if old is None or (not removing and old.mode != new.mode):
-                # TODO: admit exact absent-to-initialized dependency transitions
-                # and their disposition before enabling additions/path renames.
+            if old is None:
+                self.additions.add(name)
+                module_name = self._module_name(after, name)
+                reused = next((dependency for relative, dependency
+                               in self.dependencies.items()
+                               if relative in self.removals and
+                               self._module_name(before, relative) == module_name),
+                              None)
+                self._retain_dependency(self.product / name, new.object_id, name)
+                facts = () if admitted is None else tuple(DependencyIdentity(
+                    fact.path.removeprefix(name + "/"), fact.before, fact.after,
+                    fact.policy, fact.effect,
+                ) for fact in admitted.dependencies if fact.path.startswith(name + "/"))
+                policy = next((fact.policy for fact in admitted.dependencies
+                               if fact.path == name), None) if admitted else None
+                self.dependencies[name] = NativeAddition(
+                    self.path / name, self.admin / "modules" / module_name,
+                    new.object_id, runner=self.runner, retention=self.retention,
+                    product=self.product / name, retained=self.retained,
+                    admitted=ApplicationIdentity(policy, facts) if policy else None,
+                    reused=reused,
+                )
+                continue
+            if not removing and old.mode != new.mode:
                 raise ApplicationHold(
-                    f"dependency add/type transition at {name!r} is not "
+                    f"dependency type transition at {name!r} is not "
                     "admitted; preserving nested material and index"
                 )
             if removing:
@@ -342,11 +375,25 @@ class NativeApplication:
                 raise ApplicationHold(f"dependency {name!r} administration is locked")
             nested_runner = self._dependency_runner(nested, nested_admin)
             if removing and not (nested / ".git").exists():
-                require_removed_dependency(
-                    nested, nested_admin,
-                    DependencyIdentity(name, old.object_id, _EMPTY_TREE, "", "remove"),
-                    runner=self.runner,
-                )
+                destinations = [relative for relative, entry in self.new.items()
+                                if relative not in self.old and entry.mode == "160000"
+                                and self._module_name(after, relative) == old_name]
+                if (admitted is not None and len(destinations) == 1
+                        and (self.path / destinations[0] / ".git").is_file()):
+                    if nested.exists() and any(nested.iterdir()):
+                        raise ApplicationHold("relocated dependency source is occupied")
+                    NativeAddition._require_attachment(
+                        self.path / destinations[0], nested_admin, self.runner,
+                    )
+                    self.relocated.add(name)
+                else:
+                    require_removed_dependency(
+                        nested, nested_admin,
+                        DependencyIdentity(
+                            name, old.object_id, _EMPTY_TREE, "", "remove",
+                        ),
+                        runner=self.runner,
+                    )
             if removing and nested_runner(
                 nested, "cat-file", "-e", f"{_EMPTY_TREE}^{{tree}}", check=False,
             ).returncode:
@@ -366,6 +413,15 @@ class NativeApplication:
                 nested, nested_admin, old.object_id, new.object_id,
                 runner=nested_runner, retention=self.retention,
                 product=self.product / name, retained=self.retained,
+                admitted=(ApplicationIdentity(
+                    next(fact.policy for fact in admitted.dependencies
+                         if fact.path == name),
+                    tuple(DependencyIdentity(
+                        fact.path.removeprefix(name + "/"), fact.before, fact.after,
+                        fact.policy, fact.effect,
+                    ) for fact in admitted.dependencies
+                          if fact.path.startswith(name + "/")),
+                ) if admitted is not None else None),
             )
 
     def _dependency_runner(self, path: Path, admin: Path):
@@ -497,6 +553,7 @@ class NativeApplication:
                 self._policy_storage.clear()
 
     def _policy_runner(self, root: Path, tree: Path):
+        admin = self.admin
         attributes_file = self.git(
             "config", "--null", "--path", "--get", "core.attributesFile",
             check=False,
@@ -514,7 +571,7 @@ class NativeApplication:
 
         def observe(*args, **kwargs):
             return self.runner(
-                tree, "--no-optional-locks", f"--git-dir={self.admin}",
+                tree, "--no-optional-locks", f"--git-dir={admin}",
                 f"--work-tree={tree}", "-c", "core.hooksPath=/dev/null",
                 "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
                 *external, *args, index_file=root / "index", **kwargs,
@@ -643,7 +700,8 @@ class NativeApplication:
             identity = dependency.identity()
             dependencies.append(DependencyIdentity(
                 name, dependency.before, dependency.after, identity.policy,
-                "remove" if name in self.removals else "change",
+                "remove" if name in self.removals else
+                "add" if name in self.additions else "change",
             ))
             dependencies.extend(DependencyIdentity(
                 f"{name}/{fact.path}", fact.before, fact.after,
@@ -769,9 +827,11 @@ class NativeApplication:
             self._require_live_attributes(self.after)
             return "conversion"
         if self.dependencies:
-            for dependency in self.dependencies.values():
+            for name, dependency in self.dependencies.items():
+                if name in self.relocated:
+                    continue
                 head = dependency.git("rev-parse", "HEAD").stdout.strip()
-                if head not in {dependency.before, dependency.after}:
+                if head not in dependency.allowed_heads():
                     raise ApplicationHold(
                         "foreign dependency HEAD; preserving material",
                     )
@@ -829,6 +889,8 @@ class NativeApplication:
                     + result.stderr.strip()
                 )
         for name, dependency in self.dependencies.items():
+            if name in self.relocated:
+                continue
             facts = tuple(DependencyIdentity(
                 fact.path.removeprefix(name + "/"), fact.before, fact.after,
                 fact.policy, fact.effect,
@@ -843,10 +905,10 @@ class NativeApplication:
                 continue
             head = dependency.git("rev-parse", "HEAD").stdout.strip()
             if head != dependency.after:
-                if head != dependency.before:
+                if head not in dependency.allowed_heads():
                     raise ApplicationHold(f"dependency {name!r} ref changed")
                 dependency.git("update-ref", "--no-deref", "HEAD",
-                               dependency.after, dependency.before)
+                               dependency.after, head)
         self._require_live_attributes(self.after)
         if self.expanded:
             # Reobserve the exact admitted raw preimages after unpack and before
@@ -882,3 +944,169 @@ class NativeApplication:
         self.require_identity(admitted)
         if self.state() != "after":
             raise ApplicationHold("native application did not prove exact C material")
+
+    def allowed_heads(self):
+        return {self.before, self.after}
+
+
+class NativeAddition(NativeApplication):
+    """An absent slot has no independent raw preimage to back up.
+
+    A policy-only native repository models initialization before admission. It
+    never materializes candidate files. The real slot is created exclusively,
+    only after admission; incomplete/foreign initialization is held, not erased.
+    Renames reuse only the exact independently emptied old administration.
+    """
+
+    def __init__(self, path, admin, after, *, runner, retention, product, retained,
+                 admitted, reused=None):
+        self.destination = admin
+        self.reused = reused
+        self.original_runner = runner
+        for component in (path, *path.parents, admin, *admin.parents):
+            if component.is_symlink():
+                raise ApplicationHold("unsafe added dependency slot/administration")
+        if admin.exists() and reused is None and admitted is None:
+            raise ApplicationHold("added dependency administration is already occupied")
+        if (path / ".git").exists():
+            if admitted is None:
+                raise ApplicationHold("added dependency checkout is already occupied")
+            self._require_attachment(path, admin, runner)
+        elif path.exists() and (not path.is_dir() or any(path.iterdir())):
+            raise ApplicationHold("added dependency has untracked/ignored occupants")
+        scratch, template = retention, admin
+        if not admin.exists():
+            self._scratch = tempfile.TemporaryDirectory(prefix="dependency-policy-")
+            scratch = Path(self._scratch.name)
+            template = scratch / "admin"
+            runner(scratch, "-c", "init.templateDir=", "init", "--bare", str(template))
+            runner(scratch, f"--git-dir={template}", "config", "core.bare", "false")
+            objects = Path(runner(
+                retention, "rev-parse", "--git-path", "objects",
+            ).stdout.strip())
+            if not objects.is_absolute():
+                objects = retention / objects
+            # Observation-only borrowing. Independent outer roots remain the
+            # authority; no surviving module DB receives an alternate.
+            (template / "objects/info/alternates").write_text(
+                str(objects.resolve()) + "\n",
+            )
+            runner(scratch, f"--git-dir={template}", "update-ref", "--no-deref",
+                   "HEAD", after)
+            runner(scratch, f"--git-dir={template}", "read-tree", "--empty")
+            runner(scratch, f"--git-dir={template}", "hash-object", "-w", "-t", "tree",
+                   "--stdin", input_text="")
+        self.template = template
+        if admin.exists() and runner(
+            retention, f"--git-dir={admin}", "cat-file", "-e", f"{after}^{{commit}}",
+            check=False,
+        ).returncode:
+            runner(retention, f"--git-dir={admin}", "fetch", "--no-tags",
+                   "--no-write-fetch-head", "--no-recurse-submodules",
+                   str(retention), after)
+
+        def route(directory, *args, **kwargs):
+            if directory == path:
+                backend = admin if admin.exists() else template
+                # Git resolves ancestors of --work-tree even for immutable reads.
+                # A nested addition's parent need not exist before admission.
+                worktree = path if path.parent.is_dir() else scratch
+                return runner(scratch, f"--git-dir={backend}",
+                              f"--work-tree={worktree}",
+                              *args, **kwargs)
+            return runner(directory, *args, **kwargs)
+
+        super().__init__(path, admin, _EMPTY_TREE, after, runner=route,
+                         retention=retention, product=product, retained=retained,
+                         admitted=admitted)
+
+    @staticmethod
+    def _require_attachment(path, admin, runner):
+        gitfile = path / ".git"
+        if (not gitfile.is_file() or gitfile.is_symlink()
+                or Path(runner(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+                != admin
+                or Path(runner(path, "rev-parse", "--show-toplevel").stdout.strip())
+                != path
+                or runner(path, "symbolic-ref", "-q", "HEAD",
+                          check=False).returncode != 1):
+            raise ApplicationHold("foreign added dependency attachment")
+
+    def allowed_heads(self):
+        return {self.after} | ({self.reused.before} if self.reused else set())
+
+    @contextmanager
+    def _policy_files(self, commit, names):
+        admin = self.admin
+        try:
+            if not admin.exists():
+                self.admin = self.template
+            with super()._policy_files(commit, names) as files:
+                yield files
+        finally:
+            self.admin = admin
+
+    def _policy_runner(self, root, tree):
+        admin = self.admin
+        try:
+            if not admin.exists():
+                self.admin = self.template
+            return super()._policy_runner(root, tree)
+        finally:
+            self.admin = admin
+
+    def _index(self, commit):
+        if not (self.path / ".git").exists():
+            return commit == _EMPTY_TREE
+        return super()._index(commit)
+
+    def _require_live_attributes(self, commit):
+        if commit == _EMPTY_TREE and not (self.path / ".git").exists():
+            return
+        super()._require_live_attributes(commit)
+
+    def apply(self, admitted):
+        self.require_identity(admitted)
+        if not (self.path / ".git").exists():
+            if self.state() != "before":
+                raise ApplicationHold("added dependency slot changed")
+            if self.reused:
+                require_removed_dependency(
+                    self.reused.path, self.destination,
+                    DependencyIdentity(
+                        "", self.reused.before, _EMPTY_TREE, "", "remove",
+                    ),
+                    runner=self.original_runner,
+                )
+                self.path.mkdir(parents=True, exist_ok=True)
+                configured = Path(self.git(
+                    "config", "--path", "--get", "core.worktree",
+                ).stdout.strip())
+                configured = (configured if configured.is_absolute() else
+                              self.destination / configured).resolve()
+                if configured not in {self.reused.path, self.path}:
+                    raise ApplicationHold(
+                        "relocated dependency has foreign worktree config",
+                    )
+                if configured != self.path:
+                    self.git("config", "core.worktree", str(self.path))
+                # Exclusive Gitfile creation never replaces an operator file.
+                with (self.path / ".git").open("x") as attachment:
+                    attachment.write(f"gitdir: {self.destination}\n")
+            else:
+                if self.destination.exists():
+                    raise ApplicationHold(
+                        "incomplete added dependency initialization; "
+                        "preserve administration and explicit disposition",
+                    )
+                self.destination.parent.mkdir(parents=True, exist_ok=True)
+                self.original_runner(
+                    self.retention, "-c", "init.templateDir=", "init",
+                    "--separate-git-dir", str(self.destination), str(self.path),
+                )
+                self.git("fetch", "--no-tags", "--no-write-fetch-head",
+                         "--no-recurse-submodules", str(self.retention), self.after)
+                self.git("read-tree", "--empty")
+                self.git("update-ref", "--no-deref", "HEAD", self.after)
+            self._require_attachment(self.path, self.destination, self.original_runner)
+        super().apply(admitted)

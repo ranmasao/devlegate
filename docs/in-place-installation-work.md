@@ -1,11 +1,10 @@
-# In-place cycle installation: implementation WIP
+# In-place cycle installation
 
-This is the current schema-19 application boundary. It is **not the completed
-G5c.2 milestone**. Changed initialized and safely removable gitlinks now have
-attempt-scoped native effects and recovery. Additions and path/admin-name renames
-remain gated before application; their initialization contract is unfinished.
-Changed attributes expand the native raw-conversion scope. The implemented
-boundaries and real process/IPC proof are described below.
+This is the schema-19 application boundary submitted for G5c.2 conformance review.
+Changed, added, safely removed and path-renamed gitlinks have attempt-scoped
+native effects and recovery. Changed attributes expand the native raw-conversion
+scope. The implemented boundaries, supported refusals and real process/IPC proof
+are described below.
 Do not treat these refusals as authorization to reconstruct the cycle checkout.
 There is no production migration or compatibility reader for schema 18.
 
@@ -53,8 +52,9 @@ No independent copy is required for this bounded supported cut: affected raw
 preimages must equal deterministic native materialization of immutable retained
 H, and unknown raw edits cannot be overwritten. There is no automatic rollback
 or attempt to restore lost material after a partial native failure. The bounded
-dependency extension below admits changed/removal effects under the same argument;
-addition/rename initialization is still unfinished.
+dependency extension below admits changed/removal effects under the same argument.
+An addition has no authorized raw preimage; its destination must be absent/empty.
+Renaming requires independently proved empty removal before attaching the new slot.
 
 ### Changed attribute scope
 
@@ -164,9 +164,9 @@ receipts; C does not replace the source execution's H pin. A lost removal/ref
 acknowledgement reopens that same reset journal. No successful application or
 worker completion is synthesized: the application row remains unsettled, while
 the independently released custody records terminal disposition. Source packaging
-does not mistake that retired generation for a live pending application. Changed
-and removal dependency disposition now uses the typed contract below; addition/
-rename initialization remains unfinished.
+does not mistake that retired generation for a live pending application. Dependency
+disposition uses the typed contract below, including absent added slots and reused
+administration shared by the exact removed/added pair.
 
 ## Removed and retained costs
 
@@ -316,7 +316,7 @@ As before these are structural counts, not an end-to-end latency claim.
 Cumulative production delta at this continuation is +497/-90 (net +407), tests
 +532/-34 (net +498), including retained task changes and excluding documentation.
 That sample predates the changed-attribute implementation and measurement below.
-Changed-dependency measurements remain unavailable because those effects are
+At that historical cut changed-dependency measurements were unavailable because effects were
 still refused, not implemented.
 
 The changed-attribute continuation above uses the existing Git client and
@@ -434,11 +434,11 @@ Cumulative source delta against the admitted base at this sample is production
 The additional native proof obligations increase code; no source-size
 simplification is claimed.
 
-### Current changed/removal dependency boundary
+### Changed/removal dependency boundary
 
 `workspace_dependency` is an immutable installation child relation, keyed by
 `(attempt, path)`. Scalar source commit, target object, native policy and checked
-`effect` (`change` or `remove`) publish atomically with C under the existing
+`effect` (`change`, `remove` or `add`) publish atomically with C under the existing
 revision/current-custody transaction. Removal's target is constrained to Git's
 empty tree, not represented as a fictitious commit. Inserts require admitted C
 and unapplied installation; update/delete triggers preserve the evidence.
@@ -549,18 +549,138 @@ prove preimages, resumable cuts and final postconditions; initialized-module
 verification in other consumers remains visible in lifecycle. No latency speedup
 is inferred.
 
-Current cumulative delta: `src` +1327/-99, tooling +9/-2, tests +1830/-47,
+At this historical changed/removal cut the cumulative delta was `src` +1327/-99,
+tooling +9/-2, tests +1830/-47,
 including the new dependency regression file and excluding documentation. The
 previous +861 production count was incorrect; that historical sample was +761/-92.
 These are implementation/proof costs, not a source-size reduction claim.
 
-### Remaining principal unit
+### Added and renamed dependency effects
 
-Additions and path/admin-name renames still refuse before native application.
-Complete their exact absent-to-initialized intent/result and bounded native
-initialization/replay/disposition using independent C roots before enabling them.
-Do not use a matching initialized SHA as new workspace/worker authority or erase
-unknown new-slot occupancy. No experiment here proves those required transitions
-infeasible; their gate is unfinished implementation, not an approved scope cut.
-Add their process/IPC/collision/retention regressions and measurements, then finish
-assignment-wide focused validation.
+An `add` row uses Git's empty tree as the typed absent-source marker; its target
+is an exact retained commit. `remove` requires the empty-tree target; `change`
+allows neither absence marker. These checks, immutable child rows and atomic
+candidate/application admission apply to recursively affected dependencies too.
+Neither the marker nor a matching SHA grants checkout, candidate or worker authority.
+
+Before admission an absent module uses a small policy-only native administration
+and empty index, borrowing the independently retained outer objects through a
+disposable alternate. No candidate working files or history are copied into that
+observation storage. Existing/reused administrations need no such projection.
+The live cycle registration and its environment are never copied or recreated.
+Relevant policy is compared again against actual initialization before unpack.
+An occupied destination, unsafe ancestor, preexisting unknown administration,
+foreign Gitfile, affected filter or third raw value refuses with preservation.
+Exact C must be available from independent roots/local module stores or bounded
+existing-origin acquisition; absence of the nested object is an actionable HOLD.
+
+Only after admission, native `init --separate-git-dir` creates the new module's
+administration/attachment without templates/hooks. Exact C objects are fetched
+from the independently rooted outer store, an empty index and detached C HEAD
+are established, and the same nonrecursive two-tree application materializes
+empty-tree-to-C. No surviving module DB uses an alternate. Recursive additions
+use the same contract, without a blanket `submodule update` or path-based clone.
+Completed index/raw results reopen without another unpack, including nested-C
+while the outer ref remains H. An incomplete/unknown initialization or partial
+unpack holds the real administration/index/files; it is never reinitialized,
+reset or removed by inference. RESET still refuses an unproved/foreign attachment.
+
+A path rename is an exact removal/addition pair, not heuristic rename authority.
+If the immutable administrative name is retained, removal first proves/unpacks
+all old tracked entries to empty and removes only the empty attachment. The new
+slot then reuses that exact administration: its worktree config must name the
+old/new slot, its Gitfile is created exclusively, and native empty-to-C unpack
+follows. A config-before-attachment cut observes the already-written config
+without rewriting it. A changed administrative name at a new path uses ordinary
+safe addition and retains the old admin until actual cycle retirement. Reopen
+recognizes the admitted same-admin pair rather than requiring the retired slot's
+index to remain empty after its new attachment has been materialized.
+Metadata-only administrative renaming at an unchanged live path and file/gitlink
+type replacement still refuse; these are repository-policy/occupancy transitions,
+not silent destructive fallbacks. Dirty/ignored occupants inside a removed module
+also refuse, while surviving unrelated modules and environment bytes remain intact.
+
+Explicit RESET derives expected administration from the immutable H mapping for
+changes/removals and C mapping for additions. An absent new slot needs no
+fabricated source-removal proof. The paired renamed slot independently proves
+the reused administration and permitted detached HEAD. The existing discard scan
+includes added Gitfiles even while physical outer HEAD is H; unknown repositories,
+locks and special files still refuse. Pending attempts cannot become DROP,
+ABANDONMENT, cleanup or launch authority by inference; settled installations use
+normal independently authorized retirement. Independent nested roots support
+historical packaging after actual admin retirement and GC for both old and new
+recursive closures. Change Explorer's structural gitlink contract is unchanged.
+
+Real tests cover add/path rename/admin-name-at-new-path rename, concurrent pin
+change with rename, outer/nested index cuts, config/attachment cut, nested
+addition replay, actual partial I/O, occupied/ignored/symlink/foreign slots,
+independent roots and packaging after real retirement/GC. Service regressions
+exit the actual owner after added native index mutation, reopen the exact attempt,
+and exercise authenticated IPC RESET after operator overlap without duplicate
+launch/publication. No independent raw preimage copy is needed in these cases:
+removal accepts only reproducible H bytes; addition accepts no raw preimage.
+
+### Final focused route sample
+
+Reproduce the nine advanced nodes of `test_reviewed_route_effect_measurement`:
+suffixes `False`, `True`, `net-zero`, `resolved`, `attributes`, `dependency`,
+`removed-dependency`, `added-dependency`, `renamed-dependency`. Use `-q -s` and
+`--tb=short`; all remain the existing fixture/instrumentation, with config setter
+arguments now correctly classified as local mutations. Counts include owner Git
+children launched through its runner, not Git's internal subprocesses or fsyncs.
+Serial Linux / Git 2.56.1 / Python 3.14.10 samples (addition/rename refreshed after
+removing unnecessary policy projection for already-existing module admins):
+
+| Route | Git | Local read/write | Remote read/write | Owner elapsed s | Installation read/write/remote-read | Installation Git s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unchanged | 603 | 550/30 | 20/3 | 4.984 | 120/4/5 | .286 |
+| Changed | 603 | 550/30 | 20/3 | 5.009 | 120/4/5 | .277 |
+| Net-zero | 563 | 514/28 | 19/2 | 4.746 | 120/4/5 | .247 |
+| Resolved | 837 | 766/41 | 27/3 | 8.962 | 125/4/5 | .246 |
+| Attributes | 701 | 642/36 | 20/3 | 7.907 | 212/10/5 | .450 |
+| Changed dependency | 753 | 693/37 | 20/3 | 8.465 | 198/9/5 | .515 |
+| Removed dependency | 729 | 671/35 | 20/3 | 6.055 | 228/7/5 | .573 |
+| Added dependency | 847 | 780/44 | 20/3 | 5.962 | 237/16/5 | .523 |
+| Renamed dependency | 884 | 822/39 | 20/3 | 6.475 | 327/11/5 | .762 |
+
+Ordinary installation remains 129 versus historical 333 Git calls, with 30/3 SQL
+connections, 29 schema validations and three changed rows versus historical
+132/3 connections and 125 validations. The four baseline routes remain
+870/870/830/1111. The two ordinary retention reads beyond the prior attribute
+sample enumerate immutable gitlinks for source/START roots; no new application
+reads occur. Attribute conversion remains the same 227-command installation.
+No end-to-end latency improvement is inferred from these local samples.
+
+Add/rename computation/source is 55/6 local reads/writes; handoff/import 52/4;
+retention respectively 50/4 and 47/4; release 31/0; remaining lifecycle 355/14 and
+310/14. Their remote phase counts match ordinary transfer. Existing-module proof
+in lifecycle accounts for the higher addition cost (two initialized dependencies).
+Installation adds only necessary scoped initialization/object import, empty
+indexes, native materialization, attachment/config and exact pre/postcondition
+reads. Rename adds removal and addition proofs and preserves its original admin;
+neither route removes/adds the cycle worktree. Metadata effects are new module
+administration/Gitfiles and required C files; renamed removal detaches only proved
+empty files/directories. Observation-only policy files are temporary, with no
+raw backup, hardlink alias, repeated capability probe or whole-workspace copy.
+
+Whole add/rename SQL uses 354/27 connections, 362 validations and 52 Python fsyncs,
+with 50/51 changed rows. Their execute counts are PRAGMA 1197, SELECT 1890/1891,
+BEGIN 184, INSERT 19/20, DELETE 2, WITH 5, UPDATE 28. Trace counts are PRAGMA 381,
+SELECT 1890/1891, BEGIN 184, COMMIT 38, INSERT 28/30, DELETE 2, WITH 5, UPDATE 41,
+ROLLBACK 7. Installation uses the ordinary connections/validations and adds one/
+two typed rows (four/five row changes); execute SELECT 175/176 and INSERT 1/2,
+trace INSERT 2/4, with all other statement counts ordinary. No additional SQL
+connection is introduced. Test observation remains two read-only SQL connections,
+no Git or changed rows. Startup remains two local reads, SQL 2/1, three validations,
+no rows/fsyncs; background 28 local/two remote reads, SQL 5/1, three validations,
+one row and no Python fsyncs. Refreshed startup elapsed .015–.024 s, background
+.130–.205 s. These remain outside route elapsed/application counts.
+
+Final cumulative editable source delta against the admitted base: `src`
++1603/-102, tools +9/-2 (combined production +1612/-104), tests +2187/-47,
+excluding documentation. The previously reported +861/-92 was erroneous; the
+historical pre-dependency sample was +761/-92. These are added safety/proof
+obligations, not a source-size simplification claim. Supported-minimum validation
+now includes 97 native tests and eight representative dependency owner/IPC tests
+with the retained Git 2.31.8 build, including literal pathspec replay. This does
+not assert whole-service or hosted CI compatibility from a native-only fixture.

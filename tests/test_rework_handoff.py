@@ -66,7 +66,7 @@ def multi_commit_rework(tmp_path, monkeypatch, request):
     parameters = getattr(getattr(request.node, "callspec", None), "params", {})
     changed = parameters.get("changed")
     if getattr(request, "param", None) == "dependency" or changed in {
-        "dependency", "removed-dependency",
+        "dependency", "removed-dependency", "added-dependency", "renamed-dependency",
     }:
         monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
         dependency = tmp_path / "dependency"
@@ -297,6 +297,111 @@ def test_changed_dependency_advanced_rework_replays_exact_attempt(
     assert reviewed in ExecutionReportStore(owner.control_worktree).list("T-1")
 
 
+@pytest.mark.parametrize("multi_commit_rework", ["dependency"], indirect=True)
+@pytest.mark.parametrize("transition", ["add", "rename", "rename-admin"])
+@pytest.mark.parametrize("disposition", ["resume", "reset"])
+def test_added_dependency_owner_exit_replay_and_ipc_disposition(
+    multi_commit_rework, monkeypatch, short_state_dir, transition, disposition,
+):
+    from _ipc_support import request
+
+    import devlegate.runtime as runtime
+    from devlegate.ipc_server import UnixIPCServer
+    from devlegate.ticket_reset import advance
+
+    owner, config, reviewed = multi_commit_rework
+    path = owner._execution_generation_binding().manager.path
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    identity = [p.stat().st_ino for p in (path, admin)]
+    if transition == "add":
+        git(owner.repo, "submodule", "add", "--name", "added",
+            str(owner.repo / "dependency"), "new")
+    else:
+        git(owner.repo, "mv", "dependency", "new")
+        if transition == "rename-admin":
+            git(owner.repo, "config", "-f", ".gitmodules", "--rename-section",
+                "submodule.dependency", "submodule.moved")
+    git(owner.repo, "add", ".")
+    target = advance_product(owner.repo)
+    product_index = (owner.repo / ".git/index").read_bytes()
+    original = runtime._git
+
+    def interrupt(directory, *args, **kwargs):
+        result = original(directory, *args, **kwargs)
+        if ("read-tree" in args and "-u" in args
+                and f"--work-tree={path / 'new'}" in args):
+            os._exit(79)
+        return result
+
+    monkeypatch.setattr(runtime, "_git", interrupt)
+    process = multiprocessing.get_context("fork").Process(
+        target=run_test_iteration, args=(owner,),
+    )
+    process.start()
+    try:
+        process.join(timeout=30)
+        assert process.exitcode == 79
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=10)
+    monkeypatch.setattr(runtime, "_git", original)
+    owner = Devlegate(config)
+    attempt = owner._resource_intent()["installation_attempt"]
+    facts = owner._runtime_store.installation_application(attempt).dependencies
+    assert any(fact.effect == "add" and fact.path == "new" for fact in facts)
+    assert [p.stat().st_ino for p in (path, admin)] == identity
+    launches = []
+
+    def work(workspace, _prompt, *, execution_id, **_kwargs):
+        launches.append(execution_id)
+        assert workspace.path == path and workspace.base_head == target
+        assert (path / "new/file").read_text() == "old dependency\n"
+        if transition != "add":
+            assert not (path / "dependency").exists()
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", work)
+    if disposition == "resume":
+        assert run_test_iteration(owner) == 0
+        assert len(launches) == 1
+    else:
+        precious = path / "new/file"
+        precious.write_bytes(b"operator bytes after admitted effect\x00")
+        with pytest.raises(WorkspacePreparationBlockedError, match="raw/index|partial"):
+            run_test_iteration(owner)
+        owner.ensure_hosted_views()
+        monkeypatch.setattr(owner, "run_iteration", lambda _intent=None: 0)
+        authority = owner._lock()
+        stop = threading.Event()
+        server = UnixIPCServer(owner, short_state_dir / "added-dependency.sock")
+        server.start()
+        thread = threading.Thread(target=owner.serve, args=(stop,),
+                                  kwargs={"lock_handle": authority})
+        thread.start()
+        try:
+            response = request(server.path, "discard-added-overlap", "reset",
+                               {"ticket_id": "T-1"})
+            assert response.ok, response.error
+            assert response.result["accepted"]
+            assert precious.read_bytes() == b"operator bytes after admitted effect\x00"
+        finally:
+            stop.set()
+            owner.wake()
+            thread.join(timeout=10)
+            server.stop()
+            authority.close()
+        assert not thread.is_alive()
+        owner = Devlegate(config)
+        with owner._lock():
+            advance(owner)
+        assert owner._state["ticket_reset"]["status"] == "queued"
+        assert not path.exists()
+        assert not launches
+    assert (owner.repo / ".git/index").read_bytes() == product_index
+    assert reviewed in ExecutionReportStore(owner.control_worktree).list("T-1")
+
+
 def advance_product(repo):
     (repo / "advanced.txt").write_text("new product\n")
     git(repo, "add", "advanced.txt")
@@ -512,7 +617,7 @@ def test_attribute_installation_real_owner_exit_reopens_exact_native_cut(
 
 @pytest.mark.parametrize("changed", [
     False, True, "net-zero", "resolved", "attributes",
-    "dependency", "removed-dependency",
+    "dependency", "removed-dependency", "added-dependency", "renamed-dependency",
 ])
 @pytest.mark.parametrize("advanced", [False, True], ids=["same-base", "advanced-base"])
 def test_reviewed_route_effect_measurement(
@@ -522,7 +627,8 @@ def test_reviewed_route_effect_measurement(
     from devlegate import runtime, runtime_store
     from devlegate.runtime_store import SQLiteRuntimeStore
 
-    if changed in {"attributes", "dependency", "removed-dependency"} and not advanced:
+    if changed in {"attributes", "dependency", "removed-dependency",
+                   "added-dependency", "renamed-dependency"} and not advanced:
         pytest.skip("material installation measurement requires an advanced base")
     owner, _config, report = multi_commit_rework
     original_binding = owner._execution_generation_binding()
@@ -534,6 +640,13 @@ def test_reviewed_route_effect_measurement(
             git(owner.repo, "add", "dependency")
         elif changed == "removed-dependency":
             git(owner.repo, "rm", "-f", "dependency")
+        elif changed == "added-dependency":
+            git(owner.repo, "submodule", "add", "--name", "added",
+                str(owner.repo / "dependency"), "new")
+            git(owner.repo, "add", ".")
+        elif changed == "renamed-dependency":
+            git(owner.repo, "mv", "dependency", "new")
+            git(owner.repo, "add", ".")
         if changed == "attributes":
             (owner.repo / ".gitattributes").write_text("*.txt text eol=crlf\n")
             git(owner.repo, "add", ".gitattributes")
@@ -657,6 +770,8 @@ def test_reviewed_route_effect_measurement(
             )
         elif changed == "removed-dependency":
             assert not (workspace.path / "dependency").exists()
+        elif changed in {"added-dependency", "renamed-dependency"}:
+            assert (workspace.path / "new/file").read_text() == "old dependency\n"
         elif changed == "attributes":
             for name in ("first.txt", "second.txt"):
                 assert (workspace.path / name).read_bytes() == (name + "\r\n").encode()
@@ -676,6 +791,10 @@ def test_reviewed_route_effect_measurement(
             return "remote_write"
         if "hash-object" in args:
             return "local_mutation" if "-w" in args else "local_read"
+        if "config" in args and any(
+            arg in {"core.bare", "core.worktree"} for arg in args[-2:-1]
+        ):
+            return "local_mutation"
         if any(arg in {"fetch", "add", "commit", "update-ref", "checkout", "reset",
                        "merge", "read-tree", "write-tree", "commit-tree", "update",
                        "remove", "init", "cherry-pick", "update-index", "restore"}

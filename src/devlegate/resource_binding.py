@@ -991,7 +991,10 @@ class ResourceBinding:
             self._validate_local_identity()
         application = NativeApplication(manager.path, self._admin(), checkpoint,
                                         candidate, runner=manager._runner,
-                                        retention=manager.repo)
+                                        retention=manager.repo,
+                                        admitted=(self.store(manager).installation_application(
+                                            self.intent["installation_attempt"],
+                                        ) if admitted_candidate is not None else None))
         if admitted_candidate is not None:
             workspace = self._observe_local(clean=False, application=application,
                                              identity_checked=True)
@@ -1189,12 +1192,30 @@ class ResourceBinding:
             )
             administrations = dependency_administrations(
                 self.manager.path, self._admin(), pending.checkpoint, dependencies,
-                runner=observe,
+                runner=observe, target=pending.candidate,
             )
             for fact in dependencies:
                 nested = self.manager.path / fact.path
                 _safe_path(nested / ".git")
+                peers = [other for other in dependencies if other.path != fact.path
+                         and administrations[other.path] == administrations[fact.path]]
+                occupied = (nested.exists()
+                            and (not nested.is_dir() or any(nested.iterdir())))
+                if fact.effect == "add" and not (nested / ".git").exists():
+                    if occupied or administrations[fact.path].exists() and not peers:
+                        raise UnprovenResource(
+                            "reset added dependency slot is occupied",
+                        )
+                    continue
                 if fact.effect == "remove" and not (nested / ".git").exists():
+                    relocated = next((other for other in peers
+                                      if other.effect == "add" and (
+                                          self.manager.path / other.path / ".git"
+                                      ).is_file()), None)
+                    if relocated is not None:
+                        if occupied:
+                            raise UnprovenResource("reset relocated source is occupied")
+                        continue  # The added slot independently proves this same admin.
                     require_removed_dependency(nested, administrations[fact.path],
                                                fact, runner=observe)
                     continue
@@ -1204,7 +1225,16 @@ class ResourceBinding:
                 head = observe(
                     nested, "rev-parse", "HEAD",
                 ).stdout.strip()
-                if Path(root) != nested or head not in {fact.before, fact.after}:
+                actual_admin = Path(observe(
+                    nested, "rev-parse", "--absolute-git-dir",
+                ).stdout.strip())
+                allowed_heads = {fact.before, fact.after} | {
+                    other.before for other in peers if other.effect == "remove"
+                }
+                if (Path(root) != nested or head not in allowed_heads
+                        or actual_admin != administrations[fact.path]
+                        or observe(nested, "symbolic-ref", "-q", "HEAD",
+                                   check=False).returncode != 1):
                     raise UnprovenResource("reset dependency slot/ref changed")
                 verifier._verify_submodules(
                     nested, clean=False,

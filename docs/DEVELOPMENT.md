@@ -299,9 +299,9 @@ documents the isolated preparation, installation and replay boundary shared by
 advanced-base REWORK and active reconciliation. Ordinary same-base REWORK uses
 the existing cycle workspace as described in
 [cycle workspace custody](cycle-workspace-work.md).
-Aggregate computation and the current in-place installation WIP use fresh schema 19;
+Aggregate computation and current in-place installation use fresh schema 19;
 see [the application inventory](in-place-installation-work.md) for supported cuts
-and unfinished dependency/disposition requirements. Older databases and live series
+and dependency/disposition proof boundaries. Older databases and live series
 attempts are not converted. Settle them with their admitting runtime before the
 quiescent upgrade. The [aggregate computation inventory](aggregate-transfer-work.md)
 records current sources, SQL facts, retained effects and focused measurements.

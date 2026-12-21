@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 
 from devlegate.git import run_git
-from devlegate.workspace_application import ApplicationHold, NativeApplication
+from devlegate.workspace_application import (
+    ApplicationHold,
+    NativeApplication,
+    dependency_name,
+)
 
 
 @pytest.fixture
@@ -395,3 +399,233 @@ def test_removed_dependency_refuses_surviving_material(removed_dependency, mater
     assert (admin / "index").read_bytes() == index
     assert precious.read_bytes() == b"operator material\x00\xff"
     assert (nested / ".git").exists()
+
+
+@pytest.fixture(params=["add", "rename", "rename-admin", "rename-changed"])
+def added_dependency(dependency, tmp_path, request):
+    repo, original, _after, old, _new, git = dependency
+    if request.param == "add":
+        git(repo, "rm", "-f", "dep")
+        git(repo, "commit", "-m", "no dependency")
+        before = git(repo, "rev-parse", "HEAD").stdout.strip()
+        git(repo, "submodule", "add", "--name", "added", str(tmp_path / "sub"), "new")
+    else:
+        before = original
+        if request.param == "rename-changed":
+            git(repo / "dep", "checkout", "--detach", _new)
+        git(repo, "mv", "dep", "new")
+        if request.param == "rename-admin":
+            git(repo, "config", "-f", ".gitmodules", "--rename-section",
+                "submodule.dep", "submodule.moved")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "add or rename dependency")
+    after = git(repo, "rev-parse", "HEAD").stdout.strip()
+    path = tmp_path / "cycle"
+    git(repo, "worktree", "add", "--detach", str(path), before)
+    git(path, "submodule", "update", "--init", "--recursive")
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    return repo, path, admin, before, after, old, git
+
+
+@pytest.mark.parametrize("cut", [None, "outer-index", "added-index"])
+def test_added_or_renamed_dependency_replays_exact_native_result(added_dependency, cut):
+    repo, path, admin, before, after, _old, git = added_dependency
+    registration = git(repo, "worktree", "list", "--porcelain").stdout
+    inode = path.stat().st_ino
+    fired = False
+    calls = []
+
+    class LostAcknowledgement(Exception):
+        pass
+
+    def runner(directory, *args, **kwargs):
+        nonlocal fired
+        calls.append(args)
+        result = run_git(directory, *args, **kwargs)
+        if not fired and "read-tree" in args and "-u" in args and (
+            (cut == "outer-index" and directory == path)
+            or (cut == "added-index" and f"--work-tree={path / 'new'}" in args)
+        ):
+            fired = True
+            raise LostAcknowledgement()
+        return result
+
+    application = NativeApplication(path, admin, before, after, runner=runner,
+                                    retention=repo)
+    admitted = application.identity()
+    assert application.state() == "before"
+    assert any(fact.path == "new" and fact.effect == "add"
+               for fact in admitted.dependencies)
+    if cut:
+        with pytest.raises(LostAcknowledgement):
+            application.apply(admitted)
+        assert fired
+    else:
+        application.apply(admitted)
+    resumed = NativeApplication(path, admin, before, after, runner=runner,
+                                retention=repo, admitted=admitted)
+    resumed.apply(admitted)
+    assert resumed.state() == "after"
+    assert (path / "new/file").read_text() in {"H\n", "C\n"}
+    assert not (path / "dep").exists()
+    assert path.stat().st_ino == inode
+    assert git(repo, "worktree", "list", "--porcelain").stdout == registration
+    assert not any("worktree" in args or "submodule" in args or "reset" in args
+                   for args in calls)
+
+
+@pytest.mark.parametrize("occupancy", [
+    "ignored", "symlink", "foreign-admin", "foreign-checkout",
+])
+def test_added_dependency_refuses_unknown_occupancy_without_effects(
+    added_dependency, occupancy,
+):
+    repo, path, admin, before, after, _old, git = added_dependency
+    new = path / "new"
+    if occupancy == "symlink":
+        new.symlink_to(repo / "new", target_is_directory=True)
+    elif occupancy == "foreign-admin":
+        module = dependency_name(lambda *args, **kwargs: git(repo, *args, **kwargs),
+                                 after, "new")
+        # A renamed module's old administration is already legitimately owned;
+        # occupy an otherwise unused target name to exercise the same refusal.
+        if (admin / "modules" / module).exists():
+            new.mkdir()
+            (new / "foreign").write_bytes(b"operator bytes\x00")
+        else:
+            (admin / "modules" / module).mkdir(parents=True)
+            (admin / "modules" / module / "foreign").write_bytes(b"operator bytes\x00")
+    elif occupancy == "foreign-checkout":
+        new.mkdir()
+        git(new, "init")
+    else:
+        new.mkdir()
+        (new / "precious").write_bytes(b"operator bytes\x00")
+        git(path, "config", "core.excludesFile", str(admin / "dependency-ignore"))
+        (admin / "dependency-ignore").write_text("new/\n")
+    index = (admin / "index").read_bytes()
+    old_material = ((path / "dep/file").read_bytes()
+                    if (path / "dep/file").exists() else None)
+    with pytest.raises(ApplicationHold, match="unsafe|occupied|occupants"):
+        NativeApplication(path, admin, before, after, runner=run_git, retention=repo)
+    assert (admin / "index").read_bytes() == index
+    if old_material is not None:
+        assert (path / "dep/file").read_bytes() == old_material
+    if occupancy == "ignored":
+        assert (new / "precious").read_bytes() == b"operator bytes\x00"
+
+
+def test_added_dependency_real_partial_unpack_preserves_index_and_files(
+    added_dependency,
+):
+    repo, path, admin, before, after, _old, git = added_dependency
+    application = NativeApplication(path, admin, before, after, runner=run_git,
+                                    retention=repo)
+    admitted = application.identity()
+    dependency = application.dependencies["new"]
+    original_git = dependency.git
+
+    def git_with_obstruction(*args, **kwargs):
+        if "read-tree" in args and "-u" in args:
+            locked = path / "new/locked"
+            locked.mkdir(exist_ok=True)
+            locked.chmod(0o555)
+        return original_git(*args, **kwargs)
+
+    dependency.git = git_with_obstruction
+    try:
+        with pytest.raises(ApplicationHold, match="native H-to-C application refused"):
+            application.apply(admitted)
+        assert (path / "new/file").read_text() in {"H\n", "C\n"}
+        actual_index = (dependency.admin / "index").read_bytes()
+        with pytest.raises(ApplicationHold, match="raw/index|partial"):
+            NativeApplication(path, admin, before, after, runner=run_git,
+                              retention=repo, admitted=admitted).apply(admitted)
+        assert (dependency.admin / "index").read_bytes() == actual_index
+    finally:
+        if (path / "new/locked").exists():
+            (path / "new/locked").chmod(0o755)
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_added_nested_closure_survives_retirement_and_packages_exact_target(
+    added_dependency, tmp_path, replay,
+):
+    from tools import ticket_source
+
+    repo, path, admin, before, _after, _old, git = added_dependency
+    new = repo / "new"
+    git(new, "config", "user.name", "Nested Addition")
+    git(new, "config", "user.email", "nested@example.test")
+    git(new, "submodule", "add", str(tmp_path / "sub"), "inner")
+    git(new, "commit", "-am", "add recursive dependency")
+    git(repo, "add", "new")
+    git(repo, "commit", "-m", "recursive target")
+    after = git(repo, "rev-parse", "HEAD").stdout.strip()
+    class ProcessLoss(Exception):
+        pass
+
+    def interrupt(directory, *args, **kwargs):
+        result = run_git(directory, *args, **kwargs)
+        if (replay and "read-tree" in args and "-u" in args
+                and f"--work-tree={path / 'new/inner'}" in args):
+            raise ProcessLoss()
+        return result
+
+    application = NativeApplication(path, admin, before, after, runner=interrupt,
+                                    retention=repo)
+    admitted = application.identity()
+    assert {fact.path for fact in admitted.dependencies} >= {"new", "new/inner"}
+    if replay:
+        with pytest.raises(ProcessLoss):
+            application.apply(admitted)
+        application = NativeApplication(path, admin, before, after, runner=run_git,
+                                        retention=repo, admitted=admitted)
+    application.apply(admitted)
+    assert application.state() == "after"
+    assert (path / "new/inner/file").read_text() == "C\n"
+    git(repo, "worktree", "remove", "--force", str(path))
+    assert not admin.exists()
+    git(repo, "reflog", "expire", "--expire=now", "--all")
+    git(repo, "gc", "--prune=now")
+    for fact in admitted.dependencies:
+        if fact.effect != "remove":
+            assert git(repo, "rev-parse",
+                       f"refs/devlegate/dependencies/{fact.after}").stdout.strip() == (
+                fact.after
+            )
+    target = tmp_path / "historical-target"
+    ticket_source.clone_at(repo, target, after)
+    ticket_source.prepare_submodules(repo, target, after, live=False)
+    assert (target / "new/inner/file").read_text() == "C\n"
+
+
+@pytest.mark.parametrize("added_dependency", ["rename", "rename-changed"],
+                         indirect=True)
+def test_rename_reopens_after_worktree_config_before_attachment(added_dependency):
+    repo, path, admin, before, after, _old, _git = added_dependency
+    calls = []
+
+    class ProcessLoss(Exception):
+        pass
+
+    def runner(directory, *args, **kwargs):
+        calls.append(args)
+        result = run_git(directory, *args, **kwargs)
+        if args[-3:] == ("config", "core.worktree", str(path / "new")):
+            raise ProcessLoss()
+        return result
+
+    application = NativeApplication(path, admin, before, after, runner=runner,
+                                    retention=repo)
+    admitted = application.identity()
+    with pytest.raises(ProcessLoss):
+        application.apply(admitted)
+    assert not (path / "new/.git").exists()
+    # The acknowledged native config value is observed, not written again.
+    resumed = NativeApplication(path, admin, before, after, runner=runner,
+                                retention=repo, admitted=admitted)
+    resumed.apply(admitted)
+    assert resumed.state() == "after"
+    assert sum(args[-3:] == ("config", "core.worktree", str(path / "new"))
+               for args in calls) == 1
