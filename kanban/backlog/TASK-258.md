@@ -1,11 +1,12 @@
 ---
 "type": "devlegate.ticket"
 "title": "Eliminate standalone filesystem persistence of operational facts"
+"depends_on": ["TASK-265"]
 ---
 
 ## Milestone
 
-Mandatory post-audit architecture conformance. BACKLOG only; explicitly rebaseline and scope after G5 workspace/checkpoint/reconciliation replacement is integrated. Do not repair mechanisms that G5 will retire. No automatic promotion.
+Mandatory post-audit architecture conformance. BACKLOG umbrella and final remaining-scope/closure assignment after the separately admitted first implementation slice TASK-265. No automatic promotion. G5 is integrated at product 6a73d2c92fa174109ed94f7708cabbafcea98c84. Do not repeat TASK-265 or retired formation/installation journals. Rebaseline remaining families after its integrated inventory and decide additional bounded slices before admission.
 
 ## Goal
 
@@ -33,3 +34,7 @@ The immutable candidate publication replacement removes publication intent/resul
 - For each retained effect contract whose persistence changes, exercise real intent-before-effect and interruption before/after effect and before settlement; recover from committed facts and current observations, refusing foreign/unknown outcomes without losing WIP or repeating unauthorized effects.
 - Verify ordinary launch/checkpoint/publication, continuation/transfer and terminal cleanup paths affected by the replacement do not create or read retired metadata families. Retain independently required source reachability and exact committed evidence.
 - Verify untrusted worker/process handoff cannot mutate owner authority and supported restart/read-only inspection remains truthful. Test actual relational constraints and transaction rollback where changed; retain distinct meaningful safety regressions, remove obsolete format-only tests.
+
+## Post-G5 scoping — 2026-12-21
+
+TASK-265 is the first bounded slice, replacing only worker operation journal authority (worker intent/result, retirement, stall and duplicate launch admission) and mapping remaining families. Actual source inspection also confirms pin intent/local/remote receipt families in abandonment_refs.py and scratch transfer intent/release in implementation_transfer.py; those remain implementation obligations subject to actual post-slice inventory. Prompt payload/manifest, logs, containment handshake, Git resources and other genuine content/transport are to be classified, not blindly moved. Checkpoint/formation and native installation facts are already relational; do not redo them. No claim of completed TASK-258 until every remaining justified/removed fact is accounted for and the applicable substitutions integrated. The parent stays in backlog until that scope decision.
