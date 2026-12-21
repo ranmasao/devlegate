@@ -92,6 +92,40 @@ def dependency_administrations(path, admin, source, facts, *, runner, target=Non
     return slots
 
 
+def dependency_url(git, commit, path, object_id, *, parent_url, runner):
+    """Use the immutable mapping and Git's own relative submodule URL rules.
+
+    Relative resolution uses an empty policy repository, never the operator's
+    index/config or a checkout of the product. No transport is enabled here.
+    """
+    name = dependency_name(git, commit, path)
+    result = git("config", "--blob", f"{commit}:.gitmodules", "--null",
+                 "--get-all", f"submodule.{name}.url", check=False)
+    values = result.stdout.split("\0")
+    if result.returncode or len(values) != 2 or not values[0] or values[1]:
+        raise ApplicationHold(f"immutable dependency URL unavailable at {path!r}")
+    url = values[0]
+    if url.startswith(("-", "!")):
+        raise ApplicationHold(f"unsafe immutable dependency URL at {path!r}")
+    if not url.startswith(("./", "../")):
+        return url
+    if not parent_url:
+        raise ApplicationHold(f"relative dependency URL has no parent origin at {path!r}")
+    with tempfile.TemporaryDirectory(prefix="dependency-url-") as temporary:
+        policy = Path(temporary)
+        runner(policy, "-c", "init.templateDir=", "init")
+        runner(policy, "config", "remote.origin.url", parent_url)
+        runner(policy, "config", "-f", ".gitmodules", f"submodule.{name}.path", path)
+        runner(policy, "config", "-f", ".gitmodules", f"submodule.{name}.url", url)
+        runner(policy, "update-index", "--add", "--cacheinfo",
+               f"160000,{object_id},{path}")
+        result = runner(policy, "--literal-pathspecs", "submodule", "init", "--",
+                        path, check=False)
+        if result.returncode:
+            raise ApplicationHold(f"cannot resolve immutable dependency URL at {path!r}")
+        return runner(policy, "config", "--get", f"submodule.{name}.url").stdout.strip()
+
+
 def require_removed_dependency(path, admin, fact, *, runner):
     """Read-only exact empty-index/detached-H cut for explicit disposition.
 
@@ -149,7 +183,7 @@ def dependency_sources(repo, commit, sources, *, runner):
         yield relative, fields[2], children
 
 
-def retain_dependency_root(repo, object_id, sources, *, runner, retained):
+def retain_dependency_root(repo, object_id, sources, *, runner, retained, origin=None):
     """Independent native object roots, without working copies or new authority."""
     if object_id in retained:
         return
@@ -165,6 +199,17 @@ def retain_dependency_root(repo, object_id, sources, *, runner, retained):
         source = next((source for source in sources if source.is_dir() and not runner(
             source, "cat-file", "-e", f"{object_id}^{{commit}}", check=False,
         ).returncode), None)
+        if source is None:
+            if origin is not None:
+                result = runner(repo, "fetch", "--no-tags", "--no-write-fetch-head",
+                                "--no-recurse-submodules", "--", origin, object_id,
+                                check=False)
+                if result.returncode:
+                    raise ApplicationHold(
+                        f"exact dependency object {object_id} unavailable from immutable "
+                        "origin under current transport policy; preserve checkout"
+                    )
+                source = repo
         if source is None:
             attempted = set()
             for candidate in sources:
@@ -186,16 +231,21 @@ def retain_dependency_root(repo, object_id, sources, *, runner, retained):
         if source is None:
             raise ApplicationHold(f"exact dependency object {object_id} unavailable; "
                                   "preserve checkout and supply the admitted object")
-        runner(repo, "fetch", "--no-tags", "--no-write-fetch-head",
-               "--no-recurse-submodules", str(source), object_id)
+        if source != repo:
+            runner(repo, "fetch", "--no-tags", "--no-write-fetch-head",
+                   "--no-recurse-submodules", str(source), object_id)
     if current is None:
         runner(repo, "update-ref", "--no-deref", ref, object_id, "0" * 40)
     retained.add(object_id)
-    for _path, child, candidates in dependency_sources(
+    for path, child, candidates in dependency_sources(
         repo, object_id, sources, runner=runner,
     ):
+        child_origin = dependency_url(
+            lambda *args, **kwargs: runner(repo, *args, **kwargs), object_id,
+            path, child, parent_url=origin, runner=runner,
+        ) if origin is not None else None
         retain_dependency_root(repo, child, candidates, runner=runner,
-                               retained=retained)
+                               retained=retained, origin=child_origin)
 
 
 def retain_workspace_dependencies(repo, path, head, *, runner):
@@ -210,8 +260,9 @@ def retain_workspace_dependencies(repo, path, head, *, runner):
 class NativeApplication:
     def __init__(self, path: Path, admin: Path, before: str, after: str, *, runner,
                  retention: Path | None = None, product: Path | None = None,
-                 retained: set[str] | None = None,
-                 admitted: ApplicationIdentity | None = None):
+                  retained: set[str] | None = None,
+                  admitted: ApplicationIdentity | None = None,
+                  origin: str | None = None, reused=None, relocated_to=None):
         self.path, self.admin = path, admin
         self.before, self.after, self.runner = before, after, runner
         self.filemode = True
@@ -219,6 +270,7 @@ class NativeApplication:
         self.retention = retention or path
         self.product = product or self.retention
         self.retained = set() if retained is None else retained
+        self.origin = origin
         self.dependencies: dict[str, NativeApplication] = {}
         self.removals: set[str] = set()
         self.additions: set[str] = set()
@@ -319,7 +371,12 @@ class NativeApplication:
                                if relative in self.removals and
                                self._module_name(before, relative) == module_name),
                               None)
-                self._retain_dependency(self.product / name, new.object_id, name)
+                if reused is None and _EMPTY_TREE == before and hasattr(self, "reused"):
+                    reused = (self.reused.dependencies.get(name)
+                              if self.reused else None)
+                origin = self._dependency_url(after, name, new.object_id)
+                self._retain_dependency(self.product / name, new.object_id, name,
+                                        origin=origin)
                 facts = () if admitted is None else tuple(DependencyIdentity(
                     fact.path.removeprefix(name + "/"), fact.before, fact.after,
                     fact.policy, fact.effect,
@@ -332,6 +389,7 @@ class NativeApplication:
                     product=self.product / name, retained=self.retained,
                     admitted=ApplicationIdentity(policy, facts) if policy else None,
                     reused=reused,
+                    origin=origin,
                 )
                 continue
             if not removing and old.mode != new.mode:
@@ -374,16 +432,19 @@ class NativeApplication:
                    for name in ("index.lock", "HEAD.lock", "config.lock")):
                 raise ApplicationHold(f"dependency {name!r} administration is locked")
             nested_runner = self._dependency_runner(nested, nested_admin)
+            destination = None
             if removing and not (nested / ".git").exists():
                 destinations = [relative for relative, entry in self.new.items()
                                 if relative not in self.old and entry.mode == "160000"
                                 and self._module_name(after, relative) == old_name]
-                if (admitted is not None and len(destinations) == 1
-                        and (self.path / destinations[0] / ".git").is_file()):
+                destination = (self.path / destinations[0] if len(destinations) == 1
+                               else relocated_to / name if relocated_to else None)
+                if (admitted is not None and destination is not None
+                        and (destination / ".git").is_file()):
                     if nested.exists() and any(nested.iterdir()):
                         raise ApplicationHold("relocated dependency source is occupied")
                     NativeAddition._require_attachment(
-                        self.path / destinations[0], nested_admin, self.runner,
+                        destination, nested_admin, self.runner,
                     )
                     self.relocated.add(name)
                 else:
@@ -413,6 +474,9 @@ class NativeApplication:
                 nested, nested_admin, old.object_id, new.object_id,
                 runner=nested_runner, retention=self.retention,
                 product=self.product / name, retained=self.retained,
+                origin=self._dependency_url(before if removing else after, name,
+                                            old.object_id if removing else new.object_id),
+                relocated_to=destination,
                 admitted=(ApplicationIdentity(
                     next(fact.policy for fact in admitted.dependencies
                          if fact.path == name),
@@ -476,7 +540,17 @@ class NativeApplication:
     def _module_name(self, commit: str, path: str, *, git=None) -> str:
         return dependency_name(git or self.git, commit, path)
 
-    def _retain_dependency(self, nested: Path, object_id: str, name: str) -> None:
+    def _dependency_url(self, commit, name, object_id):
+        if self.origin is None:
+            remote = self.runner(self.product, "remote", "get-url", "origin",
+                                 check=False)
+            self.origin = (remote.stdout.strip() if not remote.returncode
+                           else str(self.product.resolve()))
+        return dependency_url(self.git, commit, name, object_id,
+                              parent_url=self.origin, runner=self.runner)
+
+    def _retain_dependency(self, nested: Path, object_id: str, name: str, *,
+                           origin=None) -> None:
         """Native independent object roots survive nested admin retirement.
 
         These refs grant no candidate, workspace or deletion authority. The outer
@@ -488,7 +562,10 @@ class NativeApplication:
         if product != nested and (product / ".git").is_file():
             sources.append(product)
         retain_dependency_root(self.retention, object_id, sources, runner=self.runner,
-                               retained=self.retained)
+                               retained=self.retained,
+                               origin=origin or self._dependency_url(
+                                   self.before if name in self.removals else self.after,
+                                   name, object_id))
         if nested.is_dir() and (nested / ".git").is_file() and self.runner(
             nested, "cat-file", "-e", f"{object_id}^{{commit}}",
                        check=False).returncode:
@@ -849,18 +926,19 @@ class NativeApplication:
         # The outer C index is exact. Each affected dependency independently
         # proves an admitted H/C or resumable native cut, never status alone.
         # Check outer raw entries using the currently proved nested HEADs.
-        with self._conversion(self.after) as conversion:
+        with (self._conversion(self.after) as conversion,
+              self._conversion(self.before) as old_conversion):
             # Nested partial cuts were proved above; _raw must not demand final
             # nested bytes against a still-old detached HEAD here.
-            return self._material_without_dependencies(conversion)
+            return self._material_without_dependencies(conversion, old_conversion)
 
-    def _material_without_dependencies(self, conversion) -> bool:
+    def _material_without_dependencies(self, conversion, old_conversion=None) -> bool:
         saved_old, saved_new, saved_names = self.old, self.new, self.names
         try:
             self.names = [n for n in self.names if n not in self.dependencies]
             self.old = {n: e for n, e in self.old.items() if n not in self.dependencies}
             self.new = {n: e for n, e in self.new.items() if n not in self.dependencies}
-            return self._material(self.after, conversion)
+            return self._material(self.after, conversion, old_conversion)
         finally:
             self.old, self.new, self.names = saved_old, saved_new, saved_names
 
@@ -959,7 +1037,7 @@ class NativeAddition(NativeApplication):
     """
 
     def __init__(self, path, admin, after, *, runner, retention, product, retained,
-                 admitted, reused=None):
+                 admitted, reused=None, origin=None):
         self.destination = admin
         self.reused = reused
         self.original_runner = runner
@@ -1018,7 +1096,7 @@ class NativeAddition(NativeApplication):
 
         super().__init__(path, admin, _EMPTY_TREE, after, runner=route,
                          retention=retention, product=product, retained=retained,
-                         admitted=admitted)
+                         admitted=admitted, origin=origin)
 
     @staticmethod
     def _require_attachment(path, admin, runner):
@@ -1104,6 +1182,8 @@ class NativeAddition(NativeApplication):
                     self.retention, "-c", "init.templateDir=", "init",
                     "--separate-git-dir", str(self.destination), str(self.path),
                 )
+                self.git("config", "core.worktree", str(self.path))
+                self.git("config", "remote.origin.url", self.origin)
                 self.git("fetch", "--no-tags", "--no-write-fetch-head",
                          "--no-recurse-submodules", str(self.retention), self.after)
                 self.git("read-tree", "--empty")

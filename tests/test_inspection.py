@@ -1637,7 +1637,7 @@ def test_independent_execution_rework_prompt_exact_prior_review(
         # Select the actual bounded-runner command from the successful proof.
         # The generation admission is the last matching tree read before prompt
         # validation; lifecycle reads of that same ticket must remain available.
-        targets = [args for args in calls if args[0] == command
+        targets = [args for args in calls if command in args[:2]
                    and admission in args and args[-1] == target_path]
         assert targets
         target = targets[-1]
