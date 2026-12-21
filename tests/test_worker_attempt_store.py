@@ -38,6 +38,7 @@ from devlegate.worker_attempt import (
 from devlegate.worker_supervisor import (
     WorkerProcessIdentity,
     _capture_worker_identity,
+    _run_opencode,
     observe_worker_identity,
 )
 from tests.test_resource_authorization_store import (
@@ -379,13 +380,14 @@ def test_real_spawn_failure_is_retired_before_distinct_same_execution_retry(
         try:
             command = [sys.executable, "-c", "pass"]
             if number == 1:
-                with pytest.raises(FileNotFoundError):
-                    boundary.spawn(command, cwd=tmp_path / "absent",
-                                   start_new_session=True)
-                assert boundary.wait_empty(1)
-                assert provider.observe_bound(launch, boundary.directory_identity) == (
-                    "absent"
+                result = _run_opencode(
+                    command, "", cwd=tmp_path / "absent", containment=boundary,
+                    execution_id=subject.execution_id, show_worker_output=False,
                 )
+                assert not result.process_started
+                assert result.worker_group_retired
+                assert result.transport_error
+                assert provider.observe(launch["containment"]) == "absent"
                 failed = transition(
                     connection, current, WorkerAttemptState.LAUNCH_FAILED,
                     store.observe()[1],
@@ -404,11 +406,13 @@ def test_real_spawn_failure_is_retired_before_distinct_same_execution_retry(
                 assert read_attempt(connection, subject.execution_id, 1) == failed
                 assert read_attempt(connection, subject.execution_id, 2) == fast
         finally:
-            boundary.force_terminate()
+            if provider.observe(launch["containment"]) != "absent":
+                boundary.force_terminate()
             if process is not None:
                 process.wait(timeout=5)
-            assert boundary.wait_empty(5)
-            boundary.destroy()
+            if boundary.path.exists():
+                assert boundary.wait_empty(5)
+                boundary.destroy()
         previous_launch = launch_id
 
 

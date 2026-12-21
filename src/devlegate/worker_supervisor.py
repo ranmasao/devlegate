@@ -33,6 +33,7 @@ from devlegate.evidence_worker import (
 from devlegate.execution_containment import (
     ContainmentError,
     ContainmentProvider,
+    ContainmentSpawnRejected,
     default_containment_provider,
 )
 from devlegate.execution_workspace import ExecutionWorkspace
@@ -406,13 +407,21 @@ def _run_opencode(
                 start_new_session=True,
             )
     except (OSError, ContainmentError) as error:
-        if containment is not None:
+        retired = False
+        detail = f"execution containment failed: {error}"
+        if containment is not None and isinstance(error, ContainmentSpawnRejected):
             try:
+                # Missing PID/return acknowledgement is not proof of no launch.
+                # Only a trusted, definitively rejected spawn plus independent
+                # retirement of this exact boundary permits a launch retry.
+                if containment.wait_empty(WORKER_TERMINATION_TIMEOUT) is not True:
+                    raise ContainmentError("rejected spawn boundary is not proved empty")
                 containment.destroy()
-            except (ContainmentError, OSError):
-                pass
+                retired = True
+            except (ContainmentError, OSError) as retirement_error:
+                detail += f"; retirement is unproven: {retirement_error}"
         return OpenCodeRunResult(
-            -1, f"execution containment failed: {error}", None, False, False
+            -1, detail, None, retired, False
         )
     if activity is not None:
         activity.start()
@@ -1161,7 +1170,9 @@ export default tool({
                 )
             return WorkerRunResult(
                 -1, str(error), None, None,
-                worker_group_retired=not worker_started,
+                # create() can fail on a populated or foreign allocation. A
+                # local callback not having run does not establish retirement.
+                worker_group_retired=False,
                 process_started=worker_started,
             )
         finally:

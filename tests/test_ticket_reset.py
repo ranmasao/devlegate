@@ -20,7 +20,11 @@ from runtime_helpers import run_test_iteration
 from test_clean_preview import owner as owner  # noqa: F401
 
 from devlegate.blackboard_store import BlackboardStore
-from devlegate.execution_containment import DurableDeterministicContainmentProvider
+from devlegate.execution_containment import (
+    DurableDeterministicContainmentProvider,
+    LinuxCgroupContainmentProvider,
+    probe_containment,
+)
 from devlegate.execution_result import ExecutionReportStore, build_execution_report
 from devlegate.execution_workspace import ExecutionWorkspaceError
 from devlegate.inspection import inspect_object
@@ -31,6 +35,7 @@ from devlegate.ticket_reset import admit, advance, validate
 from devlegate.tickets import TicketError
 from devlegate.worker_egress import WorkerClaim, WorkerRunResult
 from devlegate.worker_supervisor import (
+    WorkerSupervisor,
     _capture_worker_identity,
     _linux_boot_id,
     _linux_process_start_time,
@@ -650,16 +655,48 @@ def test_dirty_submodule_discard_requires_proved_administration(
     assert admit(owner, "T-1")["status"] == "blocked"
 
 
-def test_reset_launch_failure_retries_pending_fresh_admission(owner, monkeypatch):
+def test_reset_launch_failure_retries_pending_fresh_admission(owner, monkeypatch, tmp_path):
     import devlegate.ticket_reset as reset
 
+    capability = probe_containment()
+    if not capability.usable:
+        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
+    worker = tmp_path / "reset-worker"
+    launches = tmp_path / "launches"
+    worker.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        "assert sys.stdin.read()\n"
+        f"with pathlib.Path({str(launches)!r}).open('a') as log: log.write('started\\n')\n"
+        "pathlib.Path('fast-exit').write_text('new contribution\\n')\n"
+        "claim = dict(outcome='completed', summary='fast', remaining=[], questions=[])\n"
+        "print(json.dumps(dict(type='tool_use', part=dict(type='tool', "
+        "tool='devlegate_report', state=dict(status='completed', input=claim)))))\n"
+    )
+    worker.chmod(0o755)
+    owner.env_file.write_text(owner.env_file.read_text() + f"\nOPENCODE_BIN={worker}\n")
     entries = []
     monkeypatch.setattr(reset, "service_log", entries.append)
     admit(owner, "T-1")
     advance(owner)
-    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: WorkerRunResult(
-        -1, "launch failed", None, None, process_started=False,
-    ))
+
+    class RejectedSpawnProvider(LinuxCgroupContainmentProvider):
+        def create(self, execution_id):
+            boundary = super().create(execution_id)
+            spawn = boundary.spawn
+
+            def reject(command, **kwargs):
+                # Exercise a real Popen initialization failure, followed by the
+                # supervisor's exact kernel emptiness and destruction proof.
+                return spawn(command, **{**kwargs, "cwd": worker.parent / "missing"})
+
+            boundary.spawn = reject
+            return boundary
+
+    owner._workers.containment_provider = RejectedSpawnProvider()
+    monkeypatch.setattr(
+        owner._workers, "run", WorkerSupervisor.run.__get__(owner._workers),
+    )
     assert run_test_iteration(owner) == 0
     assert owner._state["phase"] == "agent_pending"
     assert admit(owner, "T-1")["status"] == "blocked"
@@ -671,18 +708,20 @@ def test_reset_launch_failure_retries_pending_fresh_admission(owner, monkeypatch
     restored = Devlegate(owner.env_file)
     assert admit(restored, "T-1") == admit(owner, "T-1")
 
-    def fast_exit(workspace, _prompt, **kwargs):
-        assert kwargs["execution_id"] == pending_id
-        assert restored._state["ticket_reset"] == pending
-        assert restored._workers.opencode_model == pending["fresh_configuration"][
-            "opencode_model"
-        ]
-        (workspace.path / "fast-exit").write_text("new contribution\n")
-        # A started-and-retired lifetime, with no identity callback.
-        return WorkerRunResult(0, None, WorkerClaim("completed", "fast", (), ()), None)
-
-    monkeypatch.setattr(restored._workers, "run", fast_exit)
     assert run_test_iteration(restored) == 0
+    assert restored._state["execution_id"] == pending_id
+    assert restored._workers.opencode_model == pending["fresh_configuration"][
+        "opencode_model"
+    ]
+    [report] = [report for report in
+                ExecutionReportStore(restored.control_worktree).list("T-1")
+                if report.execution_id == pending_id]
+    assert report.result.process_started
+    assert report.result.claim.summary == "fast"
+    assert launches.read_text().splitlines() == ["started"]
+    assert git(restored.repo, "show", f"{report.workspace_head}:fast-exit").stdout == (
+        "new contribution\n"
+    )
     assert restored._state["ticket_reset"] == {
         **pending, "status": "started", "blocker": None,
     }

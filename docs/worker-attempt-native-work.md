@@ -9,6 +9,28 @@ primitives. Tests install them explicitly alongside the existing fresh schema.
 The worker JSON protocol and `execution_worker_admission` remain live. There is
 no migration, old-file adapter, or external-data cleanup.
 
+The live supervisor now distinguishes a definitively rejected `Popen` from an
+unknown spawn acknowledgement. `ExecutionContainment.spawn` raises
+`ContainmentSpawnRejected` only when `Popen` raises an OS initialization error
+after reaping its child. `_run_opencode` additionally observes the exact boundary
+empty and destroys it before returning a retryable, not-started retired result.
+An ordinary provider error cannot authorize boundary destruction or a retry;
+`WorkerSupervisor.run` no longer treats a missing started callback as retirement
+proof after allocation failure. A joiner that started and then failed workload
+exec remains a started lifetime, even without captured process identity.
+
+These are live process-proof corrections needed by the native `launch-failed`
+transition, **not the owner persistence switch**. The store still does not install
+the staged tables, and no worker file mechanism has been removed. The RESET
+failure/reopen/retry regression now uses the real supervisor, a real rejected
+`Popen`, kernel cgroup retirement and a real reporting worker rather than mocked
+retirement booleans. It proves one workload launch under the same execution after
+reopen and checks its report and Git contribution. Real cgroup tests additionally
+cover a populated rejected-spawn boundary and a started joiner exec failure;
+durable test-provider processes cover lost spawn acknowledgement and foreign
+allocation without inferred retirement. Real cgroup tests skip explicitly on
+hosts without delegation.
+
 Do not install the new schema or switch just the launch writer: every retained
 reader and the runtime worker projection must switch at the same boundary.
 The staged model does not itself enforce the existing execution-admission,
@@ -129,8 +151,8 @@ authorized by the present worker slice.
 ## Measurement boundary
 
 No production mechanism has been eliminated yet: the new module is unimported
-by live launch/inspection code. Production filesystem discovery, serialization,
-fsync, Git and SQL costs therefore have **no implemented delta**. The new tests
+by live launch/inspection code. Production worker-journal discovery, serialization,
+fsync, Git and SQL costs therefore have **no implemented persistence delta**. The new tests
 add native table/trigger installation and real process/SQLite-cut coverage; the
 fixture schema installation is test-only overhead.
 
@@ -142,3 +164,10 @@ file/directory fsync, Git reads/mutations, SQL connections/statements/affected
 rows/schema validation and elapsed time. Report startup/background/test costs
 separately. Do not label structural source counts or these staged SQL tests as
 measured live performance improvement.
+
+The rejected-spawn correction adds a bounded native emptiness observation before
+destruction on a definitively rejected launch. Unknown provider failures now
+preserve the boundary instead of attempting destruction. Ordinary launch/return
+has no added observation from this correction. These are structural effect
+differences, not the required comparable launch/retry/recovery measurements;
+those measurements remain outstanding with the live persistence replacement.
