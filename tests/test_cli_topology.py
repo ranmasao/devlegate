@@ -1529,7 +1529,9 @@ def test_real_service_live_watchdog_retires_before_resuming(
             elif restart_at == "foreign-containment":
                 _kill_worker_identity(classified["worker_identity"])
                 root = service.registry_home / "containment"
-                pid_file = root / f"execution-{classified['execution_id']}.pid"
+                containment_id = classified["worker_identity"]["containment_id"]
+                launch_id = containment_id.removeprefix("deterministic:")
+                pid_file = root / f"execution-{launch_id}.pid"
                 pid_file.rename(pid_file.with_suffix(".original"))
                 pid_file.write_text(str(sentinel.pid))
             elif restart_at == "foreign-root":

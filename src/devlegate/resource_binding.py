@@ -704,7 +704,7 @@ class ResourceBinding:
                     local_proved=True,
                 ) from error
 
-    def begin_operation(self, operation: str, details: dict[str, object]) -> None:
+    def begin_operation(self, operation: str, details: dict[str, object]) -> str:
         """Reserve a unique stage; never reuse or overwrite an uncertain attempt."""
         self.require_current()
         if operation not in _OPERATIONS:
@@ -738,6 +738,27 @@ class ResourceBinding:
             "execution_id": self.intent["execution_id"],
             "sequence": sequence, "operation": operation,
         })
+        return self.worker_launch_key({
+            "execution_id": self.intent["execution_id"],
+            "generation": self.intent["generation"], "sequence": sequence,
+        })
+
+    def worker_launch_key(self, worker: dict[str, object]) -> str:
+        """Name this exact launch, independently of its execution's other tries.
+
+        TODO: use the native attempt's immutable launch_id when the coherent
+        owner/reader switch retires this journal; do not retain this derivation.
+        """
+        if (
+            worker.get("execution_id") != self.intent["execution_id"]
+            or worker.get("generation") != self.intent["generation"]
+            or type(worker.get("sequence")) is not int
+            or worker["sequence"] < 1
+        ):
+            raise ExecutionWorkspaceError("worker launch subject differs from binding")
+        return hashlib.sha256(
+            f"{worker['execution_id']}:{worker['sequence']}".encode("ascii")
+        ).hexdigest()[:32]
 
     def finish_operation(self, operation: str, details: dict[str, object]) -> None:
         self.require_current()

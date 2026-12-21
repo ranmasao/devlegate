@@ -7,20 +7,23 @@ import sys
 import threading
 import time
 import uuid
+from dataclasses import replace
 
 import pytest
 
-from devlegate.execution_workspace import ExecutionWorkspace
 from devlegate.execution_containment import (
     ContainmentError,
     DurableDeterministicContainmentProvider,
     LinuxCgroupContainmentProvider,
     probe_containment,
 )
+from devlegate.execution_workspace import ExecutionWorkspace
 from devlegate.worker_egress import OpenCodeRunResult
 from devlegate.worker_supervisor import (
     WorkerAdmissionClosed,
+    WorkerSupervisionError,
     WorkerSupervisor,
+    _capture_worker_identity,
     _run_opencode,
     _wait_process,
     worker_environment,
@@ -158,6 +161,11 @@ def test_supervisor_tracks_live_execution_ownership(tmp_path, monkeypatch):
     assert supervisor.active_count == 1
     assert supervisor.owns("execution-1")
     assert not supervisor.owns("other-execution")
+    with pytest.raises(WorkerSupervisionError, match="already owns"):
+        supervisor.run(
+            workspace, "prompt", execution_id="execution-1", launch_id="another-try",
+        )
+    assert supervisor.active_count == 1
     release.set()
     thread.join(5)
     assert not thread.is_alive()
@@ -312,6 +320,50 @@ def test_real_rejected_spawn_requires_exact_empty_containment_before_retry(tmp_p
         assert not boundary.path.exists()
     finally:
         if boundary.path.exists():
+            assert boundary.wait_empty(5)
+            boundary.destroy()
+
+
+def test_real_retirement_binds_launch_key_and_captured_process_birth(tmp_path):
+    capability = probe_containment()
+    if not capability.usable:
+        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
+    provider = LinuxCgroupContainmentProvider()
+    launch_id = uuid.uuid4().hex
+    execution_id = uuid.uuid4().hex
+    launch = provider.launch_evidence(launch_id)
+    boundary = provider.create(launch_id)
+    ready = tmp_path / "joined"
+    process = boundary.spawn(
+        [sys.executable, "-c",
+         "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(60)",
+         str(ready)], start_new_session=True,
+    )
+    supervisor = WorkerSupervisor("unused", "model", "", containment_provider=provider)
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        identity = _capture_worker_identity(process, execution_id, boundary.identity)
+        with pytest.raises(ContainmentError, match="live or uncertain"):
+            supervisor.retire(
+                replace(identity, start_time=identity.start_time + 1),
+                launch_id=launch_id, evidence=launch,
+            )
+        assert process.poll() is None
+        with pytest.raises(ContainmentError, match="root or boot identity changed"):
+            supervisor.retire(identity, launch_id=uuid.uuid4().hex, evidence=launch)
+        assert process.poll() is None
+        supervisor.retire(identity, launch_id=launch_id, evidence=launch)
+        assert process.wait(timeout=5) is not None
+        assert provider.observe(identity.containment_id) == "absent"
+        assert not boundary.path.exists()
+        assert identity.execution_id == execution_id
+    finally:
+        if boundary.path.exists():
+            boundary.force_terminate()
+            process.wait(timeout=5)
             assert boundary.wait_empty(5)
             boundary.destroy()
 

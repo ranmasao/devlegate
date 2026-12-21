@@ -655,7 +655,9 @@ def test_dirty_submodule_discard_requires_proved_administration(
     assert admit(owner, "T-1")["status"] == "blocked"
 
 
-def test_reset_launch_failure_retries_pending_fresh_admission(owner, monkeypatch, tmp_path):
+def test_reset_launch_failure_retries_pending_fresh_admission(
+    owner, monkeypatch, tmp_path,
+):
     import devlegate.ticket_reset as reset
 
     capability = probe_containment()
@@ -667,9 +669,11 @@ def test_reset_launch_failure_retries_pending_fresh_admission(owner, monkeypatch
         f"#!{sys.executable}\n"
         "import json, pathlib, sys\n"
         "assert sys.stdin.read()\n"
-        f"with pathlib.Path({str(launches)!r}).open('a') as log: log.write('started\\n')\n"
+        f"with pathlib.Path({str(launches)!r}).open('a') as log:\n"
+        "    log.write('started\\n')\n"
         "pathlib.Path('fast-exit').write_text('new contribution\\n')\n"
-        "claim = dict(outcome='completed', summary='fast', remaining=[], questions=[])\n"
+        "claim = dict(outcome='completed', summary='fast', "
+        "remaining=[], questions=[])\n"
         "print(json.dumps(dict(type='tool_use', part=dict(type='tool', "
         "tool='devlegate_report', state=dict(status='completed', input=claim)))))\n"
     )
@@ -680,9 +684,12 @@ def test_reset_launch_failure_retries_pending_fresh_admission(owner, monkeypatch
     admit(owner, "T-1")
     advance(owner)
 
+    allocations = []
+
     class RejectedSpawnProvider(LinuxCgroupContainmentProvider):
         def create(self, execution_id):
             boundary = super().create(execution_id)
+            allocations.append((execution_id, boundary.identity))
             spawn = boundary.spawn
 
             def reject(command, **kwargs):
@@ -708,6 +715,14 @@ def test_reset_launch_failure_retries_pending_fresh_admission(owner, monkeypatch
     restored = Devlegate(owner.env_file)
     assert admit(restored, "T-1") == admit(owner, "T-1")
 
+    class ObservedProvider(LinuxCgroupContainmentProvider):
+        def create(self, launch_id):
+            boundary = super().create(launch_id)
+            allocations.append((launch_id, boundary.identity))
+            return boundary
+
+    restored._workers.containment_provider = ObservedProvider()
+
     assert run_test_iteration(restored) == 0
     assert restored._state["execution_id"] == pending_id
     assert restored._workers.opencode_model == pending["fresh_configuration"][
@@ -719,6 +734,11 @@ def test_reset_launch_failure_retries_pending_fresh_admission(owner, monkeypatch
     assert report.result.process_started
     assert report.result.claim.summary == "fast"
     assert launches.read_text().splitlines() == ["started"]
+    assert len(allocations) == 2
+    assert allocations[0][0] != allocations[1][0]
+    assert all(launch_id != pending_id for launch_id, _ in allocations)
+    assert all(LinuxCgroupContainmentProvider().observe(identity) == "absent"
+               for _, identity in allocations)
     assert git(restored.repo, "show", f"{report.workspace_head}:fast-exit").stdout == (
         "new contribution\n"
     )
@@ -925,7 +945,7 @@ def test_worker_retirement_refusal_is_independent_of_reset_history(
                 [sys.executable, "-c", "import sys; sys.stdin.read()"], prompt,
                 execution_id=execution_id,
                 worker_identity_handler=record_identity,
-                containment=provider.create(execution_id),
+                containment=provider.create(kwargs["launch_id"]),
             )
             assert result.worker_group_retired
             # Lose the supervisor's proof. Restart can independently observe
@@ -945,7 +965,8 @@ def test_worker_retirement_refusal_is_independent_of_reset_history(
         identity = state["worker_identity"]
         binding = owner._execution_generation_binding()
         assert identity == binding.operation_receipt("worker")["identity"]
-        assert identity["containment_id"] == f"deterministic:{runs[-1]}"
+        launch_id = binding.worker_launch_key(binding.operation_receipt("worker"))
+        assert identity["containment_id"] == f"deterministic:{launch_id}"
         with pytest.raises(UnprovenResource):
             binding.require_worker_retirement()
         assert binding.manager.path.exists()
@@ -1132,7 +1153,7 @@ def test_restart_during_cancellation_retires_live_managed_group(tmp_path, monkey
         (workspace.path / "README.md").write_text("interrupted dirty source\n")
         (workspace.path / "new-source.py").write_text("interrupted new source\n")
         execution_id = kwargs["execution_id"]
-        boundary = provider.create(execution_id)
+        boundary = provider.create(kwargs["launch_id"])
         script = (
             "import pathlib,signal,subprocess,sys,time; "
             "signal.signal(signal.SIGTERM, signal.SIG_IGN); "

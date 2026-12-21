@@ -1009,7 +1009,9 @@ class ServiceEngine:
                     raise DevlegateError("worker retirement is unproven")
                 binding = self._execution_generation_binding()
                 receipt = binding.operation_receipt("worker")
-                launch = self._workers.launch_evidence(identity.execution_id)
+                launch = self._workers.launch_evidence(
+                    binding.worker_launch_key(receipt),
+                )
                 if (
                     receipt.get("identity") != identity.as_dict()
                     or not isinstance(launch, dict)
@@ -5327,7 +5329,7 @@ class ServiceEngine:
             try:
                 self._require_execution_generation(clean=False)
                 binding = self._execution_generation_binding()
-                launch = self._workers.launch_evidence(execution_id)
+                launch = self._workers.launch_evidence(launch_id)
                 if (
                     not isinstance(launch, dict)
                     or launch.get("containment") != identity.containment_id
@@ -5368,7 +5370,7 @@ class ServiceEngine:
             with self._operator_command_lock, self._lifecycle_lock:
                 return activity.classify(snapshot[1], policy.recovery, persist)
 
-        self._execution_generation_binding().begin_operation(
+        launch_id = self._execution_generation_binding().begin_operation(
             "worker", {"start": workspace.head},
         )
         retry_fresh_launch = False
@@ -5378,6 +5380,7 @@ class ServiceEngine:
                     workspace,
                     rendered.text,
                     execution_id=execution_id,
+                    launch_id=launch_id,
                     stop_request=reset_stop,
                     owner_poll=poll_worker_activity,
                     revisions=revisions,
@@ -13849,7 +13852,9 @@ class ServiceEngine:
             or identity.containment_id is None
             or not isinstance(launch, dict)
             or launch.get("containment") != identity.containment_id
-            or launch != self._workers.launch_evidence(identity.execution_id)
+            or launch != self._workers.launch_evidence(
+                binding.worker_launch_key(receipt),
+            )
             or not isinstance(stamp, list)
             or len(stamp) != 2
             or not all(type(item) is int for item in stamp)
@@ -13858,7 +13863,9 @@ class ServiceEngine:
         observation = self._workers.observe_bound_containment(launch, stamp)
         if observation == "absent" and (
             observe_worker_identity(identity, exact_leader=True) != "absent"
-            or launch != self._workers.launch_evidence(identity.execution_id)
+            or launch != self._workers.launch_evidence(
+                binding.worker_launch_key(receipt),
+            )
         ):
             return "indeterminate"
         with self._snapshot_lock:

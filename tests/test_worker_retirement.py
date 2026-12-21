@@ -68,10 +68,12 @@ def test_leader_exit_retires_exact_boundary_before_publication(
     boundaries = []
     forces = []
     supervised_times = []
+    execution_ids = []
     create = provider.create
     run_worker = engine._workers.run
 
     def supervise(*args, **kwargs):
+        execution_ids.append(kwargs["execution_id"])
         started = time.monotonic()
         try:
             return run_worker(*args, **kwargs)
@@ -112,9 +114,11 @@ def test_leader_exit_retires_exact_boundary_before_publication(
         assert duration < 6
         [launch] = marker.read_text().splitlines()
         leader, child = json.loads(launch)
-        [(execution_id, boundary, _, _)] = boundaries
+        [(launch_id, boundary, _, _)] = boundaries
+        [execution_id] = execution_ids
+        assert launch_id != execution_id
         expected_forces = (
-            [] if mode == "none" or fault == "unreadable" else [execution_id]
+            [] if mode == "none" or fault == "unreadable" else [launch_id]
         )
         assert forces == expected_forces
         assert sentinel.poll() is None

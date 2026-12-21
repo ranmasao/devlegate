@@ -14,6 +14,8 @@ import devlegate.runtime as runtime_module
 import devlegate.recovery_transactions as recovery_transactions
 from devlegate.git import resolve_commit
 from devlegate.worker_egress import WorkerClaim
+from devlegate.worker_supervisor import WorkerSupervisor
+from devlegate.execution_containment import DurableDeterministicContainmentProvider
 
 
 def _replace_raw_state(devlegate, **values):
@@ -2235,29 +2237,58 @@ def test_zero_delta_retry_reuses_admitted_id_after_worker_launch_crash(
     pending = engine._state["automatic_retry"]
 
     restarted = Devlegate(config)
+
+    def close_at_launch_gate(*args, **kwargs):
+        restarted._workers.begin_drain()
+        return WorkerSupervisor.run(restarted._workers, *args, **kwargs)
+
+    def no_allocation(_launch_id):
+        pytest.fail("closed supervisor admission must not allocate a containment")
+
+    monkeypatch.setattr(restarted._workers, "run", close_at_launch_gate)
     monkeypatch.setattr(
-        restarted._workers, "run", lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            WorkerAdmissionClosed()
-        )
+        restarted._workers.containment_provider, "create", no_allocation,
     )
     assert run_test_iteration(restarted) == 0
     assert restarted._state["automatic_retry"]["status"] == "admitted"
     assert restarted._state["automatic_retry"]["fresh_execution_id"] == (
         pending["fresh_execution_id"]
     )
+    closed_binding = restarted._execution_generation_binding()
+    closed_key = closed_binding.worker_launch_key(
+        closed_binding.operation_receipt("worker"),
+    )
 
     replay = Devlegate(config)
     ids = []
+    worker = tmp_path / "reporting-worker"
+    launches = tmp_path / "launches"
+    worker.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        "assert sys.stdin.read()\n"
+        f"with pathlib.Path({str(launches)!r}).open('a') as log:\n"
+        "    log.write('started\\n')\n"
+        "claim = dict(outcome='blocked', summary='rechecked', "
+        "remaining=[], questions=[])\n"
+        "print(json.dumps(dict(type='tool_use', part=dict(type='tool', "
+        "tool='devlegate_report', state=dict(status='completed', input=claim)))))\n"
+    )
+    worker.chmod(0o755)
+    replay._workers.opencode_bin = str(worker)
+    replay._workers.containment_provider = DurableDeterministicContainmentProvider(
+        tmp_path / "containment",
+    )
 
-    def resumed_worker(_workspace, _prompt, **_kwargs):
-        ids.append(replay._state["execution_id"])
-        return WorkerRunResult(
-            0, None, WorkerClaim("blocked", "rechecked", (), ()), None
-        )
+    def resumed_worker(*args, **kwargs):
+        ids.append(kwargs["execution_id"])
+        assert kwargs["launch_id"] != closed_key
+        return WorkerSupervisor.run(replay._workers, *args, **kwargs)
 
     monkeypatch.setattr(replay._workers, "run", resumed_worker)
     assert run_test_iteration(replay) == 0
     assert ids == [pending["fresh_execution_id"]]
+    assert launches.read_text().splitlines() == ["started"]
 
 def test_engine_reconciliation_resume_reuses_retained_report_without_worker(
     tmp_path, monkeypatch

@@ -415,7 +415,9 @@ def _run_opencode(
                 # Only a trusted, definitively rejected spawn plus independent
                 # retirement of this exact boundary permits a launch retry.
                 if containment.wait_empty(WORKER_TERMINATION_TIMEOUT) is not True:
-                    raise ContainmentError("rejected spawn boundary is not proved empty")
+                    raise ContainmentError(
+                        "rejected spawn boundary is not proved empty",
+                    )
                 containment.destroy()
                 retired = True
             except (ContainmentError, OSError) as retirement_error:
@@ -892,9 +894,9 @@ class WorkerSupervisor:
         with self._lock:
             return execution_id in self._active
 
-    def launch_evidence(self, execution_id: str):
+    def launch_evidence(self, launch_id: str):
         capture = getattr(self.containment_provider, "launch_evidence", None)
-        return capture(execution_id) if capture is not None else None
+        return capture(launch_id) if capture is not None else None
 
     def observe_bound_containment(self, launch: dict, stamp: list[int]) -> str:
         observe = getattr(self.containment_provider, "observe_bound", None)
@@ -927,7 +929,9 @@ class WorkerSupervisor:
             return self.containment_provider.observe(identity.containment_id)
         return observe_worker_identity(identity)
 
-    def retire(self, identity: WorkerProcessIdentity, *, evidence=None) -> None:
+    def retire(
+        self, identity: WorkerProcessIdentity, *, launch_id: str, evidence=None,
+    ) -> None:
         """Retire only an exactly identified managed containment after restart."""
         if not identity.containment_id:
             raise WorkerSupervisionError("worker retirement cannot be proved")
@@ -935,8 +939,16 @@ class WorkerSupervisor:
             raise WorkerSupervisionError("worker launch-root evidence is unavailable")
         if evidence["containment"] != identity.containment_id:
             raise WorkerSupervisionError("worker containment identity changed")
+        leader = observe_worker_identity(identity, exact_leader=True)
+        if leader not in {"matching-live", "absent"}:
+            raise WorkerSupervisionError("worker process identity is indeterminate")
+        # A reused PID is absence of the captured leader, not permission to
+        # signal its replacement. With no matching leader the provider may only
+        # observe the exact launch boundary; a populated boundary must HOLD.
         if self.containment_provider.recover_launch(
-            identity.execution_id, evidence, pid=identity.pid, terminate=True,
+            launch_id, evidence,
+            pid=identity.pid if leader == "matching-live" else None,
+            terminate=leader == "matching-live",
         ) != "absent":
             raise WorkerSupervisionError("worker containment remains populated")
 
@@ -946,6 +958,7 @@ class WorkerSupervisor:
         prompt: str,
         *,
         execution_id: str,
+        launch_id: str | None = None,
         stop_request: object | None = None,
         identity_handler: Callable[[WorkerProcessIdentity], None] | None = None,
         interruption_handler: Callable[[str], None] | None = None,
@@ -957,7 +970,12 @@ class WorkerSupervisor:
         activity: WorkerActivity | None = None,
         stall_poll: StallPoll | None = None,
     ) -> WorkerRunResult:
-        """Run one validated worker and return typed process/egress results."""
+        """Run one validated worker and return typed process/egress results.
+
+        Implementation attempts supply their immutable launch key. One-shot
+        analysis workers allocate using their own analysis execution identity.
+        Neither allocation key replaces execution attribution in logs or identity.
+        """
         if isinstance(workspace, EvidenceWorkspace):
             workspace.validate()
             if (
@@ -1066,6 +1084,8 @@ export default tool({
         with self._lock:
             if self._draining:
                 raise WorkerAdmissionClosed("worker admission is closed")
+            if execution_id in self._active:
+                raise WorkerSupervisionError("execution already owns a worker launch")
             self._active[execution_id] = object()
         execution_log = None
         worker_started = False
@@ -1113,7 +1133,7 @@ export default tool({
                     f"ticket={workspace.ticket_id} execution={execution_id} "
                     f"log={execution_log.path}"
                 )
-            containment = self.containment_provider.create(execution_id)
+            containment = self.containment_provider.create(launch_id or execution_id)
             opencode_result = _run_opencode(
                 command,
                 prompt,

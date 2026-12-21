@@ -31,6 +31,21 @@ durable test-provider processes cover lost spawn acknowledgement and foreign
 allocation without inferred retirement. Real cgroup tests skip explicitly on
 hosts without delegation.
 
+The live implementation launcher now passes a distinct launch allocation key to
+`WorkerSupervisor.run`. Process identity, report, prompt and log attribution keep
+the execution ID. Watchdog root observations, lifecycle retirement and RESET's
+captured launch evidence select the same exact allocation key. Retirement checks
+the captured leader's boot/start/group/session before allowing the provider to
+signal it; an absent or reused PID permits observation only, never termination
+of its replacement. A second simultaneous launch cannot replace the supervisor's
+active entry for the same execution.
+
+**Transitional only:** while the old journal is still authoritative, the key is
+derived from its immutable execution/sequence pair, without another persisted
+record or new journal field. `ResourceBinding.worker_launch_key` must be deleted
+when the native attempt's `launch_id` becomes the sole allocation key. This is
+not a file-to-SQL switch or a supported old-file compatibility path.
+
 Do not install the new schema or switch just the launch writer: every retained
 reader and the runtime worker projection must switch at the same boundary.
 The staged model does not itself enforce the existing execution-admission,
@@ -56,6 +71,12 @@ Only closed admission or safely failed launch permits another attempt under the
 same execution. A fast exit or retired process does not grant another launch.
 An attempted admission is not an unlaunched installation, even when it closes.
 No state implies success or a worker claim. Unknown remains HOLD.
+
+The launch-root device/inode and boot fields describe the delegated containment
+root for its native process-proof consumer. They are not a workspace continuity
+witness. They cannot establish cross-boot retirement, justify a destructive
+stopped-copy cleanup, or turn a missing process/containment into a retryable
+failed launch. Native integration must keep this boundary explicit.
 
 `admit_attempt`, `identify_attempt`, `advance_attempt`, and `record_stall` begin
 an immediate transaction and compare the current owner revision. Commit remains
@@ -86,10 +107,14 @@ production execution barrier. Keep the supervisor admission gate, exact native
 containment and conservative unknown-outcome behavior; do not assume that test
 acknowledgement files establish a production guarantee.
 
-The launch key must become the distinct containment allocation key for retries;
-the process identity and reports must retain the execution ID. An execution-only
-containment path cannot safely distinguish a replaced boundary across retries.
-That supervisor/provider call-site change has not been made here.
+The live launcher uses the distinct attempt allocation key for retries, while
+process identity and reports retain the execution ID. RESET reopen, lifecycle
+retirement and stall observation use that same key, rather than an execution-only
+containment path. Analysis workers retain their independent one-shot analysis
+execution allocation contract. Native integration must replace the transitional
+journal-derived key with the exact admitted row's immutable `launch_id` at all
+these call sites together. No additional key needs to be added to coordinator
+JSON or to RESET's immutable admission.
 
 ## Actual post-G5 file inventory
 
@@ -125,7 +150,8 @@ single live boundary covering:
 1. Replace the old admission schema at the fresh-schema boundary, wire store
    transactions and exact launch-key queries, and remove old SQL predicates.
 2. Switch runtime/supervisor admission, capture, return, retry, watchdog and
-   shutdown paths; give each attempt its own containment allocation identity.
+   shutdown persistence; replace the implemented transitional allocation key
+   derivation with the admitted native attempt's `launch_id`.
    Replace duplicated aggregate worker authority and resolve acknowledgement
    loss by observing the exact native attempt plus OS, never blind replay.
 3. Switch `ResourceBinding` and its workspace-head/unlaunched predicates;
@@ -171,3 +197,16 @@ preserve the boundary instead of attempting destruction. Ordinary launch/return
 has no added observation from this correction. These are structural effect
 differences, not the required comparable launch/retry/recovery measurements;
 those measurements remain outstanding with the live persistence replacement.
+
+The attempt-key change adds no durable record, SQL call, discovery scan or fsync
+to the existing journal transaction. RESET and stall consumers derive the key
+from the receipt they already read. It does add an independent `/proc` leader
+observation before restart retirement may signal a captured PID. These are
+structural observations, not before/after cost measurements. The closed-admission
+regression now exercises the real supervisor drain gate and a real reporting
+worker after reopen, rather than manufacturing a closed-admission exception and
+a successful result. The failed-launch RESET regression observes two distinct
+real cgroup allocations under the same execution and exactly one workload launch.
+The retirement regression separately proves that a live worker survives both a
+foreign launch key and mismatched captured process birth before exact authorized
+retirement. None of these checks establishes completion of the native switch.

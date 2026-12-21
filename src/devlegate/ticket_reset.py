@@ -533,8 +533,10 @@ def admit(owner, ticket_id):
     intent["admission_sha256"] = canonical_digest(_immutable(intent))
     identity = owner._state.get("worker_identity") if current else None
     if isinstance(identity, dict) and identity.get("containment_id"):
+        worker_binding = owner._execution_generation_binding()
+        worker = worker_binding.operation_receipt("worker")
         launch = owner._workers.containment_provider.launch_evidence(
-            identity["execution_id"],
+            worker_binding.worker_launch_key(worker),
         )
         if launch["containment"] != identity["containment_id"]:
             raise ValueError("reset worker launch-root identity differs")
@@ -693,8 +695,14 @@ def advance(owner):
                         except UnprovenResource:
                             pass
                     if not proved:
+                        if intent["binding"] is None:
+                            raise ValueError("reset worker launch binding is missing")
                         owner._workers.retire(
-                            identity, evidence=prior.get("reset_launch_evidence"),
+                            identity,
+                            launch_id=binding.worker_launch_key(
+                                binding.operation_receipt("worker"),
+                            ),
+                            evidence=prior.get("reset_launch_evidence"),
                         )
                 elif owner._state.get("execution_stage") in {
                     "worker-launch", "worker-running",
