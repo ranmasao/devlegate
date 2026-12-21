@@ -57,12 +57,15 @@ def publish_rework(owner, report):
     git(control, "mv", "kanban/review/T-1.md", "kanban/todo/T-1.md")
     git(control, "add", str(artifact.relative_to(control)))
     git(control, "commit", "-m", "request rework")
-    git(control, "push", "origin", "devlegate/control")
+    git(control, "push", owner.remote_name, "devlegate/control")
 
 
 @pytest.fixture
 def multi_commit_rework(tmp_path, monkeypatch, request):
     repo, config, _ = control_fixture(tmp_path)
+    if getattr(request, "param", None) == "canonical":
+        git(repo, "remote", "rename", "origin", "canonical")
+        config.write_text(config.read_text() + "REMOTE_NAME=canonical\n")
     parameters = getattr(getattr(request.node, "callspec", None), "params", {})
     changed = parameters.get("changed")
     if getattr(request, "param", None) == "dependency" or changed in {
@@ -99,6 +102,124 @@ def multi_commit_rework(tmp_path, monkeypatch, request):
         )
         publish_rework(owner, report)
     return owner, config, report
+
+
+@pytest.mark.parametrize("multi_commit_rework", ["canonical"], indirect=True)
+@pytest.mark.parametrize("decoy", [False, True], ids=["absent-origin", "decoy-origin"])
+@pytest.mark.parametrize("cut", [False, True], ids=["uninterrupted", "nested-replay"])
+def test_advanced_install_uses_admitted_remote_for_relative_dependencies(
+    multi_commit_rework, tmp_path, monkeypatch, decoy, cut,
+):
+    import devlegate.runtime as runtime
+
+    owner, config, reviewed = multi_commit_rework
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    endpoint = Path(git(owner.repo, "remote", "get-url", "canonical").stdout.strip())
+    module, inner = (endpoint.parent / name for name in
+                     ("canonical-module", "canonical-inner"))
+    heads = []
+    for location in (inner, module):
+        location.mkdir()
+        git(location, "init", "-b", "main")
+        git(location, "config", "user.name", "Dependency")
+        git(location, "config", "user.email", "dependency@example.test")
+        (location / "file").write_text(location.name + "\n")
+        git(location, "add", ".")
+        git(location, "commit", "-m", "independent dependency")
+        if location == module:
+            git(module, "config", "-f", ".gitmodules", "submodule.inner.path", "inner")
+            git(module, "config", "-f", ".gitmodules", "submodule.inner.url",
+                "../canonical-inner")
+            git(module, "update-index", "--add", "--cacheinfo",
+                f"160000,{heads[0]},inner")
+            git(module, "add", ".gitmodules")
+            git(module, "commit", "-m", "nested relative dependency")
+        heads.append(git(location, "rev-parse", "HEAD").stdout.strip())
+    if decoy:
+        decoy_endpoint = tmp_path / "unauthorized" / "product.git"
+        decoy_endpoint.parent.mkdir()
+        git(tmp_path, "init", "--bare", str(decoy_endpoint))
+        git(owner.repo, "remote", "add", "origin", str(decoy_endpoint))
+    publisher = tmp_path / "publisher"
+    git(tmp_path, "clone", "-b", "main", str(endpoint), str(publisher))
+    git(publisher, "config", "user.name", "Publisher")
+    git(publisher, "config", "user.email", "publisher@example.test")
+    git(publisher, "config", "-f", ".gitmodules", "submodule.new.path", "new")
+    git(publisher, "config", "-f", ".gitmodules", "submodule.new.url",
+        "../canonical-module")
+    git(publisher, "update-index", "--add", "--cacheinfo", f"160000,{heads[1]},new")
+    git(publisher, "add", ".gitmodules")
+    git(publisher, "commit", "-m", "advanced product with relative dependencies")
+    git(publisher, "push", "origin", "HEAD:main")
+    target = git(publisher, "rev-parse", "HEAD").stdout.strip()
+    git(owner.repo, "fetch", "--no-recurse-submodules", "canonical", target)
+    git(owner.repo, "merge", "--ff-only", target)
+    binding = owner._execution_generation_binding()
+    path = binding.manager.path
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    identity = [p.stat().st_ino for p in (path, admin)]
+    operator_head = git(owner.repo, "rev-parse", "HEAD").stdout.strip()
+    operator_index = (owner.repo / ".git/index").read_bytes()
+    operator_status = git(owner.repo, "status", "--porcelain=v1").stdout
+    operator_modules = (owner.repo / ".gitmodules").read_bytes()
+    assert not (owner.repo / "new/file").exists()
+    for head in heads:
+        assert runtime._git(owner.repo, "cat-file", "-e", f"{head}^{{commit}}",
+                            check=False).returncode
+    original = runtime._git
+    calls = []
+    fired = False
+
+    def interrupt(directory, *args, **kwargs):
+        nonlocal fired
+        calls.append((directory, args))
+        result = original(directory, *args, **kwargs)
+        if cut and not fired and "read-tree" in args and "-u" in args and (
+            f"--work-tree={path / 'new/inner'}" in args
+        ):
+            fired = True
+            raise ProcessLoss()
+        return result
+
+    monkeypatch.setattr(runtime, "_git", interrupt)
+    launches = []
+
+    def work(workspace, _prompt, *, execution_id, **_kwargs):
+        launches.append(execution_id)
+        assert workspace.path == path and workspace.base_head == target
+        assert [p.stat().st_ino for p in (path, admin)] == identity
+        for relative, location, head in (
+            ("new", module, heads[1]), ("new/inner", inner, heads[0]),
+        ):
+            assert git(path / relative, "rev-parse", "HEAD").stdout.strip() == head
+            remote = git(path / relative, "remote", "get-url", "origin").stdout.strip()
+            assert remote == str(location)
+            assert (path / relative / "file").read_text() == location.name + "\n"
+        return completed()
+
+    monkeypatch.setattr(owner._workers, "run", work)
+    if cut:
+        with pytest.raises(ProcessLoss):
+            run_test_iteration(owner)
+        assert fired and not launches
+        owner = Devlegate(config)
+        monkeypatch.setattr(owner._workers, "run", work)
+    assert run_test_iteration(owner) == 0
+    assert len(launches) == 1
+    assert sum(directory == path and "read-tree" in args and "-u" in args
+               for directory, args in calls) == 1
+    fetches = [args for _directory, args in calls if "fetch" in args]
+    for location, head in ((inner, heads[0]), (module, heads[1])):
+        assert any(args[-2:] == (str(location), head) for args in fetches)
+    assert not any("unauthorized" in arg for args in fetches for arg in args)
+    assert not any(directory == owner.repo and args == ("remote", "get-url", "origin")
+                   for directory, args in calls)
+    assert git(owner.repo, "rev-parse", "HEAD").stdout.strip() == operator_head
+    assert (owner.repo / ".git/index").read_bytes() == operator_index
+    assert git(owner.repo, "status", "--porcelain=v1").stdout == operator_status
+    assert (owner.repo / ".gitmodules").read_bytes() == operator_modules
+    assert not (owner.repo / "new/file").exists()
+    assert reviewed in ExecutionReportStore(owner.control_worktree).list("T-1")
 
 
 @pytest.mark.parametrize("multi_commit_rework", ["dependency"], indirect=True)

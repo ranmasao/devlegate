@@ -723,6 +723,12 @@ new module. For an exact missing C gitlink, fetch only that object ID from its
 immutable URL under the current transport policy, retain its independent root in
 the outer object DB, and recurse through its immutable mappings. Relative URLs
 resolve against the enclosing origin, including newly added nested modules.
+The live root application receives the exact admitted product endpoint from
+`ResourceBinding.intent["remote_urls"][0]`, after the existing binding proof
+validates its configured remote name and fetch/push endpoints. It never discovers
+root authority from a remote named `origin` or from the operator checkout path.
+Nested applications inherit the resolved enclosing dependency URL on initial
+application and replay. Standalone native callers retain their existing defaults.
 The operator checkout/index and initialized dependencies remain untouched.
 Inaccessible or policy-denied origins HOLD before application, with the object ID
 and immutable-origin/transport diagnosis. No branch fetch or protocol override is
@@ -744,3 +750,13 @@ transport denial/unavailability, and combined conversion plus change/add/remove/
 rename cuts with independent raw/index refusal. These 24 cases also pass with
 Git 2.31.8. The inspection fault selector observes global literal-pathspec options
 while retaining distinct historical prior-review proof failures.
+
+The canonical-endpoint regression uses actual advanced REWORK with `REMOTE_NAME`
+set to `canonical`, absent or unauthorized decoy `origin`, and missing dependency
+objects behind two levels of relative immutable mappings. Both uninterrupted and
+nested-index-loss routes fetch exact objects only from the intended endpoints,
+keep the operator checkout/index unchanged, and launch once after settlement.
+Passing the already validated endpoint adds no Git/SQL effects; it removes the
+lazy root `remote get-url origin` read when dependency URL resolution is needed.
+Ordinary dependency-free installation effects and the recorded 129-call count are
+unaffected; this correction makes no new timing or source-size savings claim.

@@ -992,6 +992,7 @@ class ResourceBinding:
         application = NativeApplication(manager.path, self._admin(), checkpoint,
                                         candidate, runner=manager._runner,
                                         retention=manager.repo,
+                                        origin=self.intent["remote_urls"][0],
                                         admitted=(self.store(manager).installation_application(
                                             self.intent["installation_attempt"],
                                         ) if admitted_candidate is not None else None))
