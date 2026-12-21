@@ -1,0 +1,32 @@
+{
+  "code_base_head": "15cee183e4b3c1f7d9b3c21c81726a308f1b6ee5",
+  "conclusion": "completed",
+  "control_head": "7c4f18a23fe68da0ea0e02f165fbbaad9fac90d8",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-264",
+  "execution_id": "ed27f41149f54aefaddfbf63733a3863",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-264",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-264/ed27f41149f54aefaddfbf63733a3863",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-264/ed27f41149f54aefaddfbf63733a3863.md",
+  "report_sha256": "4c40f4fb381fe8fd3d9bcb91acf53ac544a75458b5239845035255504e42037f",
+  "resource_generation": "1466dbb02c15be023fa54a4137ca6324d5727e001e959c09271c42a310a869d5",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-264",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Current-review correction: ResourceBinding.install_transfer now supplies origin=self.intent[\"remote_urls\"][0] to the root NativeApplication, after the existing _validate_intent proof checks committed resource identity and configured fetch/push endpoints. Initial application and reopened attempts both use this construction. Existing nested applications already propagate resolved dependency origins; standalone NativeApplication defaults and transport-policy enforcement are unchanged. No new configuration protocol, migration, or application mechanism was introduced.\n\nRegression: tests/test_rework_handoff.py::test_advanced_install_uses_admitted_remote_for_relative_dependencies has four real Git/SQLite advanced REWORK cases: REMOTE_NAME=canonical with absent/decoy origin, each uninterrupted or interrupted after nested native read-tree mutation and reopened through a new owner. The publisher introduces missing exact dependency objects through two levels of relative .gitmodules mappings. Assertions cover intended endpoint/exact-SHA fetches, no unauthorized endpoint fetch or root get-url origin discovery, native nested origin configuration/content/HEAD, original cycle path/admin inodes, a single outer unpack and worker launch, retained historical report, and unchanged operator HEAD/index/status/.gitmodules with no operator dependency materialization. The fixture explicitly advances the operator checkout before taking preservation observations, separating normal product synchronization from installation effects. The shared review-publishing helper now uses owner.remote_name.\n\nFinal validation (Python 3.14.10): `./dev test -q tests/test_rework_handoff.py::test_advanced_install_uses_admitted_remote_for_relative_dependencies tests/test_dependency_application.py::test_remote_only_recursive_addition_and_later_advancement` -> 8 passed in 68.07s. This includes existing standalone recursive addition/later advancement, interruption, unavailable endpoint, and denied transport regressions. `./dev lint` -> All checks passed across src/tests/tools. Change Explorer `check(BASE, WORKTREE)` -> status clean, complete=true, has_more=false, diagnostics=[]; covers cumulative retained task changes. Early test-fixture errors and a lint line-length finding were corrected before these final successful runs.\n\nEffect assessment: this correction passes an already validated immutable endpoint and adds no Git/SQL operation. Where root dependency URL resolution is needed it removes the lazy remote get-url origin read. Dependency-free installation does not invoke that lazy read, so this correction does not change the recorded ordinary installation effect inventory. No new broad measurements or end-to-end latency/source-size claims were made; prior measurements remain historical evidence in docs/in-place-installation-work.md.\n\nScope/limitations: retained mechanisms were left intact as directed by current review; broad prior cohorts were not repeated solely for this correction. Hosted exact-checkpoint CI/ACCEPT remains Reviewer-owned and is not claimed as validated here.",
+    "summary": "Anchored live native installation dependency URL resolution to the exact admitted product remote endpoint, including nested dependency application and replay. Added actual advanced REWORK coverage for a configured non-origin remote with absent or decoy origin, and documented the authority and effect scope."
+  },
+  "workspace_head": "6a73d2c92fa174109ed94f7708cabbafcea98c84"
+}
