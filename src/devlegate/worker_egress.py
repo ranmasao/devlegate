@@ -27,6 +27,8 @@ class OpenCodeRunResult:
     interruption_kind: str | None = None
     worker_group_retired: bool = True
     process_started: bool = True
+    return_observed: bool = False
+    boundary_stamp: tuple[int, int] | None = None
 
     @property
     def transport_ok(self) -> bool:
@@ -42,6 +44,8 @@ class WorkerRunResult:
     interruption_kind: str | None = None
     worker_group_retired: bool = True
     process_started: bool = True
+    return_observed: bool = False
+    boundary_stamp: tuple[int, int] | None = None
 
     @property
     def transport_ok(self) -> bool:

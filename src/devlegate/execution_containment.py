@@ -9,6 +9,7 @@ supervisors provision the delegated root; they are not part of this API.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import signal
@@ -59,7 +60,7 @@ class ContainmentProvider(Protocol):
         """Create an empty boundary for one execution."""
 
     def observe(self, identity: str) -> str:
-        """Classify a persisted boundary as live, absent, or indeterminate."""
+        """Classify live, empty-but-existing, absent, or indeterminate boundaries."""
 
 
 def default_containment_provider() -> ContainmentProvider:
@@ -543,12 +544,83 @@ class ExecutionContainment:
             time.sleep(min(0.05, remaining))
 
     def destroy(self) -> None:
-        if self.populated():
-            raise ContainmentError("cannot destroy populated execution cgroup")
+        """Remove only the exact empty boundary, including empty nested cgroups.
+
+        cgroup.events populated=0 proves no members, not that rmdir can succeed:
+        empty child cgroups still make the parent busy. Never unlink controller
+        files or follow links; an unknown/populated/replaced subtree is a HOLD.
+        """
+        deadline = time.monotonic() + 1
+
+        def remove_children(directory: int, budget: list[int]) -> None:
+            events = os.open("cgroup.events", os.O_RDONLY | os.O_NOFOLLOW,
+                             dir_fd=directory)
+            with os.fdopen(events, encoding="ascii") as stream:
+                states = [line.rstrip("\n") for line in stream
+                          if line.startswith("populated ")]
+            if states != ["populated 0"]:
+                raise ContainmentError(
+                    "cannot destroy populated or unknown execution cgroup",
+                )
+            with os.scandir(directory) as entries:
+                children = []
+                for child in entries:
+                    if time.monotonic() >= deadline:
+                        raise ContainmentError(
+                            "execution cgroup scan exceeded its bound",
+                        )
+                    if child.is_symlink():
+                        raise ContainmentError("execution cgroup contains a symlink")
+                    if child.is_dir(follow_symlinks=False):
+                        children.append(child)
+                        if len(children) > budget[0]:
+                            raise ContainmentError(
+                                "empty execution cgroup removal exceeded its bound",
+                            )
+            for child in children:
+                # Kernel-owned controller files are never unlinked.
+                budget[0] -= 1
+                if budget[0] < 0 or time.monotonic() >= deadline:
+                    raise ContainmentError(
+                        "empty execution cgroup removal exceeded its bound",
+                    )
+                fd = os.open(child.name, os.O_DIRECTORY | os.O_NOFOLLOW,
+                             dir_fd=directory)
+                try:
+                    metadata = os.fstat(fd)
+                    remove_children(fd, budget)
+                    current = os.stat(child.name, dir_fd=directory,
+                                      follow_symlinks=False)
+                    if (metadata.st_dev, metadata.st_ino) != (
+                        current.st_dev, current.st_ino,
+                    ):
+                        raise ContainmentError(
+                            "nested execution cgroup identity changed",
+                        )
+                    os.rmdir(child.name, dir_fd=directory)
+                finally:
+                    os.close(fd)
+
         try:
-            self.path.rmdir()
+            while True:
+                try:
+                    with self._open_directory() as directory:
+                        remove_children(directory, [128])
+                        if _boundary_stamp(self.path) != self.directory_identity:
+                            raise ContainmentError(
+                                "execution cgroup directory identity changed",
+                            )
+                        self.path.rmdir()
+                    return
+                except OSError as error:
+                    if error.errno != errno.EBUSY or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
         except FileNotFoundError:
-            pass
+            if _boundary_stamp(self.path) is not None:
+                raise ContainmentError(
+                    "execution cgroup changed during destruction",
+                ) from None
         except OSError as error:
             raise ContainmentError(
                 f"cannot destroy execution cgroup {self.path}: {error}"
@@ -584,7 +656,7 @@ class LinuxCgroupContainmentProvider:
             populated = boundary.populated()
             if _boundary_stamp(path) != stamp:
                 return "indeterminate"
-            return "matching-live" if populated else "absent"
+            return "matching-live" if populated else "empty"
         except FileNotFoundError:
             return "absent" if _boundary_stamp(path) is None else "indeterminate"
 
@@ -601,6 +673,23 @@ class LinuxCgroupContainmentProvider:
                 "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                 "containment": f"cgroup:{root / ('execution-' + execution_id)}"}
 
+    def retire_empty(self, launch_id: str, evidence: dict, stamp: list[int]) -> None:
+        """Observe and destroy an exact empty boundary; never signal."""
+        if evidence != self.launch_evidence(launch_id):
+            raise ContainmentError(
+                "returned worker launch root or boot identity changed",
+            )
+        path = Path(evidence["containment"].removeprefix("cgroup:"))
+        current = _boundary_stamp(path)
+        if current is None:
+            return
+        if current != stamp:
+            raise ContainmentError("returned worker boundary identity changed")
+        boundary = ExecutionContainment(path, recursive_kill=False)
+        if boundary.directory_identity != stamp:
+            raise ContainmentError("returned worker boundary identity changed")
+        boundary.destroy()
+
     def recover_launch(self, execution_id: str, evidence: dict, *, pid: int | None,
                        terminate: bool) -> str:
         if evidence != self.launch_evidence(execution_id):
@@ -609,6 +698,10 @@ class LinuxCgroupContainmentProvider:
         observation = self.observe(identity)
         if observation == "absent":
             return observation
+        if observation == "empty":
+            ExecutionContainment(Path(identity.removeprefix("cgroup:")),
+                                 recursive_kill=False).destroy()
+            return "absent"
         if observation != "matching-live" or not terminate or pid is None:
             raise ContainmentError(
                 "analysis containment is live or uncertain; identified worker "
@@ -635,22 +728,12 @@ class LinuxCgroupContainmentProvider:
             return "indeterminate"
         path = Path(identity.removeprefix("cgroup:"))
         try:
-            values = (path / "cgroup.events").read_text().splitlines()
-        except FileNotFoundError:
-            try:
-                return "absent" if _boundary_stamp(path) is None else "indeterminate"
-            except (ContainmentError, OSError):
-                return "indeterminate"
-        except OSError:
+            stamp = _boundary_stamp(path)
+            if stamp is None:
+                return "absent"
+            return self.observe_bound({"containment": identity}, stamp)
+        except (ContainmentError, OSError):
             return "indeterminate"
-        populated = next(
-            (line for line in values if line.startswith("populated ")), None
-        )
-        if populated == "populated 1":
-            return "matching-live"
-        if populated == "populated 0":
-            return "absent"
-        return "indeterminate"
 
 
 class DeterministicContainmentProvider:
@@ -776,6 +859,12 @@ class DurableDeterministicContainmentProvider:
             return "absent"
         return self.observe(launch["containment"])
 
+    def retire_empty(self, launch_id: str, evidence: dict, stamp: list[int]) -> None:
+        if (evidence != self.launch_evidence(launch_id)
+                or self.observe_bound(evidence, stamp) != "absent"):
+            raise ContainmentError("returned worker boundary retirement is unproven")
+        self.create(launch_id).destroy()
+
     class _Boundary:
         def __init__(self, state: Path, identity: str) -> None:
             self.state = state
@@ -796,9 +885,12 @@ class DurableDeterministicContainmentProvider:
             diagnostic_file.unlink(missing_ok=True)
             self._identity_ack_file.unlink(missing_ok=True)
             worker_environment = dict(kwargs.get("env") or os.environ)
-            worker_environment["DEVLEGATE_TEST_IDENTITY_ACK"] = str(
-                self._identity_ack_file
-            )
+            # Only implementation fixtures need the cooperative acknowledgement
+            # hook. Evidence workers deliberately receive no DEVLEGATE_* keys.
+            if any(key.startswith("DEVLEGATE_") for key in worker_environment):
+                worker_environment["DEVLEGATE_TEST_IDENTITY_ACK"] = str(
+                    self._identity_ack_file
+                )
             kwargs = {**kwargs, "env": worker_environment}
             monitor = [
                 sys.executable,
@@ -815,7 +907,7 @@ class DurableDeterministicContainmentProvider:
             ]
             monitor_process = subprocess.Popen(monitor, **kwargs)
             deadline = time.monotonic() + 5
-            while monitor_process.poll() is None:
+            while True:
                 if time.monotonic() >= deadline:
                     monitor_process.kill()
                     raise ContainmentError("durable containment monitor did not start")
@@ -827,9 +919,9 @@ class DurableDeterministicContainmentProvider:
                         continue
                     if worker_pid > 0:
                         break
+                if monitor_process.poll() is not None:
+                    raise ContainmentError("durable containment worker did not start")
                 time.sleep(0.01)
-            else:
-                raise ContainmentError("durable containment worker did not start")
             self._process = _MonitoredProcess(
                 monitor_process, worker_pid, exit_file
             )

@@ -227,21 +227,36 @@ def test_disposable_checkout_is_not_delivery_authority(tmp_path, monkeypatch, ev
         engine.recovery_workspace_manager("T-1"), report["execution_id"],
     )
     # Remove the disposable original through Git. Independent SQLite admission,
-    # operation receipts, candidate publication and control evidence remain.
+    # worker attempts, candidate publication and control evidence remain.
     git(working, "worktree", "remove", binding.manager.path)
     if evidence != "intact":
         if evidence == "candidate-unavailable":
             git(working, "push", "origin", f":{report['publication_ref']}")
         else:
-            receipt_path = next(binding.directory.glob("worker*-receipt.json"))
-            if evidence == "wrong-generation":
-                receipt = json.loads(receipt_path.read_text())
-                receipt["generation"] = "0" * 64
-                receipt_path.write_text(json.dumps(receipt))
-            else:
-                receipt_path.unlink()
+            # Normal SQL cannot erase or reattribute this immutable observation.
+            # Then model storage corruption, restoring the exact schema so the
+            # downstream native-evidence check, rather than schema validation,
+            # must refuse delivery. No legacy file evidence is manufactured.
+            with sqlite3.connect(engine._runtime_store.path) as connection:
+                action = ("UPDATE worker_attempt SET generation = ? "
+                          "WHERE execution_id = ?"
+                          if evidence == "wrong-generation" else
+                          "DELETE FROM worker_attempt WHERE execution_id = ?")
+                parameters = (("0" * 64, report["execution_id"])
+                              if evidence == "wrong-generation" else
+                              (report["execution_id"],))
+                with pytest.raises(sqlite3.IntegrityError):
+                    connection.execute(action, parameters)
+                trigger = ("worker_attempt_transition" if evidence == "wrong-generation"
+                           else "worker_attempt_no_delete")
+                [definition] = connection.execute(
+                    "SELECT sql FROM sqlite_master WHERE name = ?", (trigger,),
+                ).fetchone()
+                connection.execute(f"DROP TRIGGER {trigger}")
+                connection.execute(action, parameters)
+                connection.execute(definition)
         with pytest.raises(
-            DevlegateError, match="receipt missing|mismatched identity|disappeared",
+            DevlegateError, match="admission is missing|resource differs|disappeared",
         ):
             run_test_iteration(engine)
         observed = git(

@@ -49,6 +49,8 @@ class WorkerAttempt:
     sid: int | None = None
     process_start: int | None = None
     returncode: int | None = None
+    boundary_device: int | None = None
+    boundary_inode: int | None = None
 
     @property
     def identity(self) -> dict[str, object] | None:
@@ -246,7 +248,13 @@ WORKER_ATTEMPT_SCHEMA = {
         "AND root_inode > 0), "
         "launch_boot TEXT NOT NULL CHECK (length(launch_boot) > 0), "
         "pid INTEGER, pgid INTEGER, sid INTEGER, process_start INTEGER, "
-        "returncode INTEGER, PRIMARY KEY (execution_id, attempt), "
+        "returncode INTEGER, boundary_device INTEGER, boundary_inode INTEGER, "
+        "PRIMARY KEY (execution_id, attempt), "
+        "CHECK ((boundary_device IS NULL AND boundary_inode IS NULL) OR "
+        "(typeof(boundary_device) = 'integer' AND boundary_device >= 0 "
+        "AND typeof(boundary_inode) = 'integer' AND boundary_inode > 0 "
+        "AND returncode IS NOT NULL "
+        "AND state IN ('admitted', 'identified', 'retired', 'fast-exit'))), "
         "CHECK ((pid IS NULL AND pgid IS NULL AND sid IS NULL "
         "AND process_start IS NULL AND state NOT IN ('identified', 'retired')) OR "
         "(typeof(pid) = 'integer' AND pid > 0 "
@@ -255,13 +263,14 @@ WORKER_ATTEMPT_SCHEMA = {
         "AND typeof(process_start) = 'integer' AND process_start >= 0 "
         "AND state IN ('identified', 'retired'))), "
         "CHECK (returncode IS NULL OR (typeof(returncode) = 'integer' "
-        "AND state IN ('launch-failed', 'fast-exit', 'retired'))), "
+        "AND (state IN ('launch-failed', 'fast-exit', 'retired') OR "
+        "(state IN ('admitted', 'identified') AND boundary_inode IS NOT NULL)))), "
         "CHECK (state != 'fast-exit' OR returncode IS NOT NULL))"
     ),
     "worker_attempt_admission": (
         "CREATE TRIGGER worker_attempt_admission BEFORE INSERT ON worker_attempt "
         "WHEN NEW.state != 'admitted' OR NEW.pid IS NOT NULL "
-        "OR NEW.returncode IS NOT NULL "
+        "OR NEW.returncode IS NOT NULL OR NEW.boundary_inode IS NOT NULL "
         "OR NEW.attempt != COALESCE((SELECT max(attempt) + 1 FROM worker_attempt "
         "WHERE execution_id = NEW.execution_id), 1) "
         "OR EXISTS (SELECT 1 FROM worker_attempt WHERE execution_id = NEW.execution_id "
@@ -292,11 +301,19 @@ WORKER_ATTEMPT_SCHEMA = {
         "OR NEW.root_inode != OLD.root_inode OR NEW.launch_boot != OLD.launch_boot "
         "OR NOT ((OLD.state = 'admitted' AND NEW.state IN "
         "('identified', 'closed', 'launch-failed', 'fast-exit')) OR "
-        "(OLD.state = 'identified' AND NEW.state = 'retired')) "
+        "(OLD.state = 'identified' AND NEW.state = 'retired') OR "
+        "(OLD.state IN ('admitted', 'identified') AND NEW.state = OLD.state "
+        "AND OLD.returncode IS NULL AND NEW.returncode IS NOT NULL "
+        "AND NEW.boundary_inode IS NOT NULL)) "
         "OR (OLD.pid IS NOT NULL AND (NEW.pid IS NOT OLD.pid "
         "OR NEW.pgid IS NOT OLD.pgid OR NEW.sid IS NOT OLD.sid "
         "OR NEW.process_start IS NOT OLD.process_start)) "
         "OR (OLD.returncode IS NOT NULL AND NEW.returncode IS NOT OLD.returncode) "
+        "OR (OLD.boundary_inode IS NOT NULL AND "
+        "(NEW.boundary_device IS NOT OLD.boundary_device "
+        "OR NEW.boundary_inode IS NOT OLD.boundary_inode)) "
+        "OR (OLD.boundary_inode IS NULL AND NEW.boundary_inode IS NOT NULL "
+        "AND NEW.state != OLD.state) "
         "OR NOT EXISTS (SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
         "JOIN resource_intent w ON w.cycle_id = e.cycle_id "
         "JOIN resource_custody r ON r.generation = w.generation "

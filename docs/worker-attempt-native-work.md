@@ -26,6 +26,7 @@ shared safe-path and immutable-file helpers; they remain separate owners.
 | `admitted` → `launch-failed` | A definitively rejected `Popen`, with the exact allocated boundary independently proved empty and destroyed. Missing callbacks, allocation errors or unknown spawn acknowledgements do not establish this outcome. |
 | `admitted` → `fast-exit` | A process started but exited before captured identity; a known return code and independently proved containment retirement are required. This is a started lifetime, not retry permission. |
 | `identified` → `retired` | Exact independently observed leader and containment retirement; preserve identity and any known return code. Recovery/RESET can leave return code unknown. A SQL row never proves present OS liveness or absence. |
+| Known return while retirement is pending | A trusted supervisor's observed return code and exact boundary device/inode are appended once to the same admitted/identified attempt. `record_worker_return` commits them with the existing pending execution report under the current owner revision in one transaction. This is not a settled state or retry permission. The report retains semantic/transport results independently of boundary cleanup. No additional report journal or JSON column is introduced. |
 | `worker_attempt_stall` | Exact execution/attempt FK, decision owner revision, finite nonnegative idle interval and containment device/inode. Process, root and launch facts are referenced, not serialized again. This one native transaction is the watchdog decision; there is no second aggregate decision write. |
 
 Admissions/updates reject stale owner revisions, foreign identities, conflicting
@@ -59,6 +60,14 @@ A lost semantic worker claim is not reconstructed from a return code: the existi
 process-loss policy may authorize a **new execution** preserving WIP, never a
 second started attempt in the old execution. Closed/proved-rejected launches
 instead retain the same execution and admit a distinct launch key.
+When a return **is** captured durably, retirement failure does not discard it:
+repeated scheduler passes and owner reopen HOLD the same attempt/report. Recovery
+checks exact report/execution/START attribution, captured leader absence and,
+while unsettled, current launch root/boot and boundary device/inode. It retires
+only that empty boundary
+without signalling. It then uses ordinary checkpoint/publication recovery. Lost
+return acknowledgements observe the atomic native/report commit; a rolled-back
+commit retains neither a guessed report nor a new same-execution launch grant.
 
 ### Independent process and disposition boundary
 
@@ -77,6 +86,31 @@ empty/missing boundary is contradictory evidence: HOLD without signalling or
 recording retirement. Unknown root, membership, leader or descendant state also
 holds. Ordinary return still independently waits for leader and containment;
 stdout EOF, matching Git HEAD or an empty Python registry proves none of these.
+
+Linux now distinguishes `empty` (an existing boundary with exact observed
+`populated 0`) from `absent` (the boundary is gone). `destroy` opens the owned
+directory without following symlinks, verifies its device/inode, rechecks empty
+membership in each nested cgroup and removes children bottom-up. It never unlinks
+controller files. Removal is bounded by one second and 128 child groups, with
+short EBUSY retries; unknown/populated/replaced boundaries remain HOLD. Lost-owner
+and watchdog recovery must finish boundary destruction before recording absence;
+watchdog cleanup additionally uses its captured boundary stamp. A returned
+attempt's saved result never authorizes killing a contradictory live member or
+an escaped/reused leader.
+
+Settled predecessor facts are immutable historical attribution. Reading them for
+handoff does not require the old boot/root inode to equal a newly configured
+launch root. It still refuses contradictory live or indeterminate observations,
+and grants no signal or historical SQL mutation permission. Unsettled recovery
+continues to require exact current launch-root/boot and captured process birth.
+
+Real delegated Linux tests reproduce the empty-nested-cgroup rmdir failure class,
+prove bounded transient/stuck EBUSY behavior and compose known completed workers,
+temporary retirement failure, scheduler repetition, SQLite reopen and later
+publication with one worker invocation. They preserve an unrelated live process
+and HOLD a contradictory live boundary member. This substantiates a possible
+failure mechanism, not the unobserved contents of earlier service boundaries.
+Boot-change semantics are injected evidence tests; no actual reboot is claimed.
 
 RESET's immutable disposition names its exact resource/execution/cycle and the
 selected native `worker_launch_id` (null when no launch was admitted). It verifies
@@ -149,7 +183,8 @@ child-process internals and fixture construction. Trace callbacks can repeat a
 statement for triggers; row effects include trigger effects. Timing is a local
 sample, not a latency guarantee.
 
-One sequential Linux/Python 3.14 sample with real delegated cgroups (baseline →
+Historical, pre-retirement-correction sequential Linux/Python 3.14 sample with
+real delegated cgroups (baseline →
 native), excluding fixture creation and the separately reported phases:
 
 | Owner interval | Seconds | Worker file reads / writes | Glob calls / worker entries | JSON file load / dump calls | Python fsync | stat / lstat calls | scandir |
@@ -215,3 +250,38 @@ is not a latency guarantee. The baseline materialization was independently check
 against all 278 admitted-base regular files under `src`, `tests`, `tools` and
 `docs`; all Git object hashes matched. Startup, reopen and background counts also
 reproduced; external-exit timing and event decoding varied with process completion.
+
+### Retirement-corrected measurement
+
+The same instrumentation was rerun on the corrected native implementation with
+real delegated cgroups. Relative to the historical native column above:
+
+| Owner interval | Seconds (current sample) | stat / lstat | scandir | SQL connections / callbacks / row effects / schema validations | Git subprocesses |
+| --- | --- | --- | --- | --- | --- |
+| Ordinary | 5.924 | 357 / 2402 | 33 | 273 / 2469 / 52 / 266 | 292 |
+| Closed admission | 1.870 | 140 / 1054 | 19 | 83 / 768 / 21 / 80 | 115 |
+| Same-execution retry | 4.854 | 372 / 2565 | 33 | 302 / 2675 / 37 / 294 | 295 |
+| Recovery/continuation | 4.775 | 432 / 3065 | 42 | 343 / 3018 / 40 / 333 | 346 |
+
+Worker file reads/writes, glob calls and worker discovery entries remain **zero**
+in all four intervals. JSON file load/dump counts remain 0/2, 0/1, 0/2 and 0/2;
+Python fsync remains 15, 5, 15 and 15. Git read/mutation counts, SQL row effects and
+commit counts are unchanged from the prior native sample. Ordinary/retry each add
+one owned-cgroup scan and four stat calls. Recovery adds two scans, 15 stat/10
+lstat calls and four SQL connections/schema validations (33 trace callbacks),
+including checking whether an exact known return is pending and independently
+retiring the old empty boundary. These are increased proof costs, not journal
+discovery. Sampling alongside focused tests affects elapsed time; no latency
+improvement is claimed.
+
+Startup remains 2 connections/105 callbacks/2 schema validations/3 Git commands
+with no filesystem serialization/fsync/discovery effect (3.340–5.302 seconds).
+Reopen remains 4 connections/37 or 39 callbacks/4 validations/3 Git commands
+(0.026–0.028 seconds). External exit is separately observed as empty membership,
+not completed boundary destruction: 0.085 seconds, three stat calls, one event
+decode, no Git/SQL effect. Ordinary background remains effect-free; retry and
+recovery background remain 6 connections/60 callbacks/1 row effect/3 validations/
+30 Git commands (0.250/0.200 seconds). Test bootstrap/monitor costs remain separate
+from these production-provider owner intervals. The exceptional known-return
+HOLD adds one atomic report/return transaction and bounded independent retirement
+observations; it adds no transaction to an ordinary successful retirement.

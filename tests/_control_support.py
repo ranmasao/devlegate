@@ -486,7 +486,11 @@ def invoke(working, *args, config):
         "test", config
     )
     return subprocess.run(
-        [sys.executable, "-m", "devlegate", "--env", config, *args],
+        [sys.executable, str(Path(__file__).with_name("service_bootstrap.py")),
+         "--containment-root", os.environ.get(
+             "DEVLEGATE_TEST_CONTAINMENT_ROOT", str(working.parent / "containment"),
+         ),
+         "--", sys.executable, "-m", "devlegate", "--env", config, *args],
         cwd=working,
         env={
             **os.environ,

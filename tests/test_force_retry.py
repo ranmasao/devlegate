@@ -121,7 +121,6 @@ def test_force_retry_dogfood_preserves_progress_and_uses_current_ticket(
     assert git(control, "rev-parse", "HEAD").stdout.strip() == old_control
     (workspace.path / "worker-progress.txt").write_text("preserve me\n")
 
-    monkeypatch.setattr(engine._workers, "observe", lambda _identity: "absent")
     publisher = control_publisher(tmp_path)
     (publisher / "kanban" / "todo" / "T-1.md").write_text(
         '---\n"type": "devlegate.ticket"\n"title": "Changed ticket"\n'
@@ -265,7 +264,6 @@ def _prepare_changed_descendant(tmp_path, monkeypatch):
     git(publisher, "add", "kanban/todo/T-1.md")
     git(publisher, "commit", "-m", "change current ticket")
     git(publisher, "push", "origin", "HEAD:devlegate/control")
-    monkeypatch.setattr(engine._workers, "observe", lambda _identity: "absent")
     return engine, workspace, control, old_control
 
 
@@ -289,11 +287,77 @@ def test_force_retry_rejects_unchanged_descendant_without_mutation(
     git(publisher, "add", "kanban/todo/T-1.md")
     git(publisher, "commit", "-m", "advance control only")
     git(publisher, "push", "origin", "HEAD:devlegate/control")
-    monkeypatch.setattr(engine._workers, "observe", lambda _identity: "absent")
     before = state_payload(state)
     with pytest.raises(DevlegateError, match="unchanged"):
         engine._validate_force_retry_admission("T-1")
     assert state_payload(state) == before
+
+
+def test_force_retry_retires_actual_empty_linux_boundary_before_preservation(
+    tmp_path, monkeypatch,
+):
+    import subprocess
+    import sys
+    import uuid
+
+    from devlegate.execution_containment import (
+        LinuxCgroupContainmentProvider,
+        probe_containment,
+    )
+    from devlegate.worker_supervisor import _capture_worker_identity
+
+    if not probe_containment().usable:
+        pytest.skip("real delegated cgroup unavailable")
+    working, config, state = control_fixture(tmp_path)
+    assert invoke(working, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(working)
+    engine = ServiceEngine(config)
+    provider = LinuxCgroupContainmentProvider()
+    engine._workers.containment_provider = provider
+    workspace, control = persist_agent_running(
+        engine, state, execution_id="E1", record_start=True, launch_worker=False,
+    )
+    binding = engine._execution_generation_binding()
+    launch_id = uuid.uuid4().hex
+    binding.admit_worker(workspace.head, launch_id, provider.launch_evidence(launch_id))
+    boundary = provider.create(launch_id)
+    process = boundary.spawn(
+        [sys.executable, "-c", "import pathlib,sys; sys.stdin.read(); "
+         "pathlib.Path('exact-wip').write_text('preserve actual worker WIP\\n')"],
+        cwd=workspace.path, stdin=subprocess.PIPE, start_new_session=True,
+    )
+    try:
+        identity = _capture_worker_identity(process, "E1", boundary.identity)
+        engine._record_worker_identity(identity)
+        process.communicate(input=b"finish", timeout=5)
+        assert process.returncode == 0
+        assert provider.observe(boundary.identity) == "empty"
+        assert not binding.worker_attempt().settled
+        publisher = control_publisher(tmp_path)
+        (publisher / "kanban/todo/T-1.md").write_text(
+            '---\n"type": "devlegate.ticket"\n"title": "Changed ticket"\n'
+            "---\nchanged current work\n",
+        )
+        git(publisher, "add", ".")
+        git(publisher, "commit", "-m", "change current ticket")
+        git(publisher, "push", "origin", "HEAD:devlegate/control")
+        command = _force_command("empty-boundary")
+        with engine._lock():
+            engine._validate_operator_admission(command)
+            assert provider.observe(boundary.identity) == "absent"
+            engine._record_operator_admission(command)
+        checkpoint = engine._state["force_retry_provenance"]["checkpoint"]
+        assert git(working, "show", f"{checkpoint}:exact-wip").stdout == (
+            "preserve actual worker WIP\n"
+        )
+        assert binding.worker_attempt().settled
+        assert binding.worker_attempt().returncode is None
+        assert git(control, "status", "--porcelain").stdout == ""
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=5)
+        boundary.destroy()
 
 
 def test_force_retry_rejects_product_movement_without_mutation(tmp_path, monkeypatch):

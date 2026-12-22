@@ -192,7 +192,10 @@ def main():
                     assert observe_worker_identity(
                         identity, exact_leader=True,
                     ) == "absent"
-                    assert owner._workers.observe(identity) == "absent"
+                    # Membership is empty, but the owner recovery interval now
+                    # owns actual boundary destruction. Earlier samples exposed
+                    # both observations as 'absent'.
+                    assert owner._workers.observe(identity) in {"empty", "absent"}
 
                 measure(scenario, "external-exit", external_exit)
                 execution = owner._state["execution_id"]

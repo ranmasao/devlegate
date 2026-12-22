@@ -951,9 +951,14 @@ def test_worker_retirement_refusal_is_independent_of_reset_history(
                 containment=provider.create(kwargs["launch_id"]),
             )
             assert result.worker_group_retired
-            # Lose the supervisor's proof. Restart can independently observe
-            # absence later, but this owner must retain its exact worker binding.
-            return replace(result, worker_group_retired=False)
+            # Lose both return and retirement acknowledgement. Restart can
+            # independently observe absence later; this owner has no known
+            # semantic result and must retain its exact worker binding. Return
+            # the actual owner-facing type, not a lower transport result.
+            return WorkerRunResult(
+                -1, "worker result acknowledgement lost", None, None,
+                worker_group_retired=False, process_started=result.process_started,
+            )
 
         monkeypatch.setattr(owner._workers, "run", worker)
 

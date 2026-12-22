@@ -269,6 +269,14 @@ def invoke(fixture, *args, env_file=None):
     command = [sys.executable, "-m", "devlegate", *args]
     if not args or args[0] != "init":
         command[3:3] = ["--env", str(selected_env)]
+    command = [
+        sys.executable, str(Path(__file__).with_name("service_bootstrap.py")),
+        "--containment-root", os.environ.get(
+            "DEVLEGATE_TEST_CONTAINMENT_ROOT",
+            str(fixture["working"].parent / "containment"),
+        ),
+        "--", *command,
+    ]
     return subprocess.run(
         command,
         cwd=fixture["working"],

@@ -1196,6 +1196,15 @@ class SQLiteRuntimeStore:
     def _commit(self, connection: sqlite3.Connection) -> None:
         connection.commit()
 
+    def record_worker_return(
+        self, state: dict[str, object],
+        observation: tuple[WorkerAttempt, int, tuple[int, int]],
+        *, expected_revision: str,
+    ) -> None:
+        """Commit report and exact return together, without retirement permission."""
+        self._replace(state, expected_revision=expected_revision,
+                      worker_return=observation)
+
     def replace(
         self, state: dict[str, object], *, expected_revision: str | None = None,
         publications: tuple[ReportPublication, ...] = (),
@@ -2149,6 +2158,7 @@ class SQLiteRuntimeStore:
         source: ExecutionSource | None = None,
         cycle_discard: tuple[str, str, str] | None = None,
         formation: Formation | None = None,
+        worker_return: tuple[WorkerAttempt, int, tuple[int, int]] | None = None,
     ) -> dict[str, object] | None:
         if "accepted_integration" in state:
             raise RuntimeStoreError("obsolete accepted integration aggregate")
@@ -2173,6 +2183,37 @@ class SQLiteRuntimeStore:
                     "runtime state generation changed before intent commit"
                 )
             revision = 1 if row is None else row[0] + 1
+            if worker_return is not None:
+                from devlegate.execution_result import ExecutionReport
+
+                worker, returncode, stamp = worker_return
+                report = ExecutionReport.from_dict(
+                    state.get("pending_execution_report"),
+                )
+                admitted = self._admission(connection, worker.execution_id)
+                if (expected_revision is None
+                        or admitted is None
+                        or read_attempt(connection, worker.execution_id) != worker
+                        or worker.returncode is not None or worker.settled
+                        or state.get("phase") != "agent_running"
+                        or state.get("execution_id") != worker.execution_id
+                        or state.get("execution_start_head") != worker.start
+                        or report.execution_id != worker.execution_id
+                        or report.resource_generation != worker.generation
+                        or report.ticket_id != admitted.ticket_id
+                        or report.control_head != admitted.admitted_control
+                        or report.code_base_head != admitted.admitted_base
+                        or report.result.process_returncode != returncode
+                        or not report.result.process_started
+                        or report.workspace_head is not None):
+                    raise RuntimeStoreError(
+                        "worker return differs from exact pending attempt",
+                    )
+                connection.execute(
+                    "UPDATE worker_attempt SET returncode = ?, boundary_device = ?, "
+                    "boundary_inode = ? WHERE execution_id = ? AND attempt = ?",
+                    (returncode, *stamp, worker.execution_id, worker.attempt),
+                )
             if formation is not None:
                 permission = connection.execute(
                     "SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "

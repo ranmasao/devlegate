@@ -41,7 +41,6 @@ from _ipc_support import (
 from _ipc_support import running_server as running_server
 
 import devlegate.runtime as runtime
-from devlegate.execution_containment import DeterministicContainmentProvider
 from devlegate.execution_result import ExecutionReportStore
 from devlegate.execution_workspace import ExecutionWorkspaceManager
 from devlegate.runtime_store import RuntimeStoreError
@@ -678,7 +677,10 @@ def test_stop_preserves_worker_wal_when_leader_exits_without_containment_proof(
         return boundary
 
     monkeypatch.setattr(
-        DeterministicContainmentProvider, "create", lambda _, eid: containment(eid),
+        engine._workers.containment_provider, "create", containment,
+    )
+    monkeypatch.setattr(
+        engine._workers.containment_provider, "observe", lambda _: "indeterminate",
     )
     record_identity = engine._record_worker_identity
     response = []
@@ -1260,7 +1262,7 @@ def test_matching_live_worker_rejects_retry_without_queueing(
         worker_identity=identity,
     )
     monkeypatch.setattr(
-        "devlegate.worker_supervisor.observe_worker_identity", lambda _: "matching-live"
+        engine._workers.containment_provider, "observe", lambda _: "matching-live"
     )
 
     engine.begin_hosted_owner()

@@ -2,11 +2,14 @@
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
 
+import errno
 import os
 import signal
 import subprocess
 import sys
 import time
+import uuid
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +20,7 @@ from devlegate.execution_containment import (
     LinuxCgroupContainmentProvider,
     _launcher_command,
     default_containment_provider,
+    probe_containment,
 )
 
 
@@ -80,7 +84,7 @@ def test_bound_restart_observation_requires_well_formed_empty_proof(tmp_path):
         "matching-live"
     )
     events.write_text("populated 0\n")
-    assert provider.observe_bound(launch, boundary.directory_identity) == "absent"
+    assert provider.observe_bound(launch, boundary.directory_identity) == "empty"
 
 
 def test_isolated_joiner_blocks_startup_hook_before_membership(tmp_path, monkeypatch):
@@ -265,7 +269,7 @@ def test_linux_provider_observes_cgroup_states(tmp_path):
     events.write_text("populated 1\n")
     assert provider.observe(identity) == "matching-live"
     events.write_text("populated 0\n")
-    assert provider.observe(identity) == "absent"
+    assert provider.observe(identity) == "empty"
     events.write_text("not-a-cgroup-state\n")
     assert provider.observe(identity) == "indeterminate"
     events.unlink()
@@ -291,3 +295,92 @@ def test_live_boundary_never_signals_a_replaced_execution_directory(tmp_path):
     with pytest.raises(ContainmentError, match="directory identity changed"):
         owned.wait_empty(0)
     assert kill.read_text() == ""
+
+
+def test_real_empty_nested_cgroups_require_destruction_not_only_population():
+    capability = probe_containment()
+    if not capability.usable:
+        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
+    provider = LinuxCgroupContainmentProvider()
+    launch_id = uuid.uuid4().hex
+    launch = provider.launch_evidence(launch_id)
+    boundary = provider.create(launch_id)
+    stamp = boundary.directory_identity
+    child = boundary.path / "empty-tool"
+    nested = child / "empty-descendant"
+    child.mkdir()
+    nested.mkdir()
+    try:
+        assert boundary.wait_empty(0)
+        assert provider.observe(boundary.identity) == "empty"
+        with pytest.raises(OSError) as failure:
+            boundary.path.rmdir()
+        assert failure.value.errno in {errno.EBUSY, errno.ENOTEMPTY}
+        provider.retire_empty(launch_id, launch, stamp)
+        assert not boundary.path.exists()
+        assert provider.observe(boundary.identity) == "absent"
+    finally:
+        boundary.destroy()
+
+
+def test_returned_boundary_recovery_refuses_foreign_populated_and_unknown(
+    tmp_path, monkeypatch,
+):
+    provider = LinuxCgroupContainmentProvider()
+    path = tmp_path / "execution"
+    path.mkdir()
+    (path / "cgroup.events").write_text("populated 0\n")
+    boundary = ExecutionContainment(path, recursive_kill=False)
+    launch = {"containment": boundary.identity, "boot": "boot", "root": str(tmp_path),
+              "identity": [tmp_path.stat().st_dev, tmp_path.stat().st_ino]}
+    monkeypatch.setattr(provider, "launch_evidence", lambda _: launch)
+    path.rename(tmp_path / "foreign-original")
+    path.mkdir()
+    (path / "cgroup.events").write_text("populated 0\n")
+    with pytest.raises(ContainmentError, match="identity changed"):
+        provider.retire_empty("launch", launch, boundary.directory_identity)
+    current = ExecutionContainment(path, recursive_kill=False)
+    for contents in ("populated 1\n", "unknown\n", "populated 0\npopulated 1\n"):
+        (path / "cgroup.events").write_text(contents)
+        with pytest.raises(ContainmentError, match="populated or unknown"):
+            provider.retire_empty("launch", launch, current.directory_identity)
+        assert path.is_dir()
+    changed = {**launch, "boot": "other-boot"}
+    monkeypatch.setattr(provider, "launch_evidence", lambda _: changed)
+    with pytest.raises(ContainmentError, match="root or boot identity changed"):
+        provider.retire_empty("launch", launch, current.directory_identity)
+    assert (tmp_path / "foreign-original").is_dir()
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_real_empty_boundary_busy_retry_is_bounded_and_not_absence(monkeypatch, stuck):
+    if not probe_containment().usable:
+        pytest.skip("real delegated cgroup unavailable")
+    provider = LinuxCgroupContainmentProvider()
+    boundary = provider.create(uuid.uuid4().hex)
+    original = Path.rmdir
+    calls = 0
+
+    def busy(path):
+        nonlocal calls
+        if path == boundary.path:
+            calls += 1
+            if stuck or calls < 3:
+                raise OSError(errno.EBUSY, "injected transient kernel busy")
+        return original(path)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "rmdir", busy)
+            started = time.monotonic()
+            if stuck:
+                with pytest.raises(ContainmentError):
+                    boundary.destroy()
+                assert provider.observe(boundary.identity) == "empty"
+            else:
+                boundary.destroy()
+                assert calls == 3
+                assert provider.observe(boundary.identity) == "absent"
+            assert time.monotonic() - started < 2
+    finally:
+        boundary.destroy()

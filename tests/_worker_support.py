@@ -71,6 +71,7 @@ def report(outcome="completed", summary="implemented", remaining=None, questions
 
 
 def run_typed_worker(monkeypatch, tmp_path, stdout=b"", returncode=0):
+    transport_only(monkeypatch)
     monkeypatch.setattr(
         subprocess,
         "Popen",
@@ -81,3 +82,12 @@ def run_typed_worker(monkeypatch, tmp_path, stdout=b"", returncode=0):
     return supervisor.run(
         execution_id="execution-1", workspace=workspace, prompt="prompt"
     )
+
+
+def transport_only(monkeypatch):
+    """Exercise configuration/parser transport without claiming a process lifetime."""
+    def run(command, prompt, **kwargs):
+        kwargs.update(containment=None, worker_identity_handler=None)
+        return _run_opencode(command, prompt, **kwargs)
+
+    monkeypatch.setattr("devlegate.worker_supervisor._run_opencode", run)

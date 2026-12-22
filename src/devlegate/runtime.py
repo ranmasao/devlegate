@@ -243,7 +243,7 @@ from devlegate.worker_activity import (
     WatchdogPolicy,
     WorkerActivity,
 )
-from devlegate.worker_attempt import WorkerAttemptState
+from devlegate.worker_attempt import WorkerAttempt, WorkerAttemptState
 from devlegate.worker_egress import WorkerRunResult
 from devlegate.worker_prompt import (
     WorkDirective,
@@ -1018,6 +1018,7 @@ class ServiceEngine:
                     receipt.identity != identity.as_dict()
                     or not isinstance(launch, dict)
                     or launch.get("containment") != identity.containment_id
+                    or (not receipt.settled and receipt.launch_evidence != launch)
                 ):
                     raise DevlegateError(
                         "worker retirement is unproven: identity differs from "
@@ -1592,14 +1593,22 @@ class ServiceEngine:
             )
             if stage == "worker-running" and identity is None:
                 raise DevlegateError("service worker ownership cannot be proven absent")
-            if identity is not None and self._workers.observe(identity) != "absent":
-                raise DevlegateError("service worker is already running")
             try:
                 binding = self._execution_generation_binding()
-                binding.worker_attempt()
+                worker = binding.worker_attempt()
+                if worker.boundary_inode is not None:
+                    raise DevlegateError(
+                        "known worker return awaits retirement/publication",
+                    )
+                if (identity is not None
+                        and self.recovery_worker_observation(identity) != "absent"):
+                    raise DevlegateError("service worker is already running")
                 if stage == "post-worker":
                     binding.require_worker_retirement()
-            except (ExecutionWorkspaceError, OSError) as error:
+            except (
+                ContainmentError, ExecutionWorkspaceError,
+                WorkerSupervisionError, OSError,
+            ) as error:
                 raise DevlegateError(str(error)) from error
             return
         candidate_ids = {
@@ -1629,21 +1638,25 @@ class ServiceEngine:
         )
         if identity is None:
             raise DevlegateError("worker ownership is not proven absent")
-        observation = self._workers.observe(identity)
+        try:
+            self._require_execution_generation(clean=False)
+            worker_receipt = self._execution_generation_binding().worker_attempt()
+            observation = self.recovery_worker_observation(identity)
+        except (
+            ContainmentError, ExecutionWorkspaceError, WorkerSupervisionError, OSError,
+        ) as error:
+            raise DevlegateError(str(error)) from error
         if (observation != "absent"
                 or observe_worker_identity(identity, exact_leader=True) != "absent"):
             raise DevlegateError(
                 f"worker ownership is {observation}; forced retry requires absent"
             )
-        try:
-            self._require_execution_generation(clean=False)
-            worker_receipt = self._execution_generation_binding().worker_attempt()
-        except (ExecutionWorkspaceError, OSError) as error:
-            raise DevlegateError(str(error)) from error
         if worker_receipt.identity != state.get("worker_identity"):
             raise DevlegateError(
                 "worker launch evidence does not match runtime process identity"
             )
+        if worker_receipt.boundary_inode is not None:
+            raise DevlegateError("known worker return awaits retirement/publication")
         admitted_product = state.get("local_head")
         if not isinstance(admitted_product, str) or not admitted_product:
             raise DevlegateError(
@@ -1753,7 +1766,7 @@ class ServiceEngine:
                 worker = binding.worker_attempt()
                 identity = _worker_identity_from_value(worker.identity, execution_id)
                 if (identity is None or worker.identity != state.get("worker_identity")
-                        or self._workers.observe(identity) != "absent"
+                        or self.recovery_worker_observation(identity) != "absent"
                         or observe_worker_identity(identity, exact_leader=True)
                         != "absent"):
                     raise ExecutionWorkspaceError(
@@ -1774,7 +1787,9 @@ class ServiceEngine:
                          "changed ticket generation"),
                 purpose="force",
             )
-        except (ExecutionWorkspaceError, OSError) as error:
+        except (
+            ContainmentError, ExecutionWorkspaceError, WorkerSupervisionError, OSError,
+        ) as error:
             raise DevlegateError(
                 f"forced retry workspace checkpoint failed: {error}"
             ) from error
@@ -3504,6 +3519,7 @@ class ServiceEngine:
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
         delivery_update: DeliveryUpdate | None = None,
+        worker_return: tuple[WorkerAttempt, int, tuple[int, int]] | None = None,
         **fields: object,
     ) -> None:
         if getattr(self._state_write_active, "saving", False):
@@ -3531,6 +3547,7 @@ class ServiceEngine:
                     publications=publications,
                     dispositions=dispositions,
                     delivery_update=delivery_update,
+                    worker_return=worker_return,
                     **fields,
                 )
                 if self._state.get("failed_executions") != previous_failures:
@@ -3566,6 +3583,7 @@ class ServiceEngine:
         publications: tuple[ReportPublication, ...] = (),
         dispositions: tuple[ReviewDisposition, ...] = (),
         delivery_update: DeliveryUpdate | None = None,
+        worker_return: tuple[WorkerAttempt, int, tuple[int, int]] | None = None,
         **fields: object,
     ) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -3644,7 +3662,22 @@ class ServiceEngine:
             if cycle is None or cycle.cycle_id != admitted.cycle_id:
                 raise DevlegateError("cannot reactivate a closed implementation cycle")
         try:
-            if (admission is not None or reserve_resource is not None
+            if worker_return is not None:
+                if (admission is not None or reserve_resource is not None
+                        or close_cycles or release_resources or cancel_resources
+                        or publications or dispositions or delivery_update is not None):
+                    raise RuntimeStoreError(
+                        "worker return is a separate owner transaction",
+                    )
+                persisted, revision = self._runtime_store.observe()
+                if persisted != self._state:
+                    raise RuntimeStoreError(
+                        "runtime state changed before worker return",
+                    )
+                self._runtime_store.record_worker_return(
+                    state, worker_return, expected_revision=revision,
+                )
+            elif (admission is not None or reserve_resource is not None
                     or close_cycles or release_resources or cancel_resources
                     or publications or dispositions or delivery_update is not None):
                 persisted, revision = self._runtime_store.observe()
@@ -4061,6 +4094,7 @@ class ServiceEngine:
         if self._state.get("phase") == "agent_running":
             if self._stop_requested():
                 return 0
+            self._recover_known_worker_return()
             if classify_stage(self._state.get("execution_stage")) == (
                 "checkpoint-publication"
             ):
@@ -5471,6 +5505,17 @@ class ServiceEngine:
             self._publish_service_snapshot(lifecycle="processing", worker_running=False)
             self._refresh_published_status()
         if not worker_run.worker_group_retired:
+            if worker_run.return_observed and worker_run.boundary_stamp is not None:
+                binding = self._execution_generation_binding()
+                self._save_state(
+                    "agent_running",
+                    pending_execution_report=self._worker_return_report(
+                        workspace, worker_run,
+                    ).as_dict(),
+                    worker_return=(binding.worker_attempt(),
+                                   worker_run.process_returncode,
+                                   worker_run.boundary_stamp),
+                )
             reset = owned_queued_reset()
             if reset is None and cancelling(self, selected_ticket.id, execution_id):
                 reset = self._state["ticket_reset"]
@@ -5526,22 +5571,7 @@ class ServiceEngine:
                 str(error),
             )
             raise
-        execution_result = build_execution_report(
-            execution_id=execution_id,
-            ticket_id=selected_ticket.id,
-            code_base_head=workspace.base_head,
-            control_head=self._execution_admission().admitted_control,
-            execution_branch=workspace.branch,
-            execution_path=str(workspace.path),
-            workspace_head=None,
-            run=worker_run,
-        )
-        execution_result = dataclasses.replace(
-            execution_result,
-            resource_generation=str(
-                self._execution_generation_binding().intent["generation"]
-            ),
-        )
+        execution_result = self._worker_return_report(workspace, worker_run)
         if execution_result.result.conclusion == "failed":
             self._iteration_diagnostic = (
                 f"worker failed: {execution_result.result.reason}"
@@ -6452,6 +6482,87 @@ class ServiceEngine:
             )
         return workspace
 
+    def _worker_return_report(self, workspace, run) -> ExecutionReport:
+        binding = self._execution_generation_binding()
+        return dataclasses.replace(
+            build_execution_report(
+                execution_id=binding.intent["execution_id"],
+                ticket_id=binding.intent["ticket_id"],
+                code_base_head=workspace.base_head,
+                control_head=self._execution_admission().admitted_control,
+                execution_branch=workspace.branch, execution_path=str(workspace.path),
+                workspace_head=None, run=run,
+            ),
+            resource_generation=str(binding.intent["generation"]),
+        )
+
+    def _recover_known_worker_return(self) -> None:
+        """Finish retirement of a known return without buying another execution.
+
+        The report and native return were committed together. Neither authorizes
+        signals or workspace mutation: exact independent absence and boundary
+        retirement must still be obtained before ordinary checkpoint recovery.
+        """
+        if self._state.get("execution_stage") not in {
+            "worker-launch", "worker-running", "post-worker",
+        }:
+            return
+        binding = self._execution_generation_binding()
+        worker = binding.find_worker_attempt()
+        if worker is None or worker.boundary_inode is None:
+            return
+        binding.require_current()
+        try:
+            report = ExecutionReport.from_dict(
+                self._state.get("pending_execution_report"),
+            )
+            self._report_matches_execution_binding(report)
+            self._require_report_generation_identity(report, binding)
+            if (report.result.process_returncode != worker.returncode
+                    or not report.result.process_started
+                    or report.workspace_head is not None
+                    or self._state.get("execution_start_head") != worker.start):
+                raise ValueError("known worker return differs from its pending report")
+            identity = _worker_identity_from_value(worker.identity, worker.execution_id)
+            if not worker.settled and identity is not None and observe_worker_identity(
+                identity, exact_leader=True,
+            ) != "absent":
+                raise ContainmentError(
+                    "known-returned worker leader absence is unproven",
+                )
+            if worker.settled:
+                # Settlement may have committed before owner acknowledgement.
+                # This reads historical proof and never reacquires old root/boot
+                # identity as present physical mutation permission.
+                self._require_handoff_worker_retirement(binding)
+            else:
+                retire = getattr(
+                    self._workers.containment_provider, "retire_empty", None,
+                )
+                if retire is None:
+                    raise ContainmentError(
+                        "known-returned boundary recovery is unavailable",
+                    )
+                retire(worker.launch_id, worker.launch_evidence,
+                       [worker.boundary_device, worker.boundary_inode])
+                self._record_worker_effect(
+                    binding.settle_worker, worker.launch_id,
+                    WorkerAttemptState.RETIRED if identity is not None
+                    else WorkerAttemptState.FAST_EXIT, worker.returncode,
+                )
+            self._require_execution_generation(clean=False)
+            stage = ("post-worker" if self._state.get("execution_interruption_kind")
+                     else "checkpointing")
+            self._save_state(
+                "agent_running", execution_stage=stage, worker_identity=None,
+            )
+        except (
+            ValueError, ContainmentError, ExecutionWorkspaceError, OSError,
+        ) as error:
+            raise WorkflowBlockedError(
+                f"known worker return held pending retirement: {error}",
+            ) from error
+
     def _require_handoff_worker_retirement(self, predecessor: ResourceBinding) -> None:
         receipt = predecessor.worker_attempt()
         identity = _worker_identity_from_value(
@@ -6461,7 +6572,8 @@ class ServiceEngine:
                        else self._workers.containment_provider.observe(
                            receipt.containment_id,
                        ))
-        if (receipt.launch_evidence != self._workers.launch_evidence(receipt.launch_id)
+        if ((not receipt.settled and receipt.launch_evidence
+                != self._workers.launch_evidence(receipt.launch_id))
                 or observation != "absent" or (identity is not None
                 and observe_worker_identity(
                     identity, exact_leader=True,
@@ -13585,6 +13697,16 @@ class ServiceEngine:
                 != self._workers.launch_evidence(worker.launch_id)):
             return "indeterminate"
         observation = self._workers.observe(identity)
+        if observation == "empty":
+            # Empty membership is not boundary destruction. Observe the exact
+            # captured leader independently, then retire only this current
+            # launch allocation before classifying a lost owner as absent.
+            if observe_worker_identity(identity, exact_leader=True) != "absent":
+                return "indeterminate"
+            self._workers.retire(
+                identity, launch_id=worker.launch_id, evidence=worker.launch_evidence,
+            )
+            observation = self._workers.observe(identity)
         if (observation == "absent"
                 and observe_worker_identity(identity, exact_leader=True) != "absent"):
             return "indeterminate"
@@ -13888,6 +14010,14 @@ class ServiceEngine:
         ):
             raise ValueError("worker stall containment or process binding differs")
         observation = self._workers.observe_bound_containment(launch, stamp)
+        if observation == "empty":
+            if observe_worker_identity(identity, exact_leader=True) != "absent":
+                return "indeterminate"
+            retire = getattr(self._workers.containment_provider, "retire_empty", None)
+            if retire is None:
+                return "indeterminate"
+            retire(receipt.launch_id, launch, stamp)
+            observation = self._workers.observe_bound_containment(launch, stamp)
         if observation == "absent" and (
             observe_worker_identity(identity, exact_leader=True) != "absent"
             or launch != self._workers.launch_evidence(

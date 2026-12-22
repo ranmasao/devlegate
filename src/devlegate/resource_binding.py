@@ -614,7 +614,7 @@ class ResourceBinding:
         except RuntimeStoreError as error:
             raise UnprovenResource(str(error)) from error
 
-    def _require_settled(self) -> Formation | None:
+    def _require_settled(self, *, checkpoint: bool = False) -> Formation | None:
         formation, worker = self.store(self.manager).workspace_effects(
             self.intent["execution_id"],
         )
@@ -626,6 +626,13 @@ class ResourceBinding:
         if worker is not None and worker.generation != self.intent["generation"]:
             raise UnprovenResource("worker attempt resource differs")
         self._check_worker_known(worker)
+        if checkpoint:
+            if worker is None:
+                raise UnprovenResource("worker launch admission is missing")
+            if not worker.settled:
+                raise UnprovenResource("worker group retirement is unproven")
+            if formation is not None and worker.start != formation.start:
+                raise UnprovenResource("checkpoint start differs from worker admission")
         return formation
 
     def _require_worker_known(self) -> None:
@@ -693,7 +700,8 @@ class ResourceBinding:
         store = self.store(self.manager)
         try:
             store.advance_worker_attempt(
-                worker, dataclasses.replace(worker, state=state, returncode=returncode),
+                worker, dataclasses.replace(worker, state=state, returncode=(
+                    worker.returncode if returncode is None else returncode)),
                 expected_revision=store.observe()[1],
             )
         except RuntimeStoreError as error:
@@ -798,7 +806,7 @@ class ResourceBinding:
         self, head: str, *, before: str | None = None
     ) -> dict[str, object]:
         """Prove the settled checkpoint outcome instead of inferring it from HEAD."""
-        formation = self._require_settled()
+        formation = self._require_settled(checkpoint=True)
         if formation is None:
             raise UnprovenResource(
                 "checkpoint outcome is unproven: independent receipt missing",

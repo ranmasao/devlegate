@@ -173,6 +173,50 @@ def test_lost_admission_acknowledgement_and_precommit_cut_survive_sqlite_restart
         reader.close()
 
 
+def test_known_return_and_report_commit_atomically_without_retry_permission(native):
+    from devlegate.execution_result import build_execution_report
+    from devlegate.runtime_store import RuntimeStoreError
+    from devlegate.worker_egress import WorkerClaim, WorkerRunResult
+
+    store, subject, connection = native
+    first = admission(store, subject)
+    admit_attempt(connection, first)
+    connection.commit()
+    report = replace(build_execution_report(
+        execution_id=first.execution_id, ticket_id=subject.ticket_id,
+        code_base_head=subject.effective_base,
+        control_head=store.execution(first.execution_id).admitted_control,
+        execution_branch=subject.local_ref.removeprefix("refs/heads/"),
+        execution_path=subject.worktree_path,
+        workspace_head=None,
+        run=WorkerRunResult(0, None, WorkerClaim("completed", "known", (), ()), None),
+    ), resource_generation=subject.generation)
+    state = {**store.load(), "phase": "agent_running",
+             "execution_stage": "worker-launch",
+             "execution_id": first.execution_id, "execution_start_head": first.start,
+             "pending_execution_report": report.as_dict()}
+    invalid = {**state, "pending_execution_report": replace(
+        report, resource_generation="f" * 64,
+    ).as_dict()}
+    before = store.observe()
+    with pytest.raises(RuntimeStoreError, match="differs from exact pending attempt"):
+        store.record_worker_return(invalid, (first, 0, (1, 99)),
+                                   expected_revision=before[1])
+    assert store.observe() == before
+    assert store.worker_attempt(first.execution_id) == first
+    store.record_worker_return(state, (first, 0, (1, 99)),
+                               expected_revision=before[1])
+    known = store.worker_attempt(first.execution_id)
+    assert known.returncode == 0 and not known.settled
+    assert store.load()["pending_execution_report"] == report.as_dict()
+    with pytest.raises(RuntimeStoreError, match="differs from exact pending attempt"):
+        store.record_worker_return(state, (known, 7, (1, 99)),
+                                   expected_revision=store.observe()[1])
+    with pytest.raises(sqlite3.IntegrityError, match="admission"):
+        admit_attempt(connection, admission(store, subject, attempt=2))
+    assert store.worker_attempt(first.execution_id) == known
+
+
 def test_revision_read_failure_rolls_back_the_admission_transaction(native):
     store, subject, connection = native
     first = admission(store, subject)
@@ -465,6 +509,8 @@ def test_real_contained_process_and_native_identity_result_acknowledgement_cuts(
         assert process.wait(timeout=5) == 0
         assert boundary.wait_empty(5)
         assert observe_worker_identity(identity, exact_leader=True) == "absent"
+        assert provider.observe_bound(launch, boundary.directory_identity) == "empty"
+        boundary.destroy()
         retired = replace(identified, state=WorkerAttemptState.RETIRED, returncode=0)
         advance_attempt(connection, identified, retired,
                         expected_revision=store.observe()[1])
@@ -484,8 +530,10 @@ def test_real_contained_process_and_native_identity_result_acknowledgement_cuts(
     finally:
         reader.close()
         finish.touch()
-        boundary.force_terminate()
+        if boundary.path.exists():
+            boundary.force_terminate()
         if process is not None:
             process.wait(timeout=5)
-        assert boundary.wait_empty(5)
+        if boundary.path.exists():
+            assert boundary.wait_empty(5)
         boundary.destroy()

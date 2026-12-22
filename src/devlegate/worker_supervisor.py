@@ -837,11 +837,13 @@ def _run_opencode(
         transport_error = interruption_error
     elif prompt_error is not None and interruption_kind is None:
         transport_error = transport_error or prompt_error
-    if not group_retired:
+    stamp = getattr(containment, "directory_identity", None)
+    if not group_retired and (not leader_exited or stamp is None):
         reason = f"execution containment retirement blocked: {retirement_error}"
         transport_error = f"{reason}; {transport_error}" if transport_error else reason
     return OpenCodeRunResult(
-        returncode, transport_error, interruption_kind, group_retired, True
+        returncode, transport_error, interruption_kind, group_retired, True,
+        leader_exited, tuple(stamp) if stamp is not None else None,
     )
 
 
@@ -1189,6 +1191,8 @@ export default tool({
                 opencode_result.interruption_kind,
                 opencode_result.worker_group_retired,
                 opencode_result.process_started,
+                opencode_result.return_observed,
+                opencode_result.boundary_stamp,
             )
             if execution_log and worker_started and result.worker_group_retired:
                 service_log(

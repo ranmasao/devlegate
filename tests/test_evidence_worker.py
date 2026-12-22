@@ -188,7 +188,7 @@ print(json.dumps({'type': 'tool_use', 'part': {
     'report': report}}}}))
 ''')
     worker.chmod(0o700)
-    supervisor = WorkerSupervisor(str(worker), "test", "", show_worker_output=False)
+    supervisor = WorkerSupervisor(str(worker), "test", "", show_worker_output=True)
     identities = []
     with EvidenceSocket(evidence, workspace.path / "read.sock") as channel:
         result = supervisor.run(

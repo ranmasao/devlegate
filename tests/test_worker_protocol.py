@@ -10,6 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 
 import pytest
+from _worker_support import transport_only
 
 from devlegate.execution_workspace import ExecutionWorkspace
 from devlegate.worker_egress import (
@@ -108,6 +109,7 @@ def test_worker_boundary_uses_only_workspace_path_and_prompt(tmp_path, monkeypat
 def test_worker_config_is_ephemeral_reserved_and_does_not_mutate_environment(
     tmp_path, monkeypatch
 ):
+    transport_only(monkeypatch)
     project_tool = tmp_path / ".opencode/tools/devlegate_report.ts"
     project_tool.parent.mkdir(parents=True)
     project_tool.write_text("export default 'project fake'\n")
@@ -167,6 +169,7 @@ def test_worker_config_is_ephemeral_reserved_and_does_not_mutate_environment(
 
 
 def test_worker_config_permission_is_bound_to_exact_workspace(tmp_path, monkeypatch):
+    transport_only(monkeypatch)
     captured = {}
 
     def fake_popen(command, **kwargs):
@@ -232,6 +235,7 @@ def test_opencode_consumes_inline_worker_config(tmp_path):
 def test_worker_result_requires_report_and_keeps_exit_status_distinct(
     tmp_path, monkeypatch, returncode
 ):
+    transport_only(monkeypatch)
     monkeypatch.setattr(
         subprocess,
         "Popen",
