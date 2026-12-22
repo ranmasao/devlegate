@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "Eliminate standalone filesystem persistence of operational facts"
-"depends_on": ["TASK-265"]
+"depends_on": ["TASK-265", "TASK-266"]
 ---
 
 ## Milestone
@@ -38,3 +38,7 @@ The immutable candidate publication replacement removes publication intent/resul
 ## Post-G5 scoping — 2026-12-21
 
 TASK-265 is the first bounded slice, replacing only worker operation journal authority (worker intent/result, retirement, stall and duplicate launch admission) and mapping remaining families. Actual source inspection also confirms pin intent/local/remote receipt families in abandonment_refs.py and scratch transfer intent/release in implementation_transfer.py; those remain implementation obligations subject to actual post-slice inventory. Prompt payload/manifest, logs, containment handshake, Git resources and other genuine content/transport are to be classified, not blindly moved. Checkpoint/formation and native installation facts are already relational; do not redo them. No claim of completed TASK-258 until every remaining justified/removed fact is accounted for and the applicable substitutions integrated. The parent stays in backlog until that scope decision.
+
+## Post-worker scoping — 2026-12-22
+
+TASK-265 is integrated at product c2e5de4d716dcaddaf1b680d1f3e399c21219a98 (schema 20). TASK-266 is the second bounded implementation slice, covering only exact pin ownership/local/remote publication evidence and removal of the standalone pin receipt protocol. Require actual simplification and no redundant authority, not mechanical relocation. The proposed subsequent slice is scratch-transfer intent/release deduplication against existing relational facts, followed by final producer/consumer conformance and justified content/host handoff exceptions. Rebaseline after TASK-266 before admitting that subsequent slice. TASK-258 remains BACKLOG; no automatic promotion. TASK-267 separately tracks native-install upgrade/diagnostic issues; it does not block this epic.
