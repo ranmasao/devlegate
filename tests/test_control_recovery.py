@@ -1062,10 +1062,10 @@ def test_checkpoint_refuses_contradictory_start_before_checkpoint_intent(
     assert not any(args[0] in effects for args in trace), [
         args for args in trace if args[0] in effects
     ]
-    generation = state_payload(state)["execution_resource_generation"]
-    evidence = next((state / "worktrees").glob(f"*/bindings/{generation}"))
+    binding = devlegate._execution_generation_binding()
+    assert binding.worker_attempt().start == "1" * 40
+    assert not binding.directory.exists()
     assert devlegate._runtime_store.formation(devlegate._state["execution_id"]) is None
-    assert not list(evidence.glob("pins/**"))
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "change.txt").read_text() == "worker change\n"
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
@@ -2622,15 +2622,15 @@ def test_stranded_agent_running_without_worker_identity_refuses_retry(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    persist_stranded_worker(devlegate, state)
-    _replace_raw_state(devlegate, phase="agent_running", worker_identity=None)
+    persist_agent_running(devlegate, state, record_handoff=False)
+    _replace_raw_state(devlegate, execution_stage="worker-running")
     calls = []
     monkeypatch.setattr(
         devlegate._workers, "run", lambda *_args, **_kwargs: calls.append(True)
     )
 
     with pytest.raises(
-        DevlegateError, match="worker ownership cannot be proven absent"
+        DevlegateError, match="worker external outcome is unknown"
     ):
         devlegate.retry("T-1")
     assert calls == []
@@ -2666,25 +2666,9 @@ def test_startup_reconciles_absent_worker_as_process_loss(tmp_path, monkeypatch)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    workspace, _control = persist_agent_running(
-        devlegate, state, record_start=True, record_handoff=False,
-    )
+    workspace, _control = persist_agent_running(devlegate, state, record_start=True)
     devlegate._save_state("agent_running", execution_stage="worker-running")
     (workspace.path / "partial.txt").write_text("preserve\n")
-    helper = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)"],
-        start_new_session=True,
-    )
-    try:
-        identity = _capture_worker_identity(helper, devlegate._state["execution_id"])
-        devlegate._record_worker_identity(identity)
-        os.killpg(os.getpgid(helper.pid), signal.SIGKILL)
-        helper.wait(timeout=10)
-    finally:
-        if helper.poll() is None:
-            os.killpg(os.getpgid(helper.pid), signal.SIGKILL)
-            helper.wait(timeout=10)
-
     recovered = Devlegate(config)
     old_execution_id = recovered._state["execution_id"]
     prompts = []
@@ -2710,21 +2694,23 @@ def test_startup_launch_window_remains_blocked_without_identity(tmp_path, monkey
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    persist_agent_running(devlegate, state, record_start=True)
+    persist_agent_running(devlegate, state, record_start=True, record_handoff=False)
     devlegate._save_state(
         "agent_running", execution_stage="worker-launch", worker_identity=None
     )
     recovered = Devlegate(config)
+    attempt = recovered._execution_generation_binding().worker_attempt()
     calls = []
     monkeypatch.setattr(
         recovered._workers, "run", lambda *_args, **_kwargs: calls.append(True)
     )
 
-    with pytest.raises(DevlegateError, match="unsafe execution stage worker-launch"):
+    with pytest.raises(DevlegateError, match="worker external outcome is unknown"):
         run_test_iteration(recovered)
     assert recovered._state["phase"] == "agent_running"
     assert "execution_interruption_kind" not in recovered._state
     assert calls == []
+    assert recovered._execution_generation_binding().worker_attempt() == attempt
 
 def test_startup_post_worker_normalizes_without_worker_launch(tmp_path, monkeypatch):
     working, config, state = control_fixture(tmp_path)
@@ -2757,18 +2743,28 @@ def test_startup_post_worker_normalizes_without_worker_launch(tmp_path, monkeypa
 def test_matching_live_worker_identity_refuses_retry_without_signaling(
     tmp_path, monkeypatch
 ):
+    import secrets
+
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    persist_stranded_worker(devlegate, state)
-    helper = subprocess.Popen(
+    workspace, _ = persist_agent_running(devlegate, state, launch_worker=False)
+    binding = devlegate._execution_generation_binding()
+    provider = devlegate._workers.containment_provider
+    launch_id = secrets.token_hex(16)
+    binding.admit_worker(workspace.head, launch_id, provider.launch_evidence(launch_id))
+    boundary = provider.create(launch_id)
+    helper = boundary.spawn(
         [sys.executable, "-c", "import time; time.sleep(60)"],
         start_new_session=True,
     )
     try:
-        identity = _capture_worker_identity(helper, devlegate._state["execution_id"])
-        devlegate._save_state("agent_running", worker_identity=identity.as_dict())
+        identity = _capture_worker_identity(
+            helper, devlegate._state["execution_id"], boundary.identity,
+        )
+        devlegate._record_worker_identity(identity)
+        worker = binding.worker_attempt()
         calls = []
         monkeypatch.setattr(
             devlegate._workers, "run", lambda *_args, **_kwargs: calls.append(True)
@@ -2778,9 +2774,12 @@ def test_matching_live_worker_identity_refuses_retry_without_signaling(
             devlegate.retry("T-1")
         assert calls == []
         assert helper.poll() is None
+        assert binding.worker_attempt() == worker
     finally:
-        os.killpg(os.getpgid(helper.pid), signal.SIGKILL)
-        helper.wait()
+        boundary.force_terminate()
+        helper.wait(timeout=5)
+        assert boundary.wait_empty(5)
+        boundary.destroy()
 
 def test_worker_identity_observer_rejects_pid_reuse_without_signaling(monkeypatch):
     identity = WorkerProcessIdentity("execution-1", 123, 123, 123, "boot-1", 10)

@@ -6410,7 +6410,12 @@ class ServiceEngine:
                 validated_control=plan.control.local_head,
             )
         elif isinstance(rework, dict) and binding.intent.get("installation_attempt"):
-            workspace = ReworkTransfer(self, binding, rework).prepare()
+            if binding.installation(current=True)[2]:
+                # A closed/proved-rejected launch does not undo the settled
+                # installation or restore its already-released scratch candidate.
+                workspace = binding.require_local(clean=True)
+            else:
+                workspace = ReworkTransfer(self, binding, rework).prepare()
         elif (binding.intent.get("installation_attempt")
               and isinstance(self._state.get("automatic_retry"), dict)):
             from devlegate.transfer_transaction import ZeroDeltaTransfer

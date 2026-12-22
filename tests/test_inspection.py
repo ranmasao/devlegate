@@ -294,14 +294,16 @@ def test_execution_evidence_gaps(owner, change):
     assert snapshot(owner.repo.parent) == before
 
 
-def test_unbound_execution_still_has_immutable_checkpoint(owner, monkeypatch):
+def test_execution_without_worker_files_still_has_immutable_checkpoint(
+    owner, monkeypatch,
+):
     identifier = owner._state["execution_id"]
     from devlegate.resource_binding import ResourceBinding
 
     binding = ResourceBinding.for_execution(
         owner.recovery_workspace_manager("T-1"), identifier,
     )
-    binding.directory.rename(binding.directory.with_name("unbound"))
+    assert not binding.directory.exists()
     monkeypatch.setattr(ResourceBinding, "for_generation",
                         lambda *_a, **_kw: pytest.fail("ordinary local intent read"))
     monkeypatch.setattr("devlegate.inspection.read_prompt_journal",
@@ -1697,11 +1699,18 @@ def test_independent_execution_rework_prompt_exact_prior_review(
 
 @pytest.mark.parametrize("retry", [False, True], ids=["scheduled", "retry"])
 def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
+    from devlegate.execution_containment import DurableDeterministicContainmentProvider
+
     repo, config, _ = control_fixture(tmp_path)
     config.write_text(config.read_text() + f"\nSTATE_DIR={short_state_dir}\n")
     assert invoke(repo, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(repo)
     owner = Devlegate(config)
+    service = LiveService(repo, config)
+    # Native predecessor facts bind the actual launch root across owner reopen.
+    owner._workers.containment_provider = DurableDeterministicContainmentProvider(
+        service.registry_home / "containment",
+    )
     control = owner.control_worktree
     original = (control / owner.todo_path / "T-1.md").read_text()
 
@@ -1801,7 +1810,7 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
 
     with monkeypatch.context() as service_env:
         service_env.setenv("DEVLEGATE_TEST_OWNER_TRACE", str(trace))
-        service = LiveService(repo, config).start()
+        service.start()
     try:
         service.wait_ready()
         if retry:
@@ -1829,6 +1838,9 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
         # Git porcelain calls can still take index.lock. Wait for the refreshed
         # view before installing the hook and taking the exact file snapshots.
         service.wait_for(running_status_published)
+        # Native identity is visible before the scheduler acknowledgement commits.
+        # Take the immutable observation baseline after that owner publication.
+        before_state = owner._runtime_store.observe()
         worktree = owner.recovery_workspace_manager("T-2").path
         # The fixture, not inspection, changes the current worker's files.
         (worktree / "live.txt").write_text("worker changes\n")
@@ -2081,6 +2093,7 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
                 )
                 try:
                     service.wait_for(observed.exists)
+                    assert resetting.poll() is None and gate.exists()
                     start = perf_counter()
                     ack = request(service.locator.socket_path, "reset", {
                         "ticket_id": "T-2",
@@ -2089,7 +2102,9 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
                     service.wait_for(lambda: request(
                         service.locator.socket_path, "status",
                     ).get("reset", {}).get("operation_id") == ack["operation_id"])
-                    assert resetting.poll() is None and gate.exists()
+                    # The read was gated when RESET was requested. Its budget
+                    # may expire while the owner publishes the admitted reset.
+                    assert gate.exists()
                     print(f"reset during independent workspace observation: "
                           f"{(perf_counter() - start) * 1000:.2f} ms")
                     gate.unlink()

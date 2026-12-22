@@ -1074,7 +1074,8 @@ def test_closed_admission_keeps_advanced_installation_and_exact_real_retry(
         f"#!{sys.executable}\n"
         "import json,pathlib,sys,time\n"
         "assert sys.stdin.read()\n"
-        f"with pathlib.Path({str(launches)!r}).open('a') as log: log.write('launch\\n')\n"
+        f"with pathlib.Path({str(launches)!r}).open('a') as log:\n"
+        "    log.write('launch\\n')\n"
         "pathlib.Path('third.txt').write_text('real advanced retry\\n')\n"
         "time.sleep(.1)\n"
         "print(json.dumps({'type':'tool_use','part':{'type':'tool',"
@@ -1274,14 +1275,12 @@ def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rewo
         assert binding.store(binding.manager).worker_admitted(
             binding.intent["execution_id"],
         )
-        saved = binding.directory.with_name(binding.directory.name + "-preserved")
-        binding.directory.rename(saved)
-        try:
-            assert not binding.is_unlaunched_transfer()
-            with pytest.raises(ExecutionWorkspaceError, match="launch absence"):
-                binding.require_unlaunched_install()
-        finally:
-            saved.rename(binding.directory)
+        assert not binding.directory.exists()
+        worker = binding.worker_attempt()
+        assert not binding.is_unlaunched_transfer()
+        with pytest.raises(ExecutionWorkspaceError, match="launch absence"):
+            binding.require_unlaunched_install()
+        assert binding.worker_attempt() == worker
         assert not (binding.directory / "transfer-started.json").exists()
 
 

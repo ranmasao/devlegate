@@ -1225,7 +1225,7 @@ def test_real_service_worker_launch_restart_stays_fail_closed(git_fixture, monke
         assert json.loads(status.stdout)["execution"]["phase"] == "agent_running"
         assert _disk_state(config)["execution_stage"] == "worker-launch"
         assert json.loads(status.stdout)["plan"]["reason"] == (
-            "worker outcome is unknown: independent intent or receipt missing"
+            "worker launch admission is missing"
         )
         assert not attempts.exists()
     finally:
@@ -1266,19 +1266,20 @@ def test_real_service_matching_live_worker_restart_does_not_duplicate(
         if interruption is not None:
             store = ServiceEngine(config)._runtime_store
             state = store.load()
+            # Aggregate-only classification cannot impersonate a native decision.
             state["execution_interruption_kind"] = interruption
             store.replace(state)
         service.restart()
         service.wait_for(lambda: service.cli("status", "--json").returncode == 1)
         assert _disk_state(config)["worker_identity"] == identity
-        assert _disk_state(config).get("execution_interruption_kind") == interruption
+        assert _disk_state(config).get("execution_interruption_kind") is None
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
         _kill_worker_identity(identity)
         service.stop()
 
 @pytest.mark.parametrize("interruption", ["process_loss", "worker_stalled"])
-def test_real_service_absent_worker_restart_requires_trusted_interruption(
+def test_real_service_absent_worker_restart_ignores_aggregate_stall_marker(
     git_fixture, monkeypatch, interruption
 ):
     monkeypatch.chdir(git_fixture["working"])
@@ -1317,8 +1318,8 @@ def test_real_service_absent_worker_restart_requires_trusted_interruption(
         untracked.write_text("unfinished work\n")
         service.kill()
         if interruption == "worker_stalled":
-            # Model a service loss after durable classification and before
-            # retirement. The real watchdog must eventually write this state.
+            # A stale aggregate marker has no native watchdog evidence and must
+            # not replace the independently observed process-loss classification.
             store = ServiceEngine(config)._runtime_store
             state = store.load()
             state["execution_interruption_kind"] = interruption
@@ -1326,11 +1327,6 @@ def test_real_service_absent_worker_restart_requires_trusted_interruption(
         _kill_worker_identity(old_identity)
         pid_file.unlink(missing_ok=True)
         service.restart()
-        if interruption == "worker_stalled":
-            service.wait_for(lambda: service.cli("status", "--json").returncode == 1)
-            assert _disk_state(config)["worker_identity"] == old_identity
-            assert attempts.read_text().splitlines() == ["attempt"]
-            return
         service.wait_for(
             lambda: (
                 _disk_state(config).get("execution_stage") == "worker-running"
@@ -1350,7 +1346,7 @@ def test_real_service_absent_worker_restart_requires_trusted_interruption(
         assert untracked.read_text() == "unfinished work\n"
         failure = _disk_state(config)["failed_executions"]["T-1"]
         assert failure["execution_id"] == old_identity["execution_id"]
-        assert failure["interruption_kind"] == interruption
+        assert failure["interruption_kind"] == "process_loss"
     finally:
         _kill_worker_identity(old_identity)
         _kill_worker_identity(new_identity)

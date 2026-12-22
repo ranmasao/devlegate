@@ -2198,6 +2198,12 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
     live_resource = engine._runtime_store.resource_for_execution(
         "live-execution",
     ).authorization
+    live_binding = engine._execution_generation_binding()
+    live_workspace = live_binding.prepare()
+    live_worker = run_native_worker(
+        live_binding, live_workspace.head, retire=False,
+        provider=engine._workers.containment_provider,
+    )
     engine._save_state(
         "agent_running", **{
             "local_head": checkpoint,
@@ -2207,14 +2213,9 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
             "execution_base_head": checkpoint,
             "execution_branch": live_resource.local_ref.removeprefix("refs/heads/"),
             "execution_path": live_resource.worktree_path,
-            "worker_identity": {
-                "execution_id": "live-execution",
-                "pid": 1,
-                "pgid": 1,
-                "sid": 1,
-                "boot_id": "fixture",
-                "start_time": 1,
-            },
+            "execution_stage": "worker-running",
+            "execution_start_head": live_worker.start,
+            "worker_identity": live_worker.identity,
             "reconciliation": {
                 "status": "resolved",
                 "ticket_id": "T-3",
@@ -2241,6 +2242,8 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
 
     assert not workspace.path.exists()
     assert resolve_commit(working, f"refs/heads/{workspace.branch}") is None
+    assert live_binding.worker_attempt() == live_worker
+    assert live_workspace.path.exists()
 
 
 def test_workspace_cleanup_retains_matching_resolved_reconciliation(tmp_path):

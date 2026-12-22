@@ -467,6 +467,8 @@ def _recovery_execution_service(git_fixture, monkeypatch, point):
     return service, config, engine, attempts
 
 def _retryable_service(git_fixture, monkeypatch):
+    from devlegate.execution_containment import DurableDeterministicContainmentProvider
+
     worker = git_fixture["tmp"] / "retry-worker.py"
     pid_file = git_fixture["tmp"] / "retry-worker.pid"
     attempts = git_fixture["tmp"] / "retry-attempts.txt"
@@ -479,13 +481,12 @@ def _retryable_service(git_fixture, monkeypatch):
     )
     engine = _service_engine_with_control(git_fixture, config)
     _add_service_ticket(engine)
-    monkeypatch.setattr(
-        engine._workers,
-        "run",
-        lambda *_args, **_kwargs: WorkerRunResult(1, None, None, None),
-    )
-    assert run_test_iteration(engine) == 1
     service = LiveService(git_fixture["working"], config)
+    engine._workers.containment_provider = DurableDeterministicContainmentProvider(
+        service.registry_home / "containment",
+    )
+    engine._workers.opencode_bin = "false"
+    assert run_test_iteration(engine) == 1
     service.start()
     service.wait_ready()
     return service, config, engine, attempts, pid_file

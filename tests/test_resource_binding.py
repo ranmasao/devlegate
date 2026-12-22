@@ -69,6 +69,19 @@ def retire_worker(binding, head):
     run_native_worker(binding, head)
 
 
+def test_missing_launch_boundary_cannot_admit_worker(resources):
+    binding = resources
+    workspace = binding.prepare()
+    before = binding.store(binding.manager).observe()
+    with pytest.raises(
+        ExecutionWorkspaceError, match="containment evidence is unavailable",
+    ):
+        binding.admit_worker(workspace.head, "a" * 32, None)
+    assert binding.store(binding.manager).observe() == before
+    assert binding.find_worker_attempt() is None
+    assert not binding.directory.exists()
+
+
 def retry_binding(previous):
     binding = ResourceBinding.plan(
         previous.manager, execution_id="retry-two", base=str(previous.intent["base"]),

@@ -150,7 +150,7 @@ lifecycle callback. Direct/internal lifecycle payloads keep their existing
 form; no unguarded fallback converts a managed identity mismatch into force
 permission or a manager job. A stale manager observation after submission
 cannot authorize a signal. Worker identity
-used for retirement is bound to the current generation's receipt and launch
+used for retirement is bound to the current generation's native attempt and launch
 containment; a mismatched identity is refused.
 
 Stranded active execution normalization has one rule: only a current generation

@@ -271,8 +271,8 @@ def test_real_git_fixture_ignores_host_filters(
 def filter_policy_state(snapshot):
     # A deliberately failing real filter can emit variable subprocess stderr.
     # Only that diagnostic side-channel is excluded from the immutability proof.
-    refs, status, index, records = snapshot
-    return refs, status[:2], index, records
+    refs, status, index, records, state, worker = snapshot
+    return refs, status[:2], index, records, state, worker
 
 
 @pytest.mark.parametrize(("position", "value", "equal"), [
@@ -282,7 +282,9 @@ def filter_policy_state(snapshot):
     pytest.param(3, {"receipt.json": b"changed receipt"}, False, id="records"),
     pytest.param(1, (1, "", "filter diagnostic"), False, id="status_returncode"),
     pytest.param(1, (0, " M source.py\n", "filter diagnostic"), False,
-                 id="status_stdout"),
+                  id="status_stdout"),
+    pytest.param(4, ({"phase": "changed"}, "sqlite:2"), False, id="owner_state"),
+    pytest.param(5, "changed native attempt", False, id="worker_attempt"),
 ])
 def test_filter_policy_state_compares_all_invariants_except_stderr(
     position, value, equal,
@@ -290,6 +292,7 @@ def test_filter_policy_state_compares_all_invariants_except_stderr(
     before = (
         "original refs", (0, "", "filter diagnostic"),
         b"original index", {"receipt.json": b"original receipt"},
+        ({"phase": "idle"}, "sqlite:1"), "original native attempt",
     )
     after = list(before)
     after[position] = value
@@ -558,7 +561,7 @@ def test_immutable_history_fallback_after_integration_and_retirement(ticket, tmp
     report, control = publish_report(ticket)
     binding = ticket[-1]
     retire(ticket)
-    shutil.rmtree(binding.directory)
+    assert not binding.directory.exists()
     (control / "kanban/done").mkdir()
     (control / "kanban/review/TASK-001.md").rename(control / "kanban/done/TASK-001.md")
     commit(control, "integrated and done")
@@ -575,7 +578,7 @@ def test_never_substitutes_product_when_latest_evidence_is_unavailable(ticket, m
     report, control = publish_report(ticket)
     binding = ticket[-1]
     retire(ticket)
-    shutil.rmtree(binding.directory)
+    assert not binding.directory.exists()
     if missing == "object":
         common = ticket[0] / ".git/objects"
         head = report.workspace_head
@@ -590,15 +593,12 @@ def test_never_substitutes_product_when_latest_evidence_is_unavailable(ticket, m
 def test_unrelated_generation_directory_cannot_create_a_subject(ticket):
     binding = ticket[-1]
     other = binding.manager.root / "bindings" / ("a" * 64) / "unadmitted"
-    shutil.copytree(binding.directory, other)
-    # Copied files do not create a committed logical authorization.
-    for path in other.glob("*.json"):
-        payload = json.loads(path.read_text())
-        serialized = json.dumps(payload).replace(
-            str(binding.intent["generation"]), "a" * 64
-        ).replace("execution-one", "other")
-        path.write_text(serialized)
+    other.mkdir(parents=True)
+    (other / "unowned-content").write_bytes(b"not a native authorization\x00")
+    before = unchanged(binding)
     assert select(ticket).generation == binding.intent["generation"]
+    assert unchanged(binding) == before
+    assert (other / "unowned-content").read_bytes() == b"not a native authorization\x00"
 
 
 def test_parallel_publications_cannot_be_ordered_by_git_log_dates(ticket):
@@ -686,7 +686,7 @@ def test_legacy_latest_without_generation_refuses_even_with_forged_trailer(
         )
         commit(control, "legacy publication fixture")
     retire(ticket)
-    shutil.rmtree(binding.directory)
+    assert not binding.directory.exists()
     assert "Devlegate-Execution: execution-one" in source.text(
         ticket[0], "show", "-s", "--format=%B", legacy.workspace_head
     )
@@ -817,10 +817,10 @@ def test_real_owner_publication_and_normal_retirement(
         restarted.cleanup_workspaces(apply=True)
     assert not binding.manager.path.exists()
     assert not binding.manager._branch_exists()
-    # Local receipts are host-local and need not survive later housekeeping.
-    # Only remove them after normal owner retirement, never to bypass a live
-    # resource ownership or worker-retirement check.
-    shutil.rmtree(binding.directory)
+    # Worker facts remain native after normal owner retirement; source history
+    # does not depend on a host-local worker receipt directory.
+    assert not binding.directory.exists()
+    binding.require_worker_retirement()
     retired = source.resolve(repo, config, locator, "T-1")
     assert retired.live is None
     assert (retired.execution, retired.head, retired.generation) == (

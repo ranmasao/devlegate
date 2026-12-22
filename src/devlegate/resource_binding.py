@@ -650,8 +650,12 @@ class ResourceBinding:
             raise UnprovenResource("worker launch admission is missing")
         return worker
 
-    def admit_worker(self, start: str, launch_id: str, launch: dict) -> WorkerAttempt:
+    def admit_worker(
+        self, start: str, launch_id: str, launch: dict | None,
+    ) -> WorkerAttempt:
         """Commit the exact owner facts before the supervisor may launch."""
+        if launch is None:
+            raise UnprovenResource("worker launch containment evidence is unavailable")
         self.require_current()
         self._require_settled()
         prior = self.find_worker_attempt()

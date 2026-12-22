@@ -47,6 +47,11 @@ The admitted-but-unidentified external window remains HOLD. Local workspace
 checks read formation and worker facts in one snapshot/connection rather than
 repeating schema validation for two independent reads.
 
+A closed/proved-rejected launch retry revalidates the settled installation and
+current checkout without reacquiring its released scratch candidate. The existing
+attempt still prevents classifying that installation as never admitted. Missing
+launch-root evidence refuses admission before any native worker fact or spawn.
+
 Native write failures enter the existing owner's uncertain-write gate. They grant
 no launch, fallback signal, checkpoint or cleanup permission. Restart observes
 committed native facts and the OS instead of replaying the external action.
@@ -149,11 +154,12 @@ native), excluding fixture creation and the separately reported phases:
 
 | Owner interval | Seconds | Worker file reads / writes | Glob calls / worker entries | JSON file load / dump calls | Python fsync | stat / lstat calls | scandir |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Ordinary launch, retirement, formation and publication | 3.963 → 3.898 | 65/3 → 0/0 | 50/41 → 0/0 | 65/5 → 0/2 | 24 → 15 | 365/6140 → 353/4762 | 82 → 32 |
-| Closed admission | 1.354 → 1.204 | 2/2 → 0/0 | 10/1 → 0/0 | 2/3 → 0/1 | 12 → 5 | 135/2200 → 140/2102 | 29 → 19 |
-| Retry after reopen, same execution | 3.963 → 3.695 | 118/3 → 0/0 | 54/95 → 0/0 | 118/5 → 0/2 | 21 → 15 | 407/7491 → 368/5053 | 86 → 32 |
-| Recovery and continuation after independently observed exit | 5.171 → 4.924 | 93/4 → 0/0 | 68/59 → 0/0 | 92/6 → 0/2 | 24 → 15 | 431/7945 → 417/6015 | 108 → 40 |
+| Ordinary launch, retirement, formation and publication | 3.583 → 3.472 | 65/3 → 0/0 | 50/41 → 0/0 | 65/5 → 0/2 | 24 → 15 | 365/3228 → 353/2402 | 82 → 32 |
+| Closed admission | 1.186 → 1.092 | 2/2 → 0/0 | 10/1 → 0/0 | 2/3 → 0/1 | 12 → 5 | 135/1112 → 140/1054 | 29 → 19 |
+| Retry after reopen, same execution | 3.247 → 3.081 | 118/3 → 0/0 | 54/95 → 0/0 | 118/5 → 0/2 | 21 → 15 | 407/4027 → 368/2565 | 86 → 32 |
+| Recovery and continuation after independently observed exit | 3.734 → 3.348 | 93/4 → 0/0 | 68/59 → 0/0 | 92/6 → 0/2 | 24 → 15 | 431/4217 → 417/3055 | 108 → 40 |
 
+Metadata counts include path resolution and depend on fixture path depth.
 Remaining JSON file dumps above are prompt payload/delivery diagnostics. Other
 owner JSON `loads` calls fall 79→16, 6→5, 131→15 and 104→15 respectively;
 `dumps` calls stay 42, 25, 41 and 41. `json.load` internally invokes `loads`, so
@@ -183,15 +189,15 @@ Recovery retains two exact execution/attempt rows and runs one original worker
 plus one policy-authorized continuation, with no replay of the original launch.
 
 Separately: fresh owner startup used 2 connections/2 schema validations/3 Git
-commands and 100→105 SQL callbacks (new declarations), with 9 stat/79 lstat calls
+commands and 100→105 SQL callbacks (new declarations), with 9 stat/31 lstat calls
 and no Python JSON/fsync/discovery effect. Its three baseline/native timings were
-2.518/2.776, 2.413/2.870 and 2.422/2.557 seconds. Reopen used 4 connections/4 schema
+2.044/2.047, 2.087/1.957 and 1.901/2.278 seconds. Reopen used 4 connections/4 schema
 validations/3 Git commands, 37→37 callbacks after a closed admission and 37→39
-after identified owner loss; timings were 0.025/0.016 and 0.026/0.027 seconds.
-External exit took 0.174/0.170 seconds, one remaining event JSON decode, and no
+after identified owner loss; timings were 0.025/0.014 and 0.017/0.027 seconds.
+External exit took 0.203/0.190 seconds, one remaining event JSON decode, and no
 Git/SQL effect. Ordinary background had no effect; retry/recovery background used
 6 connections, 60 callbacks, 1 row effect, 3 schema validations and 30 Git commands
-on both versions (0.167/0.207 and 0.192/0.192 seconds).
+on both versions (0.159/0.167 and 0.151/0.138 seconds).
 
 Test-only delta is separate: owner fixtures use the existing durable deterministic
 provider, and native lower-boundary fixtures run real contained processes instead
@@ -200,3 +206,12 @@ costs are not production effects in the Linux measurement. Native constraint,
 restart/rollback and real owner/process/IPC regressions replace obsolete mutable
 worker-file corruption tests. No production pin, transfer or analysis protocol
 was changed to obtain these results.
+
+A repeat sequential sample reproduced every filesystem, serialization, SQL and
+Git count in the two owner-interval tables. Baseline → native elapsed seconds were
+3.513 → 3.673 (ordinary), 1.205 → 1.115 (closed), 3.713 → 3.379 (retry) and
+3.236 → 3.756 (recovery/continuation), reinforcing that the eliminated file protocol
+is not a latency guarantee. The baseline materialization was independently checked
+against all 278 admitted-base regular files under `src`, `tests`, `tools` and
+`docs`; all Git object hashes matched. Startup, reopen and background counts also
+reproduced; external-exit timing and event decoding varied with process completion.

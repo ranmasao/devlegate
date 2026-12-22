@@ -171,6 +171,7 @@ def persist_agent_running(
     publish=False,
     record_handoff=True,
     ticket_id="T-1",
+    launch_worker=True,
 ):
     control = next((state / "worktrees").glob("*/control"))
     code_head = git(devlegate.repo, "rev-parse", "HEAD").stdout.strip()
@@ -233,10 +234,11 @@ def persist_agent_running(
         worker_identity=None,
         **({"execution_start_head": execution_start_head} if record_start else {}),
     )
-    worker = run_native_worker(binding, workspace.head, retire=False,
-                               identify=record_handoff,
-                               provider=devlegate._workers.containment_provider)
-    devlegate._state["worker_identity"] = worker.identity
+    if launch_worker:
+        worker = run_native_worker(binding, workspace.head, retire=False,
+                                   identify=record_handoff,
+                                   provider=devlegate._workers.containment_provider)
+        devlegate._state["worker_identity"] = worker.identity
     return workspace, control
 
 def persist_stranded_worker(

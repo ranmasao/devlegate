@@ -30,6 +30,66 @@ class InjectedCrash(BaseException):
     pass
 
 
+def test_real_fast_exit_before_identity_capture_keeps_started_attempt(
+    tmp_path, monkeypatch,
+):
+    import sys
+
+    from devlegate.worker_attempt import WorkerAttemptState
+
+    repo, config, _state = control_fixture(tmp_path)
+    assert invoke(repo, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(repo)
+    script = tmp_path / "fast-worker"
+    launches = tmp_path / "launches"
+    claim = {
+        "type": "tool_use", "part": {
+            "type": "tool", "tool": "devlegate_report", "state": {
+                "status": "completed", "input": {
+                    "outcome": "completed", "summary": "fast return",
+                    "remaining": [], "questions": [],
+                },
+            },
+        },
+    }
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib,sys\n"
+        "assert sys.stdin.read()\n"
+        f"with pathlib.Path({str(launches)!r}).open('a') as log:\n"
+        "    log.write('launch\\n')\n"
+        f"print({json.dumps(claim)!r})\n",
+    )
+    script.chmod(0o700)
+    owner = Devlegate(config)
+    owner._workers.opencode_bin = str(script)
+
+    def capture_after_exit(process, execution_id, containment_id):
+        # Delay only the observation, not its result: reap the real child before
+        # the ordinary /proc capture. SQL absence is never retirement evidence.
+        assert process.wait(timeout=5) == 0
+        return _capture_worker_identity(process, execution_id, containment_id)
+
+    monkeypatch.setattr(
+        "devlegate.worker_supervisor._capture_worker_identity", capture_after_exit,
+    )
+    assert run_test_iteration(owner) == 0
+    binding = owner._execution_generation_binding()
+    worker = binding.worker_attempt()
+    assert worker.state == WorkerAttemptState.FAST_EXIT
+    assert worker.identity is None and worker.returncode == 0
+    assert worker.attempt == 1 and launches.read_text() == "launch\n"
+    assert owner._workers.containment_provider.observe(
+        worker.containment_id,
+    ) == "absent"
+    assert not binding.directory.exists()
+    formation = owner._runtime_store.formation(worker.execution_id)
+    assert formation.start == worker.start
+    assert formation.stage == "completed"
+    restored = Devlegate(config)
+    assert restored._execution_generation_binding().worker_attempt() == worker
+
+
 @pytest.mark.parametrize("cut", ["before-native", "after-native"])
 def test_real_owner_loss_around_identity_ack_holds_exact_live_attempt(
     engine, monkeypatch, cut,
