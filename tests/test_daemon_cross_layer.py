@@ -4,7 +4,6 @@
 # ruff: noqa: F403, F405, I001
 """Daemon tests outside host, lifecycle, and worker-loss ownership."""
 
-import hashlib
 import json
 import os
 import sqlite3
@@ -539,7 +538,7 @@ def test_drop_pin_before_disposition_requires_present_authority(
     runtime.create_pin(
         engine._execution_generation_binding(),
         engine._drop_evidence_ref(command.ticket_id, command.execution_id),
-        workspace.head, replay=True,
+        workspace.head,
     )
     if missing == "remote":
         candidate = engine._runtime_store.candidate(command.execution_id)
@@ -564,23 +563,21 @@ def test_drop_pin_before_disposition_requires_present_authority(
     ] == "dropping"
 
 
-def test_dropped_disposition_refuses_missing_settled_pin_receipt(tmp_path, monkeypatch):
+def test_dropped_disposition_refuses_unowned_same_sha_pin(tmp_path, monkeypatch):
     engine, _config, _control, workspace, command = _prepare_drop_owner_command(
         tmp_path, monkeypatch
     )
     report, _ = engine._validate_drop_admission(command.ticket_id, command.execution_id)
     engine._persist_drop_intent(report)
-    engine._pin_drop_evidence(report)
-    binding = engine._execution_generation_binding()
     pin = engine._drop_evidence_ref(command.ticket_id, command.execution_id)
-    receipt = binding.directory / "pins" / hashlib.sha256(pin.encode()).hexdigest()
-    receipt = receipt / "local.json"
-    receipt.unlink()
+    git(engine.repo, "update-ref", pin, workspace.head)
+    # A disposition and matching external ref cannot synthesize native intent.
+    monkeypatch.setattr(runtime, "create_pin", lambda *args, **kwargs: None)
+    engine._pin_drop_evidence(report)
     disposition = engine._read_drop_disposition(command.ticket_id, command.execution_id)
     assert disposition["disposition"] == "dropped"
     with pytest.raises(DevlegateError, match="pin receipt is missing"):
         engine._admit_operator_command(command)
-    assert not receipt.exists()
     assert engine._mutable_receipt(command.request_id) is None
     assert engine._read_drop_disposition(
         command.ticket_id, command.execution_id

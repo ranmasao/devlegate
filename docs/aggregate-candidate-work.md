@@ -1,8 +1,10 @@
 # Aggregate candidate formation
 
-Aggregate formation introduced schema 17; current fresh databases use schema 18
-for [aggregate transfer computation](implementation-transfer.md). Neither schema
-16 nor 17 is converted. Follow the quiescent upgrade boundary in `DEVELOPMENT.md`.
+Aggregate formation introduced schema 17, followed by schema 18 for
+[aggregate transfer computation](implementation-transfer.md). Current fresh
+schema 21 also replaces its technical START pin's file protocol with
+[native preservation facts](native-pin-work.md). Older schemas are not converted.
+Follow the quiescent upgrade boundary in `DEVELOPMENT.md`.
 The route measurements below are historical formation-cut evidence.
 
 ## Formation and evidence

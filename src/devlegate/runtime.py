@@ -51,9 +51,9 @@ from devlegate.abandonment_publication import (
     verify_transaction,
 )
 from devlegate.abandonment_refs import (
+    MissingPin,
     create_pin,
     inventory,
-    publish_pin,
     require_pin,
 )
 from devlegate.active_transfer import (
@@ -6657,12 +6657,9 @@ class ServiceEngine:
             )
         return None
 
-    def _receipt_code_pin(self, binding, reference, head, *, publish=False):
+    def _receipt_code_pin(self, binding, reference, head, *, retiring=False):
         try:
-            if publish:
-                publish_pin(binding, reference, head)
-            else:
-                create_pin(binding, reference, head)
+            create_pin(binding, reference, head, retiring=retiring)
         except (EvidenceError, ExecutionWorkspaceError, OSError) as error:
             raise WorkflowBlockedError(
                 f"code pin ownership refused: {error}"
@@ -10035,11 +10032,7 @@ class ServiceEngine:
         binding = self._execution_generation_binding()
         self._require_report_generation_identity(report, binding)
         try:
-            create_pin(binding, evidence_ref, checkpoint, replay=True)
-            if resolve_ref_commit(
-                self.repo, evidence_ref, runner=self._git_runtime
-            ) != checkpoint:
-                raise EvidenceError("drop checkpoint pin is missing or changed")
+            create_pin(binding, evidence_ref, checkpoint)
         except (EvidenceError, ExecutionWorkspaceError, OSError) as error:
             raise DevlegateError(f"drop pin ownership refused: {error}") from error
         payload = self._drop_disposition_payload(report, checkpoint)
@@ -10139,19 +10132,12 @@ class ServiceEngine:
                     "ref": self._drop_evidence_ref(ticket_id, execution_id),
                     "head": report.workspace_head,
                 })
-            except FileNotFoundError as error:
-                if error.filename is None or Path(error.filename).name != "local.json":
-                    raise
+            except MissingPin as error:
                 if existing.get("disposition") == "dropped":
                     raise DevlegateError(
                         "dropped execution pin receipt is missing"
                     ) from error
             else:
-                if resolve_ref_commit(
-                    self.repo, self._drop_evidence_ref(ticket_id, execution_id),
-                    runner=self._git_runtime,
-                ) != report.workspace_head:
-                    raise DevlegateError("drop checkpoint pin is missing or changed")
                 allow_missing_remote = existing.get("disposition") == "dropped"
         workspace = self._drop_workspace_from_state(report)
         if workspace.head != report.workspace_head:
@@ -12821,8 +12807,8 @@ class ServiceEngine:
                     delete_remote(pin["ref"], observed)
                 else:
                     result = self._git_runtime(
-                        self.repo, "update-ref", "-d", pin["ref"], observed,
-                        check=False,
+                        self.repo, "update-ref", "--no-deref", "-d", pin["ref"],
+                        observed, check=False,
                     )
                     if result.returncode:
                         raise EvidenceError("code pin CAS deletion failed")

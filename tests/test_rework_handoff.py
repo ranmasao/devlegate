@@ -1196,7 +1196,7 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
     )
     second_binding = owner._execution_generation_binding()
     second_binding.require_worker_retirement()
-    assert second_binding.directory != original.directory
+    assert second_binding.intent["execution_id"] != original.intent["execution_id"]
     assert second.resource_generation == first.resource_generation
     assert second.execution_path == first.execution_path
     assert second.execution_branch == first.execution_branch
@@ -1261,7 +1261,6 @@ def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rewo
         current = owner._execution_generation_binding()
         assert "prior_remote" not in current.intent
         assert current.custody()[0] == "current"
-        assert not (current.directory / "transfer-started.json").exists()
     restarted = Devlegate(config)
     with restarted._lock():
         binding = restarted._execution_generation_binding()
@@ -1275,13 +1274,11 @@ def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rewo
         assert binding.store(binding.manager).worker_admitted(
             binding.intent["execution_id"],
         )
-        assert not binding.directory.exists()
         worker = binding.worker_attempt()
         assert not binding.is_unlaunched_transfer()
         with pytest.raises(ExecutionWorkspaceError, match="launch absence"):
             binding.require_unlaunched_install()
         assert binding.worker_attempt() == worker
-        assert not (binding.directory / "transfer-started.json").exists()
 
 
 def test_same_base_retained_rework_keeps_independent_worker_start(

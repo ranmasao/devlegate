@@ -1,5 +1,12 @@
 # SQLite representation and consumer inventory
 
+Current fresh schema 21 adds the [native pin relation and transaction
+inventory](native-pin-work.md). Its single `preservation_pin` identity references
+an execution or reserved installation; it stores only exact ref/head and
+monotonic local/remote effect facts. Generation, cycle and endpoint are derived.
+All four standalone pin JSON families and hashed binding-directory ownership are
+retired without migration or old-file fallback.
+
 Resource-generation schema details below are historical through schema 14.
 Schema 16's cycle workspace and installation relations are described in the
 [cycle inventory](cycle-workspace-work.md). Schema 18 adds the bounded aggregate
