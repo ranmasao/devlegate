@@ -195,7 +195,7 @@ def retire_ticket_generation(owner, binding):
         binding.retire_custody()
         # RESET is an explicit discard of the observed native cut, not settlement
         # of an uncertain commit or permission to invoke its hooks again.
-        binding._require_operations_settled()
+        binding._require_worker_known()
         pending = None
         if intent["installation_attempt"] is not None:
             pending = binding.store(binding.manager).pending_application(

@@ -65,12 +65,6 @@ def main() -> int:
     original_save = engine._save_state
 
     def save(phase: str, **fields: object) -> None:
-        if (
-            watchdog_fault == "persistence"
-            and fields.get("execution_interruption_kind") == "worker_stalled"
-        ):
-            engine._state_write_uncertain = True
-            raise OSError("test stall state write outcome uncertain")
         original_save(phase, **fields)
         if (
             fields.get("execution_stage") == "post-checkpoint"
@@ -95,12 +89,21 @@ def main() -> int:
         if (point == "resolved_transfer" and phase == "agent_pending"
                 and (fields.get("reconciliation") or {}).get("externally_resolved")):
             crash()
-        if point == "stall_classified" and fields.get(
-            "execution_interruption_kind"
-        ) == "worker_stalled":
-            crash()
 
     engine._save_state = save
+
+    from devlegate.resource_binding import ResourceBinding
+
+    record_stall = ResourceBinding.record_worker_stall
+
+    def stall(binding, worker, idle, stamp):
+        if watchdog_fault == "persistence":
+            raise OSError("test native stall write outcome uncertain")
+        record_stall(binding, worker, idle, stamp)
+        if point == "stall_classified":
+            crash()
+
+    ResourceBinding.record_worker_stall = stall
 
     if watchdog_fault in {"termination", "membership"}:
         def unavailable(*_args):

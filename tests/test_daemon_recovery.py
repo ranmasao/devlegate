@@ -6,7 +6,10 @@
 
 from _daemon_support import *  # noqa: F403,F405
 
-from devlegate.execution_containment import DeterministicContainmentProvider
+from devlegate.execution_containment import (
+    ContainmentError,
+    DurableDeterministicContainmentProvider,
+)
 from devlegate.ipc_protocol import IPCRequest
 from devlegate.ipc_server import dispatch_read_only
 from service_harness import LiveService, compose_test_service_command
@@ -568,7 +571,11 @@ def test_sigkill_parent_and_retry_refuses_duplicate_worker(
     config.write_text(
         config.read_text().replace("OPENCODE_BIN=true", f"OPENCODE_BIN={worker}")
     )
-    assert run_test_iteration(ServiceEngine(config)) == 1
+    initial = ServiceEngine(config)
+    initial._workers.containment_provider = DurableDeterministicContainmentProvider(
+        tmp_path / "registry-config" / "containment",
+    )
+    assert run_test_iteration(initial) == 1
     environment = {
         **os.environ,
         "DEVLEGATE_TEST_MARKER": str(marker),
@@ -618,7 +625,7 @@ def test_sigkill_parent_and_retry_refuses_duplicate_worker(
             if marker.exists():
                 break
             time.sleep(0.01)
-        assert marker.exists()
+        assert marker.exists(), first.communicate(timeout=10)
         first.communicate(timeout=10)
         processes = [json.loads(line) for line in marker.read_text().splitlines()]
         assert len(processes) == 1
@@ -650,6 +657,8 @@ def test_sigkill_parent_and_retry_refuses_duplicate_worker(
         if daemon_process.poll() is None:
             daemon_process.kill()
             daemon_process.wait(timeout=10)
+        stdout, stderr = daemon_process.communicate(timeout=10)
+        print("daemon output:", stdout, stderr)
         if marker.exists():
             processes = [json.loads(line) for line in marker.read_text().splitlines()]
             if processes:
@@ -668,7 +677,12 @@ def test_natural_leader_exit_with_live_descendant_blocks_post_worker(
     worker = tmp_path / "natural-worker.py"
     worker.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, os, pathlib, subprocess, sys\n"
+        "import json, os, pathlib, subprocess, sys, time\n"
+        "ack = pathlib.Path(os.environ['DEVLEGATE_TEST_IDENTITY_ACK'])\n"
+        "deadline = time.monotonic() + 5\n"
+        "while not ack.exists():\n"
+        "    assert time.monotonic() < deadline, 'identity acknowledgement lost'\n"
+        "    time.sleep(.01)\n"
         "child = subprocess.Popen([sys.executable, '-c', "
         "'import time; time.sleep(60)'], stdin=subprocess.DEVNULL, "
         "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
@@ -691,9 +705,19 @@ def test_natural_leader_exit_with_live_descendant_blocks_post_worker(
     # Register before launch, independently of the marker being written or read.
     request.addfinalizer(drain_fixture_processes)
     engine = ServiceEngine(config)
-    engine._workers.containment_provider = DeterministicContainmentProvider(
-        populated_after_leader_exit=True
-    )
+    provider = engine._workers.containment_provider
+    create = provider.create
+
+    def blocked_retirement(launch_id):
+        boundary = create(launch_id)
+
+        def refuse_signal():
+            raise ContainmentError("injected termination failure with live descendant")
+
+        monkeypatch.setattr(boundary, "force_terminate", refuse_signal)
+        return boundary
+
+    monkeypatch.setattr(provider, "create", blocked_retirement)
     original_worker = engine._workers.run
 
     def run_worker(workspace, prompt, **_kwargs):
@@ -724,7 +748,7 @@ def test_natural_leader_exit_with_live_descendant_blocks_post_worker(
             "restart reconciliation launched worker"
         ),
     )
-    with pytest.raises(DevlegateError, match="ownership is indeterminate"):
+    with pytest.raises(DevlegateError, match="execution worker is still alive"):
         run_test_iteration(restarted)
     assert os.kill(processes["child"], 0) is None
     drain_fixture_processes()

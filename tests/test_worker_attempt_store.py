@@ -1,0 +1,491 @@
+# Copyright (c) 2026 Daniil Romanov
+# Licensed under the EUPL-1.2.
+# SPDX-License-Identifier: EUPL-1.2
+"""Native worker facts against production cycle/custody and SQLite boundaries."""
+
+import ast
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import replace
+
+import pytest
+
+from devlegate.execution_containment import (
+    LinuxCgroupContainmentProvider,
+    probe_containment,
+)
+from devlegate.runtime_store import SQLiteRuntimeStore
+from devlegate.worker_attempt import (
+    WorkerAttempt,
+    WorkerAttemptError,
+    WorkerAttemptState,
+    WorkerStall,
+    admit_attempt,
+    advance_attempt,
+    identify_attempt,
+    read_attempt,
+    read_stall,
+    record_stall,
+)
+from devlegate.worker_supervisor import (
+    WorkerProcessIdentity,
+    _capture_worker_identity,
+    _run_opencode,
+    observe_worker_identity,
+)
+from tests.test_resource_authorization_store import (
+    admit,
+    install,
+    materialize,
+    operation,
+    reserve,
+    resource,
+)
+
+
+@pytest.fixture
+def native(tmp_path):
+    store = SQLiteRuntimeStore(tmp_path, "project")
+    subject = resource()
+    admit(store, subject)
+    materialize(store, subject)
+    connection = store._connect(read_only=False)
+    try:
+        yield store, subject, connection
+    finally:
+        connection.close()
+
+
+def admission(store, subject, *, attempt=1, **changes):
+    launch_id = uuid.uuid4().hex
+    return replace(WorkerAttempt(
+        execution_id=subject.execution_id, attempt=attempt, launch_id=launch_id,
+        generation=subject.generation, start=subject.effective_base,
+        owner_revision=store.observe()[1], state=WorkerAttemptState.ADMITTED,
+        containment_id=f"test-only:{launch_id}", launch_root="/root",
+        root_device=1, root_inode=2, launch_boot="boot",
+    ), **changes)
+
+
+def transition(connection, before, state, revision, **changes):
+    after = replace(before, state=state, **changes)
+    advance_attempt(connection, before, after, expected_revision=revision)
+    connection.commit()
+    return after
+
+
+def restarted_observation(store, execution_id):
+    result = subprocess.run([
+        sys.executable, "-I", "-S", "-c",
+        "import sqlite3,sys; "
+        "c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro', uri=True); "
+        "print(repr(c.execute('SELECT state, pid, start, returncode '"
+        "'FROM worker_attempt WHERE execution_id = ? ORDER BY attempt DESC LIMIT 1', "
+        "(sys.argv[2],)).fetchone())); c.close()",
+        str(store.path), execution_id,
+    ], check=True, capture_output=True, text=True, timeout=5)
+    return ast.literal_eval(result.stdout)
+
+
+def test_closed_admission_and_failed_launch_retry_have_distinct_immutable_keys(native):
+    store, subject, connection = native
+    first = admission(store, subject)
+    admit_attempt(connection, first)
+    connection.commit()
+    assert not first.settled
+    closed = transition(connection, first, WorkerAttemptState.CLOSED,
+                        store.observe()[1])
+    second = admission(store, subject, attempt=2)
+    admit_attempt(connection, second)
+    connection.commit()
+    failed = transition(connection, second, WorkerAttemptState.LAUNCH_FAILED,
+                        store.observe()[1], returncode=-1)
+    third = admission(store, subject, attempt=3)
+    admit_attempt(connection, third)
+    connection.commit()
+    assert len({first.launch_id, second.launch_id, third.launch_id}) == 3
+    assert read_attempt(connection, subject.execution_id, 1) == closed
+    assert read_attempt(connection, subject.execution_id, 2) == failed
+    assert read_attempt(connection, subject.execution_id) == third
+    assert closed.settled and failed.settled and not third.settled
+    assert connection.execute(
+        "SELECT count(*) FROM sqlite_master WHERE name = 'execution_worker_admission'",
+    ).fetchone() == (0,)
+
+
+@pytest.mark.parametrize("state", [WorkerAttemptState.ADMITTED,
+                                  WorkerAttemptState.FAST_EXIT,
+                                  WorkerAttemptState.RETIRED])
+def test_unknown_or_completed_worker_never_grants_same_execution_launch_retry(
+    native, state,
+):
+    store, subject, connection = native
+    first = admission(store, subject)
+    admit_attempt(connection, first)
+    connection.commit()
+    if state == WorkerAttemptState.FAST_EXIT:
+        transition(connection, first, state, store.observe()[1], returncode=0)
+    elif state == WorkerAttemptState.RETIRED:
+        identified = transition(
+            connection, first, WorkerAttemptState.IDENTIFIED, store.observe()[1],
+            pid=123, pgid=123, sid=123, process_start=42,
+        )
+        transition(connection, identified, state, store.observe()[1])
+    with pytest.raises(sqlite3.IntegrityError, match="admission"):
+        admit_attempt(connection, admission(store, subject, attempt=2))
+    assert read_attempt(connection, subject.execution_id, 2) is None
+
+
+@pytest.mark.parametrize("change", [
+    {"attempt": 2}, {"generation": "f" * 64}, {"start": "not-a-commit"},
+    {"root_device": -1}, {"root_inode": 0}, {"launch_id": "x" * 32},
+    {"state": WorkerAttemptState.CLOSED}, {"pid": 1},
+])
+def test_invalid_admission_rolls_back_without_authority(native, change):
+    store, subject, connection = native
+    with pytest.raises(sqlite3.IntegrityError):
+        admit_attempt(connection, admission(store, subject, **change))
+    assert not connection.in_transaction
+    assert read_attempt(connection, subject.execution_id) is None
+
+
+def test_lost_admission_acknowledgement_and_precommit_cut_survive_sqlite_restart(
+    native,
+):
+    store, subject, connection = native
+    first = admission(store, subject)
+    admit_attempt(connection, first)
+    connection.rollback()
+    reader = store._connect(read_only=True)
+    try:
+        assert read_attempt(reader, subject.execution_id) is None
+        admit_attempt(connection, first)
+        assert read_attempt(reader, subject.execution_id) is None
+        connection.commit()  # Acknowledgement can now be lost.
+        assert read_attempt(reader, subject.execution_id) == first
+        with pytest.raises(sqlite3.IntegrityError):
+            admit_attempt(connection, first)
+        assert read_attempt(reader, subject.execution_id) == first
+    finally:
+        reader.close()
+
+
+def test_revision_read_failure_rolls_back_the_admission_transaction(native):
+    store, subject, connection = native
+    first = admission(store, subject)
+
+    def deny_revision(action, table, column, _database, _source):
+        if action == sqlite3.SQLITE_READ and (table, column) == (
+            "runtime_state", "revision",
+        ):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    connection.set_authorizer(deny_revision)
+    try:
+        with pytest.raises(sqlite3.DatabaseError, match="prohibited"):
+            admit_attempt(connection, first)
+        assert not connection.in_transaction
+    finally:
+        connection.set_authorizer(None)
+    assert read_attempt(connection, subject.execution_id) is None
+
+
+def test_revision_latest_execution_and_custody_gate_mutations_but_not_history(native):
+    store, subject, connection = native
+    first = admission(store, subject)
+    admit_attempt(connection, first)
+    connection.commit()
+    store.replace({"phase": "agent_pending"}, expected_revision=store.observe()[1])
+    with pytest.raises(WorkerAttemptError, match="revision changed"):
+        advance_attempt(connection, first,
+                        replace(first, state=WorkerAttemptState.CLOSED),
+                        expected_revision=first.owner_revision)
+    closed = transition(connection, first, WorkerAttemptState.CLOSED,
+                        store.observe()[1])
+    successor = replace(subject, execution_id="second")
+    admit(store, successor, cycle=subject.execution_id)
+    with pytest.raises(sqlite3.IntegrityError, match="admission"):
+        admit_attempt(connection, admission(store, subject, attempt=2))
+    store.retire_custody(subject.generation, settled=False,
+                        execution_id=successor.execution_id,
+                        expected_revision=store.observe()[1])
+    with pytest.raises(sqlite3.IntegrityError, match="admission"):
+        admit_attempt(connection, admission(store, successor))
+    assert read_attempt(connection, subject.execution_id) == closed
+
+
+def test_advanced_installation_requires_linked_settled_execution_before_admission(
+    native,
+):
+    store, subject, connection = native
+    target = operation(subject)
+    reserve(store, subject, target)
+    with pytest.raises(sqlite3.IntegrityError, match="admission"):
+        admit_attempt(connection, admission(store, target))
+    assert read_attempt(connection, target.execution_id) is None
+    assert read_attempt(connection, subject.execution_id) is None
+    install(store, target, applied=True, settled=True)
+    with pytest.raises(sqlite3.IntegrityError, match="admission"):
+        admit_attempt(connection, admission(store, target))
+    admit(store, target, cycle=subject.execution_id)
+    first = admission(store, target, start="f" * 40)
+    admit_attempt(connection, first)
+    connection.rollback()
+    assert read_attempt(connection, target.execution_id) is None
+    admit_attempt(connection, first)
+    connection.commit()
+    closed = transition(connection, first, WorkerAttemptState.CLOSED,
+                        store.observe()[1])
+    # Closed is an admitted attempt, not an unlaunched installation. Historical
+    # START is the installed checkpoint, not the execution's admitted code base.
+    assert read_attempt(connection, target.execution_id) == closed
+    assert closed.start == "f" * 40 != target.effective_base
+    assert read_attempt(connection, subject.execution_id) is None
+
+
+def test_historical_identified_fact_has_no_mutation_permission(native):
+    store, subject, connection = native
+    first = admission(store, subject)
+    admit_attempt(connection, first)
+    connection.commit()
+    identified = transition(
+        connection, first, WorkerAttemptState.IDENTIFIED, store.observe()[1],
+        pid=123, pgid=123, sid=123, process_start=42,
+    )
+    successor = replace(subject, execution_id="second")
+    admit(store, successor, cycle=subject.execution_id)
+    with pytest.raises(sqlite3.IntegrityError, match="transition"):
+        advance_attempt(connection, identified,
+                        replace(identified, state=WorkerAttemptState.RETIRED),
+                        expected_revision=store.observe()[1])
+    assert read_attempt(connection, subject.execution_id) == identified
+
+
+@pytest.mark.parametrize("change", [
+    {"start": "f" * 40}, {"generation": "f" * 64},
+    {"launch_root": "/foreign"}, {"containment_id": "foreign"},
+    {"root_inode": 999}, {"owner_revision": "sqlite:999"},
+    {"launch_boot": "foreign"}, {"pid": 124}, {"process_start": 99},
+])
+def test_identity_and_admission_are_append_only(native, change):
+    store, subject, connection = native
+    first = admission(store, subject)
+    admit_attempt(connection, first)
+    connection.commit()
+    identified = transition(
+        connection, first, WorkerAttemptState.IDENTIFIED, store.observe()[1],
+        pid=123, pgid=123, sid=123, process_start=42,
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        advance_attempt(
+            connection, identified,
+            replace(identified, state=WorkerAttemptState.RETIRED, **change),
+            expected_revision=store.observe()[1],
+        )
+    assert read_attempt(connection, subject.execution_id) == identified
+    with pytest.raises(sqlite3.IntegrityError, match="already assigned|admission"):
+        connection.execute(
+            "INSERT OR REPLACE INTO worker_attempt SELECT * FROM worker_attempt",
+        )
+    connection.rollback()
+    with pytest.raises(sqlite3.IntegrityError, match="retained"):
+        connection.execute("DELETE FROM worker_attempt")
+    connection.rollback()
+
+
+def test_stall_is_exact_immutable_typed_evidence_and_never_retirement(native):
+    store, subject, connection = native
+    first = admission(store, subject)
+    admit_attempt(connection, first)
+    connection.commit()
+    observed = WorkerStall(subject.execution_id, 1, store.observe()[1], 60.5, 1, 2)
+    with pytest.raises(sqlite3.IntegrityError, match="permission"):
+        record_stall(connection, observed)
+    identified = transition(
+        connection, first, WorkerAttemptState.IDENTIFIED, store.observe()[1],
+        pid=123, pgid=123, sid=123, process_start=42,
+    )
+    record_stall(connection, observed)
+    connection.commit()
+    assert read_stall(connection, subject.execution_id, 1) == observed
+    assert read_stall(connection, subject.execution_id, 2) is None
+    assert not read_attempt(connection, subject.execution_id).settled
+    with pytest.raises(sqlite3.IntegrityError, match="permission"):
+        record_stall(connection, observed)
+    with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+        connection.execute("UPDATE worker_attempt_stall SET idle_seconds = 0")
+    connection.rollback()
+    retired = transition(connection, identified, WorkerAttemptState.RETIRED,
+                         store.observe()[1])
+    assert retired.settled
+    assert read_stall(connection, subject.execution_id, 1) == observed
+
+
+@pytest.mark.parametrize("change", [
+    {"execution_id": "foreign"}, {"boot_id": "foreign"},
+    {"containment_id": "foreign"}, {"containment_id": None},
+    {"pgid": 124}, {"sid": 124}, {"start_time": -1},
+])
+def test_capture_rejects_foreign_or_invalid_process_identity(native, change):
+    store, subject, connection = native
+    first = admission(store, subject)
+    admit_attempt(connection, first)
+    connection.commit()
+    identity = replace(WorkerProcessIdentity(
+        first.execution_id, 123, 123, 123, first.launch_boot, 42,
+        first.containment_id,
+    ), **change)
+    with pytest.raises((WorkerAttemptError, sqlite3.IntegrityError)):
+        identify_attempt(connection, first, identity,
+                         expected_revision=store.observe()[1])
+    assert read_attempt(connection, subject.execution_id) == first
+    assert not connection.in_transaction
+
+
+def test_real_spawn_failure_is_retired_before_distinct_same_execution_retry(
+    native, tmp_path,
+):
+    capability = probe_containment()
+    if not capability.usable:
+        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
+    store, subject, connection = native
+    provider = LinuxCgroupContainmentProvider()
+    previous_launch = None
+    for number in (1, 2):
+        launch_id = uuid.uuid4().hex
+        launch = provider.launch_evidence(launch_id)
+        current = admission(
+            store, subject, attempt=number, launch_id=launch_id,
+            containment_id=launch["containment"], launch_root=launch["root"],
+            root_device=launch["identity"][0], root_inode=launch["identity"][1],
+            launch_boot=launch["boot"],
+        )
+        assert current.launch_id != previous_launch
+        admit_attempt(connection, current)
+        connection.commit()
+        boundary = provider.create(launch_id)
+        process = None
+        try:
+            command = [sys.executable, "-c", "pass"]
+            if number == 1:
+                result = _run_opencode(
+                    command, "", cwd=tmp_path / "absent", containment=boundary,
+                    execution_id=subject.execution_id, show_worker_output=False,
+                )
+                assert not result.process_started
+                assert result.worker_group_retired
+                assert result.transport_error
+                assert provider.observe(launch["containment"]) == "absent"
+                failed = transition(
+                    connection, current, WorkerAttemptState.LAUNCH_FAILED,
+                    store.observe()[1],
+                )
+                assert failed.settled and failed.pid is None
+            else:
+                process = boundary.spawn(command, start_new_session=True)
+                assert process.wait(timeout=5) == 0
+                assert boundary.wait_empty(5)
+                # This fast command has no captured identity. Known exit and
+                # exact independent containment retirement, not matching HEAD,
+                # permit the terminal fast-exit fact.
+                fast = transition(connection, current, WorkerAttemptState.FAST_EXIT,
+                                  store.observe()[1], returncode=0)
+                assert fast.settled
+                assert read_attempt(connection, subject.execution_id, 1) == failed
+                assert read_attempt(connection, subject.execution_id, 2) == fast
+        finally:
+            if provider.observe(launch["containment"]) != "absent":
+                boundary.force_terminate()
+            if process is not None:
+                process.wait(timeout=5)
+            if boundary.path.exists():
+                assert boundary.wait_empty(5)
+                boundary.destroy()
+        previous_launch = launch_id
+
+
+def test_real_contained_process_and_native_identity_result_acknowledgement_cuts(
+    native, tmp_path,
+):
+    capability = probe_containment()
+    if not capability.usable:
+        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
+    store, subject, connection = native
+    provider = LinuxCgroupContainmentProvider()
+    launch_id = uuid.uuid4().hex
+    launch = provider.launch_evidence(launch_id)
+    first = admission(
+        store, subject, launch_id=launch_id, containment_id=launch["containment"],
+        launch_root=launch["root"], root_device=launch["identity"][0],
+        root_inode=launch["identity"][1], launch_boot=launch["boot"],
+    )
+    admit_attempt(connection, first)
+    connection.commit()
+    boundary = provider.create(launch_id)
+    ready, finish = tmp_path / "ready", tmp_path / "finish"
+    process = None
+    reader = store._connect(read_only=True)
+    try:
+        process = boundary.spawn([
+            sys.executable, "-c",
+            "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); "
+            "exec('while not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.01)')",
+            str(ready), str(finish),
+        ], start_new_session=True)
+        deadline = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        identity = _capture_worker_identity(process, subject.execution_id,
+                                            boundary.identity)
+        assert identity.boot_id == first.launch_boot
+        identified = identify_attempt(connection, first, identity,
+                                      expected_revision=store.observe()[1])
+        connection.rollback()  # Owner loss before identity commit.
+        assert read_attempt(reader, subject.execution_id) == first
+        assert restarted_observation(store, subject.execution_id) == (
+            "admitted", None, first.start, None,
+        )
+        assert provider.observe(first.containment_id) == "matching-live"
+        assert observe_worker_identity(identity, exact_leader=True) == "matching-live"
+        assert identify_attempt(connection, first, identity,
+                                expected_revision=store.observe()[1]) == identified
+        connection.commit()  # Identity commit, lost owner acknowledgement.
+        assert read_attempt(reader, subject.execution_id) == identified
+        assert restarted_observation(store, subject.execution_id) == (
+            "identified", identity.pid, first.start, None,
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="admission"):
+            admit_attempt(connection, admission(store, subject, attempt=2))
+        finish.touch()
+        assert process.wait(timeout=5) == 0
+        assert boundary.wait_empty(5)
+        assert observe_worker_identity(identity, exact_leader=True) == "absent"
+        retired = replace(identified, state=WorkerAttemptState.RETIRED, returncode=0)
+        advance_attempt(connection, identified, retired,
+                        expected_revision=store.observe()[1])
+        connection.rollback()  # Retirement before durable result commit.
+        assert read_attempt(reader, subject.execution_id) == identified
+        assert provider.observe_bound(launch, boundary.directory_identity) == "absent"
+        advance_attempt(connection, identified, retired,
+                        expected_revision=store.observe()[1])
+        connection.commit()  # Result commit, lost acknowledgement.
+        assert read_attempt(reader, subject.execution_id) == retired
+        assert restarted_observation(store, subject.execution_id) == (
+            "retired", identity.pid, first.start, 0,
+        )
+        with pytest.raises(WorkerAttemptError, match="stale or foreign"):
+            advance_attempt(connection, identified, retired,
+                            expected_revision=store.observe()[1])
+    finally:
+        reader.close()
+        finish.touch()
+        boundary.force_terminate()
+        if process is not None:
+            process.wait(timeout=5)
+        assert boundary.wait_empty(5)
+        boundary.destroy()

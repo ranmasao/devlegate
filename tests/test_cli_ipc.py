@@ -1208,6 +1208,8 @@ def test_real_service_stale_status_cannot_authorize_second_retry(
 def test_real_service_receipt_restart_is_not_a_persistent_command_queue(
     git_fixture, monkeypatch
 ):
+    from devlegate.execution_containment import DurableDeterministicContainmentProvider
+
     monkeypatch.chdir(git_fixture["working"])
     worker = git_fixture["tmp"] / "receipt-worker.py"
     attempts = git_fixture["tmp"] / "receipt-attempts.txt"
@@ -1220,17 +1222,16 @@ def test_real_service_receipt_restart_is_not_a_persistent_command_queue(
     )
     engine = _service_engine_with_control(git_fixture, config)
     _add_service_ticket(engine)
-    monkeypatch.setattr(
-        engine._workers,
-        "run",
-        lambda *_args, **_kwargs: WorkerRunResult(1, None, None, None),
-    )
-    assert run_test_iteration(engine) == 1
     service = LiveService(
         git_fixture["working"],
         config,
         command=_recovery_driver(config, "receipt_after_save"),
     )
+    engine._workers.containment_provider = DurableDeterministicContainmentProvider(
+        service.registry_home / "containment",
+    )
+    engine._workers.opencode_bin = "false"
+    assert run_test_iteration(engine) == 1
     service.start()
     service.wait_ready()
     try:
@@ -1255,6 +1256,8 @@ def test_real_service_receipt_restart_is_not_a_persistent_command_queue(
         service.stop()
 
 def test_real_service_process_executes_retry_from_real_cli(git_fixture, monkeypatch):
+    from devlegate.execution_containment import DurableDeterministicContainmentProvider
+
     monkeypatch.chdir(git_fixture["working"])
     worker = git_fixture["tmp"] / "process-worker.py"
     attempts = git_fixture["tmp"] / "attempts.txt"
@@ -1268,14 +1271,14 @@ def test_real_service_process_executes_retry_from_real_cli(git_fixture, monkeypa
     )
     engine = _service_engine_with_control(git_fixture, config)
     _add_service_ticket(engine)
-    monkeypatch.setattr(
-        engine._workers,
-        "run",
-        lambda *_args, **_kwargs: WorkerRunResult(1, None, None, None),
+    service = LiveService(git_fixture["working"], config)
+    engine._workers.containment_provider = DurableDeterministicContainmentProvider(
+        service.registry_home / "containment",
     )
+    engine._workers.opencode_bin = "false"
     assert run_test_iteration(engine) == 1
 
-    with LiveService(git_fixture["working"], config) as service:
+    with service:
         result = service.cli("retry", "T-1")
         assert result.returncode == 0, result.stderr
         assert "retry accepted: T-1" in result.stdout

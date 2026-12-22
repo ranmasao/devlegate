@@ -109,7 +109,9 @@ def test_force_retry_dogfood_preserves_progress_and_uses_current_ticket(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     engine = ServiceEngine(config)
-    workspace, control = persist_agent_running(engine, state, execution_id="E1")
+    workspace, control = persist_agent_running(
+        engine, state, execution_id="E1", record_start=True,
+    )
     engine._save_state(
         "agent_running",
         execution_stage="worker-running",
@@ -188,7 +190,7 @@ def test_force_retry_rejects_non_absent_worker_without_mutation(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     engine = ServiceEngine(config)
-    persist_agent_running(engine, state, execution_id="E1")
+    persist_agent_running(engine, state, execution_id="E1", record_start=True)
     engine._save_state(
         "agent_running",
         execution_stage="worker-running",
@@ -246,7 +248,9 @@ def _prepare_changed_descendant(tmp_path, monkeypatch):
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     engine = ServiceEngine(config)
-    workspace, control = persist_agent_running(engine, state, execution_id="E1")
+    workspace, control = persist_agent_running(
+        engine, state, execution_id="E1", record_start=True,
+    )
     engine._save_state(
         "agent_running",
         execution_stage="worker-running",
@@ -272,7 +276,7 @@ def test_force_retry_rejects_unchanged_descendant_without_mutation(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     engine = ServiceEngine(config)
-    persist_agent_running(engine, state, execution_id="E1")
+    persist_agent_running(engine, state, execution_id="E1", record_start=True)
     engine._save_state(
         "agent_running",
         execution_stage="worker-running",

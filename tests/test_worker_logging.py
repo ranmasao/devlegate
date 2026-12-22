@@ -4,16 +4,30 @@
 # ruff: noqa: E501
 
 import subprocess
+import sys
 import threading
 
 import pytest
-from _worker_support import FakeProcess, event, report, run_worker
+from _worker_support import event, report, run_worker
 
 import devlegate.worker_supervisor as worker_supervisor
 from devlegate.execution_workspace import ExecutionWorkspace
 from devlegate.operational_log import open_execution_log
 from devlegate.worker_egress import OpenCodeRunResult
 from devlegate.worker_supervisor import WorkerSupervisor
+
+
+def logging_worker(tmp_path, stdout=b""):
+    script = tmp_path / "logging-worker"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "assert sys.stdin.read()\n"
+        f"sys.stdout.buffer.write({stdout!r})\n"
+        "sys.stdout.flush()\n",
+    )
+    script.chmod(0o700)
+    return str(script)
 
 
 def test_worker_protocol_renders_events_and_stderr(capsys, monkeypatch):
@@ -49,13 +63,11 @@ def test_worker_output_is_sanitized_and_persisted_without_service_duplication(
 
 
 def test_execution_logs_are_distinct_and_survive_worker_completion(
-    monkeypatch, tmp_path
+    tmp_path,
 ):
-    monkeypatch.setattr(
-        subprocess, "Popen", lambda *args, **kwargs: FakeProcess(event("worker output"))
-    )
     supervisor = WorkerSupervisor(
-        "opencode", "provider/model", "", state_dir=tmp_path / "state",
+        logging_worker(tmp_path, event("worker output")), "provider/model", "",
+        state_dir=tmp_path / "state",
         state_key="state-key", show_worker_output=False,
     )
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
@@ -65,6 +77,10 @@ def test_execution_logs_are_distinct_and_survive_worker_completion(
     second_path = tmp_path / "state/logs/state-key/executions/execution-2.log"
     assert first.transport_error is None
     assert second.transport_error is None
+    assert first.worker_group_retired and second.worker_group_retired
+    for execution_id in ("execution-1", "execution-2"):
+        launch = supervisor.launch_evidence(execution_id)
+        assert supervisor.containment_provider.observe(launch["containment"]) == "absent"
     assert first_path.is_file()
     assert second_path.is_file()
     assert first_path != second_path
@@ -90,21 +106,19 @@ def test_stalled_output_sink_does_not_validate_claim_or_block_log_close(
             assert release.is_set(), "log closed while the writer was still active"
             closed.set()
 
-    class Process(FakeProcess):
-        def wait(self):
-            assert writing.wait(2)
-            return super().wait()
-
     monkeypatch.setattr(worker_supervisor, "open_execution_log", lambda *_: StalledLog())
     monkeypatch.setattr(worker_supervisor, "WORKER_TERMINATION_TIMEOUT", 0.1)
-    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: Process(report()))
     supervisor = WorkerSupervisor(
-        "opencode", "provider/model", "", state_dir=tmp_path, state_key="key",
+        logging_worker(tmp_path, report()), "provider/model", "",
+        state_dir=tmp_path, state_key="key",
     )
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     try:
         result = supervisor.run(workspace, "prompt", execution_id="execution-1")
+        assert writing.is_set()
         assert result.worker_group_retired
+        launch = supervisor.launch_evidence("execution-1")
+        assert supervisor.containment_provider.observe(launch["containment"]) == "absent"
         assert result.process_returncode == 0
         assert result.claim is None
         assert result.egress_error == "worker output incomplete"
@@ -206,18 +220,22 @@ def test_successful_popen_precedes_completion_marker_and_log_close(
     def open_log(*_args):
         events.append(("open", str(log_path)))
         return FakeLog()
+    original_popen = subprocess.Popen
     def popen(*_args, **_kwargs):
         events.append(("popen", "worker"))
-        return FakeProcess()
+        return original_popen(*_args, **_kwargs)
     def log(message):
         events.append(("service", message))
     monkeypatch.setattr(worker_supervisor, "open_execution_log", open_log)
     monkeypatch.setattr(worker_supervisor, "service_log", log)
     monkeypatch.setattr(worker_supervisor.subprocess, "Popen", popen)
-    supervisor = WorkerSupervisor("opencode", "provider/model", "", state_dir=tmp_path / "state", state_key="key")
+    supervisor = WorkerSupervisor(logging_worker(tmp_path), "provider/model", "", state_dir=tmp_path / "state", state_key="key")
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     result = supervisor.run(workspace, "prompt", execution_id="execution-1")
     assert result.process_returncode == 0
+    assert result.worker_group_retired
+    launch = supervisor.launch_evidence("execution-1")
+    assert supervisor.containment_provider.observe(launch["containment"]) == "absent"
     assert [event[0] for event in events] == ["open", "service", "popen", "service", "close"]
     assert events[3][1].startswith("execution finished: ")
     assert f"log={log_path}" in events[3][1]

@@ -114,7 +114,7 @@ def test_apply_retains_audit_and_replays_durable_result_after_restart(done):
         )
 
 
-@pytest.mark.parametrize("change", ["dirty", "locked", "unproven", "remote"])
+@pytest.mark.parametrize("change", ["dirty", "locked", "remote"])
 def test_prune_preserves_unsafe_or_unproven_resources(done, change, tmp_path):
     manager = done_manager(done)
     before = snapshot(done.repo.parent)
@@ -126,14 +126,6 @@ def test_prune_preserves_unsafe_or_unproven_resources(done, change, tmp_path):
         (manager.path / "untracked").write_text("keep me\n")
     elif change == "locked":
         git(done.repo, "worktree", "lock", str(manager.path))
-    elif change == "unproven":
-        binding = ResourceBinding.for_execution(
-            manager,
-            done._accepted_execution_report("T-1", historical=True).execution_id,
-        )
-        next(binding.directory.glob("worker-retired.*.json")).rename(
-            binding.directory / "preserved.json",
-        )
     else:
         git(done.repo, "remote", "set-url", "origin", str(tmp_path / "missing-remote"))
     result = admit(done, "cleanup-workspaces", {"apply": True, "limit": 20})

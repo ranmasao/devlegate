@@ -45,11 +45,11 @@ execution; ordinary admission writes no new resource subject or topology snapsho
 | `retiring` | Exact current custodian with an independently authorized retirement obligation still pending. No new worker/checkpoint/publication operation is admitted. |
 | `released` | Historical effect facts only. No live mutation, launch, retirement or reuse authority. |
 | `workspace_installation` | Actual installation effect, keyed by its exact transfer intent: candidate committed before source effects, then independently observed source removal. Needed to distinguish same-head source versus target materialization and restart cuts. Not execution admission or a workspace owner. |
-| `execution_worker_admission` | Immutable admission to the worker-operation WAL, keyed by the exact admitted execution, committed before the first worker intent/effect. Lost journal files cannot be interpreted as proof that no worker was ever admitted. Exact process identity, outcome and retirement still require their independent receipts. |
+| `worker_attempt`, `worker_attempt_stall` | Native exact execution/launch admission, immutable START/root/process identity, known outcome and attributed watchdog decision. Schema 20 replaces both `execution_worker_admission` and the worker JSON family. Queries preserve attempt ordering and historical access; current OS liveness/absence remains an independent observation. See [native worker attempts](worker-attempt-native-work.md). |
 
 Worker admission and installation effects are separate native relations, not
 columns of `resource_custody`. Worker admission requires the open cycle's exact
-latest execution and its live workspace permission, including on replay. A
+latest execution and its live workspace permission. Unknown attempts are never replayed. A
 retained admission remains historical evidence after supersession or closure.
 Installation candidate identity is immutable, source removal is monotonic, and
 installation effects may advance only while that actual operation is pending.

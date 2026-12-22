@@ -88,7 +88,8 @@ and waits for delayed log/report creation. A delayed intermediate log holds back
 later logs to preserve order. Admission, however, precedes preparation and launch
 (`runtime.py` saves `agent_pending` before `_prepare_execution_workspace` and
 `_workers.run`). `ticket_reset.advance` can retire a prepared pre-worker attempt
-using `reset_not_launched`; even a worker WAL receipt alone is not a log promise.
+without manufacturing worker launch/retirement facts; even a native worker
+admission alone is not a log promise.
 `worker_supervisor` opens the log later. The retained admission relation does not
 universally prove which reportless departures reached that boundary, and the
 reader does not reconstruct physical retirement proofs per lifecycle sample.

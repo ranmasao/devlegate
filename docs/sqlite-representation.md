@@ -61,7 +61,7 @@ IDs, Git object IDs, paths and arbitrary document text are not encoded relations
 | `review_transition`: `execution_id`, integer `position`, `commit_id` | `_append_transitions` in the same disposition/owner transaction → indexed ordered SELECT in `_read_disposition` | Retained operational sequence. **Keep native rows**: PK position, per-execution unique commit, nonnegative integer position, hexadecimal commit, append-without-gap and exact initial decision trigger, no UPDATE/DELETE. No serialized column or decoder. |
 | `resource_intent`: `generation`, `execution_id`, `ticket_id`, `effective_base`, `common_dir`, `worktree_path`, `local_ref`, `remote_name`, `remote_endpoint`, `prior_local`, boolean `prior_path_exists` | `ResourceBinding.plan` → `authorization` → `_record_resource`; `resource_for_generation`, `resource_for_execution`, `resources_for_ticket` → transient `ResourceBinding.from_subject` projections | Immutable authorization, retained even if superseded. **Keep** checked scalars, generation PK, unique reserved execution, indexed ticket pages. One exact endpoint replaces ephemeral remote/push URL lists; those are not persisted lists. No mutable upstream slot or predecessor head remains. Observation is not permission to adopt foreign resources. |
 | `resource_custody`: `generation`, `role`, `installed_head` | `_record_resource` commits exclusive fresh/pending claims with owner CAS; `settle_custody`, `retire_custody`, final `_replace` release → ResourceBinding preparation/handoff/transfer/native proof, reset/DROP/cleanup/abandonment and indexed live source export | **Transitional** generation custody, pending cycle-owned replacement. Generation FK; role/hex checks, overlap and transition triggers. Historical installed head and released role remain readable. Worker admission and actual installation effects have separate lifetimes and no longer mutate this relation. |
-| `execution_worker_admission`: `execution_id` | `ResourceBinding.begin_operation` → `admit_worker_operation`; `worker_admitted` → unlaunched-source classification, historical installation proof and transfer retirement policy | **Keep** immutable execution-scoped launch admission, execution PK/FK. Admission and replay require the open cycle's exact latest execution and current permission under owner CAS; historical reads require no live currency. Process/containment/retirement proof remains in the independent journal. |
+| `worker_attempt`, `worker_attempt_stall` | Native `ResourceBinding` worker-specific writers and exact owner/launch/identity/watchdog/return/recovery readers; indexed admission-existence/source queries and historical consumers | **Replace** `execution_worker_admission` and worker JSON authority in fresh schema 20. Typed execution/attempt keys, unique launch/containment identity, immutable START/root/process facts, monotonic known outcomes and exact stall FK. Owner revision/current lifecycle permission applies to mutation; historical reads grant none. Independent OS observation remains mandatory. See [worker transactions and inventory](worker-attempt-native-work.md). |
 | `workspace_installation`: `generation`, `candidate`, boolean `source_retired` | `ResourceBinding.install_transfer` → `record_installation`; `installation`, `settle_custody`, reservation supersession and reset cancellation → native installation replay and historical installed-source proof | **Keep** actual operation effects, not another workspace owner. Exact transfer-intent PK/FK; checked candidate; immutable candidate and monotonic source retirement; writes require pending actual transfer. Settlement requires matching candidate and source retirement. Cancellation/supersession cannot discard a started installation. |
 | `resource_intent`: `registration_path`, `registration_head`, `registration_branch`, `registration_bare`, `registration_detached`, `registration_locked`, `registration_prunable` | Actual `ExecutionWorkspaceManager._registrations` → `ResourceBinding.plan`; `_resource_subject` → `creation_pending`, handoff and transfer preconditions | Frozen finite topology record used operationally, not opaque evidence. **Replace** former `prior_registration` JSON with nullable columns. All NULL = no registration; empty string flags are present. Complete record and flag/branch constraints plus resource immutability; no JSON shape validator/encoder/decoder. |
 | `resource_intent`: `predecessor_generation`, `transfer_origin`, `reserved_control`, `reserved_spec_blob`, `reserved_base`; generated `required_admission`; `resource_admission`: `generation`, `execution_id`, `ticket_id` | Active transfer plans → `reserve_resource` before effects; `ActiveTransfer.complete` → `admit` / `_link_resource`; runtime, reset, DROP, abandonment, cleanup, explicit prompt inspection and `tools/ticket_source.py` | **Keep** source FK and same ticket/path/ref/common constraints. Reservation preconditions are scalar and explicitly not actual admission. Deferred ordinary link FK and admission trigger bind exact execution/cycle/spec/base on completion. Same endpoint/base/checkpoint cannot synthesize admission or physical custody. |
@@ -135,13 +135,13 @@ coherent replacement design remain decisions for those assignments.
 
 ## Opaque exceptions and external formats
 
-`execution_worker_admission` retains one immutable execution ID before publishing
-its worker-operation intent. `is_unlaunched_transfer` and historical install proof
-read that relation independently of worker files, so loss of those files cannot
-prove launch absence. Process identity, containment and retirement remain
-independent worker-journal obligations; admission does not assert any process
-was launched or retired. It is not a second current pointer or serialized worker
-state. Installation candidate/source-retirement facts are scalar operation rows
+`worker_attempt` commits the exact execution/launch identity, START and root
+before external launch; `is_unlaunched_transfer` and historical installation proof
+use indexed native admission existence, including closed attempts. Process
+identity, known outcome and watchdog facts are native typed relations, not
+opaque payloads. Runtime process identity and stall reason are transient read
+projections, not a second stored authority. Admission does not assert that a
+process started, retired or succeeded. Installation candidate/source-retirement facts are scalar operation rows
 in `workspace_installation`, not opaque evidence or generation custody columns.
 
 Workflow `body`, abandonment reason and parse error are document/diagnostic text;
@@ -152,7 +152,7 @@ the exact sent text and consumed review, not a regenerated current template.
 They are not SQLite operational relation payloads. External JSON binding formats
 remain unchanged; SQL rows do not replace their evidence obligations.
 
-Worker/operation journals, pin intent/publication receipts, candidate segment
+Pin intent/publication receipts, candidate segment
 outcomes/approvals/release, lifecycle outcomes and Git DROP disposition blobs
 remain separate file/Git stores, **not a separate SQLite store**. Some contain
 operative intent as well as immutable evidence. G2 removes physical generation

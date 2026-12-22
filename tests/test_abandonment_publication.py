@@ -415,9 +415,9 @@ def test_independent_pins_retire_with_local_custody_and_replay(
         workspace = successor.install_transfer(
             binding, head, head, advanced, require_current=lambda: None,
         )
-        successor.begin_operation("worker", {"start": advanced})
-        successor.finish_operation("worker", {"group_retired": True})
-        successor.record_worker_retirement()
+        from native_worker_support import run_native_worker
+
+        run_native_worker(successor, advanced)
         report = build_execution_report(
             execution_id="3" * 32, ticket_id="A-TARGET", code_base_head=advanced,
             control_head=control_head, execution_branch=manager.branch,

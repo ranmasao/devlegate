@@ -28,6 +28,15 @@ class ContainmentError(RuntimeError):
     """The host cannot provide a usable execution containment boundary."""
 
 
+class ContainmentSpawnRejected(ContainmentError):
+    """The trusted launcher failed without leaving a child process.
+
+    This is narrower than a spawn method raising: providers that lose a child
+    acknowledgement must raise an ordinary ContainmentError instead. Boundary
+    emptiness still needs an independent observation before a retry is safe.
+    """
+
+
 class ContainmentBoundary(Protocol):
     """Lifecycle contract shared by production and test boundaries."""
 
@@ -436,7 +445,12 @@ class ExecutionContainment:
         if not isinstance(command, (list, tuple)) or not command:
             raise ContainmentError("execution command must be a non-empty argv")
         launcher = _launcher_command(self.path, command)
-        return subprocess.Popen(launcher, **kwargs)
+        try:
+            return subprocess.Popen(launcher, **kwargs)
+        except OSError as error:
+            # Popen reaps its child on an exec/initialization error before
+            # raising. Errors after Popen returns do not have this guarantee.
+            raise ContainmentSpawnRejected(str(error)) from error
 
     def populated(self) -> bool:
         with self._open_directory() as directory:
@@ -749,6 +763,7 @@ class DurableDeterministicContainmentProvider:
     def launch_evidence(self, execution_id: str) -> dict:
         metadata = self.root.stat()
         return {"containment": f"deterministic:{execution_id}",
+                "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                 "root": str(self.root), "identity": [metadata.st_dev, metadata.st_ino]}
 
     def observe_bound(self, launch: dict, stamp: list[int]) -> str:

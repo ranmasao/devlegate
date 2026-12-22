@@ -20,7 +20,11 @@ from runtime_helpers import run_test_iteration
 from test_clean_preview import owner as owner  # noqa: F401
 
 from devlegate.blackboard_store import BlackboardStore
-from devlegate.execution_containment import DurableDeterministicContainmentProvider
+from devlegate.execution_containment import (
+    DurableDeterministicContainmentProvider,
+    LinuxCgroupContainmentProvider,
+    probe_containment,
+)
 from devlegate.execution_result import ExecutionReportStore, build_execution_report
 from devlegate.execution_workspace import ExecutionWorkspaceError
 from devlegate.inspection import inspect_object
@@ -31,9 +35,9 @@ from devlegate.ticket_reset import admit, advance, validate
 from devlegate.tickets import TicketError
 from devlegate.worker_egress import WorkerClaim, WorkerRunResult
 from devlegate.worker_supervisor import (
+    WorkerSupervisor,
     _capture_worker_identity,
     _linux_boot_id,
-    _linux_process_start_time,
     _run_opencode,
 )
 
@@ -304,7 +308,7 @@ def test_live_reset_cancels_before_checkpoint_and_restarts_fresh(
             interruption_handler=kwargs["interruption_handler"],
             owner_poll=kwargs["owner_poll"], stop_request=kwargs["stop_request"],
             containment=engine._workers.containment_provider.create(
-                kwargs["execution_id"],
+                kwargs["launch_id"],
             ),
         )
         return WorkerRunResult(
@@ -491,10 +495,14 @@ def test_reset_lost_admission_ack_replays_without_external_id(
     assert restored._state["ticket_reset"]["status"] == "queued"
 
 
-@pytest.mark.parametrize("field", ["blob", "operation_id", "binding", "prior_reports"])
+@pytest.mark.parametrize("field", [
+    "blob", "operation_id", "binding", "prior_reports", "worker_launch_id",
+])
 def test_reset_admission_identity_is_immutable(owner, field):
     admit(owner, "T-1")
-    owner._state["ticket_reset"][field] = "corrupt"
+    owner._state["ticket_reset"][field] = (
+        "0" * 32 if field == "worker_launch_id" else "corrupt"
+    )
     with pytest.raises(ValueError):
         validate(owner._state)
 
@@ -542,7 +550,7 @@ def test_reset_effect_ack_loss_replays_exact_namespace(
 
 
 @pytest.mark.parametrize(
-    "replacement", ["worktree", "ref", "missing-generation", "lock"],
+    "replacement", ["worktree", "ref", "lock"],
 )
 def test_reset_never_adopts_replaced_or_unbound_resources(owner, replacement):
     ack = admit(owner, "T-1")
@@ -556,10 +564,6 @@ def test_reset_never_adopts_replaced_or_unbound_resources(owner, replacement):
         git(owner.repo, "symbolic-ref", ref, "refs/test/foreign")
     elif replacement == "lock":
         git(owner.repo, "worktree", "lock", str(manager.path))
-    else:
-        generation = owner._state["ticket_reset"]["binding"]
-        directory = owner.execution_worktree_root / "bindings" / generation
-        directory.rename(directory.with_name(generation + "-preserved"))
     with pytest.raises((ExecutionWorkspaceError, ValueError, OSError)):
         advance(owner)
     assert manager.path.exists()
@@ -650,16 +654,55 @@ def test_dirty_submodule_discard_requires_proved_administration(
     assert admit(owner, "T-1")["status"] == "blocked"
 
 
-def test_reset_launch_failure_retries_pending_fresh_admission(owner, monkeypatch):
+def test_reset_launch_failure_retries_pending_fresh_admission(
+    owner, monkeypatch, tmp_path,
+):
     import devlegate.ticket_reset as reset
 
+    capability = probe_containment()
+    if not capability.usable:
+        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
+    worker = tmp_path / "reset-worker"
+    launches = tmp_path / "launches"
+    worker.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        "assert sys.stdin.read()\n"
+        f"with pathlib.Path({str(launches)!r}).open('a') as log:\n"
+        "    log.write('started\\n')\n"
+        "pathlib.Path('fast-exit').write_text('new contribution\\n')\n"
+        "claim = dict(outcome='completed', summary='fast', "
+        "remaining=[], questions=[])\n"
+        "print(json.dumps(dict(type='tool_use', part=dict(type='tool', "
+        "tool='devlegate_report', state=dict(status='completed', input=claim)))))\n"
+    )
+    worker.chmod(0o755)
+    owner.env_file.write_text(owner.env_file.read_text() + f"\nOPENCODE_BIN={worker}\n")
     entries = []
     monkeypatch.setattr(reset, "service_log", entries.append)
     admit(owner, "T-1")
     advance(owner)
-    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: WorkerRunResult(
-        -1, "launch failed", None, None, process_started=False,
-    ))
+
+    allocations = []
+
+    class RejectedSpawnProvider(LinuxCgroupContainmentProvider):
+        def create(self, execution_id):
+            boundary = super().create(execution_id)
+            allocations.append((execution_id, boundary.identity))
+            spawn = boundary.spawn
+
+            def reject(command, **kwargs):
+                # Exercise a real Popen initialization failure, followed by the
+                # supervisor's exact kernel emptiness and destruction proof.
+                return spawn(command, **{**kwargs, "cwd": worker.parent / "missing"})
+
+            boundary.spawn = reject
+            return boundary
+
+    owner._workers.containment_provider = RejectedSpawnProvider()
+    monkeypatch.setattr(
+        owner._workers, "run", WorkerSupervisor.run.__get__(owner._workers),
+    )
     assert run_test_iteration(owner) == 0
     assert owner._state["phase"] == "agent_pending"
     assert admit(owner, "T-1")["status"] == "blocked"
@@ -671,18 +714,33 @@ def test_reset_launch_failure_retries_pending_fresh_admission(owner, monkeypatch
     restored = Devlegate(owner.env_file)
     assert admit(restored, "T-1") == admit(owner, "T-1")
 
-    def fast_exit(workspace, _prompt, **kwargs):
-        assert kwargs["execution_id"] == pending_id
-        assert restored._state["ticket_reset"] == pending
-        assert restored._workers.opencode_model == pending["fresh_configuration"][
-            "opencode_model"
-        ]
-        (workspace.path / "fast-exit").write_text("new contribution\n")
-        # A started-and-retired lifetime, with no identity callback.
-        return WorkerRunResult(0, None, WorkerClaim("completed", "fast", (), ()), None)
+    class ObservedProvider(LinuxCgroupContainmentProvider):
+        def create(self, launch_id):
+            boundary = super().create(launch_id)
+            allocations.append((launch_id, boundary.identity))
+            return boundary
 
-    monkeypatch.setattr(restored._workers, "run", fast_exit)
+    restored._workers.containment_provider = ObservedProvider()
+
     assert run_test_iteration(restored) == 0
+    assert restored._state["execution_id"] == pending_id
+    assert restored._workers.opencode_model == pending["fresh_configuration"][
+        "opencode_model"
+    ]
+    [report] = [report for report in
+                ExecutionReportStore(restored.control_worktree).list("T-1")
+                if report.execution_id == pending_id]
+    assert report.result.process_started
+    assert report.result.claim.summary == "fast"
+    assert launches.read_text().splitlines() == ["started"]
+    assert len(allocations) == 2
+    assert allocations[0][0] != allocations[1][0]
+    assert all(launch_id != pending_id for launch_id, _ in allocations)
+    assert all(LinuxCgroupContainmentProvider().observe(identity) == "absent"
+               for _, identity in allocations)
+    assert git(restored.repo, "show", f"{report.workspace_head}:fast-exit").stdout == (
+        "new contribution\n"
+    )
     assert restored._state["ticket_reset"] == {
         **pending, "status": "started", "blocker": None,
     }
@@ -764,9 +822,13 @@ def test_mismatched_queue_cannot_record_worker_progress(
         observed.append(mismatch)
         if not retired:
             run = _run_opencode(
-                [sys.executable, "-c", "import sys; sys.stdin.read()"], prompt,
+                [sys.executable, "-c",
+                 "import sys,time; sys.stdin.read(); time.sleep(.1)"], prompt,
                 execution_id=kwargs["execution_id"],
                 worker_identity_handler=kwargs["identity_handler"],
+                containment=owner._workers.containment_provider.create(
+                    kwargs["launch_id"],
+                ),
             )
             assert owner._state["worker_identity"] is not None
             return replace(run, worker_group_retired=False)
@@ -886,7 +948,7 @@ def test_worker_retirement_refusal_is_independent_of_reset_history(
                 [sys.executable, "-c", "import sys; sys.stdin.read()"], prompt,
                 execution_id=execution_id,
                 worker_identity_handler=record_identity,
-                containment=provider.create(execution_id),
+                containment=provider.create(kwargs["launch_id"]),
             )
             assert result.worker_group_retired
             # Lose the supervisor's proof. Restart can independently observe
@@ -905,8 +967,9 @@ def test_worker_retirement_refusal_is_independent_of_reset_history(
         assert state["execution_stage"] == "worker-running"
         identity = state["worker_identity"]
         binding = owner._execution_generation_binding()
-        assert identity == binding.operation_receipt("worker")["identity"]
-        assert identity["containment_id"] == f"deterministic:{runs[-1]}"
+        assert identity == binding.worker_attempt().identity
+        launch_id = binding.worker_attempt().launch_id
+        assert identity["containment_id"] == f"deterministic:{launch_id}"
         with pytest.raises(UnprovenResource):
             binding.require_worker_retirement()
         assert binding.manager.path.exists()
@@ -1057,19 +1120,10 @@ def test_restart_during_cancellation_retires_live_managed_group(tmp_path, monkey
     root = tmp_path / "lifetimes"
 
     class RecoverableProvider(DurableDeterministicContainmentProvider):
-        def launch_evidence(self, execution_id):
-            metadata = self.root.stat()
-            pid = int((self.root / f"execution-{execution_id}.pid").read_text())
-            return {
-                "root": str(self.root), "inode": [metadata.st_dev, metadata.st_ino],
-                "boot": _linux_boot_id(), "pid": pid,
-                "start": _linux_process_start_time(pid),
-                "containment": f"deterministic:{execution_id}",
-            }
-
         def recover_launch(self, execution_id, evidence, *, pid, terminate):
             assert evidence == self.launch_evidence(execution_id)
-            assert pid == evidence["pid"] and terminate
+            captured = int((self.root / f"execution-{execution_id}.pid").read_text())
+            assert pid == captured and terminate
             os.killpg(pid, signal.SIGTERM)
             time.sleep(0.1)
             os.killpg(pid, signal.SIGKILL)
@@ -1093,7 +1147,7 @@ def test_restart_during_cancellation_retires_live_managed_group(tmp_path, monkey
         (workspace.path / "README.md").write_text("interrupted dirty source\n")
         (workspace.path / "new-source.py").write_text("interrupted new source\n")
         execution_id = kwargs["execution_id"]
-        boundary = provider.create(execution_id)
+        boundary = provider.create(kwargs["launch_id"])
         script = (
             "import pathlib,signal,subprocess,sys,time; "
             "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
@@ -1140,6 +1194,72 @@ def test_restart_during_cancellation_retires_live_managed_group(tmp_path, monkey
         for boundary, process in running:
             boundary.force_terminate()
             process.wait(timeout=5)
+
+def test_reset_holds_live_captured_leader_outside_absent_boundary(
+    tmp_path, monkeypatch,
+):
+    from devlegate.execution_containment import LinuxCgroupContainmentProvider
+    from devlegate.worker_attempt import WorkerAttemptState
+
+    repo, config, _state = control_fixture(tmp_path)
+    assert invoke(repo, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr("devlegate.worker_supervisor.WORKER_TERMINATION_TIMEOUT", .1)
+
+    class AbsentBoundary(LinuxCgroupContainmentProvider):
+        def launch_evidence(self, launch_id):
+            metadata = tmp_path.stat()
+            return {"root": str(tmp_path),
+                    "identity": [metadata.st_dev, metadata.st_ino],
+                    "boot": _linux_boot_id(),
+                    "containment": f"cgroup:{tmp_path / launch_id}"}
+
+    class OwnerLost(Exception):
+        pass
+
+    engine = Devlegate(config)
+    provider = AbsentBoundary()
+    engine._workers.containment_provider = provider
+    processes, paths = [], []
+
+    def interrupted_owner(workspace, _prompt, **kwargs):
+        (workspace.path / "preserved-wip").write_bytes(b"exact WIP\x00")
+        paths.append(workspace.path)
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            start_new_session=True,
+        )
+        processes.append(process)
+        kwargs["identity_handler"](_capture_worker_identity(
+            process, kwargs["execution_id"],
+            provider.launch_evidence(kwargs["launch_id"])["containment"],
+        ))
+        admit(engine, "T-1")
+        raise OwnerLost
+
+    monkeypatch.setattr(engine._workers, "run", interrupted_owner)
+    try:
+        with pytest.raises(OwnerLost):
+            run_test_iteration(engine)
+        binding = engine._execution_generation_binding()
+        attempt = binding.worker_attempt()
+        assert attempt.state == WorkerAttemptState.IDENTIFIED
+        restored = Devlegate(config)
+        restored._workers.containment_provider = provider
+        with pytest.raises(WorkflowBlockedError, match="leader retirement is unproven"):
+            run_test_iteration(restored)
+        assert processes[0].poll() is None
+        assert binding.worker_attempt() == attempt
+        assert binding.custody()[0] == "current"
+        assert (paths[0] / "preserved-wip").read_bytes() == b"exact WIP\x00"
+        assert restored._state["ticket_reset"]["status"] == "stopping-worker"
+        blocker = restored._state["ticket_reset"]["blocker"]
+        assert "leader retirement is unproven" in blocker
+    finally:
+        for process in processes:
+            process.terminate()
+            process.wait(timeout=5)
+
 
 def test_reset_ignores_discarded_historical_report_without_admission_row(owner):
     # Historical settled/discarded report retained in committed control history.

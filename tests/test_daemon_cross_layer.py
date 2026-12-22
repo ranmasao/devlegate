@@ -595,14 +595,13 @@ def test_dropped_disposition_refuses_missing_settled_pin_receipt(tmp_path, monke
     ).stdout.split()[0] == workspace.head
 
 
-def test_drop_ipc_refuses_missing_retirement_and_owner_remains_usable(
+def test_drop_ipc_refuses_dirty_workspace_and_owner_remains_usable(
     tmp_path, monkeypatch, short_state_dir
 ):
     engine, _config, _control, workspace, command = _prepare_drop_owner_command(
         tmp_path, monkeypatch
     )
-    binding = engine._execution_generation_binding()
-    next(binding.directory.glob("worker-retired.*.json")).unlink()
+    (workspace.path / "untracked").write_text("preserve dirty WIP\n")
     socket_path = short_state_dir / "drop.sock"
     server = UnixIPCServer(engine, socket_path)
     stop_event = threading.Event()
@@ -615,7 +614,7 @@ def test_drop_ipc_refuses_missing_retirement_and_owner_remains_usable(
             "ticket_id": command.ticket_id, "execution_id": command.execution_id,
         })
         assert not response.ok
-        assert "retire" in str(response.error).lower()
+        assert "dirty" in str(response.error).lower()
         assert "outcome is unknown" not in str(response.error)
         assert ipc_request(socket_path, "after-refusal", "ping").ok
         assert engine._mutable_receipt(command.request_id) is None
@@ -642,8 +641,7 @@ def test_drop_ipc_refuses_missing_retirement_and_owner_remains_usable(
 
 
 @pytest.mark.parametrize(
-    "defect", ["generation", "generation-mismatch", "retirement",
-               "retirement-mismatch", "dirty", "disposition"]
+    "defect", ["generation", "generation-mismatch", "dirty", "disposition"]
 )
 def test_drop_owner_refuses_unproven_live_authority(tmp_path, monkeypatch, defect):
     engine, _config, _control, workspace, command = _prepare_drop_owner_command(
@@ -653,13 +651,6 @@ def test_drop_owner_refuses_unproven_live_authority(tmp_path, monkeypatch, defec
         engine._state.pop("execution_resource_generation")
     elif defect == "generation-mismatch":
         engine._state["pending_execution_report"]["resource_generation"] = "foreign"
-    elif defect in {"retirement", "retirement-mismatch"}:
-        binding = engine._execution_generation_binding()
-        receipt = next(binding.directory.glob("worker-retired.*.json"))
-        if defect == "retirement":
-            receipt.unlink()
-        else:
-            receipt.write_text('{}\n')
     elif defect == "dirty":
         (workspace.path / "untracked").write_text("unsafe\n")
     else:

@@ -36,13 +36,12 @@ from devlegate.runtime_store import (
     RuntimeStoreError,
     SQLiteRuntimeStore,
 )
+from devlegate.worker_attempt import WorkerAttempt, WorkerAttemptState, WorkerStall
 from devlegate.workspace_application import (
     NativeApplication,
     dependency_administrations,
     require_removed_dependency,
 )
-
-_OPERATIONS = ("worker",)
 
 
 class UnprovenResource(ExecutionWorkspaceError):
@@ -461,27 +460,6 @@ class ResourceBinding:
             "prior_registration": prior_registration,
         })
 
-    def _effect_directory(self) -> None:
-        """Allocate receipt storage only; directory existence grants no authority."""
-        self._validate_intent()
-        if self.custody()[0] == "released":
-            raise UnprovenResource("released generation cannot allocate effect storage")
-        _safe_path(self.directory)
-        if self.directory.is_dir():
-            return
-        for parent in (self.manager.root / "bindings", self.directory.parent):
-            try:
-                parent.mkdir(mode=0o700)
-            except FileExistsError:
-                if not parent.is_dir():
-                    raise ExecutionWorkspaceError(
-                        "operation evidence parent is not a directory"
-                    )
-            else:
-                _sync_directory(parent.parent)
-        self.directory.mkdir(mode=0o700, exist_ok=True)
-        _sync_directory(self.directory.parent)
-
     def _validate_intent(self) -> None:
         committed = (self.from_subject(self.manager, self.store(self.manager).
                      resource_for_operation(self.intent["installation_attempt"]))
@@ -636,163 +614,90 @@ class ResourceBinding:
         except RuntimeStoreError as error:
             raise UnprovenResource(str(error)) from error
 
-    def _attempts(self) -> list[tuple[int, str, Path]]:
-        """Read the immutable, globally ordered operation journal."""
-        attempts = []
-        for path in self.directory.glob("*-intent.json"):
-            operation = path.name.removesuffix("-intent.json").split(".")[0]
-            if operation not in _OPERATIONS:
-                continue
-            intent = _read(path)
-            sequence = intent.get("sequence")
-            if (
-                type(sequence) is not int or sequence < 1
-                or intent.get("generation") != self.intent["generation"]
-                or intent.get("execution_id") != self.intent["execution_id"]
-                or intent.get("operation") != operation
-            ):
-                raise ExecutionWorkspaceError("invalid operation journal identity")
-            attempts.append((sequence, operation, path))
-        attempts.sort()
-        if [item[0] for item in attempts] != list(range(1, len(attempts) + 1)):
-            raise ExecutionWorkspaceError("operation journal has a gap or duplicate")
-        seen = set()
-        for sequence, operation, path in attempts:
-            name = operation if operation not in seen else f"{operation}.{sequence:08d}"
-            if path.name != f"{name}-intent.json":
-                raise ExecutionWorkspaceError(
-                    "operation journal path differs from stage"
-                )
-            seen.add(operation)
-        for path in self.directory.glob("*-receipt.json"):
-            operation = path.name.removesuffix("-receipt.json").split(".")[0]
-            if operation in _OPERATIONS and not path.with_name(
-                path.name.replace("-receipt", "-intent")
-            ).exists():
-                raise UnprovenResource(
-                    f"{operation} outcome is unknown: independent intent missing"
-                )
-        return attempts
-
-    def _receipt(self, path: Path) -> dict[str, object]:
-        intent = _read(path)
-        receipt = _read(path.with_name(path.name.replace("-intent", "-receipt")))
-        if (
-            receipt.get("generation") != self.intent["generation"]
-            or any(intent[key] != receipt.get(key) for key in intent)
-        ):
-            raise ExecutionWorkspaceError("operation evidence has mismatched identity")
-        return receipt
-
     def _require_settled(self) -> Formation | None:
-        formation = self.store(self.manager).formation(self.intent["execution_id"])
+        formation, worker = self.store(self.manager).workspace_effects(
+            self.intent["execution_id"],
+        )
         if formation is not None and formation.stage != "completed":
             raise UnprovenResource(
                 f"aggregate formation {formation.stage}; preserve native files/index; "
                 "explicit disposition required", local_proved=True,
             )
-        self._require_operations_settled()
+        if worker is not None and worker.generation != self.intent["generation"]:
+            raise UnprovenResource("worker attempt resource differs")
+        self._check_worker_known(worker)
         return formation
 
-    def _require_operations_settled(self) -> None:
-        for _sequence, operation, path in self._attempts():
-            try:
-                self._receipt(path)
-            except FileNotFoundError as error:
-                raise UnprovenResource(
-                    f"{operation} effect is uncertain: independent receipt missing",
-                    local_proved=True,
-                ) from error
+    def _require_worker_known(self) -> None:
+        self._check_worker_known(self.find_worker_attempt())
 
-    def begin_operation(self, operation: str, details: dict[str, object]) -> None:
-        """Reserve a unique stage; never reuse or overwrite an uncertain attempt."""
-        self.require_current()
-        if operation not in _OPERATIONS:
-            raise ValueError("invalid resource operation")
-        try:
-            latest = self.store(self.manager).open_cycle(self.manager.ticket_id)
-        except RuntimeStoreError as error:
-            raise ExecutionWorkspaceError(str(error)) from error
-        if latest is None or latest.execution_id != self.intent["execution_id"]:
+    @staticmethod
+    def _check_worker_known(worker: WorkerAttempt | None) -> None:
+        if worker is not None and worker.state == WorkerAttemptState.ADMITTED:
             raise UnprovenResource(
-                "implementation operation requires exact latest execution permission"
+                "worker external outcome is unknown", local_proved=True,
             )
-        self._effect_directory()
+
+    def find_worker_attempt(self) -> WorkerAttempt | None:
+        worker = self.store(self.manager).worker_attempt(self.intent["execution_id"])
+        if worker is not None and worker.generation != self.intent["generation"]:
+            raise UnprovenResource("worker attempt resource differs")
+        return worker
+
+    def worker_attempt(self) -> WorkerAttempt:
+        worker = self.find_worker_attempt()
+        if worker is None:
+            raise UnprovenResource("worker launch admission is missing")
+        return worker
+
+    def admit_worker(
+        self, start: str, launch_id: str, launch: dict | None,
+    ) -> WorkerAttempt:
+        """Commit the exact owner facts before the supervisor may launch."""
+        if launch is None:
+            raise UnprovenResource("worker launch containment evidence is unavailable")
+        self.require_current()
         self._require_settled()
-        attempts = self._attempts()
-        sequence = len(attempts) + 1
-        name = operation if not any(item[1] == operation for item in attempts) else (
-            f"{operation}.{sequence:08d}"
+        prior = self.find_worker_attempt()
+        store = self.store(self.manager)
+        worker = WorkerAttempt(
+            execution_id=self.intent["execution_id"],
+            attempt=1 if prior is None else prior.attempt + 1,
+            launch_id=launch_id, generation=self.intent["generation"], start=start,
+            owner_revision=store.observe()[1], state=WorkerAttemptState.ADMITTED,
+            containment_id=launch["containment"], launch_root=launch["root"],
+            root_device=launch["identity"][0], root_inode=launch["identity"][1],
+            launch_boot=launch["boot"],
         )
-        if operation == "worker":
-            store = self.store(self.manager)
-            try:
-                store.admit_worker_operation(
-                    str(self.intent["execution_id"]),
-                    expected_revision=store.observe()[1],
-                )
-            except RuntimeStoreError as error:
-                raise UnprovenResource(str(error)) from error
-        _write_once(self.directory / f"{name}-intent.json", {
-            **details, "generation": self.intent["generation"],
-            "execution_id": self.intent["execution_id"],
-            "sequence": sequence, "operation": operation,
-        })
-
-    def finish_operation(self, operation: str, details: dict[str, object]) -> None:
-        self.require_current()
-        if operation not in _OPERATIONS:
-            raise ValueError("invalid resource operation")
         try:
-            path = [item[2] for item in self._attempts() if item[1] == operation][-1]
-            intent = _read(path)
-        except IndexError as error:
-            raise UnprovenResource(
-                f"{operation} outcome is unknown: independent intent missing"
-            ) from error
-        identity = details.get("identity")
-        if operation == "worker" and isinstance(identity, dict):
-            if identity.get("execution_id") != self.intent["execution_id"]:
-                raise ExecutionWorkspaceError(
-                    "worker receipt has wrong execution identity"
-                )
-        if any(details[key] != intent[key] for key in details.keys() & intent.keys()):
-            raise ExecutionWorkspaceError("operation result differs from its intent")
-        _write_once(path.with_name(path.name.replace("-intent", "-receipt")), {
-            **intent, **details,
-        })
+            store.admit_worker_attempt(worker)
+        except RuntimeStoreError as error:
+            raise UnprovenResource(str(error)) from error
+        return worker
 
-    def operation_receipt(self, operation: str) -> dict[str, object]:
-        if operation not in _OPERATIONS:
-            raise ValueError("invalid resource operation")
-        try:
-            path = [item[2] for item in self._attempts() if item[1] == operation][-1]
-            return self._receipt(path)
-        except (FileNotFoundError, IndexError) as error:
-            raise UnprovenResource(
-                f"{operation} outcome is unknown: independent intent or receipt missing"
-            ) from error
-
-    def operation_pending(self, operation: str) -> bool:
-        attempts = [item[2] for item in self._attempts() if item[1] == operation]
-        return bool(attempts) and not attempts[-1].with_name(
-            attempts[-1].name.replace("-intent", "-receipt")
-        ).exists()
-
-    def require_pending_operation(self, operation, details):
+    def identify_worker(self, identity) -> None:
         self.require_current()
-        if not self.operation_pending(operation):
-            raise ExecutionWorkspaceError(f"{operation} has no pending intent")
-        attempts = self._attempts()
-        sequence, name, path = attempts[-1]
-        if name != operation or _read(path) != {
-            **details, "operation": name, "sequence": sequence,
-            "generation": self.intent["generation"],
-            "execution_id": self.intent["execution_id"],
-        }:
-            raise ExecutionWorkspaceError(f"{operation} pending intent differs")
-        for _, _, prior in attempts[:-1]:
-            self._receipt(prior)
+        store = self.store(self.manager)
+        try:
+            store.identify_worker_attempt(self.worker_attempt(), identity,
+                                          expected_revision=store.observe()[1])
+        except RuntimeStoreError as error:
+            raise UnprovenResource(str(error)) from error
+
+    def settle_worker(self, launch_id: str, state: WorkerAttemptState,
+                      returncode: int | None = None) -> None:
+        self.require_current()
+        worker = self.worker_attempt()
+        if worker.launch_id != launch_id:
+            raise UnprovenResource("worker settlement launch differs")
+        store = self.store(self.manager)
+        try:
+            store.advance_worker_attempt(
+                worker, dataclasses.replace(worker, state=state, returncode=returncode),
+                expected_revision=store.observe()[1],
+            )
+        except RuntimeStoreError as error:
+            raise UnprovenResource(str(error)) from error
 
     def require_checkpoint_for_publication(self, head):
         """Candidate creation requires the independently proved clean local root."""
@@ -804,51 +709,38 @@ class ResourceBinding:
 
     def record_worker_retirement(self) -> None:
         """Record the supervisor's observed group retirement before post-worker."""
-        self.require_current()
-        receipt = self.operation_receipt("worker")
-        _write_once(
-            self.directory / f"worker-retired.{receipt['sequence']:08d}.json",
-            {"generation": self.intent["generation"], "worker": receipt},
-        )
+        worker = self.worker_attempt()
+        self.settle_worker(worker.launch_id, WorkerAttemptState.RETIRED)
 
-    def record_worker_stall(self, evidence: dict) -> None:
+    def record_worker_stall(
+        self, worker: WorkerAttempt, idle_seconds: float, stamp: list[int],
+    ) -> None:
         self.require_current()
-        receipt = self.operation_receipt("worker")
-        _write_once(
-            self.directory / f"worker-stall.{receipt['sequence']:08d}.json",
-            {"worker": receipt, "evidence": evidence},
-        )
-
-    def worker_stall_evidence(self, receipt: dict[str, object]) -> dict:
+        if (worker.execution_id != self.intent["execution_id"]
+                or worker.generation != self.intent["generation"]):
+            raise UnprovenResource("worker stall launch differs")
+        store = self.store(self.manager)
         try:
-            observed = _read(
-                self.directory / f"worker-stall.{receipt['sequence']:08d}.json"
-            )
-        except FileNotFoundError as error:
-            raise UnprovenResource("worker stall evidence is missing") from error
-        evidence = observed.get("evidence")
-        if (
-            observed.get("worker") != receipt
-            or not isinstance(evidence, dict)
-            or evidence.get("reason") != "worker_stalled"
-        ):
-            raise UnprovenResource("worker stall evidence differs from handoff")
-        return evidence
+            store.record_worker_stall(WorkerStall(
+                worker.execution_id, worker.attempt, store.observe()[1],
+                idle_seconds, *stamp,
+            ))
+        except RuntimeStoreError as error:
+            raise UnprovenResource(str(error)) from error
+
+    def worker_stall(self, worker: WorkerAttempt) -> WorkerStall:
+        stall = self.store(self.manager).worker_stall(
+            worker.execution_id, worker.attempt,
+        )
+        if stall is None:
+            raise UnprovenResource("worker stall evidence is missing")
+        return stall
 
     def require_worker_retirement(self) -> None:
-        receipt = self.operation_receipt("worker")
-        try:
-            observed = _read(
-                self.directory / f"worker-retired.{receipt['sequence']:08d}.json"
-            )
-        except FileNotFoundError as error:
+        if not self.worker_attempt().settled:
             raise UnprovenResource(
-                "worker group retirement is unproven: independent receipt missing",
+                "worker group retirement is unproven",
                 local_proved=True,
-            ) from error
-        if observed != {"generation": self.intent["generation"], "worker": receipt}:
-            raise ExecutionWorkspaceError(
-                "worker retirement receipt differs from handoff"
             )
 
     def is_unlaunched_transfer(self) -> bool:
@@ -858,11 +750,10 @@ class ResourceBinding:
             and not self.store(self.manager).worker_admitted(
                 str(self.intent["execution_id"]),
             )
-            and not any(operation == "worker" for _, operation, _ in self._attempts())
         )
 
     def require_unlaunched_install(self, checkpoint: str | None = None) -> None:
-        """Prove an installed generation never entered the worker launch WAL.
+        """Prove an installed generation never admitted a worker attempt.
 
         Historical installations have relinquished the checkout. Use independent
         custody, creation and handoff receipts, not today's mutable branch tip.
@@ -870,8 +761,7 @@ class ResourceBinding:
         """
         self._validate_intent()
         self._require_settled()
-        if (not self.is_unlaunched_transfer()
-                or any(self.directory.glob("worker-retired.*.json"))):
+        if not self.is_unlaunched_transfer():
             raise UnprovenResource("installed transfer launch absence is unproved")
         def evidence(path):
             try:
@@ -1081,7 +971,6 @@ class ResourceBinding:
             and not self.store(self.manager).worker_admitted(
                 self.intent["execution_id"],
             )
-            and not any(name == "worker" for _, name, _ in self._attempts())
         )
 
     def require_unlaunched_handoff(self, checkpoint: str) -> None:
@@ -1165,7 +1054,7 @@ class ResourceBinding:
         formation = self.store(self.manager).formation(self.intent["execution_id"])
         if formation is not None:
             self.require_worker_retirement()
-        self._require_operations_settled()
+        self._require_worker_known()
         dependencies = ()
         pending = None
         if application_attempt is not None:
@@ -1244,12 +1133,8 @@ class ResourceBinding:
                                   if other.path.startswith(fact.path + "/")),
                 )
             store = self.store(self.manager)
-            target = self.from_subject(
-                self.manager, store.resource_for_operation(application_attempt),
-            )
-            if ((store.find_execution(pending.execution_id) is not None
-                 and store.worker_admitted(pending.execution_id))
-                    or any(name == "worker" for _, name, _ in target._attempts())):
+            if (store.find_execution(pending.execution_id) is not None
+                    and store.worker_admitted(pending.execution_id)):
                 raise UnprovenResource(
                     "reset application target worker absence is unproved"
                 )
@@ -1266,7 +1151,7 @@ class ResourceBinding:
                     "disposition source differs from settled evidence"
                 )
             return workspace
-        start = self.operation_receipt("worker").get("start")
+        start = self.worker_attempt().start
         if formation.start != start or formation.base != self.intent["base"]:
             raise UnprovenResource(
                 "disposition formation differs from worker admission"
