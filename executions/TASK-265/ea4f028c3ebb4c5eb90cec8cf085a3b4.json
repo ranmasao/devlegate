@@ -1,0 +1,32 @@
+{
+  "code_base_head": "6a73d2c92fa174109ed94f7708cabbafcea98c84",
+  "conclusion": "completed",
+  "control_head": "50b4b832527d00ac1114405c16c3fd2758ab4845",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-265",
+  "execution_id": "ea4f028c3ebb4c5eb90cec8cf085a3b4",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-265",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-265/ea4f028c3ebb4c5eb90cec8cf085a3b4",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-265/ea4f028c3ebb4c5eb90cec8cf085a3b4.md",
+  "report_sha256": "cd8ab5e7dc0803d351e98b260177b0b54723ee3c5bfa38a591cd30075319219c",
+  "resource_generation": "859561bd547ab93a13da173f4b217aa5256d753ae82c524552042918e3e9314c",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-265",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Resumed retained implementation and inspected the current correction; no additional edits were necessary. Retained all earlier native-attempt implementation and retirement fixes. Inspected cumulative BASE-to-WORKTREE changed-file inventory (both pages), current HEAD-to-WORKTREE changes, relevant production recovery/provider/RESET/supervisor seams and discriminating fixtures.\n\nAuthority findings: FORCE RETRY rejects a known returned attempt before invoking mutating recovery observation. Normal recovery and authorized RESET use _retire_known_worker_boundary: captured leaders require independent exact-leader absence; genuinely known fast returns need no fabricated PID; both require the saved device/inode and current launch-root/boot evidence and use retire_empty without signal permission. RESET then settles the exact attempt and may discard the semantic result. Linux recover_launch refuses existing empty allocations without pre-existing allocation proof; path/root/boot alone do not authorize rmdir. An original exact allocation handle can destroy its empty boundary, after which ordinary proven-absent retry progresses. Replacement-at-same-path regressions exercise normal recovery, FORCE RETRY and RESET with captured and uncaptured return, checking unchanged attempt/report/WIP, no publication, no relaunch, no signal and no foreign rmdir. Both directory-model and real delegated Linux variants passed.\n\nValidation executed in this session on Linux / Python 3.14.10:\n1. ./dev test tests/test_abandonment_publication.py::test_uncertain_launch_recovery_over_owner_ipc_does_not_relaunch tests/test_daemon_recovery.py::test_natural_leader_exit_with_live_descendant_blocks_post_worker 'tests/test_ticket_reset.py::test_mismatched_queue_cannot_record_worker_progress[fresh_execution_id-False]' 'tests/test_ticket_reset.py::test_mismatched_queue_cannot_record_worker_progress[fresh_generation-False]' tests/test_execution_containment.py::test_durable_provider_state_transitions_are_atomic\nResult: 5 passed in 34.79s.\n2. ./dev test tests/test_worker_retirement.py tests/test_execution_containment.py tests/test_force_retry.py tests/test_ticket_reset.py::test_restart_during_cancellation_retires_live_managed_group tests/test_ticket_reset.py::test_reset_holds_live_captured_leader_outside_absent_boundary tests/test_ticket_reset.py::test_live_reset_cancels_before_checkpoint_and_restarts_fresh tests/test_ticket_reset.py::test_worker_retirement_refusal_is_independent_of_reset_history tests/test_ticket_reset.py::test_reset_launch_failure_retries_pending_fresh_admission tests/test_ticket_reset.py::test_queued_uncertain_launch_holds_same_operation_after_restart\nInitial invocation hit the tool's 120s limit after 22 passing cases, without a completed result. Repeated the identical focused command with a 600s limit: 78 passed in 319.08s, no skips. This includes real delegated Linux replaced-empty-boundary cases, known-fast-return RESET, native return/report commit cuts and owner reopen, real nested-empty cgroup removal and bounded EBUSY checks, independent leader/descendant refusal, and ordinary proven-absent retry.\n3. ./dev test tests/test_worker_supervisor.py\nResult: 15 passed in 1.64s.\n4. ./dev lint\nResult: All checks passed across src, tests and tools.\n5. Change Explorer check(BASE, WORKTREE)\nResult: status clean, complete true, has_more false, diagnostics empty. This covers the cumulative assignment, not only current edits.\n\nNo unrestricted suite or measurement rerun was performed. Existing operational inventory, remaining TASK-258 slice proposal and measurements remain in docs/worker-attempt-native-work.md. These corrections affect exceptional recovery authorization, with no added ordinary successful launch transaction. The uncertain abandonment IPC fixture separately models independent boundary destruction; it does not claim regular controller files are kernel cgroups. Actual delegated Linux tests ran locally without skips. Boot-change coverage remains injected evidence rather than an actual reboot; no historical EBUSY root cause or hosted candidate CI result is claimed.",
+    "summary": "Known-return recovery and RESET share exact stamped, no-signal boundary retirement, while FORCE RETRY rejects known returns before recovery effects. Unstamped empty launch boundaries remain HOLD rather than adopting the current pathname occupant. Corrected the five CI fixtures and added replaced-boundary and known-fast-return disposition coverage."
+  },
+  "workspace_head": "c2e5de4d716dcaddaf1b680d1f3e399c21219a98"
+}
