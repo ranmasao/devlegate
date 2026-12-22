@@ -1,7 +1,6 @@
 ---
 "type": "devlegate.ticket"
 "title": "Make native-install upgrades schema-aware across registered projects and diagnose incompatible state precisely"
-"depends_on": []
 ---
 
 ## Context
