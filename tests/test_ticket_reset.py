@@ -11,7 +11,6 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -831,7 +830,11 @@ def test_mismatched_queue_cannot_record_worker_progress(
                 ),
             )
             assert owner._state["worker_identity"] is not None
-            return replace(run, worker_group_retired=False)
+            return WorkerRunResult(
+                run.process_returncode, run.transport_error, None, None,
+                worker_group_retired=False, process_started=run.process_started,
+                return_observed=run.return_observed, boundary_stamp=run.boundary_stamp,
+            )
         return WorkerRunResult(0, None, None, None)
 
     monkeypatch.setattr(owner._workers, "run", worker)

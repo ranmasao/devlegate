@@ -1641,6 +1641,10 @@ class ServiceEngine:
         try:
             self._require_execution_generation(clean=False)
             worker_receipt = self._execution_generation_binding().worker_attempt()
+            if worker_receipt.boundary_inode is not None:
+                raise DevlegateError(
+                    "known worker return awaits retirement/publication",
+                )
             observation = self.recovery_worker_observation(identity)
         except (
             ContainmentError, ExecutionWorkspaceError, WorkerSupervisionError, OSError,
@@ -1655,8 +1659,6 @@ class ServiceEngine:
             raise DevlegateError(
                 "worker launch evidence does not match runtime process identity"
             )
-        if worker_receipt.boundary_inode is not None:
-            raise DevlegateError("known worker return awaits retirement/publication")
         admitted_product = state.get("local_head")
         if not isinstance(admitted_product, str) or not admitted_product:
             raise DevlegateError(
@@ -6524,27 +6526,13 @@ class ServiceEngine:
                     or self._state.get("execution_start_head") != worker.start):
                 raise ValueError("known worker return differs from its pending report")
             identity = _worker_identity_from_value(worker.identity, worker.execution_id)
-            if not worker.settled and identity is not None and observe_worker_identity(
-                identity, exact_leader=True,
-            ) != "absent":
-                raise ContainmentError(
-                    "known-returned worker leader absence is unproven",
-                )
             if worker.settled:
                 # Settlement may have committed before owner acknowledgement.
                 # This reads historical proof and never reacquires old root/boot
                 # identity as present physical mutation permission.
                 self._require_handoff_worker_retirement(binding)
             else:
-                retire = getattr(
-                    self._workers.containment_provider, "retire_empty", None,
-                )
-                if retire is None:
-                    raise ContainmentError(
-                        "known-returned boundary recovery is unavailable",
-                    )
-                retire(worker.launch_id, worker.launch_evidence,
-                       [worker.boundary_device, worker.boundary_inode])
+                self._retire_known_worker_boundary(worker)
                 self._record_worker_effect(
                     binding.settle_worker, worker.launch_id,
                     WorkerAttemptState.RETIRED if identity is not None
@@ -6562,6 +6550,26 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 f"known worker return held pending retirement: {error}",
             ) from error
+
+    def _retire_known_worker_boundary(self, worker) -> None:
+        """Retire the exact returned allocation without signal permission.
+
+        A captured leader needs independent absence; a genuinely known fast
+        return has no captured PID. Both require the persisted allocation stamp.
+        Semantic publication and authorized discard remain separate consumers.
+        """
+        if worker.boundary_inode is None:
+            raise ContainmentError("known worker return boundary is unavailable")
+        identity = _worker_identity_from_value(worker.identity, worker.execution_id)
+        if identity is not None and observe_worker_identity(
+            identity, exact_leader=True,
+        ) != "absent":
+            raise ContainmentError("known-returned worker leader absence is unproven")
+        retire = getattr(self._workers.containment_provider, "retire_empty", None)
+        if retire is None:
+            raise ContainmentError("known-returned boundary recovery is unavailable")
+        retire(worker.launch_id, worker.launch_evidence,
+               [worker.boundary_device, worker.boundary_inode])
 
     def _require_handoff_worker_retirement(self, predecessor: ResourceBinding) -> None:
         receipt = predecessor.worker_attempt()
@@ -13703,9 +13711,13 @@ class ServiceEngine:
             # launch allocation before classifying a lost owner as absent.
             if observe_worker_identity(identity, exact_leader=True) != "absent":
                 return "indeterminate"
-            self._workers.retire(
-                identity, launch_id=worker.launch_id, evidence=worker.launch_evidence,
-            )
+            if worker.boundary_inode is not None:
+                self._retire_known_worker_boundary(worker)
+            else:
+                # Path/root identity is not proof that this empty allocation
+                # belongs to the attempt. Only pre-existing exact stall evidence
+                # (handled above) or known-return evidence permits removal.
+                return "indeterminate"
             observation = self._workers.observe(identity)
         if (observation == "absent"
                 and observe_worker_identity(identity, exact_leader=True) != "absent"):

@@ -293,7 +293,7 @@ def test_force_retry_rejects_unchanged_descendant_without_mutation(
     assert state_payload(state) == before
 
 
-def test_force_retry_retires_actual_empty_linux_boundary_before_preservation(
+def test_force_retry_holds_unstamped_empty_linux_boundary_until_actual_retirement(
     tmp_path, monkeypatch,
 ):
     import subprocess
@@ -343,6 +343,13 @@ def test_force_retry_retires_actual_empty_linux_boundary_before_preservation(
         git(publisher, "push", "origin", "HEAD:devlegate/control")
         command = _force_command("empty-boundary")
         with engine._lock():
+            with pytest.raises(DevlegateError, match="indeterminate"):
+                engine._validate_operator_admission(command)
+            assert provider.observe(boundary.identity) == "empty"
+            assert not binding.worker_attempt().settled
+            # The original allocation handle can independently retire its exact
+            # boundary. A restarted owner with only a path cannot do so.
+            boundary.destroy()
             engine._validate_operator_admission(command)
             assert provider.observe(boundary.identity) == "absent"
             engine._record_operator_admission(command)

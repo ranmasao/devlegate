@@ -706,14 +706,31 @@ def advance(owner):
                             "reset worker identity differs from native attempt",
                         )
                     if not worker.settled:
-                        if identity is None:
+                        if worker.boundary_inode is not None:
+                            from devlegate.worker_attempt import WorkerAttemptState
+
+                            binding.require_current()
+                            owner._retire_known_worker_boundary(worker)
+                            owner._record_worker_effect(
+                                binding.settle_worker, worker.launch_id,
+                                WorkerAttemptState.RETIRED if identity is not None
+                                else WorkerAttemptState.FAST_EXIT, worker.returncode,
+                            )
+                            if identity is None and execution_id == worker.execution_id:
+                                # FAST_EXIT changes the native read projection to
+                                # post-worker. Mirror that derived stage locally
+                                # before reset's exact state/revision comparison.
+                                owner._state = {**owner._state,
+                                                "execution_stage": "post-worker"}
+                        elif identity is None:
                             raise ValueError("worker retirement cannot be proved")
-                        owner._workers.retire(
-                            identity,
-                            launch_id=worker.launch_id,
-                            evidence=worker.launch_evidence,
-                        )
-                        owner._record_worker_effect(binding.record_worker_retirement)
+                        else:
+                            owner._workers.retire(
+                                identity,
+                                launch_id=worker.launch_id,
+                                evidence=worker.launch_evidence,
+                            )
+                            owner._record_worker_effect(binding.record_worker_retirement)
                     else:
                         owner._require_handoff_worker_retirement(binding)
                 if prior is not None and prior.get("phase") != "idle":

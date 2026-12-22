@@ -573,6 +573,13 @@ def test_uncertain_launch_recovery_over_owner_ipc_does_not_relaunch(
     assert engine._state["abandonment_analysis"]["stage"] == "running"
     assert not (boundary / "cgroup.kill").exists()
     events.write_text("populated 0\n")
+    # Model independent kernel removal, not a regular controller file that
+    # makes rmdir impossible. Empty membership alone grants no allocation proof
+    # for this uncertain launch with neither PID nor persisted boundary stamp.
+    with engine._lock(), pytest.raises(DevlegateError, match="ownership is unproven"):
+        engine._recover_abandonment_owned(command)
+    events.unlink()
+    boundary.rmdir()
     restored = ServiceEngine(config)
     restored._workers.containment_provider = (
         containment.LinuxCgroupContainmentProvider()

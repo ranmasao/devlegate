@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from _daemon_support import git, make_engine, run_test_iteration
@@ -22,6 +23,8 @@ from devlegate.execution_result import ExecutionReportStore
 from devlegate.execution_workspace import ExecutionWorkspaceError
 from devlegate.resource_binding import ResourceBinding
 from devlegate.runtime import DevlegateError, ServiceEngine
+from devlegate.worker_egress import WorkerRunResult
+from devlegate.worker_supervisor import _capture_worker_identity
 
 
 @pytest.mark.parametrize(
@@ -423,3 +426,170 @@ def test_handoff_history_survives_owner_restart_without_new_launch_authority(
         with pytest.raises(ExecutionWorkspaceError, match="absence is unproven"):
             reopened._require_handoff_worker_retirement(source)
         assert reopened._runtime_store.worker_attempt(fact.execution_id) == before
+
+
+@pytest.mark.parametrize("consumer", ["recovery", "force-retry", "reset"])
+@pytest.mark.parametrize("captured", [True, False])
+@pytest.mark.parametrize("provider_kind", ["directory", "linux"])
+def test_known_return_replaced_empty_boundary_holds_before_any_effect(
+    tmp_path, monkeypatch, request, consumer, captured, provider_kind,
+):
+    """Real return/SQLite reopen, with kernel and directory-model boundaries."""
+    import devlegate.execution_containment as containment
+    from devlegate.ticket_reset import admit, advance
+
+    _, config, _ = make_engine(tmp_path, monkeypatch)
+    if provider_kind == "linux" and not probe_containment().usable:
+        pytest.skip("real delegated cgroup unavailable")
+    if provider_kind == "directory":
+        root = tmp_path / "delegated"
+        root.mkdir()
+        monkeypatch.setattr(containment, "_cgroup2_mount", lambda: root)
+        monkeypatch.setattr(containment, "_configured_root", lambda _mount: root)
+    engine = ServiceEngine(config)
+    provider = LinuxCgroupContainmentProvider()
+    engine._workers.containment_provider = provider
+    paths = []
+
+    def returned(workspace, _prompt, **kwargs):
+        if provider_kind == "linux":
+            allocation = provider.create(kwargs["launch_id"])
+            boundary = allocation.path
+            spawn = allocation.spawn
+        else:
+            boundary = root / f"execution-{kwargs['launch_id']}"
+            boundary.mkdir()
+            (boundary / "cgroup.events").write_text("populated 0\n")
+            spawn = subprocess.Popen
+        paths.append(workspace.path)
+        (workspace.path / "exact-wip").write_text("preserve known WIP\n")
+        # A real child gate makes captured vs uncaptured return deliberate.
+        process = spawn(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            stdin=subprocess.PIPE, start_new_session=True,
+        )
+        try:
+            if captured:
+                kwargs["identity_handler"](_capture_worker_identity(
+                    process, kwargs["execution_id"], f"cgroup:{boundary}",
+                ))
+            process.communicate(input=b"finish", timeout=3)
+            assert process.returncode == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=3)
+        metadata = boundary.stat()
+        return WorkerRunResult(
+            0, None, None, None, worker_group_retired=False,
+            return_observed=True, boundary_stamp=(metadata.st_dev, metadata.st_ino),
+        )
+
+    monkeypatch.setattr(engine._workers, "run", returned)
+    with pytest.raises(DevlegateError, match="retirement is unproven"):
+        run_test_iteration(engine)
+    execution = engine._state["execution_id"]
+    attempt = engine._runtime_store.worker_attempt(execution)
+    assert attempt.boundary_inode is not None and not attempt.settled
+    boundary = Path(attempt.containment_id.removeprefix("cgroup:"))
+    retained = boundary.with_name(f"retained-{attempt.launch_id}")
+    if provider_kind == "directory":
+        boundary.rename(retained)
+        boundary.mkdir()
+        (boundary / "cgroup.events").write_text("populated 0\n")
+    else:
+        destroy = containment.ExecutionContainment.destroy
+
+        def cleanup():
+            for path in (retained, boundary):
+                if path.exists():
+                    destroy(containment.ExecutionContainment(
+                        path, recursive_kill=False,
+                    ))
+
+        request.addfinalizer(cleanup)
+        # cgroup v2 does not support rename. Remove the proved empty original,
+        # then allocate a different cgroup at precisely the persisted pathname.
+        destroy(containment.ExecutionContainment(boundary, recursive_kill=False))
+        boundary.mkdir()
+    foreign_stamp = boundary.stat().st_ino
+    assert foreign_stamp != attempt.boundary_inode
+    owner = ServiceEngine(config)
+    owner._workers.containment_provider = provider
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail("launch"))
+    monkeypatch.setattr(containment.ExecutionContainment, "force_terminate",
+                        lambda _b: pytest.fail("signal"))
+    monkeypatch.setattr(containment.ExecutionContainment, "destroy",
+                        lambda _b: pytest.fail("foreign rmdir"))
+    before = owner._runtime_store.load()
+    if consumer == "reset":
+        with owner._lock():
+            admit(owner, "T-1")
+            with pytest.raises(ContainmentError, match="boundary identity changed"):
+                advance(owner)
+        assert owner._state["ticket_reset"]["status"] == "stopping-worker"
+    elif consumer == "force-retry":
+        with pytest.raises(DevlegateError, match=("known worker return" if captured
+                                                 else "ownership is not proven")):
+            owner._validate_force_retry_admission("T-1")
+        assert owner._runtime_store.load() == before
+    else:
+        with pytest.raises(DevlegateError, match="boundary identity changed"):
+            run_test_iteration(owner)
+    assert owner._runtime_store.worker_attempt(execution) == attempt
+    assert owner._state["pending_execution_report"] == (
+        before["pending_execution_report"]
+    )
+    assert boundary.stat().st_ino == foreign_stamp
+    if provider_kind == "directory":
+        assert "populated 0\n" in (retained / "cgroup.events").read_text()
+    assert (paths[0] / "exact-wip").read_text() == "preserve known WIP\n"
+    assert not ExecutionReportStore(owner.control_worktree).list("T-1")
+
+
+@pytest.mark.parametrize("provider_kind", ["deterministic", "linux"])
+def test_reset_discards_known_fast_return_only_after_exact_retirement(
+    tmp_path, monkeypatch, provider_kind,
+):
+    from devlegate.ticket_reset import admit, advance
+
+    _, config, _ = make_engine(tmp_path, monkeypatch)
+    engine = ServiceEngine(config)
+    if provider_kind == "linux" and not probe_containment().usable:
+        pytest.skip("real delegated cgroup unavailable")
+    provider = (LinuxCgroupContainmentProvider() if provider_kind == "linux" else
+                DurableDeterministicContainmentProvider(tmp_path / "boundaries"))
+    engine._workers.containment_provider = provider
+    boundaries = []
+
+    def fast_return(_workspace, _prompt, **kwargs):
+        boundary = provider.create(kwargs["launch_id"])
+        process = boundary.spawn([sys.executable, "-c", "pass"])
+        assert process.wait(timeout=3) == 0
+        assert boundary.wait_empty(3)
+        boundaries.append(boundary)
+        return WorkerRunResult(
+            0, None, None, None, worker_group_retired=False, return_observed=True,
+            boundary_stamp=tuple(boundary.directory_identity),
+        )
+
+    monkeypatch.setattr(engine._workers, "run", fast_return)
+    with pytest.raises(DevlegateError, match="retirement is unproven"):
+        run_test_iteration(engine)
+    execution = engine._state["execution_id"]
+    attempt = engine._runtime_store.worker_attempt(execution)
+    assert attempt.identity is None and attempt.returncode == 0 and not attempt.settled
+    owner = ServiceEngine(config)
+    owner._workers.containment_provider = provider
+    monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail("launch"))
+    monkeypatch.setattr(
+        owner._workers, "retire", lambda *_a, **_k: pytest.fail("signal"),
+    )
+    with owner._lock():
+        admit(owner, "T-1")
+        advance(owner)
+    settled = owner._runtime_store.worker_attempt(execution)
+    assert settled.state.value == "fast-exit" and settled.returncode == 0
+    assert provider.observe(attempt.containment_id) == "absent"
+    assert owner._state["ticket_reset"]["status"] == "queued"
+    assert not ExecutionReportStore(owner.control_worktree).list("T-1")

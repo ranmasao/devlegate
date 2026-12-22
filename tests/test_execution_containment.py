@@ -185,8 +185,12 @@ def test_durable_provider_state_transitions_are_atomic(tmp_path):
 
     for index in range(20):
         boundary = provider.create(f"state-{index}")
-        process = boundary.spawn([sys.executable, "-c", "import time; time.sleep(.01)"])
+        process = boundary.spawn(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            stdin=subprocess.PIPE,
+        )
         assert observer.observe(boundary.identity) == "matching-live"
+        process.stdin.close()
         while process.poll() is None:
             assert observer.observe(boundary.identity) in {"matching-live", "absent"}
         assert boundary.wait_empty(2) is True

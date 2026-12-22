@@ -699,9 +699,9 @@ class LinuxCgroupContainmentProvider:
         if observation == "absent":
             return observation
         if observation == "empty":
-            ExecutionContainment(Path(identity.removeprefix("cgroup:")),
-                                 recursive_kill=False).destroy()
-            return "absent"
+            raise ContainmentError(
+                "empty launch boundary allocation ownership is unproven",
+            )
         if observation != "matching-live" or not terminate or pid is None:
             raise ContainmentError(
                 "analysis containment is live or uncertain; identified worker "
@@ -711,10 +711,10 @@ class LinuxCgroupContainmentProvider:
         mount = _cgroup2_mount()
         if mount is None:
             raise ContainmentError("analysis cgroup mount is unavailable")
+        boundary = ExecutionContainment(path, recursive_kill=True)
         expected = "0::/" + str(path.relative_to(mount))
         if expected not in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
             raise ContainmentError("identified worker is not in the launch containment")
-        boundary = ExecutionContainment(path, recursive_kill=True)
         boundary.force_terminate()
         if not boundary.wait_empty(5):
             raise ContainmentError(

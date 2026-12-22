@@ -671,6 +671,8 @@ def test_sigkill_parent_and_retry_refuses_duplicate_worker(
 def test_natural_leader_exit_with_live_descendant_blocks_post_worker(
     tmp_path, monkeypatch, request
 ):
+    from devlegate.execution_result import ExecutionReportStore
+
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     marker = tmp_path / "natural-worker.json"
@@ -748,20 +750,28 @@ def test_natural_leader_exit_with_live_descendant_blocks_post_worker(
             "restart reconciliation launched worker"
         ),
     )
-    with pytest.raises(DevlegateError, match="execution worker is still alive"):
+    attempt = engine._runtime_store.worker_attempt(engine._state["execution_id"])
+    pending = engine._state["pending_execution_report"]
+    assert attempt.returncode == 0 and attempt.boundary_inode is not None
+    assert not attempt.settled and pending is not None
+    with pytest.raises(
+        DevlegateError, match="known worker return held pending retirement",
+    ):
         run_test_iteration(restarted)
     assert os.kill(processes["child"], 0) is None
+    assert restarted._runtime_store.worker_attempt(attempt.execution_id) == attempt
+    assert restarted._state["pending_execution_report"] == pending
+    assert not list((control / "executions").glob("**/*.json"))
     drain_fixture_processes()
-    launches = []
-    monkeypatch.setattr(
-        restarted._workers,
-        "run",
-        lambda workspace, prompt, **_kwargs: (
-            launches.append((workspace.path, prompt)),
-            WorkerRunResult(1, None, None, None),
-        )[1],
-    )
+    deadline = time.monotonic() + 5
+    while restarted._workers.containment_provider.observe(attempt.containment_id) != (
+        "absent"
+    ):
+        assert time.monotonic() < deadline
+        time.sleep(.01)
     assert run_test_iteration(restarted) == 1
-    assert len(launches) == 1
-    assert "## Work Directive\nRESUME:" in launches[0][1]
+    assert restarted._runtime_store.worker_attempt(attempt.execution_id).settled
+    [report] = ExecutionReportStore(control).list("T-1")
+    assert report.execution_id == attempt.execution_id
+    assert report.result.process_returncode == 0
     assert restarted._state["phase"] == "idle"

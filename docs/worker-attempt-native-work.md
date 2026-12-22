@@ -94,9 +94,19 @@ membership in each nested cgroup and removes children bottom-up. It never unlink
 controller files. Removal is bounded by one second and 128 child groups, with
 short EBUSY retries; unknown/populated/replaced boundaries remain HOLD. Lost-owner
 and watchdog recovery must finish boundary destruction before recording absence;
-watchdog cleanup additionally uses its captured boundary stamp. A returned
-attempt's saved result never authorizes killing a contradictory live member or
-an escaped/reused leader.
+watchdog cleanup additionally uses its captured boundary stamp. An empty path
+without a pre-existing exact allocation stamp remains HOLD: root/boot/path alone
+cannot identify its current occupant. Independent destruction by the original
+allocation handle can subsequently establish absence. Recovery never opens a
+fresh empty occupant and adopts its inode as ownership proof.
+
+A returned attempt's saved result never authorizes killing a contradictory live
+member or an escaped/reused leader. FORCE RETRY rejects a known return before
+any recovery effect. RESET uses the same no-signal, saved-stamp retirement as
+normal known-return recovery, including a genuinely known fast return without
+captured PID; it may then discard the semantic result under its exact authorized
+disposition. Settlement's native fast-exit stage projection is reflected locally
+before RESET compares its coordinator state, without another authority/write.
 
 Settled predecessor facts are immutable historical attribution. Reading them for
 handoff does not require the old boot/root inode to equal a newly configured
