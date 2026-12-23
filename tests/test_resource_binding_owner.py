@@ -82,7 +82,6 @@ def test_real_fast_exit_before_identity_capture_keeps_started_attempt(
     assert owner._workers.containment_provider.observe(
         worker.containment_id,
     ) == "absent"
-    assert not binding.directory.exists()
     formation = owner._runtime_store.formation(worker.execution_id)
     assert formation.start == worker.start
     assert formation.stage == "completed"
@@ -257,9 +256,6 @@ def test_logical_custody_survives_same_address_coherent_copy(
     generation = binding.intent["generation"]
     common = Path(binding.intent["common"])
     assert not list(common.glob("worktrees/*/devlegate-generation.json"))
-    assert not list(binding.directory.glob("witness-*"))
-    assert not (binding.directory / "reservation.json").exists()
-    assert not (binding.directory / "receipt.json").exists()
     old_identity = (common.stat().st_dev, common.stat().st_ino)
     state = owner._runtime_store.observe()
 
@@ -349,7 +345,6 @@ def test_owner_workspace_and_git_common_directory_on_independent_storage(
         assert (path / "implementation.txt").read_text() == "unstaged WIP\n"
         assert (path / "untracked").read_text() == "untracked WIP\n"
         assert (path / "ignored").read_text() == "ignored WIP\n"
-        assert not list(binding.directory.glob("witness-*"))
 
 
 @pytest.fixture
@@ -393,7 +388,6 @@ def test_owner_admission_proof_and_restart_are_read_only(engine, monkeypatch):
         assert owner._state["execution_resource_generation"] == generation
         subject = owner._runtime_store.resource_for_generation(generation)
         assert subject.admission == owner._execution_admission()
-        assert not binding.directory.joinpath("intent.json").exists()
         observation = owner._runtime_store.observe_operation()
         admission = observation.admission
         assert admission.execution_id == binding.intent["execution_id"]
@@ -763,8 +757,7 @@ def test_admission_crash_before_first_effect_resumes_same_authorization(
     monkeypatch.setattr(restarted._workers, "run", worker)
     assert run_test_iteration(restarted) == 0
     assert restarted._resource_intent() == intent
-    binding = restarted._execution_generation_binding()
-    assert not (binding.directory / "intent.json").exists()
+    restarted._execution_generation_binding()
     assert restarted._execution_admission() == admitted
     assert restarted._runtime_store.open_cycle("T-1") == admitted
     assert restarted.execution_resource_proof().local_state == "proved"

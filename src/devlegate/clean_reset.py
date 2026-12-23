@@ -274,7 +274,7 @@ def retire_ticket_generation(owner, binding):
                 owner._receipt_code_pin(
                     subject,
                     f"refs/devlegate/executions/{intent['ticket_id']}/{execution}",
-                    head,
+                    head, retiring=True,
                 )
             if not absent:
                 workspace = _require_discardable_generation(

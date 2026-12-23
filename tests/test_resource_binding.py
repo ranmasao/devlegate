@@ -79,7 +79,6 @@ def test_missing_launch_boundary_cannot_admit_worker(resources):
         binding.admit_worker(workspace.head, "a" * 32, None)
     assert binding.store(binding.manager).observe() == before
     assert binding.find_worker_attempt() is None
-    assert not binding.directory.exists()
 
 
 def retry_binding(previous):
@@ -99,7 +98,6 @@ def test_fresh_restart_and_read_only_proof(resources):
     workspace = binding.prepare()
     assert binding.custody() == ("current", workspace.head)
     assert not (binding._admin() / "devlegate-generation.json").exists()
-    assert not (binding.directory / "receipt.json").exists()
     before = snapshot(binding.manager.root.parent)
     first, second = proof(binding), proof(binding)
     assert dataclasses.asdict(first) == dataclasses.asdict(second)
@@ -313,7 +311,7 @@ def test_retry_continuation_has_no_custody_transaction(resources, monkeypatch):
         assert reopened.prepare_handoff(previous).head == workspace.head
     assert previous.custody() == binding.custody() == ("current", workspace.head)
     assert previous.intent["generation"] == binding.intent["generation"]
-    assert previous.directory != binding.directory
+    assert previous.intent["execution_id"] != binding.intent["execution_id"]
     assert snapshot(workspace.path) == before
     assert run_git(workspace.path, "show", ":source").stdout == "staged WIP\n"
     with pytest.raises(ExecutionWorkspaceError,

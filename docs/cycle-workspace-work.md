@@ -6,6 +6,9 @@ The schema-16 inventory and route samples below are historical. Cycle custody
 remains in use; physical replacement installation is superseded by the
 schema-19 [in-place installation contract](in-place-installation-work.md), including
 its supported dependency effects, recovery and independent disposition proofs.
+Current schema 21's [native preservation pins](native-pin-work.md) replace the
+remaining binding pin files. Binding directories and execution hashes no longer
+participate in ownership; actual Git roots and independent observations remain.
 
 This inventory describes the native schema-16 replacement. Earlier schema-14
 generation handoffs and schema-15 advanced-base refusals are historical, not live

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -19,6 +20,7 @@ from devlegate.candidate_identity import (
     ExecutionSource,
 )
 from devlegate.checkpoint_formation import Formation
+from devlegate.pin_identity import PIN_SCHEMA, PinError, PinFacts
 from devlegate.worker_attempt import (
     WORKER_ATTEMPT_SCHEMA,
     WorkerAttempt,
@@ -873,7 +875,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 20
+    schema_version = 21
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -930,7 +932,7 @@ class SQLiteRuntimeStore:
             raise RuntimeStoreError("runtime database authority schema is incomplete")
         declarations = (
             _ADMISSION_SCHEMA | _RESOURCE_SCHEMA | CANDIDATE_SCHEMA
-            | WORKER_ATTEMPT_SCHEMA
+            | WORKER_ATTEMPT_SCHEMA | PIN_SCHEMA
         )
         observed = dict(connection.execute(
             "SELECT name, sql FROM sqlite_master WHERE name IN ("
@@ -972,7 +974,7 @@ class SQLiteRuntimeStore:
             )
             for declaration in (
                 _ADMISSION_SCHEMA | _RESOURCE_SCHEMA | CANDIDATE_SCHEMA
-                | WORKER_ATTEMPT_SCHEMA
+                | WORKER_ATTEMPT_SCHEMA | PIN_SCHEMA
             ).values():
                 connection.execute(declaration)
         if version != SQLiteRuntimeStore.schema_version:
@@ -1287,33 +1289,36 @@ class SQLiteRuntimeStore:
 
     def resource_for_operation(self, attempt: str) -> ResourceSubject:
         """Project an operation's target assignment over its existing workspace."""
-        from dataclasses import replace
-
         connection = self._connect(read_only=True)
         try:
             self._validate_schema(connection)
             connection.execute("BEGIN")
-            operation = connection.execute(
-                "SELECT generation, source_execution, execution_id, target, "
-                "control, spec_blob, origin, checkpoint FROM workspace_installation "
-                "WHERE attempt = ?", (attempt,),
-            ).fetchone()
-            if operation is None:
-                raise RuntimeStoreError("missing workspace installation attempt")
-            (generation, source, execution, target,
-             control, spec, origin, head) = operation
-            row = connection.execute(
-                "SELECT * FROM resource_intent WHERE generation = ?", (generation,),
-            ).fetchone()
-            subject = self._resource_subject(connection, row, source)
-            return ResourceSubject(replace(
-                subject.authorization, execution_id=execution, effective_base=target,
-                transfer_origin=origin, installation_attempt=attempt,
-                source_execution=source, source_checkpoint=head,
-                reservation=ReservedResourceAssignment(control, spec, target),
-            ), self._admission(connection, execution), subject.cycle_id)
+            return self._operation_subject(connection, attempt)
         finally:
             connection.close()
+
+    def _operation_subject(self, connection, attempt):
+        from dataclasses import replace
+
+        operation = connection.execute(
+            "SELECT generation, source_execution, execution_id, target, "
+            "control, spec_blob, origin, checkpoint FROM workspace_installation "
+            "WHERE attempt = ?", (attempt,),
+        ).fetchone()
+        if operation is None:
+            raise RuntimeStoreError("missing workspace installation attempt")
+        (generation, source, execution, target,
+         control, spec, origin, head) = operation
+        row = connection.execute(
+            "SELECT * FROM resource_intent WHERE generation = ?", (generation,),
+        ).fetchone()
+        subject = self._resource_subject(connection, row, source)
+        return ResourceSubject(replace(
+            subject.authorization, execution_id=execution, effective_base=target,
+            transfer_origin=origin, installation_attempt=attempt,
+            source_execution=source, source_checkpoint=head,
+            reservation=ReservedResourceAssignment(control, spec, target),
+        ), self._admission(connection, execution), subject.cycle_id)
 
     def _read_resources(
         self, clause: str, parameters: tuple[object, ...],
@@ -1346,17 +1351,20 @@ class SQLiteRuntimeStore:
         try:
             self._validate_schema(connection)
             connection.execute("BEGIN")
-            row = connection.execute(
-                "SELECT r.* FROM resource_intent r JOIN execution e USING (cycle_id) "
-                "WHERE e.execution_id = ?", (execution_id,),
-            ).fetchone()
-            if row is None:
-                raise RuntimeStoreError(
-                    f"missing resource authorization for execution: {execution_id}"
-                )
-            return self._resource_subject(connection, row, execution_id)
+            return self._execution_subject(connection, execution_id)
         finally:
             connection.close()
+
+    def _execution_subject(self, connection, execution_id):
+        row = connection.execute(
+            "SELECT r.* FROM resource_intent r JOIN execution e USING (cycle_id) "
+            "WHERE e.execution_id = ?", (execution_id,),
+        ).fetchone()
+        if row is None:
+            raise RuntimeStoreError(
+                f"missing resource authorization for execution: {execution_id}"
+            )
+        return self._resource_subject(connection, row, execution_id)
 
     def resources_for_ticket(
         self, ticket_id: str, *, after: str = "", limit: int = 100,
@@ -2600,6 +2608,24 @@ class SQLiteRuntimeStore:
         try:
             self._validate_schema(connection)
             return read_attempt(connection, execution_id)
+        finally:
+            connection.close()
+
+    @contextmanager
+    def pin_facts(self, *, read_only=False):
+        """Share one schema validation and connection for a bounded pin operation."""
+        connection = self._connect(read_only=read_only)
+        try:
+            self._validate_schema(connection)
+            def subject(execution, installation):
+                return (self._operation_subject(connection, installation)
+                        if installation else
+                        self._execution_subject(connection, execution))
+
+            yield PinFacts(connection, self._commit, subject)
+        except (sqlite3.Error, PinError) as error:
+            connection.rollback()
+            raise RuntimeStoreError(f"cannot prove pin effect: {error}") from error
         finally:
             connection.close()
 

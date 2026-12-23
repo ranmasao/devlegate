@@ -1071,6 +1071,75 @@ def test_reset_recursive_submodule_safety(owner, dirty, monkeypatch):
     assert run_test_iteration(owner) == 0
 
 
+@pytest.mark.parametrize("owner", ["nested"], indirect=True)
+@pytest.mark.parametrize("root_change", ["missing", "moved", "symbolic"])
+def test_reset_reopen_rechecks_recursive_roots_before_last_source_disposal(
+    owner, monkeypatch, root_change,
+):
+    import devlegate.clean_reset as reset
+
+    from devlegate.abandonment_refs import require_pin
+
+    binding = owner._execution_generation_binding()
+    manager = binding.manager
+    execution = binding.intent["execution_id"]
+    head = git(manager.path, "rev-parse", "HEAD").stdout.strip()
+    dependencies = [git(manager.path / relative, "rev-parse", "HEAD").stdout.strip()
+                    for relative in ("dependency", "dependency/nested")]
+    pin = {"location": "local", "ref": f"refs/devlegate/executions/T-1/{execution}",
+           "head": head}
+    original = reset._apply_retirement_effect
+
+    def interrupt(*args, **kwargs):
+        assert args[2] == "worktree"
+        assert require_pin(binding, pin).local_created
+        raise RuntimeError("before last source disposal")
+
+    admit(owner, "T-1")
+    with monkeypatch.context() as patch:
+        patch.setattr(reset, "_apply_retirement_effect", interrupt)
+        with pytest.raises(RuntimeError, match="before last source disposal"):
+            advance(owner)
+    assert owner._state["ticket_reset"]["retirement"]["status"] == "worktree-pending"
+    assert binding.custody()[0] == "retiring"
+    for dependency in dependencies:
+        ref = f"refs/devlegate/dependencies/{dependency}"
+        assert git(owner.repo, "rev-parse", ref).stdout.strip() == dependency
+        git(owner.repo, "update-ref", "-d", ref, dependency)
+        if root_change == "moved":
+            git(owner.repo, "update-ref", ref, head)
+        elif root_change == "symbolic":
+            git(owner.repo, "symbolic-ref", ref, pin["ref"])
+    restarted = Devlegate(owner.env_file)
+    effects = []
+
+    def observe(*args, **kwargs):
+        effects.append(args[2])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(reset, "_apply_retirement_effect", observe)
+    if root_change != "missing":
+        wip = manager.path / "unknown-occupant"
+        wip.write_bytes(b"preserve until roots are proved\x00")
+        with pytest.raises((ExecutionWorkspaceError, ValueError),
+                           match="dependency root.*differs|not direct"):
+            advance(restarted)
+        assert effects == []
+        assert wip.read_bytes() == b"preserve until roots are proved\x00"
+        assert require_pin(binding, pin).local_created
+        return
+    advance(restarted)
+    assert effects == ["worktree", "local"]
+    assert not manager.path.exists()
+    assert restarted._state["ticket_reset"]["status"] == "queued"
+    git(owner.repo, "reflog", "expire", "--expire=now", "--all")
+    git(owner.repo, "gc", "--prune=now")
+    for dependency in dependencies:
+        assert git(owner.repo, "rev-parse",
+                   f"refs/devlegate/dependencies/{dependency}").stdout.strip() == dependency
+        assert git(owner.repo, "cat-file", "-t", dependency).stdout == "commit\n"
+
+
 @pytest.mark.parametrize("owner", ["named"], indirect=True)
 @pytest.mark.parametrize("dirty", [False, True])
 def test_reset_named_submodule_retirement(owner, dirty, monkeypatch):

@@ -371,7 +371,7 @@ def test_cleanup_retry_is_explicit_and_terminal_does_not_reserve_other_work(
 
 
 @pytest.mark.parametrize("mode", [
-    "retire", "remote-crash", "pin-crash", "lost-receipt", "manual",
+    "retire", "remote-crash", "pin-crash", "manual",
     "advanced-installation", "ref-only",
 ])
 def test_independent_pins_retire_with_local_custody_and_replay(
@@ -437,9 +437,7 @@ def test_independent_pins_retire_with_local_custody_and_replay(
     assert all(item["generation"] == binding.intent["generation"]
                for item in admission["resources"]["code_pins"])
     review(engine)
-    if mode == "lost-receipt":
-        next((binding.directory / "pins").glob("*/remote.json")).unlink()
-    elif mode == "manual":
+    if mode == "manual":
         git(engine.repo, "config", "devlegate.abandonmentRemoteAuthority", "manual")
     elif mode in {"remote-crash", "pin-crash"}:
         original = engine._git_runtime
@@ -447,7 +445,7 @@ def test_independent_pins_retire_with_local_custody_and_replay(
         def crash(repo, *args, **kwargs):
             result = original(repo, *args, **kwargs)
             remote_delete = args and args[0] == "push" and f":{pin}" in args
-            pin_delete = args[:3] == ("update-ref", "-d", pin)
+            pin_delete = args[:4] == ("update-ref", "--no-deref", "-d", pin)
             if not result.returncode and (
                 mode == "remote-crash" and remote_delete
                 or mode == "pin-crash" and pin_delete
@@ -465,7 +463,7 @@ def test_independent_pins_retire_with_local_custody_and_replay(
     assert not manager.path.exists()
     assert not git(engine.repo, "branch", "--list", manager.branch)
     assert not git(engine.repo, "ls-remote", "origin", f"refs/heads/{manager.branch}")
-    if mode in {"manual", "lost-receipt"}:
+    if mode == "manual":
         assert cleanup["status"] == "blocked"
         assert cleanup["receipts"]["local:" + pin]["status"] == "absent"
         assert cleanup["receipts"]["remote:" + pin]["status"] == "blocked"

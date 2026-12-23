@@ -250,7 +250,9 @@ recovery/workspace pins persist locally/remotely on both sides: they prove retai
 transfer source and restart/export availability independently of review publication.
 They are not candidate aliases or generic retention counters.
 
-Ordinary and H=A publication create 11 → 5 operation/pin metadata files. The five
+The following is the historical file inventory of this candidate-cut sample;
+schema 21's [pin replacement](native-pin-work.md) retires the remaining pin family.
+Ordinary and H=A publication created 11 → 5 operation/pin metadata files. The five
 retained files are worker intent/result/retirement and checkpoint intent/result.
 Removed files are publication intent/result and the ACK pin's four files
 (`intent.json`, `local.json`, `remote-intent.json`, `remote.json`). Same-base REWORK

@@ -18,7 +18,6 @@ from devlegate.git import (
     commit_parents,
     commit_range,
     is_ancestor,
-    resolve_ref_commit,
 )
 from devlegate.implementation_transfer import (
     ImplementationTransfer,
@@ -192,10 +191,6 @@ class TransferTransaction:
 
     def require_pin(self):
         require_pin(self.source, self.pin)
-        if resolve_ref_commit(
-            self.owner.repo, self.evidence, runner=self.owner._git_runtime,
-        ) != self.identity.checkpoint:
-            raise ExecutionWorkspaceError("preserved checkpoint evidence changed")
 
     def require_published_pin(self):
         if self.owner._observe_remote_head(self.evidence) != self.identity.checkpoint:
@@ -274,8 +269,8 @@ class TransferTransaction:
         self.require_eligible_result(result)
         if not self.installation_started:
             self.require_before_install()
-            create_pin(self.source, self.evidence, identity.checkpoint, replay=True)
-            publish_pin(self.source, self.evidence, identity.checkpoint, replay=True)
+            create_pin(self.source, self.evidence, identity.checkpoint)
+            publish_pin(self.source, self.evidence, identity.checkpoint)
             if result.path is not None and not self.installation_started:
                 owner._git_runtime(
                     owner.repo, "-c", "protocol.file.allow=always", "fetch",
@@ -505,7 +500,7 @@ class ReworkTransfer(TransferTransaction):
             evidence = owner._workspace_recovery_ref(
                 identity.ticket, binding.intent["execution_id"],
             )
-            create_pin(binding, evidence, workspace.head, replay=True)
+            create_pin(binding, evidence, workspace.head)
             installed = {
                 "execution": binding.intent["execution_id"], "base": identity.target,
                 "checkpoint": workspace.head,

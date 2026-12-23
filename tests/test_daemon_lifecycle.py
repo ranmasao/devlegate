@@ -190,6 +190,61 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
         assert "recovering dropped execution T-1 (drop-final-b)" in output
         assert "dropped execution cleanup complete: T-1 (drop-final-b)" in output
 
+@pytest.mark.parametrize("pin_change", ["missing", "moved", "symbolic", "pending", "unowned"])
+def test_retiring_drop_never_manufactures_pin_proof(tmp_path, monkeypatch, pin_change):
+    engine, config, _control, workspace, _ = _prepare_drop_owner_command(
+        tmp_path, monkeypatch,
+    )
+    execution = "drop-final-boundary"
+    binding = engine._execution_generation_binding()
+    ref = engine._drop_evidence_ref("T-1", execution)
+    if pin_change == "pending":
+        original = engine._git_runtime
+
+        def lost_effect(repo, *args, **kwargs):
+            result = original(repo, *args, **kwargs)
+            if args[:3] == ("update-ref", "--no-deref", ref):
+                raise RuntimeError("pin effect before settlement")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(engine, "_git_runtime", lost_effect)
+            with pytest.raises(RuntimeError, match="pin effect before settlement"):
+                engine._drop_owned("T-1", execution)
+    elif pin_change == "unowned":
+        report = runtime.ExecutionReport.from_dict(engine._state["pending_execution_report"])
+        engine._persist_drop_intent(report)
+        git(engine.repo, "update-ref", ref, workspace.head)
+    else:
+        def before_disposal(*_args):
+            raise RuntimeError("before disposal")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(engine, "_retire_drop_workspace", before_disposal)
+            with pytest.raises(RuntimeError, match="before disposal"):
+                engine._drop_owned("T-1", execution)
+        if pin_change == "missing":
+            git(engine.repo, "update-ref", "-d", ref)
+        elif pin_change == "moved":
+            git(engine.repo, "update-ref", ref, workspace.base_head)
+        else:
+            git(engine.repo, "symbolic-ref", ref, binding.intent["ref"])
+    binding.retire_custody()
+    refs = git(engine.repo, "for-each-ref").stdout
+    with binding.store(binding.manager).pin_facts(read_only=True) as facts:
+        pin = facts.read(ref)
+    restarted = ServiceEngine(config)
+    monkeypatch.setattr(restarted._workers, "run", lambda *_a, **_k: pytest.fail("DROP launch"))
+    with pytest.raises((DevlegateError, runtime.EvidenceError),
+                       match="pin|receipt|permission"):
+        restarted._drop_owned("T-1", execution)
+    assert workspace.path.exists()
+    assert git(restarted.repo, "for-each-ref").stdout == refs
+    assert restarted._state["phase"] == "agent_running"
+    with binding.store(binding.manager).pin_facts(read_only=True) as facts:
+        assert facts.read(ref) == pin
+
+
 def test_restart_recovers_dropped_submodule_worktree_without_lifecycle(
     tmp_path, monkeypatch
 ):

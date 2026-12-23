@@ -228,6 +228,7 @@ def test_advanced_install_uses_admitted_remote_for_relative_dependencies(
     "outer-index", "nested-index", "nested-ref", None,
     "nested-index-exit", "nested-ref-exit", "overlap-reset-exit",
     "remove-outer-index", "removal-exit", "removal-reset-exit",
+    "missing-root-exit", "foreign-root-exit",
 ])
 def test_changed_dependency_advanced_rework_replays_exact_attempt(
     multi_commit_rework, monkeypatch, short_state_dir, cut,
@@ -266,7 +267,9 @@ def test_changed_dependency_advanced_rework_replays_exact_attempt(
     original = runtime._git
     fired = False
     effects = []
-    native_cut = "nested-index" if cut == "overlap-reset-exit" else (
+    native_cut = "nested-index" if cut in {
+        "overlap-reset-exit", "missing-root-exit", "foreign-root-exit",
+    } else (
         cut.removesuffix("-exit") if cut else None
     )
     if cut == "remove-outer-index":
@@ -350,8 +353,28 @@ def test_changed_dependency_advanced_rework_replays_exact_attempt(
         assert [(d.path, d.before, d.after) for d in admitted.dependencies] == [
             ("dependency", old, new),
         ]
+        if cut in {"missing-root-exit", "foreign-root-exit"}:
+            root = f"refs/devlegate/dependencies/{old}"
+            assert git(owner.repo, "rev-parse", root).stdout.strip() == old
+            if cut == "missing-root-exit":
+                git(owner.repo, "update-ref", "-d", root, old)
+            else:
+                git(owner.repo, "update-ref", root, target, old)
         owner = Devlegate(config)
         monkeypatch.setattr(owner._workers, "run", work)
+        if cut == "foreign-root-exit":
+            index = (admin / "index").read_bytes()
+            with pytest.raises(WorkspacePreparationBlockedError,
+                               match="dependency root differs"):
+                run_test_iteration(owner)
+            assert not launches
+            assert (admin / "index").read_bytes() == index
+            assert (environment_owner / "environment/config").read_bytes() == (
+                b"independent nested bytes\x00"
+            )
+            assert git(owner.repo, "rev-parse", root).stdout.strip() == target
+            assert (owner.repo / ".git/index").read_bytes() == product_index
+            return
         if cut in {"overlap-reset-exit", "removal-reset-exit"}:
             from _ipc_support import request
 
@@ -1196,7 +1219,7 @@ def test_real_reviewed_worker_preserves_workspace_and_submodule(
     )
     second_binding = owner._execution_generation_binding()
     second_binding.require_worker_retirement()
-    assert second_binding.directory != original.directory
+    assert second_binding.intent["execution_id"] != original.intent["execution_id"]
     assert second.resource_generation == first.resource_generation
     assert second.execution_path == first.execution_path
     assert second.execution_branch == first.execution_branch
@@ -1261,7 +1284,6 @@ def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rewo
         current = owner._execution_generation_binding()
         assert "prior_remote" not in current.intent
         assert current.custody()[0] == "current"
-        assert not (current.directory / "transfer-started.json").exists()
     restarted = Devlegate(config)
     with restarted._lock():
         binding = restarted._execution_generation_binding()
@@ -1275,13 +1297,11 @@ def test_settled_rework_reopens_without_physical_handoff_files(multi_commit_rewo
         assert binding.store(binding.manager).worker_admitted(
             binding.intent["execution_id"],
         )
-        assert not binding.directory.exists()
         worker = binding.worker_attempt()
         assert not binding.is_unlaunched_transfer()
         with pytest.raises(ExecutionWorkspaceError, match="launch absence"):
             binding.require_unlaunched_install()
         assert binding.worker_attempt() == worker
-        assert not (binding.directory / "transfer-started.json").exists()
 
 
 def test_same_base_retained_rework_keeps_independent_worker_start(
@@ -1616,7 +1636,20 @@ def test_owner_active_transfer_transaction_rollback(
         target = ResourceBinding.from_subject(
             owner._execution_generation_binding().manager, subject,
         )
-        before = set(target.directory.glob("*"))
+        def native_pins():
+            with store.pin_facts(read_only=True) as facts:
+                return facts.connection.execute(
+                    "SELECT * FROM preservation_pin WHERE installation = ?",
+                    (attempt,),
+                ).fetchall()
+
+        before = native_pins()
+        refs = git(owner.repo, "for-each-ref").stdout
+        pending = store.pending_application(target.intent["generation"])
+        assert before == [(
+            f"refs/devlegate/reconciliation/T-1/{execution}", None, attempt,
+            pending.candidate, 1, 0,
+        )]
         with pytest.raises(
             ExecutionWorkspaceError, match="worker attempt admission|worker launch",
         ):
@@ -1629,7 +1662,8 @@ def test_owner_active_transfer_transaction_rollback(
                 target.intent["execution_id"], source.admitted_base,
                 source.admitted_base, "a" * 40, "reserved", "review",
             ), expected_revision=revision)
-        assert set(target.directory.glob("*")) == before
+        assert native_pins() == before
+        assert git(owner.repo, "for-each-ref").stdout == refs
         from devlegate.checkpoint_candidate import CandidateError
 
         with owner._lock(), pytest.raises(
@@ -1641,6 +1675,10 @@ def test_owner_active_transfer_transaction_rollback(
                 require_local_source=lambda: pytest.fail("reserved source publication"),
             )
         assert store.candidate(target.intent["execution_id"]) is None
+        assert target.find_worker_attempt() is None
+        assert store.formation(target.intent["execution_id"]) is None
+        assert native_pins() == before
+        assert git(owner.repo, "for-each-ref").stdout == refs
 
     restarted = Devlegate(config)
     monkeypatch.setattr(
