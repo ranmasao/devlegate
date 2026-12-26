@@ -157,10 +157,17 @@ def test_force_retry_dogfood_preserves_progress_and_uses_current_ticket(
     execution_starts = []
     execution_ids = []
 
-    def worker(current_workspace, prompt, **_kwargs):
+    def worker(current_workspace, prompt, **kwargs):
         prompts.append((current_workspace, prompt))
         execution_starts.append(engine._state.get("execution_start_head"))
         execution_ids.append(engine._state.get("execution_id"))
+        revisions = kwargs["revisions"]
+        assert revisions.namespace.resolve("HEAD").identity == checkpoint
+        assert revisions.namespace.resolve("BASE").identity == workspace.base_head
+        changes = revisions.explorer.changes("BASE", "HEAD")
+        assert changes["complete"] and {
+            record["path"] for record in changes["records"]
+        } == {"worker-progress.txt"}
         return WorkerRunResult(1, None, None, None)
 
     monkeypatch.setattr(engine._workers, "run", worker)

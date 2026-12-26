@@ -125,13 +125,11 @@ that pass. It does not describe the candidate as absent or a failed deletion.
 
 ## Retained evidence and limitations
 
-Workspace-token directories contain separate execution-keyed journals retaining
-worker launch/process/containment, retirement and stall receipts; checkpoint
-attempts/results; and necessary pin intent/publication receipts. These are
-independent effect journals,
-not a second current pointer. Candidate create/retirement progress lives in native
-relations, not resource journal files. Missing/partial operation receipts still refuse
-or enter the operation's observe-first recovery. Directory existence grants no
+Worker attempts, formation, candidate creation/retirement and preservation pins
+now retain unique intent/outcome facts in native relations, not execution-keyed
+binding journals. See [native pins](native-pin-work.md) for schema 21's exact
+subject and recovery contract. Missing/unsettled native effects still refuse or
+enter their operation's observe-first recovery. Directory existence grants no
 authority. Historical report/review/prompt reads do not require live custody.
 Read-only inspection never writes or repairs subjects. Source export selects
 indexed live custody or its separate report-only object route where available.

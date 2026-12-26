@@ -982,8 +982,17 @@ def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
         run_test_iteration(devlegate)
     assert failed
 
-    evidence = devlegate._execution_generation_binding().directory
     binding = devlegate._execution_generation_binding()
+    def native_pins():
+        with binding.store(binding.manager).pin_facts(read_only=True) as facts:
+            return facts.connection.execute(
+                "SELECT * FROM preservation_pin WHERE execution = ?",
+                (binding.intent["execution_id"],),
+            ).fetchall()
+
+    pins_before = native_pins()
+    refs_before = git(devlegate.repo, "for-each-ref").stdout
+    assert pins_before == []
     worker = binding.worker_attempt()
     with binding.store(binding.manager)._connect(read_only=False) as connection:
         with pytest.raises(sqlite3.IntegrityError,
@@ -1012,7 +1021,8 @@ def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
         args[0] in {"add", "commit", "fetch", "push", "update-ref"} for args in trace
     )
     assert recovered._runtime_store.formation(recovered._state["execution_id"]) is None
-    assert not list(evidence.glob("pins/**"))
+    assert native_pins() == pins_before
+    assert git(recovered.repo, "for-each-ref").stdout == refs_before
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "partial.txt").read_text() == "preserve\n"
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
@@ -1064,7 +1074,6 @@ def test_checkpoint_refuses_contradictory_start_before_checkpoint_intent(
     ]
     binding = devlegate._execution_generation_binding()
     assert binding.worker_attempt().start == "1" * 40
-    assert not binding.directory.exists()
     assert devlegate._runtime_store.formation(devlegate._state["execution_id"]) is None
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
     assert (execution / "change.txt").read_text() == "worker change\n"
@@ -1234,10 +1243,6 @@ def test_pending_publication_refuses_invalid_start_before_effect(
     git(workspace.path, "add", "change.txt")
     checkpoint = bind_checkpoint(engine, binding, workspace).after_head
     candidate = prepare_candidate_intent(engine, binding, checkpoint)
-    evidence = {
-        path.relative_to(binding.directory).as_posix(): path.read_bytes()
-        for path in binding.directory.rglob("*") if path.is_file()
-    }
     if start == "missing":
         engine._state.pop("execution_start_head")
     else:
@@ -1262,10 +1267,6 @@ def test_pending_publication_refuses_invalid_start_before_effect(
     assert not any(
         args[0] in {"fetch", "push", "update-ref", "add", "commit"} for args in trace
     )
-    assert evidence == {
-        path.relative_to(binding.directory).as_posix(): path.read_bytes()
-        for path in binding.directory.rglob("*") if path.is_file()
-    }
     assert engine._runtime_store.candidate(candidate.creating_execution) == candidate
     assert resolve_commit(engine.repo, candidate.ref) is None
     assert not git(working, "ls-remote", "origin", candidate.ref).stdout.strip()

@@ -300,10 +300,9 @@ def test_execution_without_worker_files_still_has_immutable_checkpoint(
     identifier = owner._state["execution_id"]
     from devlegate.resource_binding import ResourceBinding
 
-    binding = ResourceBinding.for_execution(
+    ResourceBinding.for_execution(
         owner.recovery_workspace_manager("T-1"), identifier,
     )
-    assert not binding.directory.exists()
     monkeypatch.setattr(ResourceBinding, "for_generation",
                         lambda *_a, **_kw: pytest.fail("ordinary local intent read"))
     monkeypatch.setattr("devlegate.inspection.read_prompt_journal",

@@ -2875,9 +2875,6 @@ def test_bound_publication_requires_formation_outcome_for_unchanged_head(
     assert not any(args[0] in {"fetch", "push", "update-ref"} for args in trace)
     assert resolve_commit(engine.repo, ref) is None
     assert not git(working, "ls-remote", "origin", ref).stdout.strip()
-    directory = binding.directory
-    assert not (directory / "publication-intent.json").exists()
-    assert not (directory / "publication-receipt.json").exists()
     assert engine._runtime_store.execution_source(
         binding.intent["execution_id"],
     ) is None
@@ -2925,10 +2922,6 @@ def test_bound_candidate_pending_foreign_ref_preserves_intent(tmp_path, monkeypa
     candidate = prepare_candidate_intent(engine, binding, checkpoint)
     git(workspace.path, "push", "origin",
         f"{binding.intent['base']}:{candidate.ref}")
-    evidence = {
-        path.relative_to(binding.directory).as_posix(): path.read_bytes()
-        for path in binding.directory.rglob("*") if path.is_file()
-    }
     trace = _trace_git(monkeypatch)
 
     with pytest.raises(
@@ -2939,13 +2932,8 @@ def test_bound_candidate_pending_foreign_ref_preserves_intent(tmp_path, monkeypa
     assert not any(
         args[0] in {"fetch", "push", "update-ref"} for args in trace
     )
-    assert evidence == {
-        path.relative_to(binding.directory).as_posix(): path.read_bytes()
-        for path in binding.directory.rglob("*") if path.is_file()
-    }
     assert engine._runtime_store.candidate(candidate.creating_execution) == candidate
     assert resolve_commit(engine.repo, candidate.ref) is None
-    assert not (binding.directory / "publication-receipt.json").exists()
     control = next((state / "worktrees").glob("*/control"))
     assert not list((control / "executions").glob("T-1/*.json"))
 
@@ -2971,7 +2959,6 @@ def test_bound_publication_pending_settles_exact_effect_once(
     engine._publish_execution_branch(workspace, checkpoint)
 
     assert engine._runtime_store.candidate(candidate.creating_execution).confirmed
-    assert not list(binding.directory.glob("publication-*.json"))
     pushes = [args for args in trace if args[0] == "push"]
     assert len(pushes) == (0 if after_effect else 1)
     if not after_effect:

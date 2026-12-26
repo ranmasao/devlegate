@@ -136,11 +136,11 @@ class ActiveTransfer(TransferTransaction):
         evidence = rewritten_evidence_ref(identity.ticket, source["execution_id"])
         # Pin installed C separately; the original report and H retain the
         # source execution identity independently of remote publication.
-        create_pin(self.source, evidence, checkpoint, replay=True)
+        create_pin(self.source, evidence, checkpoint)
         if self.automatic and not self.progress["candidate"]["resolved"]:
             create_pin(binding, reconciliation_evidence_ref(
                 identity.ticket, binding.intent["execution_id"],
-            ), checkpoint, replay=True)
+            ), checkpoint)
         owner._save_state(
             "agent_pending", clear_execution=True, clear_pre_worker_generation=True,
             admission=owner._admission_request(

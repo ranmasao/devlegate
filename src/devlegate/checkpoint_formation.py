@@ -70,7 +70,7 @@ def form(binding, workspace, message: str, *, retain: bool, record,
 
         # Installation's released scratch workspace is no longer a root. Keep
         # its exact START until formation has its own settled native outcome.
-        create_pin(binding, _installation_ref(binding), intent.start, replay=True)
+        create_pin(binding, _installation_ref(binding), intent.start)
     # Staging uses the real index and normal Git normalization and attributes.
     git(workspace.path, "add", "-A")
     source = git(workspace.path, "write-tree").stdout.strip()
@@ -144,7 +144,7 @@ def _release_installation_start(binding, formation):
     if (not binding.intent.get("installation_attempt")
             or formation.start == formation.base):
         return
-    from devlegate.abandonment_refs import create_pin, require_pin
+    from devlegate.abandonment_refs import MissingPin, create_pin, require_pin
     from devlegate.git import resolve_ref_commit
 
     ref = _installation_ref(binding)
@@ -155,11 +155,11 @@ def _release_installation_start(binding, formation):
     try:
         require_pin(binding, {"location": "local", "ref": ref,
                               "head": formation.start})
-    except FileNotFoundError:
+    except MissingPin:
         # Pin creation itself can lose its acknowledgement before formation
         # positions HEAD. Settle only its exact retained intent/native effect;
         # this grants no commit permission and never recreates an absent pin.
-        create_pin(binding, ref, formation.start, replay=True)
+        create_pin(binding, ref, formation.start, retiring=True)
     binding.require_current(retiring=True)
     manager._runner(manager.repo, "update-ref", "--no-deref", "-d", ref,
                     formation.start)

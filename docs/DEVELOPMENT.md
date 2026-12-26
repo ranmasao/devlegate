@@ -189,7 +189,7 @@ Active drop requires exact current SQLite logical custody, matching immutable
 authorization, worker-retirement receipt and an exact checkpoint report.
 The drop IPC request names the exact ticket and execution; an absent worker field
 alone is not retirement proof. The disposition and execution pin are retained
-evidence, including their independent pin receipt. Before upgrading, settle every
+evidence, including their native pin settlement. Before upgrading, settle every
 outstanding or uncertain drop with the runtime that admitted it, and verify that
 no active drop or pending drop receipt remains. Preserve SQLite/WAL, immutable
 reports and reviews, dispositions, pins, and generation and effect proofs. Do
@@ -307,6 +307,8 @@ and dependency/disposition proof boundaries. Older databases and live series
 attempts are not converted. Settle them with their admitting runtime before the
 quiescent upgrade. The [aggregate computation inventory](aggregate-transfer-work.md)
 records current sources, SQL facts, retained effects and focused measurements.
+Current fresh schema 21 additionally replaces the pin file family with
+[native preservation facts](native-pin-work.md), without schema conversion.
 
 The real-service auto-resume topology test publishes its rework review from an
 independent clone of the remote control branch. A `none` scheduler plan at the

@@ -308,7 +308,7 @@ of terminal success. See [candidate publication](candidate-publication-work.md).
 **Threat-model assumption:** remote writers cooperate with Devlegate's ownership
 model. Other actors with remote write permission can delete and recreate a ref
 at the same SHA without detection by ordinary Git. Native candidate intent and
-settlement (or independent technical-pin receipts) plus a lease provide operational
+settlement (or native technical-pin intent/settlement) plus a lease provide operational
 authority, not proof of uninterrupted remote identity.
 For a remote where that residual risk is unacceptable, set the local Git policy
 `devlegate.abandonmentRemoteAuthority` to `manual`. Cleanup then retains remote
@@ -321,15 +321,17 @@ candidates. Exact terminal/discard and retained cleanup evidence remain the
 abandonment authority; a newly appeared ref must never be adopted.
 
 Code pins are indexed at admission and bound to individual immutable execution
-reports and independent creation receipts. Newly created generation-bound pins
+reports and native creation facts. Newly created generation-bound pins
 commit an exact exclusive intent before conditional ref creation; local direct
-ref observations settle that effect. Remote publication has its own intent and
-receipt. Neither depends on hardlinks or reflog continuity. Managed pin names
+ref observations settle that effect. Remote publication advances the same native
+identity through its absence-lease intent and settlement. Neither depends on
+hardlinks or reflog continuity. See [native preservation pins](native-pin-work.md).
+Managed pin names
 are reserved for authorized operations, under the same operational assumption
 above; Git does not prove same-name/same-SHA recreation impossible. Only exact
 admitted, exclusive pins with proven generation and retired workers can be
 removed. Rework, drop, forced-retry and reconciliation pin creation use these
-receipts. Existing pins without independent receipts and pins appearing after
+facts. Existing pins without native intent/settlement and pins appearing after
 admission are listed as blocked, never swept by namespace. Immutable execution
 JSON, curator reviews, disposition text, manifests and canonical reports remain.
 

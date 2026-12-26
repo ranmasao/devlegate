@@ -11,7 +11,6 @@ coordinator transitions and never pretend to be atomic with Git.
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import os
 import re
@@ -274,8 +273,6 @@ class ResourceBinding:
             raise ExecutionWorkspaceError("workspace slot is not cycle-unique")
         manager.path = expected_path
         manager.branch = expected_ref.removeprefix("refs/heads/")
-        execution_key = hashlib.sha256(intent["execution_id"].encode()).hexdigest()
-        self.directory = manager.root / "bindings" / token / execution_key
 
     @staticmethod
     def store(manager: ExecutionWorkspaceManager) -> SQLiteRuntimeStore:
@@ -460,12 +457,15 @@ class ResourceBinding:
             "prior_registration": prior_registration,
         })
 
-    def _validate_intent(self) -> None:
-        committed = (self.from_subject(self.manager, self.store(self.manager).
-                     resource_for_operation(self.intent["installation_attempt"]))
-                     if self.intent.get("installation_attempt") else
-                     self.for_generation(self.manager, self.intent["execution_id"],
-                                         self.intent["generation"]))
+    def _validate_intent(self, *, subject: ResourceSubject | None = None) -> None:
+        if subject is not None:
+            committed = self.from_subject(self.manager, subject)
+        else:
+            committed = (self.from_subject(self.manager, self.store(self.manager).
+                         resource_for_operation(self.intent["installation_attempt"]))
+                         if self.intent.get("installation_attempt") else
+                         self.for_generation(self.manager, self.intent["execution_id"],
+                                             self.intent["generation"]))
         if committed.intent != self.intent:
             raise ExecutionWorkspaceError(
                 "resource projection differs from committed authorization"
