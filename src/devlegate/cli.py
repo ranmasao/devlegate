@@ -310,8 +310,6 @@ def _retry_daemon(
             if selected is None:
                 return 0
             ticket_id = selected["id"]
-        if not locator.daemon_authority_present():
-            raise DevlegateError("service stopped before retry was submitted")
         result = request(
             locator.socket_path,
             "retry",
@@ -794,8 +792,6 @@ def _drop_daemon(env_file: Path, ticket_id: str | None, output_format: str) -> i
                 raise DevlegateError(f"ticket {ticket_id} is not currently droppable")
         ticket_id = selected["id"]
         execution_id = selected["execution_id"]
-        if not locator.daemon_authority_present():
-            raise DevlegateError("service stopped before drop was submitted")
         result = request(
             locator.socket_path,
             "drop",

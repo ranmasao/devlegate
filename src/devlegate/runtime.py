@@ -3332,13 +3332,30 @@ class ServiceEngine:
         lock_file.parent.mkdir(parents=True, exist_ok=True)
         handle = lock_file.open("w")
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            deadline = time.monotonic() + 0.25
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    # Only shared contention gets a bounded settling window.
+                    # An exclusive owner refuses immediately. Never retain the
+                    # shared classification lock across a retry or treat it as
+                    # admission: only the successful exclusive flock admits.
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.01)
         except BlockingIOError as error:
             handle.close()
             raise DevlegateError(
                 "another devlegate instance is already running for this checkout "
                 f"(runtime lock: {lock_file})"
             ) from error
+        except BaseException:
+            handle.close()
+            raise
         return handle
 
     def _mutation_owner_live(self) -> bool:

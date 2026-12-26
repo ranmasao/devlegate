@@ -146,7 +146,12 @@ class RuntimeLocator:
                 handle.close()
 
     def daemon_authority_present(self) -> bool:
-        """Observe exclusive service authority without retaining a lock."""
+        """Sample exclusive authority; this is not a guarded absence proof.
+
+        The transient shared lock can overlap admission. Acquisition tolerates
+        bounded shared contention, but only an exclusive lock grants authority.
+        A stopped direct read must instead retain ``absence_guard`` throughout.
+        """
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
         handle = self.lock_path.open("a+")
         try:

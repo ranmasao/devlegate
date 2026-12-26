@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from devlegate.ipc_client import IPCClientError
 from devlegate.launcher import LaunchCommand
 from devlegate.runtime_locator import RuntimeLocator
 from devlegate.systemd_supervisor import (
@@ -31,6 +33,44 @@ def locator_pair(tmp_path: Path) -> tuple[RuntimeLocator, RuntimeLocator]:
         RuntimeLocator(tmp_path / "repo-a", tmp_path / "state-a", "a" * 64),
         RuntimeLocator(tmp_path / "repo-b", tmp_path / "state-b", "b" * 64),
     )
+
+
+@pytest.mark.parametrize("state", ["unavailable", "starting", "unowned", "owned"])
+def test_readiness_probes_authority_only_after_ready_ipc(tmp_path, monkeypatch, state):
+    item = locator(tmp_path)
+    item.lock_path.parent.mkdir(parents=True)
+    with item.lock_path.open("w") as owner:
+        if state == "owned":
+            fcntl.flock(owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        calls = []
+        real_presence = RuntimeLocator.daemon_authority_present
+
+        def ping(_socket, method, **_kwargs):
+            calls.append(method)
+            if state == "unavailable":
+                raise IPCClientError("endpoint is not available")
+            return {"service": "devlegate", "ready": state != "starting"}
+
+        def presence(self):
+            assert calls == ["ping"]
+            calls.append("authority")
+            return real_presence(self)
+
+        monkeypatch.setattr("devlegate.systemd_supervisor.request", ping)
+        monkeypatch.setattr(RuntimeLocator, "daemon_authority_present", presence)
+        clock = iter((0.0, 0.0, 2.0))
+        supervisor = SystemdSupervisor(
+            monotonic=lambda: next(clock), sleep=lambda _delay: None,
+        )
+        if state == "owned":
+            supervisor.wait_ready(item, timeout=1)
+        else:
+            with pytest.raises(SystemdSupervisorError, match="did not become ready"):
+                supervisor.wait_ready(item, timeout=1)
+        assert calls == (
+            ["ping"] if state in {"unavailable", "starting"}
+            else ["ping", "authority"]
+        )
 
 
 def test_rendered_unit_has_external_ownership_contract(tmp_path: Path) -> None:

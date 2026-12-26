@@ -971,6 +971,122 @@ def test_authority_guard_blocks_exclusive_lock_and_shared_guard_blocks_daemon(
     finally:
         authority.close()
 
+
+def test_passive_probe_overlap_admits_only_after_probe_release(
+    git_fixture, monkeypatch,
+):
+    """Pause the actual probe at its shared flock, not at a timed sleep."""
+    monkeypatch.chdir(git_fixture["working"])
+    config = _short_runtime_config(git_fixture)
+    engine = ServiceEngine(config, read_only=True)
+    locator = engine._locator
+    held = threading.Event()
+    release = threading.Event()
+    observer_identity = []
+    real_flock = fcntl.flock
+
+    def synchronized_flock(fd, operation):
+        result = real_flock(fd, operation)
+        if (
+            threading.get_ident() in observer_identity
+            and operation == fcntl.LOCK_SH | fcntl.LOCK_NB
+        ):
+            held.set()
+            assert release.wait(5), "probe was not released"
+        return result
+
+    def observe():
+        observer_identity.append(threading.get_ident())
+        return locator.daemon_authority_present()
+
+    monkeypatch.setattr(fcntl, "flock", synchronized_flock)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        observation = pool.submit(observe)
+        try:
+            assert held.wait(5), "probe did not acquire its shared lock"
+            # The admitted baseline's single exclusive attempt refuses here,
+            # despite there being no mutation owner. This is a real OS flock.
+            with locator.lock_path.open("w") as baseline:
+                with pytest.raises(BlockingIOError):
+                    real_flock(baseline.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            retries = []
+
+            def settle_shared_contention(_delay):
+                retries.append(True)
+                assert not observation.done()
+                release.set()
+                assert observation.result(timeout=5) is False
+
+            monkeypatch.setattr(
+                "devlegate.runtime.time.sleep", settle_shared_contention,
+            )
+            with engine._lock():
+                assert retries == [True]
+                assert locator.daemon_authority_present()
+                with pytest.raises(RuntimeAuthorityPresent):
+                    with locator.absence_guard():
+                        pytest.fail("exclusive authority admitted an absence guard")
+        finally:
+            release.set()
+        assert observation.result(timeout=5) is False
+    assert not locator.daemon_authority_present()
+
+
+def test_exclusive_competitor_is_refused_without_retry(git_fixture, monkeypatch):
+    config = _short_runtime_config(git_fixture)
+    engine = ServiceEngine(config, read_only=True)
+    with engine._lock():
+        monkeypatch.setattr(
+            "devlegate.runtime.time.sleep",
+            lambda _delay: pytest.fail("exclusive owner was retried"),
+        )
+        with pytest.raises(DevlegateError, match="another devlegate instance"):
+            engine._lock()
+
+
+def test_exclusive_owner_arriving_during_shared_retry_is_not_bypassed(
+    git_fixture, monkeypatch,
+):
+    engine = ServiceEngine(_short_runtime_config(git_fixture), read_only=True)
+    locator = engine._locator
+    with locator.absence_guard() as shared, locator.lock_path.open("w") as competitor:
+        retries = []
+
+        def replace_guard_with_owner(_delay):
+            retries.append(True)
+            assert retries == [True]
+            fcntl.flock(shared.fileno(), fcntl.LOCK_UN)
+            fcntl.flock(competitor.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        monkeypatch.setattr("devlegate.runtime.time.sleep", replace_guard_with_owner)
+        with pytest.raises(DevlegateError, match="another devlegate instance"):
+            engine._lock()
+        assert retries == [True]
+        assert locator.daemon_authority_present()
+
+
+def test_unavailable_contention_classification_refuses_and_closes_handle(
+    git_fixture, monkeypatch,
+):
+    engine = ServiceEngine(_short_runtime_config(git_fixture), read_only=True)
+    real_flock = fcntl.flock
+    descriptors = []
+
+    def unavailable_classification(fd, operation):
+        if operation == fcntl.LOCK_SH | fcntl.LOCK_NB:
+            descriptors.append(fd)
+            raise OSError("shared contention observation unavailable")
+        return real_flock(fd, operation)
+
+    with engine._locator.absence_guard():
+        monkeypatch.setattr(fcntl, "flock", unavailable_classification)
+        with pytest.raises(OSError, match="observation unavailable"):
+            engine._lock()
+        assert len(descriptors) == 1
+        with pytest.raises(OSError):
+            os.fstat(descriptors[0])
+
 @pytest.mark.parametrize("make_endpoint", [False, True])
 def test_ipc_unavailable_with_authority_fails_closed(
     git_fixture, monkeypatch, capsys, make_endpoint

@@ -105,6 +105,19 @@ hosted acceptance gate on the exact published checkpoint.
 
 ### Lifecycle outcomes and quiescent upgrade
 
+Authority presence is a point-in-time observation, not mutation admission or a
+guarded stopped read. Presence probes briefly acquire a shared flock on the
+existing runtime lock. Exclusive admission gives shared-only contention a bounded
+250 ms settling window (10 ms polling); a competing exclusive owner refuses
+without waiting. Every admitted mutation still requires the exclusive flock.
+A stopped direct read retains `RuntimeLocator.absence_guard` for its entire
+observation, excluding mutation throughout, even if admission is retried.
+Systemd readiness polls IPC before probing authority, avoiding shared probes while
+the endpoint is starting, and still requires both ready IPC and authority.
+Stop, restart, decommissioning and native-install retain their independent exact
+receipt, process and manager proofs; absence or uncertain observation alone grants
+no effect permission. No `/proc/locks` observation substitutes for these guards.
+
 `stop` and `restart` acknowledgements belong to the live IPC instance. While
 the owner drains, another request for the same action receives the original
 canonical request ID; the opposing action is refused. `stop requested` means

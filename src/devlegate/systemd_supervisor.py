@@ -535,17 +535,17 @@ class SystemdSupervisor:
         deadline = self._monotonic() + timeout
         last_error = "service did not become ready"
         while self._monotonic() < deadline:
-            if locator.daemon_authority_present():
-                try:
-                    response = request(locator.socket_path, "ping", timeout=0.5)
-                except IPCClientError as error:
-                    last_error = str(error)
-                else:
-                    if (
-                        response.get("service") == "devlegate"
-                        and response.get("ready") is True
-                    ):
-                        return
+            try:
+                response = request(locator.socket_path, "ping", timeout=0.5)
+            except IPCClientError as error:
+                last_error = str(error)
+            else:
+                if (
+                    response.get("service") == "devlegate"
+                    and response.get("ready") is True
+                    and locator.daemon_authority_present()
+                ):
+                    return
             self._sleep(0.05)
         raise SystemdSupervisorError(
             f"systemd service did not become ready: {last_error}"
