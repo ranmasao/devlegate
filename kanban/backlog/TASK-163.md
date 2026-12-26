@@ -3,6 +3,10 @@
 "title": "Future Git read-path optimization and native local object reader architecture"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A00 effect index and A04 route traces are starting points; TASK-165 owns native measured counts and competent manual comparison. Defer native parser/alternate reader unless real cost justifies it; Code Explorer is source navigation, not a replacement Git object store. No repeat of already retired Git discovery.
+
 ## Post-audit scope and scheduling — 2026-11-28
 
 Rebaseline only after TASK-206/212 and relevant TASK-165 measurements. TASK-195/196 committed graph caching and TASK-191 committed log following changed the read-path baseline. First reuse existing immutable observation helpers and measure ordinary reads; a native Git object parser or persistent Git subprocess needs a separate positive cost/correctness case. Neither is required for observation separation, mutation authority, or TASK-073 closure. Keep this research deferred.

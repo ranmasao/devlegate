@@ -3,6 +3,10 @@
 "title": "Assess a minimal operator repair presentation for remaining exceptional decisions"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Use A05/A09 cuts and TASK-085's decision map to assess minimal explicit operator HOLD/disposition for rare uncertain effects; compare existing commands and user-visible outcomes first. Do not treat every recoverable class as requiring automatic progress or a new repair backend. TASK-189 selected backlog-default RESET, and TASK-274 handles known never-started launch; neither licenses bypassing independent native proof.
+
 ## Milestone
 
 Deferred design after L/C/O and ordinary continuation policy are settled. Backlog only; schedule only when concrete residual operator friction justifies it.

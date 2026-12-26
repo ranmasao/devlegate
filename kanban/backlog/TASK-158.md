@@ -3,6 +3,10 @@
 "title": "Bootstrap architecture planning: state-aware project initialization and reconnection"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A09/A10 D009 registry interleavings during uninstall/init and manager reload are distinct from config layout. Research registration linearization, alias and final init registration, rollback, lock ordering and partial initialization; do not silently select whole-operation exclusion or claim snapshot proves it. TASK-273 handles equal-file reload; TASK-267 handles mixed-schema upgrades. Keep planning-only/deferred; no new always-on repair component.
+
 ## Milestone and scheduling
 
 **Deferred architecture planning, not implementation.** Keep in `kanban/backlog`. Do not promote, auto-schedule, execute, or consume current-iteration capacity. Eligible for curator consideration **no earlier than the next development iteration**, after the ongoing Arch packaging, fresh-host initialization and release validation work. This ticket authorizes an architectural study and implementation plan only; any product implementation needs separately approved, bounded follow-up tickets.

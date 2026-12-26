@@ -4,6 +4,10 @@
 "depends_on": ["TASK-071", "TASK-072", "TASK-078", "TASK-079", "TASK-080", "TASK-081", "TASK-165"]
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Use A00/A04/A05/A09 and A10 as prior static/evidence inputs to TASK-165, not a human approval or native effect trace. Do not rerun integrated G2–G5/worker/pin substitutions. Preserve human-only gate, exact Git evidence and manual-equivalent comparison; current audit did not certify total correctness or proportionality.
+
 ## Post-audit scope and scheduling — 2026-11-28
 
 Retain the human-only acceptance gate and all existing criteria/dependencies. Phase I–III architectural audits do not establish a PASS/FAIL matrix for the Git story. TASK-165 must rebaseline after substantive substitutions and provide actual effect evidence; no acceptance by inference from CI or from the general architectural recommendation. Only explicit curator APPROVE may close this gate.

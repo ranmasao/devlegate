@@ -1,8 +1,12 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235", "TASK-238", "TASK-239", "TASK-240", "TASK-241", "TASK-243", "TASK-247", "TASK-248", "TASK-251", "TASK-252", "TASK-253", "TASK-254", "TASK-255", "TASK-256", "TASK-258", "TASK-259", "TASK-260", "TASK-262", "TASK-263", "TASK-264", "TASK-265"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235", "TASK-238", "TASK-239", "TASK-240", "TASK-241", "TASK-243", "TASK-247", "TASK-248", "TASK-251", "TASK-252", "TASK-253", "TASK-254", "TASK-255", "TASK-256", "TASK-258", "TASK-259", "TASK-260", "TASK-262", "TASK-263", "TASK-264", "TASK-265", "TASK-268", "TASK-269", "TASK-270", "TASK-271", "TASK-272", "TASK-273", "TASK-274", "TASK-276", "TASK-277", "TASK-278"]
 ---
+
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. This is the current program overlay and supersedes earlier forward scopes where G2–G5, TASK-265 and TASK-266 have been integrated. Keep all historical decisions and proof obligations; do not redo retired protocols. See the planning reference for all 19 A10 dispositions, concrete tickets and remaining decisions. TASK-278 is the bounded scratch-transfer slice; TASK-258 closure follows. Reuse TASK-165/168/181, and move from local fixes toward minimum sufficient product obligations, explicit authority and measurable elimination rather than physical module extraction. Preserve human approval gates and no production migration. Code Explorer TASK-275 is independent development tooling, not a mandatory epic dependency. No epic closure, release freeze or automatic activation.
 
 ## Milestone
 

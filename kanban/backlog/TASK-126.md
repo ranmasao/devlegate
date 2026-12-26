@@ -4,6 +4,10 @@
 "depends_on": ["TASK-125"]
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Do not infer an orphan from non-done retention or historical workspace coordinates. A09 custody findings D008 concern supported writer interleavings and cannot certify the historical host incident. Revalidate actual incident/recurrence against cycle-owned workspace and aggregate/pin model; retain stopped one-shot option only with exact proof; not scheduled.
+
 ## Post-audit scope clarification — 2026-11-28
 
 Retain only the concrete TASK-073 incident and present-day recurrence test. Do not equate non-done retention with orphaning. Phase II did not observe actual managed resources; establish current cause and exact ownership independently. If historical-only, prefer no production change and, only if demonstrably safe, a separately authorized stopped one-shot. Do not revive historical adoption or generic retirement; coordinate with L4/G0/R and TASK-165. Backlog until explicit scheduling.

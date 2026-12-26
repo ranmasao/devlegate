@@ -3,6 +3,10 @@
 "title": "Prevent passive runtime authority probes from falsely blocking owner acquisition"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Explicitly scheduled as a bounded independent correctness task. A09/A10 reinforces distinction between observation and mutation permission, not a reproduced false lock incident. Revalidate exact interleaving after current schema changes before editing. If the claimed race is gone, report evidence rather than invent a new locking design. No change to genuine absence guard.
+
 ## Milestone
 Residual O2 / TASK-213 correctness boundary. Backlog until explicitly scheduled; independent of TASK-235. Not a new locking architecture or prerequisite for current inventory simplification.
 

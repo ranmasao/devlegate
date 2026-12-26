@@ -3,6 +3,10 @@
 "title": "Clarify reset disposition and post-reset worker scheduling"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Curator-selected destination policy remains backlog by default, todo explicitly, next admission binds current product. A10 D011 duplicated fast-exit stage projection is separate: coordinate with TASK-274 settled no-start dispatch and share exact derived stage without weakening retirement/authority comparison. Do not introduce scheduling hold or broaden RESET semantics; do not implement merely to fix the projection. Recheck the existing CLI spelling decision before activation.
+
 ## Post-audit policy gate — 2026-11-28
 
 Phase II/III confirm reset disposition is independent of retirement mechanics. Curator selected option E, backlog default and todo explicit on 2026-12-01; retain current implementation until this ticket is explicitly scoped/scheduled and integrated. Any later implementation must fully complete the selected durable disposition and ordinary scheduling in the same integrated ticket; no transient hold or future-ticket dependency. Do not resolve this policy implicitly in retirement consolidation.

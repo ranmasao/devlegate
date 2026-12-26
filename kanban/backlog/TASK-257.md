@@ -3,6 +3,10 @@
 "title": "Eliminate actionable static typing debt in first-party Python runtime code"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. G4/G5 are integrated. First obtain reproducible Pyright basic-mode Python 3.12 baseline grouped by module/diagnostic; separate actual defects and current owner/type coupling from annotation debt, propose bounded cohorts if large. TASK-275 may proceed before zero errors; Pyright is one optional Python backend, not universal language model. No blanket suppressions, no duplicate runtime validation or mandatory runtime dependencies; remainder and strict final acceptance stay here.
+
 ## Milestone
 
 Development quality and efficient semantic code navigation. Backlog only; schedule explicitly after the principal immutable-publication and cycle-workspace/reconciliation architecture replacements (G4/G5) are integrated. Rebaseline on the actual product at admission. This is separate from the architectural-debt epic; no automatic activation or release freeze.

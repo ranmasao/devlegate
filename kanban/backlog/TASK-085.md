@@ -3,6 +3,10 @@
 "title": "Audit residual autonomous recovery and actionable diagnosis gaps"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Replace general discovery with adjudication of unresolved A05/A09 failure cuts. A10 D003 no-process launch handled by TASK-274 (policy then implementation); D001/D002/D006 concrete defects by TASK-268/269/271; D007 by TASK-276. Own remaining recovery-policy decision map: ordinary retry ACK/dispatch and lost ID (D004), known effect vs uncertain vs operator HOLD, resumption and actionable evidence. Coordinate TASK-139/245; do not invent automatic recovery for every cut. No implementation or blanket re-audit.
+
 ## Milestone
 
 Deferred residual recovery-contract research after L/C/O substitutions. Backlog only; no implementation authority.

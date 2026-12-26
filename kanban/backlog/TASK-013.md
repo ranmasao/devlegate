@@ -4,6 +4,10 @@
 "depends_on": ["TASK-010", "TASK-050", "TASK-053", "TASK-168"]
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Consume A08 test-family/proof inventory and the focused gaps selected by TASK-168. TASK-272 owns the two weak cross-owner replay oracles. Do not regenerate blanket coverage tests or preserve obsolete implementation contracts. Remain blocked on TASK-168.
+
 ## Post-audit scope and scheduling — 2026-11-28
 
 Consume TASK-168's fresh test-proof inventory and exact baseline instead of repeating a whole-suite audit. Refresh only affected invariants when intervening changes invalidate evidence. Select a bounded highest-value proof gap or split independent gaps into separate follow-ups; don't preserve synthetic legacy live mutation positives merely to raise coverage. Existing historical counts below are not today's baseline. Keep the prior deferred QA scheduling policy; explicitly schedule only after TASK-168 and review of the resulting priorities.

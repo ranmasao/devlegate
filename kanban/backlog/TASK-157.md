@@ -3,6 +3,10 @@
 "title": "Collect operator-facing UX friction and actionable CLI diagnostics"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A06 observation inventory plus A10 DIAG/BYTES/LAUNCH/VIEW identify concrete producer/reader failures, not merely wording. Use TASK-268/269/274/277 and TASK-250 for those outcomes; do not duplicate fixes. Keep observed operator friction, verify new user-visible messages, and preserve separate TASK-189 scheduling semantics.
+
 ## Milestone
 
 Deferred Devlegate operator and developer experience improvements. **Backlog collection only**: do not schedule, implement or automatically requeue this ticket while observations are still accumulating. When a coherent release-sized set is ready, explicitly refine and split it into bounded implementation tickets, retaining this register for future observations.

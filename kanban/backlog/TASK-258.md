@@ -1,8 +1,12 @@
 ---
 "type": "devlegate.ticket"
 "title": "Eliminate standalone filesystem persistence of operational facts"
-"depends_on": ["TASK-265", "TASK-266"]
+"depends_on": ["TASK-265", "TASK-266", "TASK-278"]
 ---
+
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. TASK-265 and TASK-266 are DONE. Their worker/pin JSON families are historical, not remaining debt. TASK-278 owns the bounded scratch-transfer intent/release deduplication against current relations; dependency list now includes TASK-278. Do not fold A10 D004 mutable command receipts into this filesystem slice: that is conditional on explicit retry/cleanup frame policy and measured rewrite cost. Preserve independently justified host diagnostics, lifecycle/containment handoffs, actual content/logs and native observations. This umbrella becomes final conformance/closure after the slice, not an additional implementation of it.
 
 ## Milestone
 

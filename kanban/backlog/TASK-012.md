@@ -3,6 +3,10 @@
 "title": "Isolate the OpenCode adapter from worker supervision"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A07 confirms supervisor/adapter/private-owner coupling; A10 CONFIG is a distinct lifetime defect owned by TASK-270. Preserve the existing sole owner and attempt model. Treat code-navigation exposure (TASK-275) as optional read-only development tooling; no language-specific analysis in the generic supervisor. Reuse the new boundaries when integrated, do not redo their fixes. Deferred milestone remains.
+
 ## Post-audit scope and scheduling — 2026-11-28
 
 Phase III does not authorize a separate execution-supervisor process. This ticket remains the OpenCode adapter versus generic worker-supervision boundary, not a process-lifetime redesign. Rebaseline installed runtime and tool contracts when scheduled; preserve current containment, reporting, worker tools and all hosting forms. Do not expand the scope into P2 worker survival or a new supervisor protocol.

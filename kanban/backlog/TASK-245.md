@@ -3,6 +3,10 @@
 "title": "Suspend and safely resume worker execution on inference quota exhaustion"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A10 D003 never-started launch, D011 fast-exit and D004 operator retry admission are distinct from inference exhaustion after a real launch. Coordinate TASK-274/085 and TASK-246; avoid another state/duplicate receipt if existing attempt evidence suffices. No policy changes by implication; remain backlog.
+
 ## Milestone
 
 Worker availability and recovery reliability. Backlog only; schedule independently of the current IM2a work.

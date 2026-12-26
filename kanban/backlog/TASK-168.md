@@ -3,6 +3,10 @@
 "title": "Re-audit focused test coverage, placement and proof strength against current suite"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A08 inventoried 1,945 test families, deeply inspected 216 (~11.1%); A09 adjudicated selected claims. Do not repeat whole mechanical family/fixture graph; check post-audit changes and inspect the remaining priority proof groups, with actual pytest collection and setup/call/teardown/CI measurements. TASK-272 replaces two weak cross-owner oracles with negative controls; carry its result forward. Start from required observable guarantees and minimum independent proofs, compare replacement vs consolidation, quantify duplicate tests and actual cost; no deletion solely from static references/coverage or blanket skip. TASK-013 consumes precise selected proof gaps. No mandatory unrestricted suite rerun for audit alone.
+
 ## Post-audit scope and scheduling — 2026-11-28
 
 Retain whole-suite proof audit after primary architectural substitutions. Phase II inspected only selected test groups, not the entire collected suite. The obsolete tests/FOCUSED_TEST_AUDIT.md is already absent at the audit baseline fb135883ef3ec584f456fddedc8daf7f723f2553; verify references and do not regenerate it. Explicitly distinguish fixtures sustaining obsolete live authority from modern behavioral tests and independent cross-layer proof. TASK-013 should consume this inventory for bounded missing-proof implementation, not repeat the full audit.

@@ -3,6 +3,10 @@
 "title": "Separate inference provider and model semantics from harness adapters"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Keep provider metadata and usage normalization separate from harness and language tooling. A07 supports explicit boundary rather than generic plugin framework; TASK-275 tools consume no inference and must not be billed as model calls. Retain TASK-214 actual provider/model attribution and TASK-245 policy separation.
+
 ## Milestone
 
 Worker adapter architecture; future model selection and Devlegate Lab foundations. Deferred in backlog, independently scheduled.

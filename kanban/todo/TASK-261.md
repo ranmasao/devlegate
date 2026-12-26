@@ -3,6 +3,10 @@
 "title": "Keep native-install build artifacts at stable revision-specific paths"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Explicitly scheduled as an independent small packaging task. Keep build output identity separate from invocation diagnostics and installed-manager state (TASK-273/267); do not combine with mixed-schema preflight or change runtime DB. Existing goal/criteria remain.
+
 ## Milestone
 
 Independent native packaging tooling fix; backlog, not a prerequisite for the current architecture replacement.

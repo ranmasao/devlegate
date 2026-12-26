@@ -4,6 +4,10 @@
 "depends_on": ["TASK-141"]
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. This historical repair chain remains deferred; obsolete pre-G5 mechanism assumptions are not implementation authorization. The sequential historical commit replay and per-execution workspace assumptions predate G5; exact A/H-to-B aggregate and in-place application supersede them for supported ordinary routes. Curator must first decide whether the exceptional repair contract is still needed; prefer existing explicit operations/HOLD. Do not move to TODO or implement this chain as a side effect of TASK-139.
+
 ## Superseded implementation direction — 2026-11-28
 
 **Frozen in backlog; do not schedule or implement this specification.** The three-phase audit and integrated TASK-198–202 supersede the historical repair/adoption chain. Ordinary continuation of a currently proved failed generation remains TASK-139. No historical lost-ownership adoption, native update-base recreation, synthetic receipts or new repair stages. The original text below is retained as historical context pending any explicit reviewed abandonment disposition; it is not current authorization. Do not move this ticket manually to a terminal board or mark it done.

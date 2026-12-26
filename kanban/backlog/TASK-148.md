@@ -3,6 +3,10 @@
 "title": "Bootstrap recovery of interrupted Git metadata and managed checkout corruption"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A10 D006 fresh schema atomicity (TASK-271) is separate from repair of existing Git metadata; D009 loaded manager reconciliation (TASK-273) is not Git integrity evidence. Preserve pre-Git bootstrap observation, refusal of foreign/corrupt/uncertain resources, and no migration. Reuse new diagnostics; no automatically salvaged partial SQLite schema.
+
 ## Milestone and scheduling
 
 Devlegate self-hosting reliability. **Backlog until explicitly scheduled**; this is a generic host/startup integrity feature, not follow-up work to one ticket or a repair of one historical execution. No ticket-specific production paths, no migration framework and no separate always-on repair daemon.

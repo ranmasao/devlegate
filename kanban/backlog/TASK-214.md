@@ -4,6 +4,10 @@
 "depends_on": ["TASK-012"]
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. TASK-275 supplies a concrete paired navigation experiment. Attribute read/grep/glob versus structural queries, returned bytes, token categories and measured wall time, outcomes and rework by actual provider/model/variant and source. Cache reads are not equivalent to uncached input or actual subscription usage. No new raw-source/prompt logging, no telemetry requirement for initial disposable prototype; existing TASK-012 dependency stays.
+
 ## Milestone
 
 Execution observability and groundwork for Devlegate Lab. Backlog until explicitly scheduled. Independent of the architecture-debt epic; not a requirement to implement Lab itself.

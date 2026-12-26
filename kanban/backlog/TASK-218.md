@@ -3,6 +3,10 @@
 "title": "Synchronize Devlegate documentation and SPQR principles at 0.5.8 release freeze"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Use integrated G2–G5, native worker/pin authority and reviewed future deltas as shipped behavior only. A11 and the planning reference are design/verification inputs, not a new public architecture contract or freeze. Do not import 319 MB raw audit artifacts or stale source maps into installed docs. Keep deferred.
+
 ## Milestone
 
 Devlegate 0.5.8 — final documentation synchronization and editorial pass at release freeze. Backlog until the curator explicitly freezes the release scope and schedules this assignment. Independent of completion of the cross-release TASK-213 epic; do not make that epic a release prerequisite.

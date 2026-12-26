@@ -3,6 +3,10 @@
 "title": "Audit operator observations and human-readable output against the current information model"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. Use A06 interface inventory as prior evidence; A10 D006 proves direct hosted status schema knowledge, D007 stale sample, D001 unreadable diagnostic. TASK-277/276/268 own these narrow correctness/transaction fixes, while this ticket owns user-facing projection and removal of redundant display. Require truthful attribution/freshness, not one artificial all-source snapshot. Rebaseline after concrete corrections; no full interface inventory rerun.
+
 ## Milestone
 
 Post-audit architecture program — operational observation and presentation. Research/design only; keep in backlog until explicitly scheduled, preferably after the principal G2–G5 resource, integration and reconciliation replacements. Rebaseline on the actual integrated product when admitted. No artificial dependency on an unscheduled stage, no release freeze or production implementation authorization.

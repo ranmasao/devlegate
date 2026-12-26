@@ -4,6 +4,10 @@
 "depends_on": ["TASK-014"]
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A06 interface map and A10 D006 distinguish resolved config provenance, workflow observation, owner progress, and manager state. Reuse TASK-250's proposed observation contracts; do not infer live service readiness from resolved config or require code-index status as runtime state. Remain deferred behind TASK-014.
+
 ## Milestone
 
 Project introspection UX.

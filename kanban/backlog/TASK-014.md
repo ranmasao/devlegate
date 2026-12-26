@@ -3,6 +3,10 @@
 "title": "Establish layered human-readable project configuration"
 ---
 
+## Current scope — 2026-12-27 (A00–A11 reconciliation)
+
+Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A10 CONFIG, REGISTRY and RELOAD findings distinguish ownership of generated files, registered identity and loaded manager state. Keep them out of a second config authority. TASK-270/273/267 own concrete fixes. Optional code-navigation config (TASK-275) is development-only, language/backend selection can be project-specific without waiting for this config redesign; no mandatory runtime dependency.
+
 ## Milestone
 
 Project configuration foundation.
