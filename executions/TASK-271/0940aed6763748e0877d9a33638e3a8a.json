@@ -1,0 +1,32 @@
+{
+  "code_base_head": "376227265420788260a4cf5ffd703ff678f185ff",
+  "conclusion": "completed",
+  "control_head": "bdb037a3b09e53d69ccf9a88efd607d2c9a34c73",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-271/871f45d572995a18400cc6899c13059410bb3a48cc05bfd448a24b3d611fb978",
+  "execution_id": "0940aed6763748e0877d9a33638e3a8a",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-271/871f45d572995a18400cc6899c13059410bb3a48cc05bfd448a24b3d611fb978",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-271/0940aed6763748e0877d9a33638e3a8a",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-271/0940aed6763748e0877d9a33638e3a8a.md",
+  "report_sha256": "29288f30f9be8855a0a5bb3b8dbc902725418f85fc1932a564da86dd55564371",
+  "resource_generation": "871f45d572995a18400cc6899c13059410bb3a48cc05bfd448a24b3d611fb978",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-271",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implementation: src/devlegate/runtime_store.py and tests/test_runtime_schema_atomicity.py.\n\nSource audit/rebaseline: schema remains version 21. The complete runtime declaration sequence is the two core tables (runtime_state, supervision_authority), followed by the ordered union of _ADMISSION_SCHEMA (31 declarations), _RESOURCE_SCHEMA (28), CANDIDATE_SCHEMA (16), WORKER_ATTEMPT_SCHEMA (9), and PIN_SCHEMA (5): 91 CREATE declarations total. The new tests enumerate this actual complete union, including preservation_pin, rather than a historical schema list. No workflow_index DDL was changed.\n\nTransaction/caller findings: all four initializer call sites pass newly opened connections without active transactions: probe; _replace (shared state/admission/settlement writer); establish_systemd_authority; clear_systemd_authority. Production probe routes include ServiceEngine._probe_state_access and CLI _supervision_store; CLI start establishes supervision authority and decommission clears it. Replacement and supervision mutation start their own BEGIN IMMEDIATE after initialization returns. WAL, busy timeout, foreign keys and synchronous configuration remain in _connect before initialization. Initialization rejects a preexisting transaction without committing or rolling back caller work. Current valid schemas take the validation-only path. Fresh candidates acquire BEGIN IMMEDIATE, recheck version and sqlite_master emptiness while holding the writer lock, execute all declarations, stamp, validate and commit. A waiting creator rechecks and validates a competing creator's completed schema. Occupied version-zero databases, including foreign views, are refused; no repair/conversion is attempted.\n\nDurability evidence: process fixtures use spawn and real SQLite connections, with os._exit(73) after each of 91 declarations, after the stamp, immediately before commit and immediately after commit. An independent read-only reopen before any initializing reopen observes exactly (version 0, no schema objects) for every pre-commit cut, or the complete reference schema after commit; subsequent probe produces the complete exact reference schema. Real competing processes are synchronized with pipes while the first creator holds its transaction after the first declaration, after stamping, and before commit. The second reaches BEGIN IMMEDIATE and cannot complete until release; both then succeed. Independent load/observe/supervision reads during these holds retain the unsupported-version-zero diagnostic and see no committed DDL. Validation failure and SQLite-authorizer-denied COMMIT both roll back all schema objects. Refusal cases preserve preseeded partial schema, occupied foreign table contents/view, unsupported stamp, and corrupt bytes.\n\nCommit measurements: SQL trace assertions show exactly one BEGIN IMMEDIATE/COMMIT pair for a fresh probe, and two pairs for fresh replace/establish/clear: one schema transaction followed by one independent owner transaction. A probe of a valid database emits no BEGIN/COMMIT/CREATE and preserves existing state/revision and authority. Injected later owner commit failure leaves the complete initialized schema but no uncommitted state row; a nested initializer call leaves the caller's transaction active and its edits uncommitted.\n\nFinal validation on final edited contents:\n- ./dev test -q tests/test_runtime_schema_atomicity.py tests/test_runtime_store.py \u2014 175 passed in 69.16s.\n- ./dev lint \u2014 All checks passed across src, tests and tools. Earlier line-length/import-spacing findings were corrected before this final pass.\n- Change Explorer check(BASE, WORKTREE) \u2014 status clean, complete=true, has_more=false, diagnostics=[]; covers both cumulative changed files including the new test file.\n\nHosted acceptance: exact-checkpoint hosted CI was not executed or claimed in this worker session. Git publication and post-session validation belong to Devlegate under the worker contract. The existing .github/workflows/ci.yaml hosted gate uses Python 3.12, ./dev setup, ./dev coverage -n 4 --dist=worksteal -o faulthandler_timeout=120 --durations=30, and ./dev lint. All local fixtures were disposable databases/processes; no provider requests, installed services, operator databases or private control-plane resources were used.",
+    "summary": "Made fresh runtime schema initialization atomic under an explicit, independently owned transaction with locked version/emptiness rechecks and rollback on failure. Added process-exit, competing-creator, read-only observation, refusal, and transaction-ownership regressions."
+  },
+  "workspace_head": "ced0af25a9ba43ab0cc4219a274c56364a58fccc"
+}
