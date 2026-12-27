@@ -1025,6 +1025,45 @@ class WorkerSupervisor:
         parser = WorkerEgressParser()
         config_dir = (blackboard.config_dir if blackboard is not None else
                       Path(tempfile.mkdtemp(prefix="devlegate-opencode-")))
+        try:
+            return self._run_with_config(
+                workspace, prompt, execution_id=execution_id, launch_id=launch_id,
+                stop_request=stop_request, identity_handler=identity_handler,
+                interruption_handler=interruption_handler,
+                prompt_delivered_handler=prompt_delivered_handler,
+                evidence=evidence, owner_poll=owner_poll, revisions=revisions,
+                blackboard=blackboard, activity=activity, stall_poll=stall_poll,
+                execution_path=execution_path, command=command, parser=parser,
+                config_dir=config_dir,
+            )
+        finally:
+            # A prepared blackboard's config belongs to its outer resource owner.
+            if blackboard is None:
+                shutil.rmtree(config_dir, ignore_errors=True)
+
+    def _run_with_config(
+        self,
+        workspace: ExecutionWorkspace | EvidenceWorkspace,
+        prompt: str,
+        *,
+        execution_id: str,
+        launch_id: str | None,
+        stop_request: object | None,
+        identity_handler: Callable[[WorkerProcessIdentity], None] | None,
+        interruption_handler: Callable[[str], None] | None,
+        prompt_delivered_handler: Callable[[], None] | None,
+        evidence: EvidenceSocket | None,
+        owner_poll: Callable[[], None] | None,
+        revisions: RevisionChannel | None,
+        blackboard: PreparedBlackboard | None,
+        activity: WorkerActivity | None,
+        stall_poll: StallPoll | None,
+        execution_path: Path,
+        command: list[str],
+        parser: WorkerEgressParser,
+        config_dir: Path,
+    ) -> WorkerRunResult:
+        """Set up and supervise a launch within the caller's config ownership."""
         tool_dir = config_dir / "tools"
         tool_dir.mkdir(exist_ok=blackboard is not None)
         plugin_dir = config_dir / "plugins"
@@ -1222,4 +1261,3 @@ export default tool({
                     pass
             with self._lock:
                 self._active.pop(execution_id, None)
-            shutil.rmtree(config_dir, ignore_errors=True)
