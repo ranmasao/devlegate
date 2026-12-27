@@ -456,9 +456,9 @@ class ExecutionReportStore:
                 and report.result.claim.report is not None
             ):
                 artifact = path.with_suffix(".md")
-                content = report.result.claim.report
+                content = report.result.claim.report.encode("utf-8")
                 temporary_report = tempfile.NamedTemporaryFile(
-                    mode="w",
+                    mode="wb",
                     dir=path.parent,
                     prefix=f".{report.execution_id}.",
                     suffix=".tmp",
@@ -476,7 +476,7 @@ class ExecutionReportStore:
                         if (
                             artifact.is_symlink()
                             or not artifact.is_file()
-                            or artifact.read_text() != content
+                            or artifact.read_bytes() != content
                         ):
                             raise ExecutionReportError(
                                 "execution report artifact already exists"
@@ -529,8 +529,8 @@ class ExecutionReportStore:
         if path.is_symlink() or path.parent.is_symlink():
             raise ExecutionReportError("execution report path is a symlink")
         try:
-            payload = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError) as error:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
             raise ExecutionReportError(
                 f"cannot read execution report: {path}"
             ) from error
@@ -541,9 +541,9 @@ class ExecutionReportStore:
             artifact = path.with_suffix(".md")
             if artifact.is_symlink() or not artifact.is_file():
                 raise ExecutionReportError("execution report artifact is unavailable")
-            content = artifact.read_text()
+            content = artifact.read_bytes()
             if (
-                hashlib.sha256(content.encode("utf-8")).hexdigest()
+                hashlib.sha256(content).hexdigest()
                 != report.report_sha256
             ):
                 raise ExecutionReportError(
@@ -586,8 +586,11 @@ class ExecutionReportStore:
                 if path.is_symlink() or not path.is_file():
                     raise ExecutionReportError("execution report path is a symlink")
                 try:
-                    report = ExecutionReport.from_dict(json.loads(path.read_text()))
-                except (OSError, json.JSONDecodeError, ExecutionReportError) as error:
+                    report = ExecutionReport.from_dict(
+                        json.loads(path.read_text(encoding="utf-8")),
+                    )
+                except (OSError, UnicodeError, json.JSONDecodeError,
+                        ExecutionReportError) as error:
                     raise ExecutionReportError(
                         f"cannot read execution report: {path}"
                     ) from error
@@ -602,7 +605,7 @@ class ExecutionReportStore:
                             "execution report artifact is unavailable"
                         )
                     digest = hashlib.sha256(
-                        artifact.read_text().encode("utf-8")
+                        artifact.read_bytes()
                     ).hexdigest()
                     if digest != report.report_sha256:
                         raise ExecutionReportError(

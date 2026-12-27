@@ -1,8 +1,8 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
+import hashlib
 import json
-import os
 
 import pytest
 
@@ -309,8 +309,10 @@ def test_report_store_is_control_plane_only_and_never_overwrites(tmp_path):
     assert not (tmp_path / "control/kanban").exists()
 
 
-def test_report_store_persists_long_form_report_with_exact_binding(tmp_path):
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_report_store_persists_long_form_report_with_exact_binding(tmp_path, newline):
     store = ExecutionReportStore(tmp_path / "control")
+    content = newline.join(["# Findings", "", "Evidence café 日本語", ""])
     report = build_execution_report(
         execution_id="attempt-1",
         ticket_id="T-1",
@@ -319,21 +321,25 @@ def test_report_store_persists_long_form_report_with_exact_binding(tmp_path):
         execution_branch="branch",
         execution_path="workspace",
         workspace_head="head",
-        run=run(report="# Findings\n\nEvidence\n"),
+        run=run(report=content),
     )
 
     store.write(report)
 
     artifact = tmp_path / "control/executions/T-1/attempt-1.md"
-    assert artifact.read_text() == "# Findings\n\nEvidence\n"
+    assert artifact.read_bytes() == content.encode("utf-8")
+    assert report.report_sha256 == hashlib.sha256(artifact.read_bytes()).hexdigest()
     assert store.read("T-1", "attempt-1") == report
     assert store.list("T-1") == (report,)
+    assert store.list() == (report,)
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
 def test_report_store_replays_after_artifact_published_before_json(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, newline,
 ):
     store = ExecutionReportStore(tmp_path / "control")
+    content = f"# Findings{newline}café 日本語{newline}"
     report = build_execution_report(
         execution_id="attempt-1",
         ticket_id="T-1",
@@ -342,7 +348,7 @@ def test_report_store_replays_after_artifact_published_before_json(
         execution_branch="branch",
         execution_path="workspace",
         workspace_head="head",
-        run=run(report="# Findings\n"),
+        run=run(report=content),
     )
     original_link = execution_result_module.os.link
     calls = 0
@@ -361,11 +367,13 @@ def test_report_store_replays_after_artifact_published_before_json(
     json_path = tmp_path / "control/executions/T-1/attempt-1.json"
     artifact = tmp_path / "control/executions/T-1/attempt-1.md"
     assert not json_path.exists()
-    assert artifact.read_text() == "# Findings\n"
+    assert artifact.read_bytes() == content.encode("utf-8")
+    orphan_stat = artifact.stat()
 
-    monkeypatch.setattr(execution_result_module.os, "link", os.link)
+    monkeypatch.setattr(execution_result_module.os, "link", original_link)
     assert store.write(report) == json_path
     assert store.read("T-1", "attempt-1") == report
+    assert artifact.stat() == orphan_stat
 
 
 def test_report_store_rejects_conflicting_orphan_artifact(tmp_path):
@@ -387,6 +395,60 @@ def test_report_store_rejects_conflicting_orphan_artifact(tmp_path):
     with pytest.raises(ExecutionReportError, match="artifact already exists"):
         store.write(report)
     assert not artifact.with_suffix(".json").exists()
+
+
+@pytest.mark.parametrize("changed", [b"# Expected\r\n", b"# Expected\r", b"\xff"])
+def test_report_store_rejects_byte_changed_artifact_and_orphan(tmp_path, changed):
+    store = ExecutionReportStore(tmp_path)
+    report = build_execution_report(
+        execution_id="attempt-1", ticket_id="T-1", code_base_head="code",
+        control_head="control", execution_branch="branch", execution_path="path",
+        workspace_head="head", run=run(report="# Expected\n"),
+    )
+    path = store.write(report)
+    artifact = path.with_suffix(".md")
+    artifact.write_bytes(changed)
+    for read in (lambda: store.read("T-1", "attempt-1"), store.list,
+                 lambda: store.list("T-1")):
+        with pytest.raises(ExecutionReportError, match="integrity mismatch"):
+            read()
+    path.unlink()
+    with pytest.raises(ExecutionReportError, match="artifact already exists"):
+        store.write(report)
+    assert not path.exists()
+    assert artifact.read_bytes() == changed
+
+
+@pytest.mark.parametrize("change", ["identity", "malformed", "symlink"])
+def test_report_store_refuses_invalid_evidence_on_read_and_list(tmp_path, change):
+    store = ExecutionReportStore(tmp_path)
+    report = build_execution_report(
+        execution_id="attempt-1", ticket_id="T-1", code_base_head="code",
+        control_head="control", execution_branch="branch", execution_path="path",
+        workspace_head="head", run=run(report="café\r\n"),
+    )
+    path = store.write(report)
+    artifact = path.with_suffix(".md")
+    if change == "identity":
+        payload = report.as_dict()
+        payload["execution_id"] = "foreign"
+        payload["report_artifact"] = "executions/T-1/foreign.md"
+        path.write_text(json.dumps(payload))
+    elif change == "malformed":
+        path.write_bytes(b"\xff")
+    else:
+        target = tmp_path / "foreign.md"
+        artifact.rename(target)
+        artifact.symlink_to(target)
+    for read in (lambda: store.read("T-1", "attempt-1"), store.list,
+                 lambda: store.list("T-1")):
+        with pytest.raises(ExecutionReportError):
+            read()
+    if change == "symlink":
+        path.unlink()
+        with pytest.raises(ExecutionReportError, match="artifact already exists"):
+            store.write(report)
+        assert not path.exists()
 
 
 def test_report_store_lists_immutable_history(tmp_path):

@@ -150,10 +150,16 @@ def lifecycle_commit_is_exact(
     if read_path(repo, commit, report_path, runner=runner) != report.to_json():
         return False
     if report.report_artifact is not None:
+        artifact_oid = path_object(
+            repo, commit, report.report_artifact, runner=runner,
+        )
         if (
             report.result.claim is None
-            or read_path(repo, commit, report.report_artifact, runner=runner)
-            != report.result.claim.report
+            or report.result.claim.report is None
+            or artifact_oid is None
+            or runner(
+                repo, "cat-file", "blob", artifact_oid, output_bytes=True,
+            ).stdout != report.result.claim.report.encode("utf-8")
         ):
             return False
     if apply_conclusion and report.result.conclusion != "failed":

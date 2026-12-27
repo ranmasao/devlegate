@@ -129,7 +129,16 @@ def test_final_stall_observation_yields_to_completion_and_stop(tmp_path, winner)
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX process groups")
 def test_worker_process_group_isolated_and_interrupts_descendant(tmp_path, kind):
     marker = tmp_path / "processes.json"
-    script = "import json, os, pathlib, subprocess, sys; child = subprocess.Popen(['sleep', '60']); pathlib.Path(sys.argv[1]).write_text(json.dumps({'worker': os.getpid(), 'session': os.getsid(0), 'group': os.getpgrp(), 'child': child.pid})); child.wait()"
+    script = (
+        "import json, os, pathlib, subprocess, sys\n"
+        "child = subprocess.Popen(['sleep', '60'])\n"
+        "marker = pathlib.Path(sys.argv[1])\n"
+        "temporary = marker.with_suffix('.tmp')\n"
+        "temporary.write_text(json.dumps({'worker': os.getpid(), "
+        "'session': os.getsid(0), 'group': os.getpgrp(), 'child': child.pid}))\n"
+        "temporary.replace(marker)\n"
+        "child.wait()\n"
+    )
 
     class Request:
         kind = None
@@ -146,16 +155,18 @@ def test_worker_process_group_isolated_and_interrupts_descendant(tmp_path, kind)
         )
     )
     thread.start()
-    for _ in range(100):
-        if marker.exists():
-            break
-        time.sleep(0.01)
-    assert marker.exists()
-    processes = __import__("json").loads(marker.read_text())
-    assert processes["session"] != os.getsid(0)
-    assert processes["group"] != os.getpgrp()
-    request.kind = kind
-    thread.join(5)
+    try:
+        for _ in range(100):
+            if marker.exists():
+                break
+            time.sleep(0.01)
+        assert marker.exists()
+        processes = __import__("json").loads(marker.read_text())
+        assert processes["session"] != os.getsid(0)
+        assert processes["group"] != os.getpgrp()
+    finally:
+        request.kind = kind
+        thread.join(5)
     assert not thread.is_alive()
     assert result[0].interruption_kind == kind
     for process_id in (processes["worker"], processes["child"]):

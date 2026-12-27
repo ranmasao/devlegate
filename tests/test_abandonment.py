@@ -22,7 +22,11 @@ from devlegate.abandonment_evidence import (
     OwnerGitEvidence,
     build_abandonment_evidence,
 )
-from devlegate.execution_result import ExecutionReport, ExecutionResult
+from devlegate.execution_result import (
+    ExecutionReport,
+    ExecutionReportStore,
+    ExecutionResult,
+)
 from devlegate.runtime import ServiceEngine
 from devlegate.tickets import TicketError, load_ticket_store
 from devlegate.worker_egress import WorkerClaim
@@ -415,16 +419,19 @@ def publish_report(
     repo, execution_id, base, checkpoint, *, deferred=False, accepted=False,
 ):
     admission = git(repo, "rev-parse", "HEAD")
-    claim = WorkerClaim("incomplete", "Investigated the approach", ("Finish work",), ())
+    content = "# Findings\r\ncafé\r日本語\n"
+    claim = WorkerClaim(
+        "incomplete", "Investigated the approach", ("Finish work",), (), content,
+    )
     result = ExecutionResult(0, None, None, claim, "incomplete", (),
                              ("Finish work",), "valid worker claim")
     report = ExecutionReport(
         execution_id, "A-TARGET", base, admission, "devlegate/work/A-TARGET",
         "/disposable/work", checkpoint, result,
+        f"executions/A-TARGET/{execution_id}.md",
+        hashlib.sha256(content.encode()).hexdigest(),
     )
-    report_path = repo / "executions" / "A-TARGET" / f"{execution_id}.json"
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(report.to_json())
+    ExecutionReportStore(repo).write(report)
     review = repo / PATHS["review"]
     review.mkdir(parents=True, exist_ok=True)
     (repo / PATHS["todo"] / "A-TARGET.md").rename(review / "A-TARGET.md")

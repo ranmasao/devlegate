@@ -390,14 +390,15 @@ class OwnerGitEvidence:
                     process.kill()
 
     def _runner(
-        self, repo: Path, *args: str, check: bool = True,
-    ) -> subprocess.CompletedProcess[str]:
+        self, repo: Path, *args: str, check: bool = True, output_bytes: bool = False,
+    ) -> subprocess.CompletedProcess:
         """Adapt bounded observations to existing read-only provenance helpers."""
         if repo.resolve() != self._repo:
             raise EvidenceError("provenance reader cannot access another repository")
         result = self._small_result(*args)
         text = subprocess.CompletedProcess(
-            result.args, result.returncode, result.stdout.decode("utf-8"), ""
+            result.args, result.returncode,
+            result.stdout if output_bytes else result.stdout.decode("utf-8"), "",
         )
         if check:
             text.check_returncode()

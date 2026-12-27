@@ -320,6 +320,139 @@ def test_execution_without_worker_files_still_has_immutable_checkpoint(
     assert snapshot(owner.repo.parent) == before
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_committed_report_bytes_survive_checkout_filters(owner, monkeypatch, newline):
+    import devlegate.log_reader as log_reader
+    from devlegate.execution_result import (
+        ExecutionReportError,
+        ExecutionReportStore,
+        build_execution_report,
+    )
+
+    control = owner.control_worktree
+    # A checkout-only filter makes the mutable artifact disagree with
+    # the blob, including for CR-only reports where Git's EOL filter does not act.
+    script = (
+        "import sys; "
+        "sys.stdout.buffer.write(b'checkout-only\\n'+sys.stdin.buffer.read())"
+    )
+    git(control, "config", "filter.report-bytes.clean", "cat")
+    git(control, "config", "filter.report-bytes.smudge",
+        f"{shlex.quote(sys.executable)} -c {shlex.quote(script)}")
+    attributes = control / ".gitattributes"
+    with attributes.open("a", encoding="utf-8") as stream:
+        stream.write("\nexecutions/**/*.md -text filter=report-bytes\n")
+    git(control, "add", ".gitattributes")
+    git(control, "commit", "-m", "Disposable report checkout filter")
+    content = f"# Findings{newline}café 日本語{newline}"
+    report = build_execution_report(
+        execution_id="byte-report", ticket_id="T-1", code_base_head="code",
+        control_head=git(control, "rev-parse", "HEAD").stdout.strip(),
+        execution_branch="branch", execution_path="path", workspace_head=None,
+        run=WorkerRunResult(
+            7, None, WorkerClaim("completed", "summary", (), (), content), None,
+        ),
+    )
+    store = ExecutionReportStore(control)
+    path = store.write(report)
+    git(control, "add", "executions")
+    git(control, "commit", "-m", "Publish exact report bytes")
+    artifact = path.with_suffix(".md")
+    artifact.unlink()
+    git(control, "checkout-index", "--force", "--", report.report_artifact)
+    assert artifact.read_bytes() == b"checkout-only\n" + content.encode("utf-8")
+    with pytest.raises(ExecutionReportError, match="integrity mismatch"):
+        store.read("T-1", report.execution_id)
+
+    observation = log_reader._TicketControlObservation(
+        control, "T-1", owner._workflow_paths(),
+    )
+    assert observation.observe()[1][-1] == report
+    calls = []
+    original = log_reader.observe_git
+
+    def counted(*args, **kwargs):
+        calls.append(args[1:])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(log_reader, "observe_git", counted)
+    assert observation.observe()[1][-1] == report
+    assert calls == [("rev-parse", "--verify", "HEAD^{commit}")]
+    view = inspect_object(owner, "execution", report.execution_id)
+    assert not view["blockers"]
+    assert view["observation"]["provenance_state"] == "proved"
+    assert view["observation"]["artifact"]["state"] == "proved"
+    assert view["observation"]["report"]["report_sha256"] == report.report_sha256
+    assert view["observation"]["report"]["worker_claim"]["report"] == content
+
+    # Corrupt only line-ending bytes in the committed evidence. A fresh reader
+    # must reject it even when a text-mode observation would match the claim.
+    artifact.write_bytes(content.replace(newline, "\n" if newline != "\n"
+                                        else "\r\n").encode("utf-8"))
+    git(control, "add", report.report_artifact)
+    git(control, "commit", "-m", "Change report line-ending bytes")
+    with pytest.raises(log_reader.LogReaderError, match="invalid execution chronology"):
+        log_reader._TicketControlObservation(
+            control, "T-1", owner._workflow_paths(),
+        ).observe()
+    # Exercise byte validation independently of the earlier history refusal.
+    from devlegate.clean_preview import _tree
+
+    with pytest.raises(log_reader.LogReaderError, match="integrity mismatch"):
+        observation._read_report(
+            path.relative_to(control).as_posix(), _tree(control, "HEAD", "executions"),
+        )
+    view = inspect_object(owner, "execution", report.execution_id)
+    assert view["observation"]["artifact"]["state"] == "unproven"
+    assert any("immutable artifact changed" in blocker for blocker in view["blockers"])
+    assert any("digest mismatch" in blocker for blocker in view["blockers"])
+
+
+@pytest.mark.parametrize("change", ["bytes", "identity", "malformed", "symlink"])
+def test_committed_report_refuses_invalid_initial_publication(owner, change):
+    from devlegate.execution_result import ExecutionReportStore, build_execution_report
+    from devlegate.log_reader import LogReaderError, _TicketControlObservation
+
+    control = owner.control_worktree
+    report = build_execution_report(
+        execution_id="invalid-report", ticket_id="T-1", code_base_head="code",
+        control_head=git(control, "rev-parse", "HEAD").stdout.strip(),
+        execution_branch="branch", execution_path="path", workspace_head=None,
+        run=WorkerRunResult(
+            7, None, WorkerClaim("completed", "summary", (), (), "café\n"), None,
+        ),
+    )
+    path = ExecutionReportStore(control).write(report)
+    if change == "bytes":
+        path.with_suffix(".md").write_bytes("café\r\n".encode())
+    elif change == "identity":
+        payload = report.as_dict()
+        payload["execution_id"] = "foreign"
+        payload["report_artifact"] = "executions/T-1/foreign.md"
+        path.write_text(json.dumps(payload))
+    elif change == "malformed":
+        path.write_text("{malformed")
+    else:
+        artifact = path.with_suffix(".md")
+        artifact.unlink()
+        artifact.symlink_to("foreign.md")
+    git(control, "add", "executions")
+    git(control, "commit", "-m", "Invalid initial report publication")
+    with pytest.raises(LogReaderError):
+        _TicketControlObservation(control, "T-1", owner._workflow_paths()).observe()
+    if change == "bytes":
+        view = inspect_object(owner, "execution", report.execution_id)
+        assert view["observation"]["provenance_state"] == "unproven"
+        assert view["observation"]["artifact"]["state"] == "unproven"
+        assert any("digest mismatch" in blocker for blocker in view["blockers"])
+        assert not any(
+            "immutable artifact changed" in blocker for blocker in view["blockers"]
+        )
+    else:
+        with pytest.raises((EvidenceError, json.JSONDecodeError)):
+            inspect_object(owner, "execution", report.execution_id)
+
+
 def test_workspace_does_not_read_private_authority(owner, monkeypatch):
     before = inspect_object(owner, "workspace", "T-1")
     monkeypatch.setattr(owner, "_state", object())

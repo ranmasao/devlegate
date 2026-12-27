@@ -522,8 +522,10 @@ class _TicketControlObservation:
                 oid = inventory.get(report.report_artifact)
                 if oid is None:
                     raise ExecutionReportError("execution report artifact is missing")
-                content = _blob(self.control, oid)
-                digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                content = observe_git(
+                    self.control, "cat-file", "blob", oid, binary=True,
+                ).stdout
+                digest = hashlib.sha256(content).hexdigest()
                 if digest != report.report_sha256:
                     raise ExecutionReportError("report artifact integrity mismatch")
         except (ExecutionReportError, OSError, UnicodeError, json.JSONDecodeError,

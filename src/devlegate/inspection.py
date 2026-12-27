@@ -138,10 +138,12 @@ class InspectionView:
         return value
 
 
-def _independent_git(repo, *args, check=True):
+def _independent_git(repo, *args, check=True, output_bytes=False):
     # Nonzero identity probes fail closed, including check=False callers.
     raw = bounded_git(repo, *args, limit=MAX_PAYLOAD_BYTES)
-    return subprocess.CompletedProcess(args, 0, raw.decode("utf-8"), "")
+    return subprocess.CompletedProcess(
+        args, 0, raw if output_bytes else raw.decode("utf-8"), "",
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -469,16 +471,21 @@ def _execution(
         if artifact_oid is None:
             blockers.append("immutable checkpoint artifact is missing")
         else:
-            text = _blob(control, artifact_oid, runner=runner)
+            content = runner(
+                control, "cat-file", "blob", artifact_oid, output_bytes=True,
+            ).stdout
             artifact_observation = {"path": artifact, "blob": artifact_oid,
                                     "state": "unproven"}
+            digest_matches = hashlib.sha256(content).hexdigest() == report.report_sha256
             try:
                 _history(control, head, artifact, artifact_oid, runner=runner)
-                if hashlib.sha256(text.encode()).hexdigest() != report.report_sha256:
-                    raise EvidenceError("checkpoint artifact digest mismatch")
-                artifact_observation["state"] = "proved"
             except _FAILURES as error:
                 blockers.append(str(error))
+            else:
+                if digest_matches:
+                    artifact_observation["state"] = "proved"
+            if not digest_matches:
+                blockers.append("checkpoint artifact digest mismatch")
     result = {
         "id": object_id, "ticket_id": report.ticket_id,
         "report": report.as_dict(), "path": path, "blob": oid,
