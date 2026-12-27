@@ -103,6 +103,14 @@ and live checks are a cheap defect filter, not immutable QA evidence. The
 project-owned [Reviewer guidance](../.devlegate/reviewer.md) defines the separate
 hosted acceptance gate on the exact published checkpoint.
 
+### Optional source navigation
+
+For bounded outlines, symbol search and exact source spans, see the
+[source-query experiment](source-query-experiment.md). It is an opt-in source-tree
+CLI with explicit partial/unsupported results; ordinary read/grep/glob remain
+available. Its offline measurements and installed LSP capability probe are
+independent of runtime checks and the reproducible type baseline.
+
 ### Lifecycle outcomes and quiescent upgrade
 
 Authority presence is a point-in-time observation, not mutation admission or a
