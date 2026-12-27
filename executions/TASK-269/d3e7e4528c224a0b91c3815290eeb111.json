@@ -1,0 +1,32 @@
+{
+  "code_base_head": "eb28c8783b2c57a9e6bc9017674c463b1f5a8be9",
+  "conclusion": "completed",
+  "control_head": "c78afcbbdd697861dd400a881687b7cb96b67a78",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-269/a480b73f109e5189825ae6c01be00fadb618faaf026043377ba8e814952544f9",
+  "execution_id": "d3e7e4528c224a0b91c3815290eeb111",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-269/a480b73f109e5189825ae6c01be00fadb618faaf026043377ba8e814952544f9",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-269/d3e7e4528c224a0b91c3815290eeb111",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-269/d3e7e4528c224a0b91c3815290eeb111.md",
+  "report_sha256": "4f1094581325a4b6fc244eab869cfa3f0c45dd90a3664b5bae661f56da3fd1e3",
+  "resource_generation": "a480b73f109e5189825ae6c01be00fadb618faaf026043377ba8e814952544f9",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-269",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Retained implementation review: local Markdown writes and orphan matching use UTF-8 bytes with JSON-last atomic publication; read/list hash stored bytes. Committed log and inspection read the exact blob through existing binary Git observation; lifecycle provenance compares that blob to the UTF-8 claim. Identity, malformed-document and symlink refusals remain covered. Checkout-filter regressions cover LF, CRLF, CR and non-ASCII, preserve the original digest/claim, and verify unchanged log observation performs only its existing HEAD probe. Inspection correction always performs its established artifact history proof, independently collects the byte digest mismatch, and proves the artifact only when both pass; no Git request was added to the unchanged successful path.\n\nValidation commands and actual outcomes:\n1. ./dev test -q 'tests/test_inspection.py::test_execution_prompt_cli_over_real_owner_socket' 'tests/test_inspection.py::test_committed_report_bytes_survive_checkout_filters' 'tests/test_inspection.py::test_committed_report_refuses_invalid_initial_publication' 'tests/test_worker_process.py::test_worker_process_group_isolated_and_interrupts_descendant' \u2014 13 passed in 66.60s. Includes both explicit-prompt IPC variants and operator_abort/ticket_reset process variants.\n2. ./dev test -q tests/test_execution_result.py tests/test_inspection.py tests/test_log_reader.py tests/test_log_follow_observation.py tests/test_worker_process.py tests/test_abandonment.py \u2014 352 passed in 977.41s.\n3. ./dev lint \u2014 initially found one E501 in the added assertion; wrapped it, reran ./dev lint, and received All checks passed! (src/tests/tools).\n4. ./dev test -q tests/test_inspection.py::test_committed_report_refuses_invalid_initial_publication \u2014 4 passed in 24.52s after that formatting edit.\n5. Change Explorer check(BASE, WORKTREE) \u2014 clean, complete=true, has_more=false, diagnostics empty.\n\nAll test effects used disposable fixtures and inert workers. Hosted exact CI was not run locally and remains reviewer-owned.",
+    "summary": "Preserved exact UTF-8 byte publication and validation across local execution reports and committed evidence. Inspection now collects immutable-history and digest failures independently, with regressions distinguishing invalid initial publication from later newline-only rewrites. The process-group fixture atomically publishes its JSON marker and requests retirement in finally on assertion or timeout."
+  },
+  "workspace_head": "d0d11dbdaf1d0551035146b3162ffa163ea69754"
+}
