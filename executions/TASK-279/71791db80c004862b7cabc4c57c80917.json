@@ -1,0 +1,32 @@
+{
+  "code_base_head": "d466525705e38cc0e75a3cf021169202820d8012",
+  "conclusion": "completed",
+  "control_head": "0613c27813d2b5f42d66dbc31777576218a414b3",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-279/48a85fee0b37f7f2838524556b53a8e594f132484167ec3ffc2976a1e46a20f3",
+  "execution_id": "71791db80c004862b7cabc4c57c80917",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-279/48a85fee0b37f7f2838524556b53a8e594f132484167ec3ffc2976a1e46a20f3",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-279/71791db80c004862b7cabc4c57c80917",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-279/71791db80c004862b7cabc4c57c80917.md",
+  "report_sha256": "4b20e62385ee3e5ec9e74a8ae3330e162fe0cd61fcbe2fe44e5e4d49e0241076",
+  "resource_generation": "48a85fee0b37f7f2838524556b53a8e594f132484167ec3ffc2976a1e46a20f3",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-279",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Source rebaseline: WorkerSupervisor._run_with_config materializes tools/devlegate_report.ts for both implementation and evidence/abandonment workers. No separate static report tool implementation was found in the admitted source. Previously execute ignored its arguments and always returned 'devlegate_report accepted'. WorkerEgressParser consumes completed tool_use events and strictly parses state.input, independently of state.output. The Python parser and its exact-field, list[string], one-claim, duplicate-rejection and malformed-then-valid refusal rules were left unchanged. Evidence workers still apply validate_analysis_claim after parsing; execution_result and abandonment publication/retention code were not changed.\n\nReproduction: tests/test_report_tool.py launches a disposable inert Node worker through the real WorkerSupervisor transport. It copies and executes the exact generated adapter, emits completed JSONL events containing the unchanged arguments and actual local response, and verifies the authoritative parser result. Cases cover empty/nonempty true lists, stringified arrays and other strings, null, missing lists, objects, numbers, invalid list elements, invalid top-level shapes/fields, valid outcomes, omitted/null/text reports, duplicate valid claims, and malformed followed by valid claims. Local success language acknowledges only submission/argument validation; local failures identify argument requirements and explicitly grant neither acceptance nor resubmission permission. The fixture verifies arguments are unchanged.\n\nValidation:\n- ./dev test -q tests/test_report_tool.py tests/test_worker_protocol.py::test_worker_config_is_ephemeral_reserved_and_does_not_mutate_environment \u2014 25 passed during initial implementation.\n- ./dev test -q tests/test_report_tool.py tests/test_worker_protocol.py tests/test_worker_egress.py tests/test_execution_result.py tests/test_evidence_worker.py tests/test_worker_config_cleanup.py tests/test_abandonment_publication.py::test_reviewed_terminal_transition_and_guarded_retirement \u2014 186 passed in 63.52s. This includes strict egress refusal, generated config ownership, exact long-form report bytes/binding and immutable retention/replay, supervised evidence-only worker reporting, and reviewed abandonment publication/retirement.\n- Initial ./dev lint found two 89-character test assertion lines; both were wrapped. Final ./dev lint across src, tests and tools: All checks passed.\n- After those formatting-only edits, ./dev test -q tests/test_report_tool.py \u2014 32 passed in 6.97s.\n- Final check(BASE, WORKTREE): status clean, complete true, has_more false, no diagnostics; covers all four cumulative changed/added files.\n\nLimitations: The boundary fixture uses a schema-only @opencode-ai/plugin stand-in that deliberately passes malformed arguments to execute. It exercises the deployed adapter and actual supervisor/JSONL/Python boundary, not a particular OpenCode SDK/provider's preprocessing or the original incident event source. OpenCode 1.19.6 is installed, but no provider session was invoked and the original Big Pickle incident was not replayed. No paid model requests or operator resources were used. Session-local correction authorization remains outside this implementation; existing fail-closed behavior is retained.",
+    "summary": "Changed the generated report tool to distinguish local validation and submission from authoritative Devlegate acceptance, with actionable malformed-argument feedback and no input normalization. Aligned the optional report schema with the parser\u2019s existing null support and added materialized-adapter boundary regressions and contract documentation."
+  },
+  "workspace_head": "869ecab3bf43b6c5b4185a5b0f663db2abd028cf"
+}
