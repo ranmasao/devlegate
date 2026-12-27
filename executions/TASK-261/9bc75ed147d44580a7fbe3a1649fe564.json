@@ -1,0 +1,32 @@
+{
+  "code_base_head": "3a0ce172c5f5b02f2438d9a215eb08dad0a857f6",
+  "conclusion": "completed",
+  "control_head": "5c5339d64378073ea0069a1b90471a9b15a11819",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-261/c5626a2dae7522aa26ec28210bed8d08b87bb519cccb4da2545bb43f737c2a44",
+  "execution_id": "9bc75ed147d44580a7fbe3a1649fe564",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-261/c5626a2dae7522aa26ec28210bed8d08b87bb519cccb4da2545bb43f737c2a44",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-261/9bc75ed147d44580a7fbe3a1649fe564",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-261/9bc75ed147d44580a7fbe3a1649fe564.md",
+  "report_sha256": "81c5d5a7d27d3296ff6575e42b1423b70167979acad53c411cdafd23262fe508",
+  "resource_generation": "c5626a2dae7522aa26ec28210bed8d08b87bb519cccb4da2545bb43f737c2a44",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-261",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implementation: tools/native_install.py publishes to <selected-output>/native-builds/<full-source-commit>/deb-amd64/<builder-package-name> or arch-x86_64/<builder-package-name>. Candidate.publish copies to a unique temporary file in the destination directory, verifies its digest against the validated Candidate, then uses os.replace; failed copying, validation or replacement leaves prior bytes intact and removes the pending file. Installation continues using the invocation-private validated path with the existing pre-install digest, ownership/provenance, exact installed-file verification and service restoration checks. Logs and JSON stage reports move beside native-install-*/restart-inventory.jsonl; ordinary staging is removed, whereas uncertain package effects preserve staging and record build-output-preserved. Existing/historical outputs are not swept.\n\nRegressions cover repeated same-revision rebuild/reinstall with active and stopped inventories for both native targets; repair of damaged retained artifacts and deliberate installed-payload repair; distinct full revisions sharing version and long SHA prefix, distinct targets and selected roots; build exception, nonzero builder result, post-validation corruption and publication failure preserving old bytes without installation; attributable restart/stop diagnostics; and recovery staging on partial or interrupted installation.\n\nFinal focused command (exit 0; 56 passed in 19.48s): ./dev test tests/test_native_install.py tests/test_deb_package.py::test_deb_and_arch_preserve_one_verified_payload_and_reject_tampering tests/test_deb_package.py::test_deb_and_arch_adapters_preserve_one_verified_logical_payload tests/test_deb_package.py::test_deb_validator_accepts_standalone_with_host_dependencies tests/test_deb_package.py::test_deb_validator_rejects_reduced_standalone_report tests/test_distribution_graph.py::test_real_debian_adapter_emits_package_and_post_build_steps tests/test_distribution_graph.py::test_real_arch_adapter_emits_package_and_post_build_steps tests/test_distribution_graph.py::test_default_repo_and_output_dir_are_repository_relative tests/test_distribution_graph.py::test_publish_replaces_only_after_candidate_is_ready\n\nFinal ./dev lint (src, tests, tools): exit 0, All checks passed. Final Change Explorer check(BASE, WORKTREE): status clean, complete=true, has_more=false, diagnostics=[]; covers all three modified files. Revisions reported HEAD aliases BASE with no intermediate checkpoints.\n\nIteration evidence/limitations: initial ./dev test tests/test_native_install.py passed 46 tests before additional regression extensions. An intermediate broader command, ./dev test tests/test_native_install.py tests/test_deb_package.py tests/test_distribution_graph.py::test_real_debian_adapter_emits_package_and_post_build_steps tests/test_distribution_graph.py::test_real_arch_adapter_emits_package_and_post_build_steps tests/test_distribution_graph.py::test_default_repo_and_output_dir_are_repository_relative tests/test_distribution_graph.py::test_publish_replaces_only_after_candidate_is_ready, produced 71 passed / 13 failed: two new diagnostic assertions needed the existing @alias representation (corrected and passing in the final run); eleven interoperability/fixture tests required unavailable dpkg-deb. Final packaging proof instead uses existing repository-native Debian/Arch encoders, complete-provenance validators and tampering regressions. External dpkg-deb interoperability checks were not verified; no actual privileged native-manager installation or full native binary build was performed. Native-install manager operations use bounded fixtures, with existing real stop/IPC receipt tests included in its focused file. Initial lint line-length findings were corrected before the final clean run.",
+    "summary": "Native-install now retains packages at deterministic full-revision/native-target destinations through validated atomic publication while every invocation still rebuilds and reinstalls its exact private staging artifact. Invocation journals, stop logs and build reports remain separate, temporary packages are cleaned on ordinary outcomes, and uncertain installation effects preserve recovery staging. Added Debian/Arch regressions and documented artifact, diagnostic and cleanup locations."
+  },
+  "workspace_head": "02fcc0ff49b0175d5361f5ca530757132a26247f"
+}
