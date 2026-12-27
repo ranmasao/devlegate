@@ -8,10 +8,11 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from devlegate.candidate_identity import (
     CANDIDATE_SCHEMA,
@@ -34,6 +35,9 @@ from devlegate.worker_attempt import (
     read_stall,
     record_stall,
 )
+
+if TYPE_CHECKING:
+    from devlegate.workflow_projection import CommittedWorkflowGraph
 
 
 @dataclass(frozen=True)
@@ -790,6 +794,22 @@ class OperationalObservation:
     ticket_admissions: tuple[ExecutionAdmission, ...] = ()
 
 
+@dataclass(frozen=True)
+class PublishedStatusObservation:
+    """Store facts from one read snapshot, independent of owner progress.
+
+    The control head and freshness attribute only the workflow graph, not the
+    separately committed coordinator or delivery facts. This is observation,
+    never scheduling or mutation authority.
+    """
+
+    control_head: str | None = None
+    freshness: str = "initializing"
+    graph: CommittedWorkflowGraph | None = None
+    integration_ticket: str | None = None
+    reconciliation: dict[str, object] | None = None
+
+
 class RuntimeStore(Protocol):
     """The narrow persistence boundary used by runtime orchestration."""
 
@@ -803,6 +823,10 @@ class RuntimeStore(Protocol):
     def observe(self) -> tuple[object, str]: ...
 
     def observe_operation(self) -> OperationalObservation: ...
+
+    def observe_published_status(
+        self, repo: Path, paths: Mapping[str, str],
+    ) -> PublishedStatusObservation: ...
 
     def execution(self, execution_id: str) -> ExecutionAdmission: ...
 
@@ -1122,6 +1146,45 @@ class SQLiteRuntimeStore:
 
     def observe_operation(self) -> OperationalObservation:
         return self._read()
+
+    def observe_published_status(
+        self, repo: Path, paths: Mapping[str, str],
+    ) -> PublishedStatusObservation:
+        """Read hosted status facts without initialization, writes or Git work."""
+        from devlegate import workflow_index
+
+        if not self._path.exists():
+            return PublishedStatusObservation()
+        connection = self._connect(read_only=True)
+        try:
+            connection.execute("BEGIN")
+            # The file can be visible before the owner's first atomic schema
+            # transaction commits. Absence of tables is still initialization.
+            tables = {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name IN ('runtime_state', 'workflow_observation')"
+            )}
+            row = (connection.execute(
+                "SELECT payload FROM runtime_state WHERE id = 1"
+            ).fetchone() if "runtime_state" in tables else None)
+            reconciliation = integration = None
+            if row is not None:
+                state = json.loads(row[0])
+                if isinstance(state.get("reconciliation"), dict):
+                    reconciliation = state["reconciliation"]
+                intent = self.pending_delivery(connection)
+                if isinstance(intent, dict):
+                    integration = intent.get("ticket_id")
+            head, freshness, graph = None, "initializing", None
+            if "workflow_observation" in tables:
+                head, freshness, graph = workflow_index.observed_graph(
+                    connection, repo, paths, include_bodies=False,
+                )
+            return PublishedStatusObservation(
+                head, freshness, graph, integration, reconciliation,
+            )
+        finally:
+            connection.close()
 
     @staticmethod
     def _ticket_log_admissions(connection, ticket_id, after):

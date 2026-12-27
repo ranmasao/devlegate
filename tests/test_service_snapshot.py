@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 # ruff: noqa: I001
 import dataclasses
+import json
 import sqlite3
 import subprocess
 import threading
@@ -105,7 +106,10 @@ def test_unchanged_owner_publication_does_not_acquire_write_transaction(
     assert payload["workflow_observation"]["freshness"] == "current"
 
 
-def test_status_during_initial_database_creation_is_unknown(tmp_path, monkeypatch):
+@pytest.mark.parametrize("schema", ["runtime", "workflow"])
+def test_status_during_initial_database_creation_is_unknown(
+    tmp_path, monkeypatch, schema,
+):
     from devlegate import workflow_index
 
     engine, _ = make_engine(tmp_path, monkeypatch)
@@ -119,12 +123,17 @@ def test_status_during_initial_database_creation_is_unknown(tmp_path, monkeypatc
         connection = engine._runtime_store._connect(read_only=False)
         try:
             def pause(sql):
-                if "CREATE TABLE IF NOT EXISTS workflow_claim" in sql:
+                if ("CREATE TABLE IF NOT EXISTS " + (
+                    "runtime_state" if schema == "runtime" else "workflow_claim"
+                )) in sql:
                     entered.set()
                     assert release.wait(5)
 
             connection.set_trace_callback(pause)
-            workflow_index.initialize(connection)
+            if schema == "runtime":
+                engine._runtime_store._initialize_schema(connection)
+            else:
+                workflow_index.initialize(connection)
         except BaseException as error:
             errors.append(error)
         finally:
@@ -152,6 +161,89 @@ def test_status_during_initial_database_creation_is_unknown(tmp_path, monkeypatc
     assert engine.published_status_payload()["workflow_observation"]["freshness"] == (
         "initializing"
     )
+
+
+def test_status_observation_serialization_and_read_only_boundary(tmp_path, monkeypatch):
+    engine, _ = make_engine(tmp_path, monkeypatch)
+    store = engine._runtime_store
+    original_path = store.path
+    store._path = tmp_path / "not-opened.sqlite3"
+    before_open = json.dumps(engine.published_status_payload(), sort_keys=True)
+    assert not store.path.exists()
+    with sqlite3.connect(store.path):
+        pass
+    assert json.dumps(engine.published_status_payload(), sort_keys=True) == before_open
+    store.probe()
+    assert json.dumps(engine.published_status_payload(), sort_keys=True) == before_open
+    store._path = original_path
+    head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    engine._observe_workflow_index(head)
+    current = engine.published_status_payload()
+    statements, connections = [], []
+    connect = store._connect
+
+    def traced_connect(*, read_only):
+        assert read_only
+        connection = connect(read_only=True)
+        connection.set_trace_callback(statements.append)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(store, "_connect", traced_connect)
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *a, **k: pytest.fail("process launched"),
+    )
+    assert json.dumps(engine.published_status_payload(), sort_keys=True) == json.dumps(
+        current, sort_keys=True,
+    )
+    assert len(connections) == 1
+    assert statements[0] == "BEGIN"
+    assert all(sql.lstrip().startswith(("BEGIN", "SELECT")) for sql in statements)
+
+
+@pytest.mark.parametrize("change, freshness, graph", [
+    ("UPDATE workflow_observation SET latest_status = 'unknown'", "unknown", True),
+    ("UPDATE workflow_observation SET parser_version = -1", "unknown", False),
+    ("UPDATE workflow_directory SET path = 'wrong' WHERE state = 'todo'",
+     "unknown", False),
+    ("UPDATE workflow_blob SET error = 'malformed ticket'", "current", False),
+])
+def test_status_serialized_graph_states(
+    tmp_path, monkeypatch, change, freshness, graph,
+):
+    engine, _ = make_engine(tmp_path, monkeypatch)
+    head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+    engine._observe_workflow_index(head)
+    expected = engine.published_status_payload()
+    with sqlite3.connect(engine._runtime_store.path) as connection:
+        connection.execute(change)
+    expected["workflow_observation"]["freshness"] = freshness
+    if not graph:
+        expected["tickets"].update(
+            counts=None, eligible=None, review=None, accepted=None,
+        )
+    actual = engine.published_status_payload()
+    if "workflow_blob" in change:
+        assert actual["workflow_observation"]["diagnostics"]
+        expected["workflow_observation"]["diagnostics"] = (
+            actual["workflow_observation"]["diagnostics"]
+        )
+    assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+@pytest.mark.parametrize("payload, error", [
+    ("{", json.JSONDecodeError), ("[]", AttributeError),
+])
+def test_status_malformed_runtime_payload_refuses(
+    tmp_path, monkeypatch, payload, error,
+):
+    engine, _ = make_engine(tmp_path, monkeypatch)
+    with sqlite3.connect(engine._runtime_store.path) as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO runtime_state VALUES (1, ?, 1)", (payload,),
+        )
+    with pytest.raises(error):
+        engine.published_status_payload()
 
 
 def test_progress_publication_real_lifecycle(tmp_path, monkeypatch):
@@ -874,10 +966,29 @@ def test_status_reads_integration_and_workflow_in_one_snapshot(tmp_path, monkeyp
     head = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
     engine._observe_workflow_index(head)
     original = workflow_index.observed_graph
+    before = engine.published_status_payload()
+    new_plan = ExecutionPlan("blocked", "owner advanced during store read")
+
+    def publish_progress():
+        engine._publish_service_snapshot(lifecycle="stopping")
+        with engine._snapshot_lock:
+            engine._published_plan = new_plan
 
     def interleaved(connection, *args, **kwargs):
+        assert connection.in_transaction
+        owner = threading.Thread(target=publish_progress)
+        owner.start()
+        owner.join(5)
+        assert not owner.is_alive(), "store reads must not hold the progress lock"
         writer = engine._runtime_store._connect(read_only=False)
         try:
+            state = json.loads(writer.execute(
+                "SELECT payload FROM runtime_state WHERE id = 1"
+            ).fetchone()[0])
+            state["reconciliation"] = {"state": "new observation"}
+            writer.execute(
+                "UPDATE runtime_state SET payload = ?", (json.dumps(state),),
+            )
             writer.execute(
                 "UPDATE workflow_observation SET control_head = ?", ("f" * 40,)
             )
@@ -890,6 +1001,15 @@ def test_status_reads_integration_and_workflow_in_one_snapshot(tmp_path, monkeyp
     payload = engine.published_status_payload()
     assert payload["integration"]["ticket_id"] == "T-1"
     assert payload["workflow_observation"]["control_head"] == head
+    assert payload["reconciliation"] == before["reconciliation"]
+    assert payload["owner_progress"] == before["owner_progress"]
+    assert payload["plan"] == before["plan"]
+    monkeypatch.setattr(workflow_index, "observed_graph", original)
+    after = engine.published_status_payload()
+    assert after["workflow_observation"]["control_head"] == "f" * 40
+    assert after["reconciliation"] == {"state": "new observation"}
+    assert after["owner_progress"]["service"]["lifecycle"] == "stopping"
+    assert after["plan"] == new_plan.as_dict()
 
 
 @pytest.mark.parametrize("owner", ["T-1", "T-2"])

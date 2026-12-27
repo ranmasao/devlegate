@@ -1102,46 +1102,19 @@ class ServiceEngine:
         result["plan"] = plan.as_dict() if plan is not None else None
         # Workflow facts have their own publication boundary and attribution;
         # the guarded status snapshot is not proof of the current committed graph.
-        from . import workflow_index
-
-        head, freshness, graph, integration = None, "initializing", None, None
-        reconciliation = None
-        if self._runtime_store.path.exists():
-            connection = self._runtime_store._connect(read_only=True)
-            try:
-                connection.execute("BEGIN")
-                # The database file can be visible before the owner's first
-                # schema transaction commits. That is initialization, not an
-                # empty successful workflow observation.
-                tables = {row[0] for row in connection.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' "
-                    "AND name IN ('runtime_state', 'workflow_observation')"
-                )}
-                row = (connection.execute(
-                    "SELECT payload FROM runtime_state WHERE id = 1"
-                ).fetchone() if "runtime_state" in tables else None)
-                if row is not None:
-                    state = json.loads(row[0])
-                    if isinstance(state.get("reconciliation"), dict):
-                        reconciliation = state["reconciliation"]
-                    intent = self._runtime_store.pending_delivery(connection)
-                    if isinstance(intent, dict):
-                        integration = intent.get("ticket_id")
-                if "workflow_observation" in tables:
-                    head, freshness, graph = workflow_index.observed_graph(
-                        connection, self.control_worktree, self._workflow_paths(),
-                        include_bodies=False,
-                    )
-            finally:
-                connection.close()
-        result["integration"] = (
-            {"ticket_id": integration, "state": "in-progress"}
-            if integration is not None else None
+        observation = self._runtime_store.observe_published_status(
+            self.control_worktree, self._workflow_paths(),
         )
-        result["reconciliation"] = reconciliation
+        graph = observation.graph
+        result["integration"] = (
+            {"ticket_id": observation.integration_ticket, "state": "in-progress"}
+            if observation.integration_ticket is not None else None
+        )
+        result["reconciliation"] = observation.reconciliation
         store = graph.store if graph is not None else None
         result["workflow_observation"] = {
-            "control_head": head, "freshness": freshness,
+            "control_head": observation.control_head,
+            "freshness": observation.freshness,
             "diagnostics": list(graph.diagnostics) if graph is not None else [],
         }
         result["tickets"] = {

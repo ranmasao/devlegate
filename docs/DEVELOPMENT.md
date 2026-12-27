@@ -423,7 +423,12 @@ their required fresh evidence.
 
 Hosted status uses `published_status_payload()` directly over authenticated IPC;
 it reports attributed workflow observations and owner progress, with guarded
-diagnostics unavailable. It never serializes or decodes a guarded `status_view()`
+diagnostics unavailable. `SQLiteRuntimeStore.observe_published_status()` owns the
+single read-only SQL snapshot for workflow, pending delivery and reconciliation
+facts. Owner progress is sampled separately under its publication lock; neither
+sample establishes a shared revision or freshness for the other. The store read
+does not initialize schemas or acquire Git evidence. Hosted status never
+serializes or decodes a guarded `status_view()`
 over IPC. The guarded standalone producer and renderer remain independent, used
 only under the existing service-absence guard. Retry acknowledgements and
 candidate responses retain their own validation and authority boundaries.
