@@ -1,0 +1,32 @@
+{
+  "code_base_head": "eb28c8783b2c57a9e6bc9017674c463b1f5a8be9",
+  "conclusion": "completed",
+  "control_head": "291cf9114a0cc418d3e9f4aa6a7e914b112e33f1",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-269/a480b73f109e5189825ae6c01be00fadb618faaf026043377ba8e814952544f9",
+  "execution_id": "d0eddc57352d4bd0a4594bfb66dd5aa9",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-269/a480b73f109e5189825ae6c01be00fadb618faaf026043377ba8e814952544f9",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-269/d0eddc57352d4bd0a4594bfb66dd5aa9",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-269/d0eddc57352d4bd0a4594bfb66dd5aa9.md",
+  "report_sha256": "8ef2c2852f4400a7f6965bcbf8e3f1ad43317a047aa571c65be65ca981977d6a",
+  "resource_generation": "a480b73f109e5189825ae6c01be00fadb618faaf026043377ba8e814952544f9",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-269",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Source audit confirmed newline-normalizing artifact reads in ExecutionReportStore.write/read/list and log_reader._TicketControlObservation._read_report, plus text-mode artifact comparison in execution_provenance.lifecycle_commit_is_exact. Inspection's bounded runner already decoded bytes without universal-newline conversion; it now hashes the raw artifact blob explicitly. Lifecycle provenance uses its existing runner's binary output for the artifact only; the bounded inspection and abandonment-evidence adapters support that request. JSON parsing remains UTF-8 and malformed encoding is reported as ExecutionReportError locally.\n\nProduction paths traced: runtime report persistence/replay and read_execution_report use ExecutionReportStore; local log selection, ticket reset and abandonment admission consume its validated read/list results. Ticket follow independently reads immutable committed reports through _TicketControlObservation. Exact execution inspection reads committed blobs independently of the checkout. Runtime publication/recovery, inspection and abandonment historical evidence share lifecycle_commit_is_exact. No generic Git codec change was introduced.\n\nProof coverage: LF, CRLF and CR reports containing caf\u00e9 and Japanese text round-trip through the binary writer, read, ticket/global list and crash-before-JSON orphan replay. Replay preserves the orphan's stat identity. Changed newline bytes and invalid UTF-8 artifacts refuse local reads/listing and orphan adoption; foreign identity, malformed JSON and symlink evidence refuse. Real disposable Git fixtures run a controlled smudge filter, demonstrate that the altered checkout fails local integrity while independent committed log/inspection reads prove the original bytes and retain the original digest, and reject subsequent committed byte changes. Initial malformed/foreign/symlink publications refuse; an LF claim paired with CRLF artifact bytes is unproven for lifecycle and inspection. An unchanged successful log observation issues only its existing HEAD probe and performs no additional artifact/tree/history requests. Abandonment's historical fixture now uses the real store writer and mixed-newline Unicode artifacts, exercising the bounded provenance adapter.\n\nFinal validation (Python 3.14.10):\n1. ./dev test -q tests/test_execution_result.py tests/test_log_reader.py tests/test_log_follow_observation.py \u2014 153 passed in 225.04s.\n2. ./dev test -q tests/test_inspection.py::test_committed_report_bytes_survive_checkout_filters tests/test_inspection.py::test_committed_report_refuses_invalid_initial_publication tests/test_inspection.py::test_execution_evidence_gaps tests/test_inspection.py::test_execution_without_worker_files_still_has_immutable_checkpoint tests/test_control_recovery.py::test_once_worker_completes_one_lifecycle_attempt tests/test_control_recovery.py::test_lifecycle_recovery_replays_after_fast_forwarded_validation_failure tests/test_abandonment.py \u2014 59 passed in 107.65s.\n3. ./dev lint \u2014 All checks passed across src, tests and tools.\n4. Change Explorer check(BASE, WORKTREE) \u2014 status clean, complete=true, has_more=false, diagnostics empty.\n\nAn earlier combined focused invocation exceeded its 240-second shell timeout; the final split commands above completed all selected coverage. Intermediate test-expectation and lint failures were corrected before these final passes. Fixtures use disposable repositories and inert worker results; no provider requests or operator resources were used. Hosted exact-checkpoint CI was not run by this worker.",
+    "summary": "Execution-report Markdown is written as binary UTF-8, and orphan reuse, local reads/listing, committed log observation, inspection and lifecycle provenance validate exact artifact bytes. Added newline, Unicode, checkout-filter and invalid-evidence regressions while preserving immutable publication and report identity bindings."
+  },
+  "workspace_head": "4ac4910b785615269f1101db7e7f6d644a4e6063"
+}
