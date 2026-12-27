@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -18,10 +19,16 @@ from devlegate.host_installation import (
     read,
     write,
 )
+from devlegate.launcher import LaunchCommand
 from devlegate.project_registry import ProjectRegistry
 from devlegate.runtime_locator import RuntimeLocator
 from devlegate.runtime_store import SQLiteRuntimeStore
-from devlegate.systemd_supervisor import MANAGED_MARKER, unit_name
+from devlegate.systemd_supervisor import (
+    MANAGED_MARKER,
+    SystemdSupervisor,
+    render_unit,
+    unit_name,
+)
 
 
 def test_installation_record_round_trips_and_is_private(tmp_path: Path):
@@ -275,6 +282,55 @@ def test_systemd_start_failure_does_not_adopt_host_record(monkeypatch, tmp_path)
     with pytest.raises(cli.DevlegateError, match="start failed"):
         cli._start_systemd(target)
     assert not installation_path().exists()
+
+
+def test_systemd_start_retries_reload_before_start_or_host_adoption(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    target = cli.ProjectTarget(
+        "foo", tmp_path / ".env", tmp_path,
+        RuntimeLocator(tmp_path, tmp_path / "state", "a" * 64),
+    )
+    directory = tmp_path / "units"
+    directory.mkdir()
+    path = directory / unit_name(target.locator)
+    path.write_text(render_unit(
+        target.locator, target.env_file,
+        launcher=LaunchCommand.executable(Path("/old/devlegate")),
+    ))
+    calls = []
+    reload_succeeds = False
+
+    def runner(command, **_kwargs):
+        calls.append(command[2:])
+        if command[2] == "daemon-reload" and not reload_succeeds:
+            return subprocess.CompletedProcess(command, 1, "", "reload failed")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    supervisor = SystemdSupervisor(unit_directory=directory, runner=runner)
+    monkeypatch.setattr(cli, "SystemdSupervisor", lambda: supervisor)
+    monkeypatch.setattr(supervisor, "wait_ready", lambda *_args, **_kwargs: None)
+
+    for _attempt in range(2):
+        with pytest.raises(cli.DevlegateError, match="reload failed"):
+            cli._start_systemd(target)
+        assert not installation_path().exists()
+        assert SQLiteRuntimeStore(
+            target.locator.state_dir, target.locator.state_key
+        ).supervision_authority() is None
+    assert calls == [[action] for _attempt in range(2)
+                     for action in ("show-environment", "daemon-reload")]
+    before_retry = path.stat()
+
+    reload_succeeds = True
+    assert cli._start_systemd(target) == 0
+    assert path.stat() == before_retry
+    assert calls[4:] == [
+        ["show-environment"], ["daemon-reload"],
+        ["show-environment"], ["start", path.name],
+    ]
+    assert read() == HostInstallation("systemd")
 
 
 def test_systemd_start_rejects_conflicting_host_policy_before_rewrite(

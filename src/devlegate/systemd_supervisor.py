@@ -281,14 +281,14 @@ class SystemdSupervisor:
                     f"identity {path}"
                 )
         self.probe_user_manager()
-        if classification is UnitClassification.CURRENT:
-            return path
-        try:
-            _write_atomic(path, desired)
-        except OSError as error:
-            raise SystemdSupervisorError(
-                f"cannot write systemd unit {path}: {error}"
-            ) from error
+        if classification is not UnitClassification.CURRENT:
+            try:
+                _write_atomic(path, desired)
+            except OSError as error:
+                raise SystemdSupervisorError(
+                    f"cannot write systemd unit {path}: {error}"
+                ) from error
+        # Equal bytes do not prove a previous replacement reached the manager.
         self._run("daemon-reload")
         return path
 

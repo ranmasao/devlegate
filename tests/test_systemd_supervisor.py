@@ -176,7 +176,7 @@ def test_owned_stale_launcher_is_reconciled_in_place(tmp_path: Path) -> None:
     assert f"# state_key={item.state_key}" in path.read_text()
 
 
-def test_reconciliation_is_symmetric_and_current_is_noop(tmp_path: Path) -> None:
+def test_reconciliation_is_symmetric_and_current_only_reloads(tmp_path: Path) -> None:
     item = locator(tmp_path)
     directory = tmp_path / "units"
     first = LaunchCommand.executable(Path("/opt/devlegate/a"))
@@ -198,9 +198,15 @@ def test_reconciliation_is_symmetric_and_current_is_noop(tmp_path: Path) -> None
     supervisor_a.install(item, tmp_path / "project.env", name=path.name)
     assert len([call for call in calls if call[-1] == "daemon-reload"]) == 3
     before = path.read_text()
+    before_stat = path.stat()
     supervisor_a.install(item, tmp_path / "project.env", name=path.name)
     assert path.read_text() == before
-    assert len([call for call in calls if call[-1] == "daemon-reload"]) == 3
+    assert path.stat() == before_stat
+    assert calls[-2:] == [
+        ["systemctl", "--user", "show-environment"],
+        ["systemctl", "--user", "daemon-reload"],
+    ]
+    assert len([call for call in calls if call[-1] == "daemon-reload"]) == 4
 
 
 def test_reconciliation_uses_same_unit_through_lifecycle(tmp_path: Path) -> None:
@@ -260,7 +266,10 @@ def test_foreign_unit_is_ambiguous_and_untouched(tmp_path: Path) -> None:
     path = directory / unit_name(item)
     path.parent.mkdir()
     path.write_text("# Managed by someone else\n# state_key=" + item.state_key + "\n")
-    supervisor = SystemdSupervisor(unit_directory=directory)
+    def runner(*_args, **_kwargs):
+        pytest.fail("foreign unit must refuse before manager effects")
+
+    supervisor = SystemdSupervisor(unit_directory=directory, runner=runner)
 
     assert (
         supervisor.classify(item, env_file=tmp_path / "project.env")
@@ -334,26 +343,49 @@ def test_legacy_owned_unit_without_binding_comments_requires_authority(
     )
 
 
-def test_failed_daemon_reload_leaves_retryable_desired_unit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("explicit_name", [False, True])
+def test_failed_daemon_reload_leaves_retryable_desired_unit(
+    tmp_path: Path, monkeypatch, explicit_name: bool
+) -> None:
     item = locator(tmp_path)
     directory = tmp_path / "units"
-    attempts = 0
+    path = directory / unit_name(item)
+    directory.mkdir()
+    env_file = tmp_path / "project.env"
+    path.write_text(render_unit(
+        item, env_file, launcher=LaunchCommand.executable(Path("/old/devlegate"))
+    ))
+    calls = []
+    reload_succeeds = False
 
     def runner(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-        nonlocal attempts
-        if command[-1] == "daemon-reload":
-            attempts += 1
-            if attempts == 1:
-                return subprocess.CompletedProcess(command, 1, "", "reload failed")
+        calls.append(command)
+        if command[-1] == "daemon-reload" and not reload_succeeds:
+            return subprocess.CompletedProcess(command, 1, "", "reload failed")
         return subprocess.CompletedProcess(command, 0, "", "")
 
     supervisor = SystemdSupervisor(unit_directory=directory, runner=runner)
+    name = path.name if explicit_name else None
     with pytest.raises(SystemdSupervisorError, match="reload failed"):
-        supervisor.install(item, tmp_path / "project.env")
-    path = directory / unit_name(item)
-    assert path.is_file()
+        supervisor.install(item, env_file, name=name)
+    assert path.read_text() == render_unit(item, env_file, launcher=supervisor.launcher)
+    replaced_stat = path.stat()
 
-    supervisor.install(item, tmp_path / "project.env")
+    def no_write(*_args, **_kwargs):
+        pytest.fail("equal unit must not be rewritten")
+
+    monkeypatch.setattr("devlegate.systemd_supervisor._write_atomic", no_write)
+    with pytest.raises(SystemdSupervisorError, match="reload failed"):
+        supervisor.install(item, env_file, name=name)
+
+    reload_succeeds = True
+    assert supervisor.install(item, env_file, name=name) == path
+    assert path.stat() == replaced_stat
+    assert calls == [
+        ["systemctl", "--user", action]
+        for _attempt in range(3)
+        for action in ("show-environment", "daemon-reload")
+    ]
     assert (
         supervisor.classify(item, env_file=tmp_path / "project.env")
         is UnitClassification.CURRENT
