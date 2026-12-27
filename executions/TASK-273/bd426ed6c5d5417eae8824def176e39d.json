@@ -1,0 +1,32 @@
+{
+  "code_base_head": "1346f1308e810a2900c32860abfc5d8ce8ac8a8a",
+  "conclusion": "completed",
+  "control_head": "ff3dafdfdfe029bd399b08d8e6df54620e8e06b5",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-273/529163ee63bcbc8e525bb4339ed01cf1a44d3e09dddd7716554e4135837d6103",
+  "execution_id": "bd426ed6c5d5417eae8824def176e39d",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-273/529163ee63bcbc8e525bb4339ed01cf1a44d3e09dddd7716554e4135837d6103",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-273/bd426ed6c5d5417eae8824def176e39d",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-273/bd426ed6c5d5417eae8824def176e39d.md",
+  "report_sha256": "96c0287340d3d5d559bb831ba02229c506a67795b87aaf12112e37f587ac9521",
+  "resource_generation": "529163ee63bcbc8e525bb4339ed01cf1a44d3e09dddd7716554e4135837d6103",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-273",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Source recheck: SystemdSupervisor.install previously returned immediately for UnitClassification.CURRENT after probe_user_manager, so replacement followed by failed daemon-reload could produce false success on retry. The write is now conditional on non-current content while daemon-reload remains mandatory. classify retains its file/ownership meaning; no readiness inference, lifecycle action, registry locking, schema, or migration changes were introduced.\nProduction caller trace: cli._install_host records host policy and probes the manager without installing project units. cli._systemd_service_command's install branch calls supervisor.install and reports success only after return. cli._start_systemd, reached from default-start paths, installs before its explicit start/restart and before establishing SQLite supervision authority or adopting the host record. Existing error translation propagates SystemdSupervisorError as DevlegateError.\nRegression evidence: the supervisor retry test starts with an owned stale launcher, replaces it, injects reload failure, repeats equal-content failure, and finally allows successful reload. Explicit and automatically selected unit names are covered. Exact command assertions require one show-environment and one daemon-reload per attempt, with no lifecycle commands; a fail-on-write hook and unchanged file stat prove equal retries do not replace the file. Foreign-unit coverage refuses before any runner invocation. The host-installation CLI test uses the real supervisor with a fake runner and disposable SQLite/files; both failed attempts leave supervision authority and host record absent and submit no start/restart, while the successful retry reloads before the separately requested start and adoption.\nValidation: `./dev test -q tests/test_systemd_supervisor.py tests/test_host_installation.py` passed: 54 passed in 2.94s. `./dev lint` passed: All checks passed (src, tests, tools). Change Explorer `check(BASE, WORKTREE)` returned status clean, complete=true, has_more=false, diagnostics=[]; covers all three modified files. All fixtures were disposable and manager operations used fake runners; these checks do not claim real systemd-manager behavior. No provider requests or operator resources were used.",
+    "summary": "Systemd unit installation now always performs daemon-reload after ownership and manager checks, including equal-content retries, and propagates reload failures without rewriting unchanged units. Updated manager and CLI regressions cover repeated reload failures, successful reconciliation, foreign-unit refusal, and prevention of premature service start or host-record adoption."
+  },
+  "workspace_head": "23a2dadd230f6fd4f99b14a00d4894b51e711fe4"
+}
