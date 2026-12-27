@@ -113,6 +113,9 @@ def test_external_host_uses_inherited_service_stream_and_no_service_log(
 ):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
     monkeypatch.setattr(engine, "run_iteration", lambda: 0)
+    monkeypatch.setattr(
+        daemon, "write", lambda *_args: pytest.fail("unexpected diagnostic write")
+    )
 
     assert daemon.run_service(
         engine,
@@ -124,6 +127,7 @@ def test_external_host_uses_inherited_service_stream_and_no_service_log(
     assert engine._workers.show_worker_output is False
     assert not engine._locator.service_log_path.exists()
     assert "external service output" in capsys.readouterr().out
+    assert not (engine._locator.state_dir / "diagnostics").exists()
 
 def test_systemd_readiness_callback_follows_canonical_ready_boundary(
     tmp_path, monkeypatch
@@ -194,6 +198,75 @@ def test_unhandled_host_failure_is_reported_by_offline_status(
     human = capsys.readouterr().out
     assert "Service failure:" in human
     assert "Detail: unexpected owner failure" in human
+
+@pytest.mark.parametrize(
+    ("raises", "message", "exception_type"),
+    [
+        (False, "restart exec returned without replacement", "DevlegateError"),
+        (True, "injected exec failure", "OSError"),
+    ],
+)
+def test_reexec_failure_survives_receipt_and_offline_status(
+    tmp_path, monkeypatch, capsys, raises, message, exception_type
+):
+    from devlegate.ipc_client import request
+    from devlegate.lifecycle_receipt import read as read_receipt
+    from devlegate.runtime_locator import RuntimeLocator
+
+    engine, config, _state = make_engine(tmp_path, monkeypatch)
+    host = daemon.ServiceHost(engine, host_mode=daemon.HostingMode.INTERNAL)
+    accepted = {}
+
+    def serve(stop_intent, *, lock_handle):
+        accepted.update(request(
+            engine.ipc_socket_path, "restart", mutable=True,
+            request_id="diagnostic-restart",
+        ))
+        return engine.serve(stop_intent, lock_handle=lock_handle)
+
+    def reexec(_authority, _request_id):
+        if raises:
+            raise OSError(message)
+
+    monkeypatch.setattr(host, "_serve_engine", serve)
+    monkeypatch.setattr(host, "_reexec", reexec)
+    monkeypatch.setattr(
+        engine, "run_iteration", lambda: pytest.fail("unexpected worker iteration")
+    )
+    with pytest.raises((DevlegateError, OSError), match=message):
+        host.run()
+
+    locator = RuntimeLocator.from_env(config)
+    assert not locator.daemon_authority_present()
+    assert not locator.socket_path.exists()
+    receipt = read_receipt(
+        locator, instance_id=accepted["instance_id"],
+        request_id=accepted["request_id"],
+    )
+    assert receipt == {
+        "instance_id": accepted["instance_id"],
+        "request_id": "diagnostic-restart",
+        "action": "restart", "state": "failed", "error": message,
+    }
+    diagnostic, corrupt = read_service_failure(locator)
+    assert not corrupt
+    assert diagnostic is not None
+    assert diagnostic.stage == "restart"
+    assert diagnostic.message == receipt["error"]
+    assert diagnostic.exception_type == exception_type
+
+    capsys.readouterr()
+    monkeypatch.setattr(
+        cli.sys, "argv", ["devlegate", "--env", str(config), "status", "--json"]
+    )
+    assert cli.main() == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["service"]["state"] == "stopped"
+    assert payload["service"]["failure"] == diagnostic.as_public_dict()
+    assert read_receipt(
+        locator, instance_id=accepted["instance_id"],
+        request_id=accepted["request_id"],
+    ) == receipt
 
 def test_unhandled_startup_failure_is_persisted_as_startup_diagnostic(
     tmp_path, monkeypatch

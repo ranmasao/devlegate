@@ -15,6 +15,7 @@ from pathlib import Path
 from devlegate.runtime_locator import RuntimeLocator
 
 SCHEMA = "devlegate.service-failure.v1"
+STAGES = frozenset({"startup", "runtime", "restart"})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -24,6 +25,20 @@ class ServiceFailureDiagnostic:
     message: str
     occurred_at: str
     pid: int
+
+    def __post_init__(self) -> None:
+        for name in ("stage", "exception_type", "message", "occurred_at"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"service failure {name} must be a nonempty string")
+        if self.stage not in STAGES:
+            raise ValueError(f"unknown service failure stage: {self.stage}")
+        if (
+            not isinstance(self.pid, int)
+            or isinstance(self.pid, bool)
+            or self.pid <= 0
+        ):
+            raise ValueError("service failure pid must be a positive integer")
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -97,32 +112,10 @@ def read(locator: RuntimeLocator) -> tuple[ServiceFailureDiagnostic | None, bool
         return None, False
     except (OSError, UnicodeError, json.JSONDecodeError):
         return None, True
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or raw.pop("schema", None) != SCHEMA:
         return None, True
-    expected = {
-        "schema": str,
-        "stage": str,
-        "exception_type": str,
-        "message": str,
-        "occurred_at": str,
-        "pid": int,
-    }
-    if set(raw) != set(expected) or any(
-        not isinstance(raw[key], value_type) or not raw[key]
-        for key, value_type in expected.items()
-    ):
+    try:
+        diagnostic = ServiceFailureDiagnostic(**raw)
+    except (TypeError, ValueError):
         return None, True
-    if raw["schema"] != SCHEMA or raw["stage"] not in {"startup", "runtime"}:
-        return None, True
-    if isinstance(raw["pid"], bool) or raw["pid"] <= 0:
-        return None, True
-    return (
-        ServiceFailureDiagnostic(
-            stage=raw["stage"],
-            exception_type=raw["exception_type"],
-            message=raw["message"],
-            occurred_at=raw["occurred_at"],
-            pid=raw["pid"],
-        ),
-        False,
-    )
+    return diagnostic, False
