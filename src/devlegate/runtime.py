@@ -4579,16 +4579,13 @@ class ServiceEngine:
                 accepted_control=execution_plan.control.local_head,
             ))
             try:
-                control_head = self._integrate_accepted(
+                control_head, todo_fingerprint = self._integrate_accepted(
                     execution_plan.ticket_id,
                     execution_plan.code,
                     execution_plan.control,
                 )
             except (DevlegateError, OSError, ExecutionReportError) as error:
                 raise DevlegateError(f"accepted integration failed: {error}") from error
-            todo_fingerprint, _todo_count = _todo_fingerprint(
-                self.control_worktree, self.todo_path
-            )
             self._save_state(
                 "idle",
                 handled_remote_head=remote_head,
@@ -7841,7 +7838,8 @@ class ServiceEngine:
         ticket_id: str,
         code: GitObservation | None,
         control: GitObservation | None,
-    ) -> str:
+    ) -> tuple[str, str]:
+        """Settle exact delivery and return the explicitly processed control pair."""
         if code is None or control is None:
             raise WorkflowBlockedError("accepted integration lacks Git observations")
         self._validate_control_worktree()
@@ -7888,9 +7886,9 @@ class ServiceEngine:
                 # This is an ACK of the already proved historical effect, not
                 # permission for new product/control effects or resource release.
                 # Later product contradiction cannot erase an exact canonical DONE.
-                self._acknowledge_done(report, str(target))
+                processed = self._acknowledge_done(report, str(target))
                 self._pending_integrated_cleanup = (report, str(target))
-                return str(target)
+                return processed
         admission = self._execution_admission(report.execution_id)
         if (admission.ticket_id != report.ticket_id
                 or admission.admitted_control != report.control_head):
@@ -8119,16 +8117,29 @@ class ServiceEngine:
                 "accepted integration control identity is invalid"
             )
         control_head = self._complete_accepted(ticket_id, expected_head)
-        self._acknowledge_done(report, control_head)
+        processed = self._acknowledge_done(report, control_head)
         self._pending_integrated_cleanup = (report, control_head)
-        return control_head
+        return processed
 
-    def _acknowledge_done(self, report: ExecutionReport, control_head: str) -> None:
+    def _acknowledge_done(
+        self, report: ExecutionReport, control_head: str,
+    ) -> tuple[str, str]:
         """Settle only the independently proved integration's implementation cycle."""
+        # A later checkout can prove historical delivery without having been
+        # processed by the scheduler. Preserve its prior explicit pair, whether
+        # that observation is already processed or still independently unseen.
+        processed_head = str(self._state.get("handled_control_head", ""))
+        fingerprint = str(self._state.get("handled_todo_fingerprint", ""))
+        if self._resolve_commit_runtime(self.control_worktree, "HEAD") == control_head:
+            self._ticket_store(head=control_head, require_clean=True)
+            processed_head = control_head
+            fingerprint = _todo_fingerprint(self.control_worktree, self.todo_path)[0]
         self._save_state(
             "idle", delivery_update=DeliveryUpdate(report.execution_id, completed=True),
-            handled_control_head=control_head,
+            handled_control_head=processed_head,
+            handled_todo_fingerprint=fingerprint,
         )
+        return processed_head, fingerprint
 
     def _finish_integrated_workspace_cleanup(self) -> None:
         """Retire integration resources only after its durable dependency clears."""
@@ -13855,11 +13866,10 @@ class ServiceEngine:
     def recovery_control_observation(self):
         return self._git_observation(self.control_worktree, self.control_branch)
 
-    def recovery_integrate_accepted(self, ticket_id: str, code, control) -> None:
-        self._integrate_accepted(ticket_id, code, control)
-
-    def recovery_todo_fingerprint(self) -> str:
-        return _todo_fingerprint(self.control_worktree, self.todo_path)[0]
+    def recovery_integrate_accepted(
+        self, ticket_id: str, code, control,
+    ) -> tuple[str, str]:
+        return self._integrate_accepted(ticket_id, code, control)
 
     def recovery_publish_ready(self) -> None:
         self._publish_service_snapshot(lifecycle="ready", worker_running=False)

@@ -2669,13 +2669,111 @@ def test_real_service_remote_exact_control_descendant_is_recognized(
     finally:
         service.stop()
 
+@pytest.mark.parametrize("schedule", ["normal", "processed", "unseen", "interrupted"])
+def test_recovered_delivery_processed_control_pair(git_fixture, monkeypatch, schedule):
+    from recovery_witness import RecoveryWitness
+
+    from devlegate.runtime import _todo_fingerprint
+
+    monkeypatch.chdir(git_fixture["working"])
+    config, engine, attempts, accepted = _prepare_accepted_integration(
+        git_fixture, monkeypatch,
+    )
+    witness = RecoveryWitness(git_fixture["tmp"], git_fixture["bare"], monkeypatch)
+    control_ref = "refs/heads/devlegate/control"
+    report = ExecutionReportStore(engine.control_worktree).list("T-1")[0]
+    point = "integration_control_push_after_effect"
+    monkeypatch.setenv("DEVLEGATE_TEST_CRASH_POINT", point)
+    service = LiveService(
+        git_fixture["working"], config, command=_recovery_driver(config, point),
+    )
+    service.start()
+    try:
+        _wait_process_death(service)
+        done = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+        before = _disk_state(config)
+        pair = (before.get("handled_control_head", ""),
+                before.get("handled_todo_fingerprint", ""))
+        done_fingerprint = _todo_fingerprint(
+            engine.control_worktree, engine.todo_path,
+        )[0]
+        descendant = done
+        if schedule != "normal":
+            witness.owner("publisher")
+            publisher = _ensure_publisher_control(git_fixture)
+            git(publisher, "fetch", "origin", "devlegate/control")
+            git(publisher, "reset", "--hard", "origin/devlegate/control")
+            body = (publisher / "kanban/done/T-1.md").read_text()
+            (publisher / "kanban/todo/T-2.md").write_text(body.replace("T-1", "T-2"))
+            git(publisher, "add", "-A")
+            git(publisher, "commit", "-m", "independent future work")
+            descendant = git(publisher, "rev-parse", "HEAD").stdout.strip()
+            git(publisher, "push", "origin", f"HEAD:{control_ref}")
+            if schedule == "processed":
+                # An explicit prior scheduler observation, not ancestry inference.
+                owner = ServiceEngine(config)
+                pair = (descendant, _todo_fingerprint(publisher, owner.todo_path)[0])
+                owner._save_state("idle", handled_control_head=pair[0],
+                                  handled_todo_fingerprint=pair[1])
+        witness.owner("second")
+        if schedule == "interrupted":
+            monkeypatch.setenv(
+                "DEVLEGATE_TEST_CRASH_POINT", "integration_before_settlement",
+            )
+            service.restart()
+            _wait_process_death(service)
+            interrupted = _disk_state(config)
+            assert interrupted["delivery"] == before["delivery"]
+            assert (interrupted.get("handled_control_head", ""),
+                    interrupted.get("handled_todo_fingerprint", "")) == pair
+        monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
+        settlement = witness.root / "settled.json"
+        monkeypatch.setenv("DEVLEGATE_TEST_RECOVERY_SETTLEMENT", str(settlement))
+        service.restart()
+        _wait_process_death(service)
+        assert settlement.is_file()
+        # A physical SQLite/engine reopen precedes any idle/status refresh.
+        reopened = ServiceEngine(config)
+        state = reopened._state
+        assert state == json.loads(settlement.read_text()) == _disk_state(config)
+        assert state.get("delivery") is None
+        assert reopened._runtime_store.open_cycle("T-1") is None
+        expected = (done, done_fingerprint) if schedule == "normal" else pair
+        assert (state.get("handled_control_head", ""),
+                state.get("handled_todo_fingerprint", "")) == expected
+        for ref, oid in (
+            (control_ref, descendant), ("refs/heads/main", report.workspace_head),
+        ):
+            assert git(engine.repo, "ls-remote", "origin", ref).stdout.split() == [
+                oid, ref,
+            ]
+            assert witness.pushes("second", ref) == []
+            assert witness.changes("second", ref) == []
+        assert witness.changes("first", control_ref) == [[accepted, done]]
+        assert git(engine.control_worktree, "show", f"{done}:kanban/done/T-1.md").stdout
+        if schedule != "normal":
+            plan = reopened.status_view().plan
+            assert plan.action == "run-worker" and plan.ticket_id == "T-2"
+        assert attempts.read_text().splitlines() == ["attempt"]
+    finally:
+        monkeypatch.delenv("DEVLEGATE_TEST_RECOVERY_SETTLEMENT", raising=False)
+        monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT", raising=False)
+        monkeypatch.delenv("DEVLEGATE_TEST_WAKE_AFTER_READY", raising=False)
+        service.restart()
+        service.wait_ready()
+        service.stop()
+
+
 def test_real_service_remote_interleaving_before_control_commit_blocks(
     git_fixture, monkeypatch
 ):
+    from recovery_witness import RecoveryWitness
+
     monkeypatch.chdir(git_fixture["working"])
     config, engine, attempts, _control_head = _prepare_accepted_integration(
         git_fixture, monkeypatch
     )
+    witness = RecoveryWitness(git_fixture["tmp"], git_fixture["bare"], monkeypatch)
     monkeypatch.setenv("DEVLEGATE_TEST_CRASH_POINT", "integration_before_effect")
     service = LiveService(
         git_fixture["working"],
@@ -2686,6 +2784,10 @@ def test_real_service_remote_interleaving_before_control_commit_blocks(
     service.wait_ready()
     try:
         _wait_process_death(service)
+        before = _disk_state(config)
+        pair = (before.get("handled_control_head", ""),
+                before.get("handled_todo_fingerprint", ""))
+        witness.owner("publisher")
         publisher_control = _ensure_publisher_control(git_fixture)
         git(publisher_control, "fetch", "origin", "devlegate/control")
         git(publisher_control, "reset", "--hard", "origin/devlegate/control")
@@ -2709,9 +2811,18 @@ def test_real_service_remote_interleaving_before_control_commit_blocks(
             "refs/heads/devlegate/control",
         ).stdout.split()[0]
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
+        witness.owner("second")
+        recovery = witness.root / "unknown-delivery.jsonl"
+        monkeypatch.setenv("DEVLEGATE_TEST_DELIVERY_WITNESS", str(recovery))
+        monkeypatch.setenv(
+            "DEVLEGATE_TEST_CRASH_POINT", "integration_unknown_observation",
+        )
         service.restart()
-        service.wait_for(lambda: service.cli("status", "--json").stdout != "")
-        assert service.process.poll() is None
+        _wait_process_death(service)
+        observation = json.loads(recovery.read_text().splitlines()[0])
+        assert "delivery control effect is unknown" in observation["error"]
+        reopened = ServiceEngine(config)
+        assert reopened._state == _disk_state(config)
         assert (
             git(
                 publisher_control,
@@ -2722,8 +2833,19 @@ def test_real_service_remote_interleaving_before_control_commit_blocks(
             == remote_before
         )
         assert isinstance(_disk_state(config).get("delivery"), dict)
+        state = _disk_state(config)
+        assert (state.get("handled_control_head", ""),
+                state.get("handled_todo_fingerprint", "")) == pair
+        for ref in ("refs/heads/main", "refs/heads/devlegate/control"):
+            assert witness.pushes("second", ref) == []
+            assert witness.changes("second", ref) == []
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
+        monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT", raising=False)
+        monkeypatch.delenv("DEVLEGATE_TEST_DELIVERY_WITNESS", raising=False)
+        monkeypatch.delenv("DEVLEGATE_TEST_WAKE_AFTER_READY", raising=False)
+        service.restart()
+        service.wait_ready()
         service.stop()
 
 def test_real_service_divergent_control_histories_stay_blocked(

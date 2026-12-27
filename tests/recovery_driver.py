@@ -32,8 +32,20 @@ def main() -> int:
         def witnessed_integrate(*integrate_args, **integrate_kwargs):
             before = dict(engine._state["delivery"])
             defect = os.environ.get("DEVLEGATE_TEST_DELIVERY_DEFECT")
-            result = (None if defect == "skip-recovery" else
-                      original_integrate(*integrate_args, **integrate_kwargs))
+            try:
+                result = ((engine._state.get("handled_control_head", ""),
+                           engine._state.get("handled_todo_fingerprint", ""))
+                          if defect == "skip-recovery" else
+                          original_integrate(*integrate_args, **integrate_kwargs))
+            except Exception as error:
+                with Path(recovery_witness).open("a") as stream:
+                    stream.write(json.dumps({
+                        "pid": os.getpid(), "error": str(error),
+                    }) + "\n")
+                if (os.environ.get("DEVLEGATE_TEST_CRASH_POINT")
+                        == "integration_unknown_observation"):
+                    crash()
+                raise
             if defect == "redundant-push":
                 # Deliberately issue a successful up-to-date control request.
                 head = engine._git_runtime(
@@ -45,7 +57,8 @@ def main() -> int:
                 )
             with Path(recovery_witness).open("a") as stream:
                 stream.write(json.dumps({
-                    "pid": os.getpid(), "before": before, "done": result,
+                    "pid": os.getpid(), "before": before,
+                    "done": before.get("done_commit"), "processed": result,
                     "after": engine._state.get("delivery"),
                 }) + "\n")
             return result
@@ -88,6 +101,23 @@ def main() -> int:
         if marker is not None:
             marker.write_text(point or "unknown")
         os.kill(os.getpid(), signal.SIGKILL)
+
+    if point == "integration_before_settlement":
+        original_acknowledge = engine._acknowledge_done
+
+        def acknowledge(*ack_args):
+            crash()
+            return original_acknowledge(*ack_args)
+
+        engine._acknowledge_done = acknowledge
+    settlement = os.environ.get("DEVLEGATE_TEST_RECOVERY_SETTLEMENT")
+    if settlement:
+        def settled():
+            # Observe the final recovery save before status or idle can repair it.
+            Path(settlement).write_text(json.dumps(engine._state))
+            crash()
+
+        engine.recovery_publish_ready = settled
 
     original_save = engine._save_state
 

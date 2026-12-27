@@ -142,3 +142,18 @@ is accepted only when re-observation proves the exact `C` was published.
 | remote=R--C--D | Prove first transaction descendant C from R; accept integration and do not rewrite or republish history |
 | remote=R--X--C | Fail closed because parent(C) is not R; no rebase, cherry-pick, or merge |
 | local=C, remote=X, with divergent histories from R | Fail closed; never force push |
+
+Delivery settlement and scheduler observation are distinct. Integration returns
+the explicitly processed `(handled_control_head, handled_todo_fingerprint)` pair;
+normal scheduling and recovery save that pair without resampling the checkout.
+When the clean checkout is exactly the proved DONE commit, acknowledgement saves
+that HEAD and its matching todo fingerprint atomically with delivery completion.
+When the checkout is later, historical acknowledgement preserves the prior
+explicit pair: ancestry does not mark the descendant's todo work processed.
+
+`test_recovered_delivery_processed_control_pair` uses the external second-owner
+Git recorder, kills recovery after its final save but before status/idle refresh,
+and physically reopens SQLite. Its schedules cover exact DONE, an explicitly
+processed descendant, an independently unseen descendant with runnable future
+work, and interruption before acknowledgement. The unknown-control-effect test
+also records the second owner's refusal and absence of product/control pushes.

@@ -57,12 +57,11 @@ class WorkflowRecoveryCapabilities(Protocol):
     def recovery_observe_product_generation(self) -> None: ...
     def recovery_integrate_accepted(
         self, ticket_id: str, code: Any, control: Any
-    ) -> None: ...
+    ) -> tuple[str, str]: ...
     def recovery_sync_control(self) -> tuple[str, str | None]: ...
     def recovery_fetch_product(self) -> bool: ...
     def recovery_code_observation(self) -> Any: ...
     def recovery_control_observation(self) -> Any: ...
-    def recovery_todo_fingerprint(self) -> str: ...
     def recovery_publish_ready(self) -> None: ...
     def recovery_log(self, message: str) -> None: ...
 
@@ -221,19 +220,21 @@ def recover_accepted_integration(owner: WorkflowRecoveryCapabilities) -> int:
     if not isinstance(pending, dict) or not isinstance(pending.get("ticket_id"), str):
         raise WorkflowRecoveryError("invalid accepted integration state")
     ticket_id = pending["ticket_id"]
-    control_head, _ = owner.recovery_sync_control()
+    owner.recovery_sync_control()
     if not owner.recovery_fetch_product():
         raise WorkflowRecoveryError(
             "cannot freshly observe product remote for accepted integration"
         )
     code = owner.recovery_code_observation()
     control = owner.recovery_control_observation()
-    owner.recovery_integrate_accepted(ticket_id, code, control)
+    control_head, todo_fingerprint = owner.recovery_integrate_accepted(
+        ticket_id, code, control,
+    )
     owner.recovery_save_state(
         "idle",
         handled_remote_head=code.remote_head or "",
         handled_control_head=control_head,
-        handled_todo_fingerprint=owner.recovery_todo_fingerprint(),
+        handled_todo_fingerprint=todo_fingerprint,
     )
     owner.recovery_publish_ready()
     owner.recovery_log(f"accepted ticket {ticket_id} integrated")
