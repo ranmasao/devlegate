@@ -1,0 +1,32 @@
+{
+  "code_base_head": "b1e6fd0ac7cc70dfd479eebe4b6bc9d5b760a52f",
+  "conclusion": "completed",
+  "control_head": "6c051eebceafcca77212887e8186f7d9cb5b1abe",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-276/4d926aee68f46c821e4ba7d5c9d71364dc46e57f06787b8a6879e8509ee635be",
+  "execution_id": "007b04da485a4a1d90600086e73afd13",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-276/4d926aee68f46c821e4ba7d5c9d71364dc46e57f06787b8a6879e8509ee635be",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-276/007b04da485a4a1d90600086e73afd13",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-276/007b04da485a4a1d90600086e73afd13.md",
+  "report_sha256": "246f80cd68d3a0c55ca4d8ebef26185f39c5feb57256ba91f03ee82cd7ff163d",
+  "resource_generation": "4d926aee68f46c821e4ba7d5c9d71364dc46e57f06787b8a6879e8509ee635be",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-276",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Source recheck confirmed recovery_workflow.recover_accepted_integration discarded integration\u2019s result and overwrote handled_control_head with the pre-integration sync sample while independently resampling todo. Runtime\u2019s recovery adapter also discarded the result. The revised integration return is the processed (control HEAD, todo fingerprint) pair; both production consumers save it directly. _acknowledge_done retains exact DONE attribution for delivery and cleanup separately from scheduler coordinates. A clean checkout exactly at DONE establishes its matched pair; a later checkout preserves existing explicit scheduler coordinates without treating descendant ancestry as processed-work evidence. No schema changes or additional production Git mutations were introduced.\n\nProof: test_recovered_delivery_processed_control_pair covers normal recovered DONE, explicitly already-processed descendant, independently advanced descendant containing future T-2 work, and process interruption immediately before settlement. It uses RecoveryWitness to record actual second-owner Git requests and remote ref changes, kills recovery after the final save before recovery_publish_ready/status/idle refresh, then constructs a new ServiceEngine and compares physically reopened state with both the recorded settlement and SQLite disk state. Assertions verify delivery completion, exact cycle closure, exact remote product checkpoint and control tip, the expected matched scheduler pair, no redundant second-owner product/control push or ref mutation, and future T-2 eligibility. The unknown-control-effect schedule now records the actual refusal, kills before idle refresh, physically reopens, and verifies preserved delivery and scheduler coordinates with no second-owner pushes. Existing skip-recovery and redundant-push negative controls remain covered and pass.\n\nFinal focused command: ./dev test -q tests/test_cli_topology.py::test_recovered_delivery_processed_control_pair tests/test_cli_topology.py::test_real_service_remote_exact_control_descendant_is_recognized tests/test_cli_topology.py::test_real_service_remote_interleaving_before_control_commit_blocks tests/test_cli_topology.py::test_real_service_accepted_integration_restart_is_idempotent tests/test_ticket_reopening.py tests/test_exact_product_delivery.py\nResult: 62 passed in 388.18s.\nFinal lint command: ./dev lint\nResult: All checks passed! (src, tests, tools).\nFinal cumulative check: check(BASE, WORKTREE)\nResult: status clean, complete true, has_more false, diagnostics empty.\nEarlier iteration exposed test-harness cleanup/action-name issues and a stale skip-recovery negative-control return contract; these were corrected before the final passing run. One earlier broader focused command exceeded its 120-second tool timeout; the final focused command completed with a 600-second timeout.\n\nAll service/worker and Git effects exercised disposable fixtures and inert test workers. Hosted exact-checkpoint CI was not executed or claimed by this worker; publication and independent hosted validation remain orchestration-owned under the core contract.",
+    "summary": "Propagated integration\u2019s explicitly processed control HEAD and matching todo fingerprint through normal scheduling and accepted-integration recovery. Historical DONE acknowledgement preserves the prior processed pair when observing later control history, while exact-DONE settlement records its matched pair atomically. Added externally recorded recovery schedules with physical reopen before refresh and documented the observation contract."
+  },
+  "workspace_head": "0dca7cead08d91f888da4fe21c3bf21b4fd9c90c"
+}
