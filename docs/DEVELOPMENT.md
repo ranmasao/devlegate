@@ -1246,9 +1246,27 @@ The helper re-observes owners before installation but does not hold a global
 lock across operator commands or the package manager. A service that has not
 proved graceful shutdown is never force-stopped by this command.
 
+Every invocation rebuilds and reinstalls, including when source, version and
+installed payload match. This allows deliberate repair of an installed runtime
+or a damaged previous build. The validated package is atomically retained at
+`dist/native-builds/<full-source-revision>/deb-amd64/<package-name>.deb` or
+`dist/native-builds/<full-source-revision>/arch-x86_64/<package-name>.pkg.tar.zst`.
+`--output-dir` replaces the `dist` root for both artifacts and diagnostics.
+Same-revision/target builds replace that package; distinct revisions do not
+collide even when their development version matches. A failed or invalid build
+leaves the previous retained package intact. No existing historical or unrelated
+outputs are automatically removed.
+
 The printed `dist/native-install-*/restart-inventory.jsonl` (or the corresponding
 subdirectory of `--output-dir`) records the original owners, stop and restart
-attempts, and exact validated artifact. On failure, a stopped persistent service
+attempts, exact validated artifact and retained destination. Stop logs, build logs
+and stage reports remain with this per-invocation journal. Installation uses the
+exact validated private staging package, independent of later publications.
+Temporary package outputs are removed after ordinary success or failure; they
+are preserved at the journal's `build-output-preserved` location when installation
+effects are uncertain, including interruption while the package manager may still
+be using the staged package. Diagnostics alone do not retain another package copy.
+On failure, a stopped persistent service
 is restored only when its stop and a known-good installed executable can be
 proved. If the update is interrupted, first check whether the native manager
 finished and verify or repair the installed package. Then check each recorded

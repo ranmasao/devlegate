@@ -10,6 +10,7 @@ import os
 import platform
 import pwd
 import shlex
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -559,6 +560,27 @@ class Candidate:
             for name, (sha, mode) in self.files.items()
         )
 
+    def publish(self, directory: Path) -> Path:
+        """Replace retained bytes only after a same-filesystem copy is verified.
+
+        Installation still uses the private staging path, so another invocation's
+        publication cannot change the package passed to the native manager.
+        """
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / self.path.name
+        with tempfile.NamedTemporaryFile(
+            dir=directory, prefix=".pending-", delete=False,
+        ) as stream:
+            pending = Path(stream.name)
+        try:
+            shutil.copy2(self.path, pending)
+            if digest(pending) != self.sha256:
+                raise UpdateError("validated artifact changed before publication")
+            os.replace(pending, destination)
+        finally:
+            pending.unlink(missing_ok=True)
+        return destination
+
 
 class Journal:
     def __init__(self, directory: Path) -> None:
@@ -788,6 +810,35 @@ def native_install(args, *, preflight, build) -> int:
         acknowledged=[asdict(host) for host in acknowledged],
     )
     print(f"Restart inventory and diagnostics: {journal.path}", flush=True)
+    staging = Path(tempfile.mkdtemp(prefix=".build-", dir=directory))
+    retained = output / "native-builds" / source.commit / (
+        "deb-amd64" if before.kind == "deb" else "arch-x86_64"
+    )
+    preserve = True
+    try:
+        result, preserve = _rebuild_install(
+            args, preflight, build, source, before, projects, active,
+            acknowledged, directory, journal, staging, retained,
+        )
+        return result
+    finally:
+        # The builder's output consists of native packages plus logs and stage
+        # reports. Retain the latter with this invocation, even after failure.
+        for path in staging.iterdir():
+            if path.suffix in {".log", ".json"} and path.is_file():
+                path.replace(directory / path.name)
+        if preserve:
+            journal.write("build-output-preserved", directory=staging)
+        else:
+            shutil.rmtree(staging)
+
+
+def _rebuild_install(
+    args, preflight, build, source, before, projects, active,
+    acknowledged, directory, journal, staging, retained,
+) -> tuple[int, bool]:
+    """Return exit status and whether uncertain effects need staging preserved."""
+    executable = before.executable
     clients = {}
     candidate = None
     install_pending = False
@@ -820,13 +871,16 @@ def native_install(args, *, preflight, build) -> int:
                 errors.append(f"{service.alias}: {error}")
         if errors:
             raise UpdateError("cannot request all stops: " + "; ".join(errors))
-        args.output_dir = directory
+        args.output_dir = staging
         if (
             build(args, expected_source=source, native_result=capture)
             or candidate is None
         ):
             raise UpdateError("build did not return a validated native artifact")
         journal.write("validated", **asdict(candidate))
+        destination = candidate.publish(retained)
+        journal.write("published", path=destination, sha256=candidate.sha256)
+        print(f"Retained native package: {destination}", flush=True)
         proofs = drain(active, clients, executable, journal)
         while True:
             current = exceptions(executable, set())
@@ -902,7 +956,7 @@ def native_install(args, *, preflight, build) -> int:
                 "payload, then inspect the recorded projects and restore only stopped "
                 "services."
             )
-            return 130 if interrupted else 1
+            return (130 if interrupted else 1), True
     try:
         restored = restore(active, clients, executable, journal)
     except KeyboardInterrupt:
@@ -911,7 +965,7 @@ def native_install(args, *, preflight, build) -> int:
             "Restoration interrupted; check readiness before restarting: "
             f"{journal.path}"
         )
-        return 130
+        return 130, False
     for host in sorted(acknowledged, key=lambda host: host.identity.pid):
         print(f"Left untouched: {_description(host)}")
-    return 130 if interrupted else int(failure or not restored)
+    return (130 if interrupted else int(failure or not restored)), False

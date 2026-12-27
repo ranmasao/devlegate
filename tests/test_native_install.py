@@ -63,6 +63,8 @@ def host(tmp_path, monkeypatch):
         invalid=False,
         external=set(),
         build_error=None,
+        build_result=0,
+        corrupt_build=False,
         install_effect="updated",
         restart_errors=set(),
         on_install=None,
@@ -160,6 +162,7 @@ def host(tmp_path, monkeypatch):
 
     def request_stop(service, binary, diagnostics):
         assert binary == root / update.LAYOUT.executable
+        diagnostics.write_text(f"stop {service.alias}\n")
         state.events.append(("stop", service.target.alias))
         state.issued.add(service.target.alias)
         client = Client()
@@ -174,19 +177,29 @@ def host(tmp_path, monkeypatch):
         return None
 
     def build(args, *, expected_source, native_result):
-        assert expected_source.commit == "reviewed-source"
+        assert expected_source.commit == state.project.commit
         assert state.issued == {
             key for key, value in state.projects.items() if value.host
         }
-        assert not any(event[0] == "proof" for event in state.events)
+        assert not any(
+            event[0] == "proof" for event in state.events[state.invocation_start:]
+        )
         state.events.append(("build", args.target))
-        if state.build_error:
-            raise state.build_error
+        (args.output_dir / f"devlegate-{args.target}-build.log").write_text(
+            "build diagnostics",
+        )
+        (args.output_dir / f"devlegate-{args.target}-standalone-build.json").write_text(
+            json.dumps({"source_commit": expected_source.commit}),
+        )
         state.artifact = args.output_dir / f"exact.{args.target}"
         state.artifact.write_bytes(b"validated package")
+        if state.build_error:
+            raise state.build_error
         binary = write_payload(tmp_path / "validated", state.kind, b"new payload")
         native_result(state.artifact, binary)
-        return 0
+        if state.corrupt_build:
+            state.artifact.write_bytes(b"corrupt after validation")
+        return state.build_result
 
     def run(command, **kwargs):
         if command[0] == sys.executable:
@@ -233,10 +246,11 @@ def host(tmp_path, monkeypatch):
     )
     state.add = add
     state.observe_service = observe_service
-    state.project = graph.Source(tmp_path, "reviewed-source", "0.5.8", sys.executable)
+    state.project = graph.Source(tmp_path, "a" * 40, "0.5.8", sys.executable)
     state.output = tmp_path / "out"
 
     def invoke(*, preflight=lambda _args: state.project, extra=()):
+        state.invocation_start = len(state.events)
         args = graph.parser().parse_args(
             ["native-install", "--output-dir", str(state.output), *extra]
         )
@@ -262,6 +276,118 @@ def test_same_version_reinstall_uses_database_owner_and_exact_artifact(host, kin
     first, last = journal(host)[0], journal(host)[-1]
     assert first["installed"]["version"] == last["installed"]["version"]
     assert first["installed"]["sha256"] != last["installed"]["sha256"]
+
+
+def retained_packages(host):
+    return sorted((host.output / "native-builds").glob("*/*/*"))
+
+
+@pytest.mark.parametrize("kind", ["deb", "arch"])
+@pytest.mark.parametrize("active", [False, True])
+def test_repeated_rebuild_repairs_artifact_and_runtime_without_duplicate_packages(
+    host, kind, active,
+):
+    host.kind = kind
+    host.owners = {kind: "devlegate"}
+    write_payload(host.root, kind, b"old payload")
+    host.add("stopped")
+    if active:
+        host.add("running", "internal")
+        host.stopped.add("running")
+    assert host.invoke() == 0
+    (retained,) = retained_packages(host)
+    retained.write_bytes(b"damaged artifact")
+    # A self-consistent installed payload can still need deliberate repair.
+    write_payload(host.root, kind, b"damaged runtime")
+    host.issued.clear()
+    assert host.invoke() == 0
+    assert retained_packages(host) == [retained]
+    assert retained.read_bytes() == b"validated package"
+    assert (host.root / update.LAYOUT.executable).read_bytes() == b"\x7fELFnew payload"
+    assert [event[0] for event in host.events].count("build") == 2
+    assert [event[0] for event in host.events].count("install") == 2
+    assert [event[0] for event in host.events].count("restart") == (2 if active else 0)
+    journals = sorted(host.output.glob("native-install-*/restart-inventory.jsonl"))
+    assert len(journals) == 2
+    for path in journals:
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        published = next(row for row in rows if row["event"] == "published")
+        assert published["path"] == str(retained)
+        assert "installed-verified" in {row["event"] for row in rows}
+        log = path.parent / f"devlegate-{kind}-build.log"
+        assert log.read_text() == "build diagnostics"
+        report = path.parent / f"devlegate-{kind}-standalone-build.json"
+        assert json.loads(report.read_text()) == {"source_commit": host.project.commit}
+        stops = [row for row in rows if row["event"] == "stop-attempt"]
+        assert len(stops) == int(active)
+        for row in stops:
+            assert row["project"] == "@running"
+            diagnostics = Path(row["diagnostics"])
+            assert diagnostics.parent == path.parent
+            assert diagnostics.read_text() == "stop @running\n"
+        assert not list(path.parent.glob(".build-*"))
+        assert not any(p.suffix in {".deb", ".arch"} for p in path.parent.rglob("*"))
+
+
+def test_destinations_distinguish_exact_revision_target_and_output_root(host):
+    write_payload(host.root, "deb", b"old payload")
+    assert host.invoke() == 0
+    (first,) = retained_packages(host)
+    host.project = replace(host.project, commit="a" * 39 + "b")
+    assert host.invoke() == 0
+    assert len(retained_packages(host)) == 2
+    assert first.read_bytes() == b"validated package"
+    host.kind = "arch"
+    host.owners = {"arch": "devlegate"}
+    write_payload(host.root, "arch", b"old payload")
+    assert host.invoke() == 0
+    assert len(retained_packages(host)) == 3
+    old_output = host.output
+    host.output = host.output.parent / "chosen-output"
+    assert host.invoke() == 0
+    (chosen,) = retained_packages(host)
+    assert chosen.relative_to(host.output).parts == (
+        "native-builds", host.project.commit, "arch-x86_64", "exact.arch",
+    )
+    assert len(list(old_output.glob("native-builds/*/*/*"))) == 3
+
+
+@pytest.mark.parametrize("kind", ["deb", "arch"])
+@pytest.mark.parametrize("failure", ["exception", "nonzero", "changed", "publication"])
+def test_failed_rebuild_preserves_previous_artifact_and_restores_services(
+    host, kind, failure, monkeypatch,
+):
+    host.kind = kind
+    host.owners = {kind: "devlegate"}
+    write_payload(host.root, kind, b"old payload")
+    host.add("running", "internal")
+    host.stopped.add("running")
+    assert host.invoke() == 0
+    (retained,) = retained_packages(host)
+    original = retained.read_bytes()
+    host.issued.clear()
+    if failure == "exception":
+        host.build_error = RuntimeError("failed build")
+    elif failure == "nonzero":
+        host.build_result = 1
+    elif failure == "changed":
+        host.corrupt_build = True
+    else:
+        replace_file = os.replace
+
+        def fail_publication(src, dst):
+            if dst == retained:
+                raise OSError("publication failed")
+            return replace_file(src, dst)
+
+        monkeypatch.setattr(update.os, "replace", fail_publication)
+    assert host.invoke() == 1
+    assert retained_packages(host) == [retained]
+    assert retained.read_bytes() == original
+    assert [event[0] for event in host.events].count("install") == 1
+    assert host.events[-1] == ("restart", "running", "internal")
+    assert not list(host.output.glob("native-install-*/.build-*"))
+    assert not list(host.output.glob("native-builds/*/*/.pending-*"))
 
 
 def test_install_exit_zero_cannot_substitute_for_payload_verification(host):
@@ -480,6 +606,15 @@ def test_failure_recovers_only_known_stopped_persistent_owners(
         failure in {"old", "partial", "install-interrupted", "restart"}
     )
     assert journal(host)[0]["event"] == "preflight"
+    if failure in {"partial", "install-interrupted"}:
+        preserved = next(
+            row for row in journal(host)
+            if row["event"] == "build-output-preserved"
+        )
+        assert host.artifact.parent == Path(preserved["directory"])
+        assert host.artifact.read_bytes() == b"validated package"
+    else:
+        assert not list(host.output.glob("native-install-*/.build-*"))
 
 
 @pytest.mark.parametrize("response", ["no", "", None, "yes"])
