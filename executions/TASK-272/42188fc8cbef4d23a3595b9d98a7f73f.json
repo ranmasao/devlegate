@@ -1,0 +1,32 @@
+{
+  "code_base_head": "ced0af25a9ba43ab0cc4219a274c56364a58fccc",
+  "conclusion": "completed",
+  "control_head": "cdad28421a90bc1f041246a7d367e1dacda9f4a1",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-272/9e4ce74cad9609b106cd8a0c8e97eada022fcad535256a0deb94757b55c3c37b",
+  "execution_id": "42188fc8cbef4d23a3595b9d98a7f73f",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-272/9e4ce74cad9609b106cd8a0c8e97eada022fcad535256a0deb94757b55c3c37b",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-272/42188fc8cbef4d23a3595b9d98a7f73f",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-272/42188fc8cbef4d23a3595b9d98a7f73f.md",
+  "report_sha256": "9b2aabbf883300f03613ff56a0da642464e29147d3af4ae72f24ad60d7a2e650",
+  "resource_generation": "9e4ce74cad9609b106cd8a0c8e97eada022fcad535256a0deb94757b55c3c37b",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-272",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Source recheck confirmed both assigned deficiencies: the candidate test restored push_refs before constructing the replacement owner, so its list counted only first-owner requests; the topology test waited on a DONE path already created before the crash. Changes are confined to tests/test_candidate_owner.py, tests/test_cli_topology.py, tests/recovery_driver.py and new tests/recovery_witness.py; no product changes.\n\nWitness/proof boundaries: Git Trace2 records command requests and exit results independently of a disposable bare repository's post-receive old/new/ref facts. Recording is installed before both tested owners and separated by first/second/publisher roles. Successful up-to-date pushes are recorded as requests with exit code 0 but produce no post-receive mutation. Candidate tests reopen Devlegate and its runtime store, retain the exact execution binding, refuse replacement workers, and require second-owner review publication, exact report/checkpoint, confirmation and exact remote ref/OID. Intent recovery requires exactly one second-owner creation request; remote/confirmed cuts require none. Native creation belongs to exactly the appropriate owner. Topology tests bind first-owner DONE to the accepted control predecessor, bind the independent publisher's descendant directly to that DONE, and require a different ready service PID to return from actual accepted-delivery recovery with the exact execution and original DONE, cleared durable delivery and closed cycle. Final remote product/control OIDs and first/publisher native effects are checked; second-owner product/control requests and mutations must be absent.\n\nNegative controls are executable parametrizations whose oracle assertions are required to raise with specific messages (unexpected success fails pytest): all three candidate cuts reject skipped second-owner recovery with 'second owner did not publish review' and redundant successful no-op candidate pushes with 'second-owner candidate requests'. The real-service topology rejects suppression of _integrate_accepted with 'second owner did not settle delivery' despite the preserved first DONE file, and rejects an injected successful no-op control push with 'second-owner control requests'. Separate assertions establish that redundant pushes actually succeeded and did not add native mutations.\n\nFinal focused command: ./dev test -q tests/test_candidate_owner.py::test_owner_restart_observes_candidate_without_repeating_creation tests/test_cli_topology.py::test_real_service_remote_exact_control_descendant_is_recognized \u2014 12 passed in 56.49s (4 normal recovery cases and 8 expected-falsification controls). Earlier iteration of the same focused command also passed 12 cases; final run includes tightened attribution assertions. ./dev lint \u2014 All checks passed across src, tests and tools after fixing initial import-order/line-length findings. Change Explorer check(BASE, WORKTREE) \u2014 clean, complete=true, has_more=false, no diagnostics; covers all four cumulative changed files including the new witness. All effects used disposable local repositories and inert test workers; no provider requests or operator resources were used. Scope is these two recovery proof boundaries, not a broader recovery-suite claim.",
+    "summary": "Replaced the candidate-restart spy and descendant-file wait with cross-owner Git request/native-mutation witnesses and explicit reopened-owner recovery assertions. Added skipped-recovery and redundant-successful-push negative controls across the affected cases, with exact candidate, product, DONE and descendant attribution."
+  },
+  "workspace_head": "1346f1308e810a2900c32860abfc5d8ce8ac8a8a"
+}
