@@ -1243,6 +1243,79 @@ package database's ownership of `/usr/bin/devlegate`, even if a venv shadows
 that path. It requires a supported installed native package and `sudo` for
 the package manager alone. It does not accept `--ticket`.
 
+Inspect the fleet first, using the helper in the **exact target checkout**:
+
+```sh
+./dev package native-install --plan
+./dev package native-install --plan --leave-offline dormant-project
+```
+
+Plan mode prints one JSON diagnostic per registration, followed by every blocker,
+and exits nonzero when admission is refused. It does not build, install, stop,
+start, initialize runtime state, create registry/runtime locks, or repair state.
+It also works with a dirty checkout and without the build toolchain or `sudo`.
+It still requires an identifiable supported installed native payload. Temporary
+private copies of SQLite and its WAL are used for schema inspection so reading
+does not create or alter the project's WAL index. A changing copy is unprovable;
+retry after settling activity. This observation is neither a backup nor a
+retirement proof. A matching schema number must additionally pass the current
+runtime's schema validator. Equal display versions do not establish compatibility.
+Health observation uses the selected locator and an existing noncreating lock
+probe, validates ping protocol/identity, and refuses changed configuration or lock
+identity. A disappearing lock never causes the observer to recreate it.
+
+Each row names the alias, repository, database, observed and required schema,
+reader and phase, point-in-time owner presence, manager observation, planned
+disposition and next action. Unknown paths or schemas are reported as unknown,
+not omitted. Manager candidates observed without matching persisted authority are
+explicitly unmatched diagnostics. Missing IPC or an absent lock/database is not
+proof of worker retirement, settled external effects, or an idle exact manager.
+Compatible state is read with the target checkout's current validator and
+supervision reader; lifecycle requests use the exact installed native executable.
+No target reader decodes incompatible payloads. Complete fleet admission occurs
+before automatic stops, build, and package replacement; one bad registration
+does not conceal the others or cause their owners to be stopped.
+
+`--leave-offline ALIAS` is a repeatable, exact per-registration request, not an
+ignore/force switch. Unknown aliases, `@ALIAS` spelling, and requests for a
+target-compatible project are refused. **The existing installed CLI interfaces
+cannot supply a comprehensive read-only proof of an incompatible stopped
+project's lifecycle, worker launch/containment and external-effect settlement.**
+Consequently this helper currently refuses that request with the missing proof
+and a bounded manual alternative. It does not interpret legacy state, use a
+successful `service status`/missing IPC as retirement proof, remove a registration,
+or change the old database/WAL, pending workflow, refs or WIP. An absent database
+is separately reported as stopped/uninitialized but remains blocked when these
+independent obligations and exact manager authority cannot be excluded. Corrupt,
+partial, inaccessible, foreign or uncertain state cannot be acknowledged away.
+
+For a cross-schema deployment:
+
+1. Inspect all plan rows. With each project's exact admitting installation,
+   settle outstanding lifecycle, launch, containment and external effects and
+   gracefully stop any live owner. Require the independent retirement, lock,
+   identity and exact manager/no-job proofs described above. A source-incompatible
+   live or uncertain owner is never automatically stopped by native-install.
+2. Preserve SQLite/WAL, WIP and immutable evidence; take a consistent SQLite
+   backup. Only if separately authorized, externally prepare selected database
+   state and validate it against the exact target declarations. The installer
+   provides no converter, migration utility or authorization for that work.
+3. Re-run the plan. A compatible externally prepared database is eligible for
+   current-reader observation; an originally stopped project stays stopped.
+   If old-reader proof cannot be obtained through supported interfaces, use the
+   separate `./dev package arch` or `./dev package deb` build, which is independent
+   of registered runtime state. Install its validated exact artifact using the
+   native manager **only after independently establishing the verified quiescent
+   fleet boundary**, deliberately retaining incompatible registrations offline.
+   This is a separate operator-controlled installation, not an installer bypass
+   flag or permission to infer settlement from workflow/resource counts.
+4. Verify installed CLI/daemon artifact identity. Start only intended compatible
+   projects with their existing hosting command. Require a fresh ready `ping`
+   instance under the expected owner lock and, for systemd, the exact active
+   loaded unit/main process with no job. Check the intended project's status and
+   retained evidence before resuming scheduling. Never start incompatible or
+   unverified state with the replacement runtime.
+
 The helper records running registered services, requests graceful stops, and
 builds and validates the matching package while the services drain. It checks
 shutdown before running the installer, verifies the installed payload even for
@@ -1258,6 +1331,20 @@ package operations during the update, including while the installer prompts.
 The helper re-observes owners before installation but does not hold a global
 lock across operator commands or the package manager. A service that has not
 proved graceful shutdown is never force-stopped by this command.
+These are repeated point-in-time observations, not cross-process atomicity.
+Registry and owner identity, compatible disposition and manager/job observations
+are checked at the existing pre-effect boundaries, including immediately before
+replacement. Before each restoration the helper revalidates target compatibility,
+the exact known-good installed package and the installed CLI's guarded stopped
+status, then rechecks registry, database and retirement. A changed or mismatched
+reader/state stays offline. A successful old-package restoration after a failed
+install must satisfy these same checks; package-manager success alone is not proof.
+The installed-reader command is `status --json`. A complete stopped status with
+no service failure may return 1 for a scheduler `blocked` plan (for example,
+retained WIP while workflow awaits review); that semantic result does not prevent
+restoration. Parser/transport errors, malformed or incomplete output, service
+failure diagnostics and uncertain state refuse restoration. Exit 1 alone is
+never accepted as evidence, and status exit semantics are unchanged.
 
 Every invocation rebuilds and reinstalls, including when source, version and
 installed payload match. This allows deliberate repair of an installed runtime
@@ -1275,6 +1362,9 @@ subdirectory of `--output-dir`) records the original owners, stop and restart
 attempts, exact validated artifact and retained destination. Stop logs, build logs
 and stage reports remain with this per-invocation journal. Installation uses the
 exact validated private staging package, independent of later publications.
+Its preflight event also retains every project's planned disposition and bounded
+compatibility/authority observations, including originally stopped projects.
+Plan mode only prints those observations; it creates no restart inventory.
 Temporary package outputs are removed after ordinary success or failure; they
 are preserved at the journal's `build-output-preserved` location when installation
 effects are uncertain, including interruption while the package manager may still

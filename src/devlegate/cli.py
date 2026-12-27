@@ -1165,9 +1165,10 @@ def _supervision_store(target: ProjectTarget) -> SQLiteRuntimeStore:
 
 
 def _systemd_authority_established(
-    target: ProjectTarget, supervisor: SystemdSupervisor | None = None
+    target: ProjectTarget, supervisor: SystemdSupervisor | None = None, *,
+    store: SQLiteRuntimeStore | None = None,
 ) -> tuple[SQLiteRuntimeStore, bool]:
-    store = _supervision_store(target)
+    store = store or _supervision_store(target)
     try:
         authority = store.supervision_authority()
     except RuntimeStoreError as error:

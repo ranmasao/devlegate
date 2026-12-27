@@ -125,9 +125,10 @@ def _atomic_write(path: Path, content: str) -> None:
 class ProjectRegistry:
     """Read and mutate the registry under a stable sibling lock file."""
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, *, read_only: bool = False) -> None:
         self.path = path or registry_path()
         self.lock_path = self.path.with_name(f"{self.path.name}.lock")
+        self.read_only = read_only
 
     def projects(self) -> dict[str, str]:
         with self._lock(False):
@@ -243,8 +244,18 @@ class _LockContext:
         self.handle = None
 
     def __enter__(self):
-        self.registry.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        self.handle = self.registry.lock_path.open("a+")
+        if self.registry.read_only:
+            if self.exclusive:
+                raise ProjectRegistryError("read-only registry cannot be changed")
+            try:
+                self.handle = self.registry.lock_path.open("rb")
+            except FileNotFoundError:
+                # Advisory readers may inspect a never-initialized registry.
+                # They grant no mutation admission and create no lock file.
+                return None
+        else:
+            self.registry.lock_path.parent.mkdir(parents=True, exist_ok=True)
+            self.handle = self.registry.lock_path.open("a+")
         fcntl.flock(
             self.handle.fileno(),
             fcntl.LOCK_EX if self.exclusive else fcntl.LOCK_SH,
@@ -252,7 +263,8 @@ class _LockContext:
         return self.handle
 
     def __exit__(self, _type, _value, _traceback):
-        assert self.handle is not None
+        if self.handle is None:
+            return
         fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
         self.handle.close()
 

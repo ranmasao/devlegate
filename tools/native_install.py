@@ -5,18 +5,21 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import platform
 import pwd
 import shlex
 import shutil
+import sqlite3
 import stat
 import subprocess
 import tempfile
 import time
 from argparse import Namespace
-from dataclasses import asdict, dataclass
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from devlegate.cli import (
@@ -25,10 +28,17 @@ from devlegate.cli import (
     _start_background,
     _systemd_authority_established,
 )
+from devlegate.ipc_client import IPCClientError, request
 from devlegate.launcher import LaunchCommand
 from devlegate.lifecycle_receipt import read as read_receipt
-from devlegate.project_registry import ProjectRegistry, ProjectTarget
+from devlegate.project_registry import (
+    ProjectRegistry,
+    ProjectRegistryError,
+    ProjectTarget,
+)
+from devlegate.runtime_locator import RuntimeLocator
 from devlegate.runtime_state_validation import DevlegateError
+from devlegate.runtime_store import RuntimeStoreError, SQLiteRuntimeStore
 from devlegate.systemd_supervisor import SystemdSupervisor, unit_path
 
 if __package__:
@@ -45,11 +55,183 @@ class UpdateError(RuntimeError):
     pass
 
 
+class AbsentDatabase(UpdateError):
+    pass
+
+
 SYSTEM_BIN = Path("/usr/bin")
 ROOT = Path("/")
 PROC = Path("/proc")
 LAYOUT = PayloadLayout()
 DRAIN_TIMEOUT = 600
+
+
+@contextmanager
+def database_snapshot(target: ProjectTarget):
+    """Inspect private copies, including WAL, without creating source SHM files.
+
+    A changing source is unprovable, not a licence to ignore WAL. This is an
+    advisory schema observation, never a backup or operational retirement proof.
+    """
+    path = SQLiteRuntimeStore(
+        target.locator.state_dir, target.locator.state_key,
+    ).path
+    with tempfile.TemporaryDirectory(prefix="devlegate-schema-") as temporary:
+        directory = Path(temporary)
+        paths = (path, Path(f"{path}-wal"))
+
+        def identities():
+            result = []
+            for item in paths:
+                try:
+                    info = item.lstat()
+                except FileNotFoundError:
+                    result.append(None)
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    raise UpdateError("database or WAL is not a regular file")
+                result.append((info.st_dev, info.st_ino, info.st_size,
+                               info.st_mtime_ns, info.st_ctime_ns))
+            return result
+
+        before = identities()
+        if before[0] is None:
+            if before[1] is not None:
+                raise UpdateError("WAL exists without a database")
+            raise AbsentDatabase(str(path))
+        for item, identity in zip(paths, before, strict=True):
+            if identity is not None:
+                shutil.copyfile(item, directory / item.name)
+        if identities() != before:
+            raise UpdateError("database/WAL changed during schema observation; retry")
+        yield SQLiteRuntimeStore(directory, target.locator.state_key)
+
+
+@dataclass(frozen=True)
+class Compatibility:
+    state: str
+    observed: int | None
+    required: int = SQLiteRuntimeStore.schema_version
+    detail: str = ""
+
+
+def compatibility(target: ProjectTarget) -> Compatibility:
+    observed = None
+    try:
+        with database_snapshot(target) as store:
+            with sqlite3.connect(f"{store.path.as_uri()}?mode=ro", uri=True) as db:
+                observed = db.execute("PRAGMA user_version").fetchone()[0]
+                if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    return Compatibility(
+                        "corrupt", observed, detail="SQLite quick_check failed",
+                    )
+                if observed == 0:
+                    return Compatibility("partially-initialized", observed,
+                                         detail="no admitted runtime schema")
+                if observed != SQLiteRuntimeStore.schema_version:
+                    return Compatibility(
+                        "incompatible", observed,
+                        detail="schema differs; payload not interpreted",
+                    )
+                try:
+                    SQLiteRuntimeStore._validate_schema(db)
+                except RuntimeStoreError as error:
+                    return Compatibility(
+                        "partially-initialized", observed, detail=str(error),
+                    )
+                return Compatibility("target-compatible", observed)
+    except AbsentDatabase:
+        return Compatibility("absent", None, detail="database or parent is absent")
+    except PermissionError:
+        return Compatibility(
+            "inaccessible", observed, detail="database/WAL access denied",
+        )
+    except sqlite3.DatabaseError as error:
+        code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        if code in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}:
+            return Compatibility(
+                "corrupt", observed, detail="invalid SQLite database/WAL",
+            )
+        return Compatibility(
+            "unprovable", observed, detail="SQLite snapshot could not be validated",
+        )
+    except (OSError, UpdateError):
+        return Compatibility(
+            "unprovable", observed,
+            detail="database/WAL identity or snapshot uncertain",
+        )
+
+
+def authority_present(target: ProjectTarget) -> bool:
+    """Point-in-time presence probe without creating a runtime directory/lock."""
+    try:
+        handle = target.locator.lock_path.open("rb")
+    except FileNotFoundError:
+        return False
+    with handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    return False
+
+
+def observed_health(target: ProjectTarget) -> dict[str, object] | None:
+    """Probe only the selected existing authority, without initializing locks."""
+    locator = target.locator
+
+    def identity():
+        if RuntimeLocator.from_env(target.env_file) != locator:
+            raise UpdateError(
+                f"@{target.alias}: runtime locator changed during health observation",
+            )
+        try:
+            info = locator.lock_path.stat()
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino
+
+    before = identity()
+    present = authority_present(target)
+    if identity() != before:
+        raise UpdateError(
+            f"@{target.alias}: runtime lock changed during health observation",
+        )
+    if not present:
+        return None
+    if before is None:
+        raise UpdateError(f"@{target.alias}: runtime lock identity is uncertain")
+    try:
+        response = request(locator.socket_path, "ping")
+    except IPCClientError as error:
+        raise UpdateError(
+            "service authority exists but its IPC endpoint is unavailable",
+        ) from error
+    if not authority_present(target) or identity() != before:
+        raise UpdateError(
+            f"@{target.alias}: runtime authority changed during health observation",
+        )
+    if response.get("service") != "devlegate" or response.get("protocol_version") != 1:
+        raise UpdateError("service authority exists but its IPC health is invalid")
+    return response
+
+
+def manager_candidate(target: ProjectTarget, executable: Path) -> str:
+    """Independent manager diagnostics; never substitutes for persisted authority."""
+    try:
+        supervisor = SystemdSupervisor(launcher=LaunchCommand.executable(executable))
+        candidate = supervisor.managed_unit_for(target.locator)
+        path = candidate or unit_path(target.locator, supervisor.unit_directory)
+        state = supervisor.observe_unit(path.name)
+        return "unmatched candidate (not authority): " + json.dumps({
+            key: state[key] for key in (
+                "LoadState", "ActiveState", "MainPID", "Job", "FragmentPath",
+                "NeedDaemonReload", "DropInPaths",
+            )
+        }, sort_keys=True)
+    except Exception:
+        return "unproven: manager candidate/loaded identity unavailable"
 
 
 def _run_query(tool: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -356,19 +538,28 @@ class Unit:
 
 def observe_unit(target: ProjectTarget, executable: Path) -> Unit | None:
     supervisor = SystemdSupervisor(launcher=LaunchCommand.executable(executable))
-    store, established = _systemd_authority_established(target, supervisor)
+    with database_snapshot(target) as snapshot:
+        store, established = _systemd_authority_established(
+            target, supervisor, store=snapshot,
+        )
+        # Materialize only the validated current authority while the copy exists.
+        authority = store.supervision_authority()
+        name = _known_systemd_name(target, supervisor, store) if established else None
     if not established:
         return None
-    name = _known_systemd_name(target, supervisor, store)
     if name is None or not supervisor.inspect(
         target.locator,
         env_file=target.env_file,
         name=name,
-        allow_legacy=store.supervision_authority() is not None,
+        allow_legacy=authority is not None,
     ):
         raise UpdateError(f"@{target.alias}: cannot verify managed unit {name}")
     path = unit_path(target.locator, supervisor.unit_directory, name=name)
     state = supervisor.observe_unit(name)
+    if state["Job"] not in {"", "0"}:
+        raise UpdateError(
+            f"@{target.alias}: managed unit {name} has a pending manager job",
+        )
     pid = int(state["MainPID"])
     idle = (
         state["ActiveState"] in {"inactive", "failed"}
@@ -422,7 +613,7 @@ class Service:
 
 def observe(target: ProjectTarget, executable: Path) -> Service:
     unit = observe_unit(target, executable)
-    health = _healthy_service(target.env_file)
+    health = observed_health(target)
     if health is None:
         if unit is not None and not unit.idle:
             raise UpdateError(
@@ -473,17 +664,166 @@ def observe(target: ProjectTarget, executable: Path) -> Service:
     return Service(target, unit, host, instance)
 
 
-def inventory(executable: Path) -> dict[str, Service]:
-    registry = ProjectRegistry()
-    result = {}
+@dataclass(frozen=True)
+class ProjectPlan:
+    alias: str
+    repository: str | None
+    database: str | None
+    compatibility: Compatibility
+    reader: str
+    phase: str
+    authority: str
+    manager: str
+    disposition: str
+    next_action: str
+    service: Service | None = None
+
+
+@dataclass
+class FleetPlan:
+    projects: list[ProjectPlan]
+    blockers: list[str]
+    registrations: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def services(self) -> dict[str, Service]:
+        return {p.alias: p.service for p in self.projects if p.service is not None}
+
+    def display(self) -> None:
+        for project in self.projects:
+            value = asdict(project)
+            value.pop("service")
+            print(json.dumps(value, sort_keys=True))
+        for blocker in self.blockers:
+            print(f"Blocker: {blocker}")
+
+    def require_admitted(self) -> None:
+        if self.blockers:
+            raise UpdateError("fleet preflight refused: " + "; ".join(self.blockers))
+
+
+def fleet_preflight(executable: Path, leave_offline=()) -> FleetPlan:
+    registry = ProjectRegistry(read_only=True)
+    registrations = registry.projects()
+    requested = set(leave_offline)
+    result = FleetPlan([], [], registrations)
+    for alias in sorted(requested - registrations.keys()):
+        result.blockers.append(
+            f"--leave-offline {alias}: unknown registered alias (use bare ALIAS)",
+        )
     keys = set()
-    for alias in sorted(registry.projects()):
-        target = registry.target_for_alias(alias)
-        if target.locator.state_key in keys:
-            raise UpdateError(f"@{alias}: ambiguous registered project identity")
-        keys.add(target.locator.state_key)
-        result[alias] = observe(target, executable)
+    for alias in sorted(registrations):
+        target = None
+        service = None
+        state = Compatibility("unprovable", None)
+        reader = "none (no matched operational reader)"
+        phase = "registration"
+        authority = manager = "unproven"
+        disposition = "blocked"
+        action = "restore exact registered configuration and re-run --plan"
+        try:
+            target = registry.target_for_alias(alias)
+            phase = "compatibility inventory"
+            state = compatibility(target)
+            authority = (
+                "present" if authority_present(target)
+                else "absent (point-in-time only)"
+            )
+            if state.state != "target-compatible":
+                manager = manager_candidate(target, executable)
+            if target.locator.state_key in keys:
+                raise UpdateError("ambiguous registered project identity")
+            keys.add(target.locator.state_key)
+            if state.state == "target-compatible":
+                reader = (
+                    f"current checkout schema {state.required}; "
+                    f"native lifecycle {executable}"
+                )
+                phase = "current-reader operational observation"
+                service = observe(target, executable)
+                manager = "no registered unit" if service.unit is None else (
+                    f"{service.unit.name}: "
+                    f"{'idle/no job' if service.unit.idle else 'live'}; "
+                    f"sha256={service.unit.sha256}; MainPID={service.unit.pid}"
+                )
+                if alias in requested:
+                    raise UpdateError(
+                        "--leave-offline is inapplicable to a "
+                        "target-compatible project",
+                    )
+                disposition = "stop-and-restore" if service.restorable else (
+                    "stop-attached/manual-relaunch" if service.host
+                    else "remain-stopped"
+                )
+                action = (
+                    "retain graceful stop and exact package/ready-instance proofs"
+                    if service.host
+                    else "keep stopped; installation does not start this project"
+                )
+            elif state.state == "incompatible":
+                phase = "matched-reader retirement admission"
+                action = (
+                    f"settle/stop with admitting runtime {executable}; "
+                    "preserve DB/WAL and WIP; externally prepare authorized target "
+                    "state, or separately build/install at "
+                    "a verified quiescent fleet boundary (see docs/DEVELOPMENT.md)"
+                )
+                choice = (
+                    "requested leave-offline" if alias in requested
+                    else "requires explicit offline disposition or external preparation"
+                )
+                raise UpdateError(
+                    f"{choice}; owner {authority}; no automatic stop; "
+                    "installed CLI has no supported read-only comprehensive "
+                    "retirement/worker-launch/containment/external-effect observation; "
+                    "cannot prove offline eligibility; acknowledgement is not evidence"
+                )
+            elif state.state == "absent":
+                phase = "uninitialized retirement admission"
+                action = (
+                    "prove fleet quiescence externally before separate build/install; "
+                    "do not initialize or auto-start this registration"
+                )
+                raise UpdateError(
+                    "absent database is not retirement proof; unresolved lifecycle/"
+                    "worker/effect and exact manager authority cannot be excluded "
+                    "by existing matched interfaces",
+                )
+            else:
+                action = (
+                    "preserve database/WAL; establish valid state and exact reader "
+                    "externally, then re-run --plan"
+                )
+                raise UpdateError(
+                    f"{state.state}: {state.detail}; "
+                    "--leave-offline cannot admit unknown state",
+                )
+        except Exception as error:
+            # Never include arbitrary config/payload text from an operational
+            # decoder. Schema and unit observers report only bounded diagnostics.
+            detail = (
+                str(error) if isinstance(
+                    error, (UpdateError, DevlegateError, ProjectRegistryError),
+                ) else type(error).__name__
+            )
+            result.blockers.append(f"@{alias} [{phase}]: {detail}; next: {action}")
+            disposition = "blocked"
+        result.projects.append(ProjectPlan(
+            alias, str(target.repo) if target else None,
+            str(SQLiteRuntimeStore(
+                target.locator.state_dir, target.locator.state_key,
+            ).path) if target else None,
+            state, reader, phase, authority, manager, disposition, action, service,
+        ))
+    if registry.projects() != registrations:
+        result.blockers.append("registry changed during fleet preflight; re-run --plan")
     return result
+
+
+def inventory(executable: Path) -> dict[str, Service]:
+    plan = fleet_preflight(executable)
+    plan.require_admitted()
+    return plan.services
 
 
 def _description(host: ProcessHost) -> str:
@@ -711,7 +1051,63 @@ def restart(service: Service, executable: Path) -> None:
         )
 
 
-def restore(active, clients, executable: Path, journal: Journal) -> bool:
+def stopped_reader_response(reader: subprocess.CompletedProcess[str]) -> bool:
+    """Accept the guarded status contract, including its semantic blocked exit.
+
+    Exit 1 alone is not evidence: status also uses it for service failures and
+    CLI errors. Package/schema/retirement admission remains independent of this
+    structural validation of the installed reader's response.
+    """
+    if reader.returncode not in {0, 1}:
+        return False
+    try:
+        value = json.loads(reader.stdout)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(value, dict):
+        return False
+    service = value.get("service")
+    plan = value.get("plan")
+    execution = value.get("execution")
+    observation = value.get("observation")
+    tickets = value.get("tickets")
+    client = value.get("client")
+    if not all(isinstance(item, dict) for item in (
+        service, plan, execution, observation, tickets, client,
+    )):
+        return False
+    return (
+        service == {"state": "stopped"}
+        and isinstance(client.get("version"), str)
+        and bool(client["version"])
+        and isinstance(plan.get("action"), str)
+        and bool(plan["action"])
+        and isinstance(plan.get("reason"), str)
+        and type(plan.get("bound")) is bool
+        and "ticket" in plan
+        and isinstance(plan.get("observation"), dict)
+        and reader.returncode == int(plan["action"] == "blocked")
+        and isinstance(execution.get("phase"), str)
+        and isinstance(execution.get("state"), str)
+        and type(execution.get("persisted_body")) is bool
+        and {"stage", "execution_id", "bound_ticket", "ticket_title"}
+        <= execution.keys()
+        and isinstance(observation.get("code"), dict)
+        and "control" in observation
+        and isinstance(tickets.get("counts"), dict)
+        and all(isinstance(tickets.get(key), list) for key in (
+            "eligible", "blocked", "review", "accepted",
+        ))
+        and "next" in tickets
+        and isinstance(value.get("failed_executions"), list)
+        and "reconciliation" in value
+        and "workspace_cleanup" in value
+    )
+
+
+def restore(
+    active, clients, executable: Path, journal: Journal, expected: Installed,
+) -> bool:
     success = True
     for service in active:
         if not service.restorable:
@@ -723,11 +1119,44 @@ def restore(active, clients, executable: Path, journal: Journal) -> bool:
             current = ProjectRegistry().target_for_alias(service.target.alias)
             if current != service.target:
                 raise UpdateError("registered project identity changed")
+            if installed() != expected:
+                raise UpdateError(
+                    "verified installed package changed before restoration",
+                )
             if clients[service.alias].poll() is None or not stop_proof(
                 service, executable
             ):
                 raise UpdateError(
                     "service is running/draining or graceful completion is uncertain"
+                )
+            state = compatibility(current)
+            if state.state != "target-compatible":
+                raise UpdateError(
+                    f"current target database is {state.state}; schema "
+                    f"{state.observed}, required {state.required}"
+                )
+            # With the exact old owner retired, this supported CLI route uses
+            # the installed reader's guarded direct read, rather than hosted IPC.
+            reader = subprocess.run(
+                service.argv(executable, "status", "--json"),
+                cwd=current.repo, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=30, check=False, text=True,
+            )
+            if not stopped_reader_response(reader):
+                raise UpdateError(
+                    "installed reader cannot validate stopped project status; "
+                    "keep offline and inspect with matched runtime",
+                )
+            if (
+                installed() != expected
+                or ProjectRegistry().target_for_alias(service.target.alias) != current
+                or compatibility(current).state != "target-compatible"
+                or not stop_proof(service, executable)
+            ):
+                raise UpdateError(
+                    "package, database, registry or retirement changed "
+                    "during installed-reader validation",
                 )
             journal.write("restart-attempt", project=service.alias)
             restart(service, executable)
@@ -760,8 +1189,18 @@ def native_install(args, *, preflight, build) -> int:
         raise UpdateError("run native-install as the invoking user, without sudo")
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise UpdateError("native-install requires a supported Linux x86_64 host")
+    if Path(args.repo).resolve() != Path(__file__).resolve().parents[1]:
+        raise UpdateError(
+            "native-install must run the helper from the exact target checkout; "
+            "run that checkout's ./dev package native-install --plan",
+        )
     before = installed()
     executable = before.executable
+    fleet = fleet_preflight(executable, args.leave_offline)
+    fleet.display()
+    if args.plan:
+        return int(bool(fleet.blockers))
+    fleet.require_admitted()
     manager = "dpkg" if before.kind == "deb" else "pacman"
     for tool in ("sudo", manager):
         if not _tool_exists(tool):
@@ -775,7 +1214,7 @@ def native_install(args, *, preflight, build) -> int:
         check=True,
         timeout=15,
     )
-    projects = inventory(executable)
+    projects = fleet.services
     active = [service for service in projects.values() if service.host is not None]
     attached = [service for service in active if not service.restorable]
     selected = {service.host.identity for service in active}
@@ -789,6 +1228,8 @@ def native_install(args, *, preflight, build) -> int:
         "preflight",
         source=source.commit,
         installed=asdict(before),
+        projects=[{key: value for key, value in asdict(p).items() if key != "service"}
+                  for p in fleet.projects],
         services=[
             {
                 **asdict(s),
@@ -818,7 +1259,7 @@ def native_install(args, *, preflight, build) -> int:
     try:
         result, preserve = _rebuild_install(
             args, preflight, build, source, before, projects, active,
-            acknowledged, directory, journal, staging, retained,
+            acknowledged, directory, journal, staging, retained, fleet.registrations,
         )
         return result
     finally:
@@ -835,7 +1276,7 @@ def native_install(args, *, preflight, build) -> int:
 
 def _rebuild_install(
     args, preflight, build, source, before, projects, active,
-    acknowledged, directory, journal, staging, retained,
+    acknowledged, directory, journal, staging, retained, registrations,
 ) -> tuple[int, bool]:
     """Return exit status and whether uncertain effects need staging preserved."""
     executable = before.executable
@@ -844,6 +1285,7 @@ def _rebuild_install(
     install_pending = False
     failure = False
     interrupted = False
+    restoration_package = before
 
     def capture(path: Path, binary: Path) -> None:
         nonlocal candidate
@@ -853,13 +1295,22 @@ def _rebuild_install(
     try:
         if preflight(args) != source:
             raise UpdateError("build source changed before stopping services")
-        if installed() != before or inventory(executable) != projects:
+        if (
+            installed() != before or inventory(executable) != projects
+            or ProjectRegistry(read_only=True).projects() != registrations
+        ):
             raise UpdateError(
                 "installation or registered owners changed since preflight"
             )
         errors = []
         for index, service in enumerate(active):
             try:
+                registry = ProjectRegistry(read_only=True)
+                if (
+                    registry.projects() != registrations
+                    or registry.target_for_alias(service.target.alias) != service.target
+                ):
+                    raise UpdateError("registry changed immediately before stop")
                 if observe(service.target, executable) != service:
                     raise UpdateError("owner changed immediately before stop")
                 diagnostics = directory / f"stop-{index}.log"
@@ -896,9 +1347,11 @@ def _rebuild_install(
             )
         final = inventory(executable)
         if (
-            final.keys() != projects.keys()
+            ProjectRegistry(read_only=True).projects() != registrations
+            or final.keys() != projects.keys()
             or any(
                 service.target != projects[alias].target or service.host is not None
+                or (projects[alias].host is None and service != projects[alias])
                 for alias, service in final.items()
             )
             or any(
@@ -927,6 +1380,7 @@ def _rebuild_install(
         ):
             raise UpdateError("installed package does not match the validated payload")
         journal.write("installed-verified", installed=asdict(current_package))
+        restoration_package = current_package
     except (Exception, KeyboardInterrupt) as error:
         failure = True
         interrupted = isinstance(error, KeyboardInterrupt)
@@ -941,6 +1395,7 @@ def _rebuild_install(
                 and candidate is not None
                 and candidate.matches(actual)
             )
+            restoration_package = actual
         except Exception as observation_error:
             journal.write("package-uncertain", detail=str(observation_error))
             known_good = False
@@ -958,7 +1413,7 @@ def _rebuild_install(
             )
             return (130 if interrupted else 1), True
     try:
-        restored = restore(active, clients, executable, journal)
+        restored = restore(active, clients, executable, journal, restoration_package)
     except KeyboardInterrupt:
         journal.write("restoration-interrupted")
         print(

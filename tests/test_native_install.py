@@ -6,6 +6,7 @@ import io
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -19,10 +20,25 @@ from service_harness import LiveService
 
 from devlegate.launcher import LaunchCommand
 from devlegate.project_registry import ProjectTarget
+from devlegate.runtime import ExecutionPlan, GitObservation, StatusSnapshot
 from devlegate.runtime_locator import RuntimeLocator
 from devlegate.systemd_supervisor import SystemdSupervisor, render_unit, unit_path
 from tools import build_distribution as graph
 from tools import native_install as update
+
+
+def stopped_status(blocked=False):
+    observation = GitObservation(
+        "main", False, "a" * 40, "origin/main", "a" * 40, True, "",
+    )
+    snapshot = StatusSnapshot(
+        "idle", None, False, observation, observation, (), (), (), (), (), None,
+        ExecutionPlan("blocked" if blocked else "none", "retained WIP"),
+    )
+    value = snapshot.as_dict()
+    value.update(client={"version": "0.5.8"}, service={"state": "stopped"})
+    value["execution"]["state"] = "idle"
+    return json.dumps(value)
 
 
 def write_payload(root, kind, content):
@@ -69,8 +85,11 @@ def host(tmp_path, monkeypatch):
         restart_errors=set(),
         on_install=None,
         on_poll=None,
+        reader_blocked=False,
     )
     observe_service = update.observe
+    state.actual_inventory = update.inventory
+    state.actual_fleet_preflight = update.fleet_preflight
     monkeypatch.setattr(update, "ROOT", root)
     monkeypatch.setattr(update, "PROC", proc)
     monkeypatch.setattr(update, "_tool_exists", lambda _tool: True)
@@ -112,7 +131,9 @@ def host(tmp_path, monkeypatch):
 
     def add(alias, mode=None):
         repo = tmp_path / alias
+        repo.mkdir()
         locator = RuntimeLocator(repo, tmp_path / "state", alias)
+        update.SQLiteRuntimeStore(locator.state_dir, locator.state_key).probe()
         target = ProjectTarget(alias, repo / ".env", repo, locator)
         pid = 100 + len(state.projects)
         process = (
@@ -204,6 +225,12 @@ def host(tmp_path, monkeypatch):
     def run(command, **kwargs):
         if command[0] == sys.executable:
             return subprocess.CompletedProcess(command, 0)
+        if command[-2:] == ["status", "--json"]:
+            state.events.append(("reader", command[2]))
+            return subprocess.CompletedProcess(
+                command, int(state.reader_blocked),
+                stopped_status(state.reader_blocked),
+            )
         state.events.append(("install", command))
         assert set(state.issued) <= state.stopped
         assert command[-1] == str(state.artifact)
@@ -232,6 +259,19 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "_run_query", query)
     monkeypatch.setattr(update, "exceptions", lambda *_args: set(state.external))
     monkeypatch.setattr(update, "inventory", projects)
+    def fleet(binary, _leave_offline=()):
+        services = update.inventory(binary)
+        return update.FleetPlan([
+            update.ProjectPlan(
+                alias, str(s.target.repo), str(update.SQLiteRuntimeStore(
+                    s.target.locator.state_dir, s.target.locator.state_key,
+                ).path), update.compatibility(s.target), "fixture current reader",
+                "operational observation", "fixture", "fixture",
+                "stop-and-restore" if s.restorable else "remain-stopped",
+                "retain exact proofs", s,
+            ) for alias, s in services.items()
+        ], [], {alias: str(s.target.env_file) for alias, s in services.items()})
+    monkeypatch.setattr(update, "fleet_preflight", fleet)
     monkeypatch.setattr(update, "observe", observe)
     monkeypatch.setattr(update, "stop", request_stop)
     monkeypatch.setattr(update, "stop_proof", proof)
@@ -240,8 +280,12 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(
         update,
         "ProjectRegistry",
-        lambda: SimpleNamespace(
+        lambda **_kwargs: SimpleNamespace(
             target_for_alias=lambda alias: state.projects[alias].target,
+            projects=lambda: {
+                alias: str(service.target.env_file)
+                for alias, service in state.projects.items()
+            },
         ),
     )
     state.add = add
@@ -266,7 +310,11 @@ def journal(host):
 
 
 @pytest.mark.parametrize("kind", ["deb", "arch"])
-def test_same_version_reinstall_uses_database_owner_and_exact_artifact(host, kind):
+@pytest.mark.parametrize("blocked", [False, True])
+def test_same_version_reinstall_uses_database_owner_and_exact_artifact(
+    host, kind, blocked,
+):
+    host.reader_blocked = blocked
     host.kind = kind
     host.owners = {kind: "devlegate"}
     write_payload(host.root, kind, b"old payload")
@@ -400,6 +448,115 @@ def test_install_exit_zero_cannot_substitute_for_payload_verification(host):
     assert "observed-package" in {row["event"] for row in journal(host)}
 
 
+@pytest.mark.parametrize("old_running", [False, True])
+def test_native_cross_schema_opt_in_refuses_before_other_owner_stop(
+    host, monkeypatch, capsys, old_running,
+):
+    write_payload(host.root, "deb", b"old payload")
+    host.add("prepared", "internal")
+    old = host.add("old", "internal" if old_running else None)
+    absent = host.add("absent")
+    old_path = update.SQLiteRuntimeStore(
+        old.target.locator.state_dir, old.target.locator.state_key,
+    ).path
+    absent_path = update.SQLiteRuntimeStore(
+        absent.target.locator.state_dir, absent.target.locator.state_key,
+    ).path
+    with sqlite3.connect(old_path) as db:
+        db.execute("PRAGMA user_version=20")
+    absent_path.unlink()
+    before = old_path.read_bytes()
+    monkeypatch.setattr(update, "inventory", host.actual_inventory)
+    monkeypatch.setattr(update, "fleet_preflight", host.actual_fleet_preflight)
+    monkeypatch.setattr(update, "manager_candidate", lambda *_: "unproven manager")
+    monkeypatch.setattr(
+        update, "authority_present",
+        lambda target: target.alias == "old" and old_running,
+    )
+    with pytest.raises(update.UpdateError, match="cannot prove offline eligibility"):
+        host.invoke(extra=["--leave-offline", "old"])
+    assert host.events == []
+    assert old_path.read_bytes() == before
+    assert not absent_path.exists()
+    output = capsys.readouterr().out
+    assert all(f'"alias": "{alias}"' in output for alias in host.projects)
+    assert "absent database is not retirement proof" in output
+    assert not host.output.exists()
+
+
+@pytest.mark.parametrize("change", ["schema", "stopped-unit", "registry"])
+def test_real_fleet_rechecks_disposition_and_identity_before_replacement(
+    host, monkeypatch, change,
+):
+    write_payload(host.root, "deb", b"old payload")
+    host.add("running", "internal")
+    stopped = host.add("stopped")
+    host.stopped.add("running")
+    monkeypatch.setattr(update, "inventory", host.actual_inventory)
+    monkeypatch.setattr(update, "fleet_preflight", host.actual_fleet_preflight)
+    monkeypatch.setattr(update, "manager_candidate", lambda *_: "unproven manager")
+
+    def mutate():
+        if change == "schema":
+            path = update.SQLiteRuntimeStore(
+                stopped.target.locator.state_dir, stopped.target.locator.state_key,
+            ).path
+            with sqlite3.connect(path) as db:
+                db.execute("PRAGMA user_version=20")
+        elif change == "stopped-unit":
+            host.projects["stopped"] = replace(
+                stopped, unit=update.Unit("changed.service", "different", 0, True),
+            )
+        else:
+            host.projects.pop("stopped", None)
+
+    host.on_poll = mutate
+    assert host.invoke() == 1
+    assert not any(event[0] == "install" for event in host.events)
+    assert [event[1] for event in host.events if event[0] == "restart"] == ["running"]
+
+
+@pytest.mark.parametrize(
+    "change", ["schema", "reader-error", "reader-running", "package", "registry"],
+)
+def test_restore_never_starts_with_mismatched_state_reader_or_package(
+    host, monkeypatch, change,
+):
+    write_payload(host.root, "deb", b"old payload")
+    service = host.add("running", "internal")
+    host.stopped.add("running")
+    run = update.subprocess.run
+
+    def changed(command, **kwargs):
+        result = run(command, **kwargs)
+        if command[-2:] == ["status", "--json"]:
+            if change == "reader-error":
+                return subprocess.CompletedProcess(command, 1, "")
+            if change == "reader-running":
+                return subprocess.CompletedProcess(
+                    command, 0, '{"service":{"state":"running"}}',
+                )
+            if change == "schema":
+                path = update.SQLiteRuntimeStore(
+                    service.target.locator.state_dir,
+                    service.target.locator.state_key,
+                ).path
+                with sqlite3.connect(path) as db:
+                    db.execute("PRAGMA user_version=20")
+            elif change == "package":
+                write_payload(host.root, "deb", b"changed after reader")
+            else:
+                host.projects["running"] = replace(
+                    service, target=replace(service.target, repo=host.root),
+                )
+        return result
+
+    monkeypatch.setattr(update.subprocess, "run", changed)
+    assert host.invoke() == 1
+    assert any(event[0] == "install" for event in host.events)
+    assert not any(event[0] == "restart" for event in host.events)
+
+
 @pytest.mark.parametrize(
     "owners",
     [
@@ -471,8 +628,8 @@ def cached_services(host, binary, monkeypatch):
             env,
         )
 
-    def health(env):
-        service = host.observe_fixture(envs[env], binary)
+    def health(target):
+        service = host.observe_fixture(target, binary)
         if service.host is None:
             return None
         return {
@@ -480,7 +637,10 @@ def cached_services(host, binary, monkeypatch):
             "ready": True, "lifecycle": {"intent": "none"},
         }
 
-    monkeypatch.setattr(update, "_healthy_service", health)
+    monkeypatch.setattr(update, "observed_health", health)
+    monkeypatch.setattr(
+        update, "authority_present", lambda target: health(target) is not None,
+    )
 
     def unit(target, _binary):
         return host.observe_fixture(target, binary).unit
@@ -557,9 +717,11 @@ def test_cached_systemd_identity_mismatch_is_effect_free(host, monkeypatch, reas
         "restart",
     ],
 )
+@pytest.mark.parametrize("blocked", [False, True])
 def test_failure_recovers_only_known_stopped_persistent_owners(
-    host, monkeypatch, failure
+    host, monkeypatch, failure, blocked,
 ):
+    host.reader_blocked = blocked
     write_payload(host.root, "deb", b"old payload")
     host.add("one", "external")
     host.add("two", "internal")
@@ -789,12 +951,14 @@ def test_real_stop_receipt_requires_exit_and_released_authority(
         f"#!{sys.executable}\n"
         "import pathlib, subprocess, sys, time\n"
         f"gate = pathlib.Path({str(gate)!r})\n"
-        "while not gate.exists(): time.sleep(0.01)\n"
-        "print('delayed stop stdout', flush=True)\n"
-        "print('delayed stop stderr', file=sys.stderr, flush=True)\n"
+        "stopping = sys.argv[-1] == 'stop'\n"
+        "if stopping:\n"
+        " while not gate.exists(): time.sleep(0.01)\n"
+        " print('delayed stop stdout', flush=True)\n"
+        " print('delayed stop stderr', file=sys.stderr, flush=True)\n"
         f"code = subprocess.call([{sys.executable!r}, "
         "'-m', 'devlegate', *sys.argv[1:]])\n"
-        f"raise SystemExit(code or {exit_code})\n"
+        f"raise SystemExit((code or {exit_code}) if stopping else code)\n"
     )
     binary.chmod(0o755)
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parents[1] / "src"))
@@ -933,6 +1097,21 @@ def test_real_stop_receipt_requires_exit_and_released_authority(
         assert stopped["stop_exit"] == exit_code
         assert live.process.wait(timeout=5) == 0
         assert update.inventory(binary)[service.target.alias].mode == "stopped"
+        if systemd:
+            # Feed the exact real stopped CLI response into restore while
+            # retaining the real receipt/process/lock/manager stop proof above.
+            expected = object()
+            monkeypatch.setattr(update, "installed", lambda: expected)
+            starts = []
+            monkeypatch.setattr(update, "restart", lambda *args: starts.append(args))
+            journal = update.Journal(tmp_path)
+            for blocked in (False, True):
+                if blocked:
+                    (service.target.repo / "retained-wip.txt").write_text("WIP\n")
+                assert update.restore(
+                    [service], {service.alias: client}, binary, journal, expected,
+                )
+            assert starts == [(service, binary), (service, binary)]
 
 
 def test_managed_unit_observation_detects_pending_start_and_unsafe_stop(
@@ -971,13 +1150,14 @@ def test_managed_unit_observation_detects_pending_start_and_unsafe_stop(
     monkeypatch.setattr(supervisor, "inspect", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(update, "SystemdSupervisor", lambda **_kwargs: supervisor)
     store = SimpleNamespace(supervision_authority=lambda: None)
+    monkeypatch.setattr(update, "database_snapshot", lambda _: nullcontext(store))
     monkeypatch.setattr(
-        update, "_systemd_authority_established", lambda *_: (store, True)
+        update, "_systemd_authority_established", lambda *_, **_kw: (store, True)
     )
     monkeypatch.setattr(update, "_known_systemd_name", lambda *_: unit.name)
-    monkeypatch.setattr(update, "_healthy_service", lambda _env: None)
+    monkeypatch.setattr(update, "observed_health", lambda _target: None)
 
-    with pytest.raises(update.UpdateError, match="may be active"):
+    with pytest.raises(update.UpdateError, match="pending manager job"):
         update.observe(target, binary)
     values["Job"] = "0"
     assert update.observe(target, binary).mode == "stopped"

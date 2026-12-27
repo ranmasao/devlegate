@@ -1584,6 +1584,15 @@ def parser() -> argparse.ArgumentParser:
         )
         if target == "native-install":
             add_common_options(child, defaults=False, native=True)
+            child.add_argument(
+                "--plan", action="store_true",
+                help="report every registered project's read-only preflight and exit",
+            )
+            child.add_argument(
+                "--leave-offline", action="append", default=[], metavar="ALIAS",
+                help="request an incompatible alias remain offline "
+                "(requires matched proof)",
+            )
         child._optionals.title = "Options"
         child.set_defaults(target=target)
     return command
