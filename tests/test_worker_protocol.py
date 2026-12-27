@@ -144,7 +144,7 @@ def test_worker_config_is_ephemeral_reserved_and_does_not_mutate_environment(
             "summary: tool.schema.string()",
             "remaining: tool.schema.array(tool.schema.string())",
             "questions: tool.schema.array(tool.schema.string())",
-            "report: tool.schema.string().optional()",
+            "report: tool.schema.string().nullable().optional()",
         ):
             assert schema in tool
         return FakeProcess(report())

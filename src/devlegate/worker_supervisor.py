@@ -1093,12 +1093,45 @@ export default tool({
     summary: tool.schema.string(),
     remaining: tool.schema.array(tool.schema.string()),
     questions: tool.schema.array(tool.schema.string()),
-    report: tool.schema.string().optional().describe(
+    report: tool.schema.string().nullable().optional().describe(
       "Required durable deliverable and evidence for independent review."
     ),
   },
-  async execute() {
-    return "devlegate_report accepted"
+  async execute(args) {
+    // Advisory feedback only: the Python event parser remains authoritative.
+    const fields = ["outcome", "summary", "remaining", "questions", "report"]
+    let error
+    if (args === null || typeof args !== "object" || Array.isArray(args) ||
+        Object.keys(args).some(key => !fields.includes(key)) ||
+        fields.slice(0, 4).some(key => !Object.hasOwn(args, key))) {
+      error = "arguments must have exact fields: outcome, summary, remaining, " +
+        "questions, and optional report"
+    } else if (!["completed", "incomplete", "blocked"].includes(args.outcome)) {
+      error = "outcome must be completed, incomplete, or blocked"
+    } else if (typeof args.summary !== "string") {
+      error = "summary must be a string"
+    } else {
+      for (const field of ["remaining", "questions"]) {
+        if (!Array.isArray(args[field]) ||
+            !args[field].every(item => typeof item === "string")) {
+          error = field + " must be list[string] (a JSON array of strings; use [] " +
+            "when empty, not a string or null)"
+          break
+        }
+      }
+      if (!error && args.report !== undefined && args.report !== null &&
+          typeof args.report !== "string") {
+        error = "report must be a string or null, or omitted"
+      }
+    }
+    if (error) {
+      return "devlegate_report local validation failed: " + error +
+        ". This response does not establish authoritative Devlegate acceptance " +
+        "or permission to resubmit."
+    }
+    return "devlegate_report submitted; local argument validation passed. " +
+      "Authoritative Devlegate acceptance is determined from the worker event " +
+      "stream after the worker finishes, not by this tool response."
   },
 })
 """

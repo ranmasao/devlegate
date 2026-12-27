@@ -524,6 +524,18 @@ Worker output is untrusted. The supported result is one strictly validated
 output does not mark an execution complete. Worker process status is kept
 separate from the worker's claim.
 
+The generated report tool acknowledges only submission and local argument
+validation. It cannot acknowledge authoritative Devlegate acceptance: the Python
+event parser validates the completed event stream, including the one-claim rule.
+If malformed arguments reach the adapter, it returns actionable local feedback
+without normalizing the input or granting permission to resubmit. An invalid
+event still fails egress even if followed by a valid claim. Both implementation
+and abandonment analysis workers use this tool; their existing result validation
+and immutable report retention remain independent of its response text. The
+disposable `tests/test_report_tool.py` fixture executes the materialized adapter
+and real JSONL/parser boundary with a schema-only SDK stand-in; it does not prove
+a particular provider's or OpenCode version's argument processing.
+
 Workers do not commit, push, merge, rebase, switch branches, move tickets,
 write reports, or integrate into the product branch. Reviewers decide whether
 work is accepted; Devlegate performs accepted product integration.
