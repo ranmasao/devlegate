@@ -1,0 +1,32 @@
+{
+  "code_base_head": "02fcc0ff49b0175d5361f5ca530757132a26247f",
+  "conclusion": "completed",
+  "control_head": "5e79b66747ef2a4c732092c0a3db4f3c0ad4172e",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-268/aa7251ec6c299a6e9a37804c900356b02811472daa070bf1a9e1046f459231e6",
+  "execution_id": "f81ee3b16cf3438eaf4021ab352dc5ba",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-268/aa7251ec6c299a6e9a37804c900356b02811472daa070bf1a9e1046f459231e6",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-268/f81ee3b16cf3438eaf4021ab352dc5ba",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-268/f81ee3b16cf3438eaf4021ab352dc5ba.md",
+  "report_sha256": "65259b8e396998d7a78aaf5179a896a0443fb42c5281eccd9b508632ffe2fbf6",
+  "resource_generation": "aa7251ec6c299a6e9a37804c900356b02811472daa070bf1a9e1046f459231e6",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-268",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Source inspection confirmed D001: ServiceHost.run records stage 'restart' when re-exec raises or returns, while the admitted service_diagnostics.read allowed only startup/runtime. The production writer remains daemon.record_failure -> create -> write; the offline consumer remains cli -> service_diagnostics.read -> as_public_dict. ServiceFailureDiagnostic.__post_init__ now owns the closed startup/runtime/restart vocabulary, nonempty string validation and positive non-bool integer PID validation. Removed the reader's separate expected-type map, stage whitelist and PID checks; read validates the v1 envelope and delegates field shape/type/value checks to construction, returning corrupt on refusal. Existing v1 fields, public filtering and temporary-file/fsync/replace writer are preserved. No lifecycle, manager, arbitration or database schema implementation changes.\n\nFinal validation: `./dev test -q tests/test_service_diagnostics.py tests/test_daemon_host.py` passed, 43 tests in 75.76s. This includes all three stage round trips with replacement and temporary-file cleanup; unknown/wrong-type stages, wrong schema, bool/nonpositive/noninteger PIDs, malformed JSON, invalid strings, missing/extra fields; existing startup/runtime host failures and ready-time clearing; and ordinary successful hosting with an explicit diagnostic-write trap and no diagnostic directory creation. New parametrized host regression admits restart over actual Unix IPC in disposable fixtures, runs the normal engine drain, injects a returning or raising _reexec, reopens RuntimeLocator after host teardown, proves authority/socket absence, reads the exact failed instance/request lifecycle receipt, checks matching persisted diagnostic error/type/stage, and compares CLI offline JSON failure to the complete public diagnostic while verifying the exact receipt remains unchanged. Worker iteration is trapped; no provider request or operator resource is used. Re-exec itself is injected rather than executing a replacement process.\n\n`./dev lint` passed across src, tests and tools (All checks passed). Change Explorer `check(BASE, WORKTREE)` returned clean, complete=true, has_more=false, no diagnostics. Cumulative changes/diffs were reviewed for all three modified files: src/devlegate/service_diagnostics.py, tests/test_service_diagnostics.py, tests/test_daemon_host.py. Hosted exact CI remains reviewer-owned.",
+    "summary": "Unified service-failure field and closed-stage validation in the diagnostic constructor, including restart, and reused it for persisted reads. Added diagnostic refusal and round-trip regressions plus real-IPC host tests for returning and raising re-exec failures observed through exact receipts and offline status."
+  },
+  "workspace_head": "eb28c8783b2c57a9e6bc9017674c463b1f5a8be9"
+}
