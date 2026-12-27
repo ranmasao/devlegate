@@ -943,14 +943,34 @@ class SQLiteRuntimeStore:
 
     @staticmethod
     def _initialize_schema(connection: sqlite3.Connection) -> None:
+        # Initialization owns its transaction, independently of the caller's
+        # subsequent state/authority transaction. Never commit caller work.
+        if connection.in_transaction:
+            raise RuntimeStoreError(
+                "runtime schema initialization requires no transaction"
+            )
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         if version not in (0, SQLiteRuntimeStore.schema_version):
             raise RuntimeStoreError(
                 f"unsupported runtime database schema version: {version}"
             )
-        if version == 0:
+        if version == SQLiteRuntimeStore.schema_version:
+            SQLiteRuntimeStore._validate_schema(connection)
+            return
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            # Another creator may have completed while BEGIN waited for its lock.
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version == SQLiteRuntimeStore.schema_version:
+                SQLiteRuntimeStore._validate_schema(connection)
+                connection.commit()
+                return
+            if version != 0:
+                raise RuntimeStoreError(
+                    f"unsupported runtime database schema version: {version}"
+                )
             if connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
+                "SELECT name FROM sqlite_master"
             ).fetchone() is not None:
                 raise RuntimeStoreError(
                     "refusing partially initialized runtime database"
@@ -977,18 +997,20 @@ class SQLiteRuntimeStore:
                 | WORKER_ATTEMPT_SCHEMA | PIN_SCHEMA
             ).values():
                 connection.execute(declaration)
-        if version != SQLiteRuntimeStore.schema_version:
             connection.execute(
                 f"PRAGMA user_version = {SQLiteRuntimeStore.schema_version}"
             )
-        SQLiteRuntimeStore._validate_schema(connection)
+            SQLiteRuntimeStore._validate_schema(connection)
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
 
     def probe(self) -> None:
         connection = None
         try:
             connection = self._connect(read_only=False)
             self._initialize_schema(connection)
-            connection.commit()
         except (OSError, sqlite3.Error, RuntimeStoreError) as error:
             if isinstance(error, RuntimeStoreError):
                 raise
