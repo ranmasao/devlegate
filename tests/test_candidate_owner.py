@@ -5,11 +5,13 @@
 
 import json
 import os
+from contextlib import nullcontext
 from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
 from _control_support import Devlegate, control_fixture, git, invoke
+from recovery_witness import RecoveryWitness
 from runtime_helpers import run_test_iteration
 from test_exact_product_delivery import accepted_execution
 from test_rework_handoff import advance_product, publish_rework
@@ -322,16 +324,30 @@ def test_owner_commits_exact_reviewable_source(tmp_path, monkeypatch, zero):
 
 
 @pytest.mark.parametrize("cut", ["intent", "remote", "confirmed"])
+@pytest.mark.parametrize("defect", [None, "skip-recovery", "redundant-push"])
 def test_owner_restart_observes_candidate_without_repeating_creation(
-    tmp_path, monkeypatch, cut,
+    tmp_path, monkeypatch, cut, defect,
 ):
-    owner, config = owner_fixture(tmp_path, monkeypatch)
-    pushes = []
+    repo, config, _state = control_fixture(tmp_path)
+    assert invoke(repo, "control", "init", config=config).returncode == 0
+    witness = RecoveryWitness(
+        tmp_path, git(repo, "remote", "get-url", "origin").stdout.strip(),
+        monkeypatch,
+    )
+    monkeypatch.chdir(repo)
+    owner = Devlegate(config)
+
+    def worker(workspace, _prompt, **_kwargs):
+        (workspace.path / "implementation.txt").write_text("exact H\n")
+        return WorkerRunResult(
+            0, None, WorkerClaim("completed", "candidate implementation", (), ()), None,
+        )
+
+    monkeypatch.setattr(owner._workers, "run", worker)
     push = candidate_git.push_refs
     commit = owner._retain_candidate_progress
 
     def create(*args, **kwargs):
-        pushes.append(args[2])
         result = push(*args, **kwargs)
         if cut == "remote":
             raise OwnerLoss("lost actual create result")
@@ -356,20 +372,57 @@ def test_owner_restart_observes_candidate_without_repeating_creation(
     if cut != "intent":
         git(owner.repo, "worktree", "remove", owner._state["execution_path"])
     monkeypatch.setattr(candidate_git, "push_refs", push)
+    witness.owner("second")
     restarted = Devlegate(config)
+    assert restarted is not owner
+    assert restarted._runtime_store is not owner._runtime_store
+    assert restarted._state["execution_id"] == execution
     monkeypatch.setattr(
         restarted._workers, "run", lambda *_a, **_k: pytest.fail("restarted worker"),
     )
+    if defect == "skip-recovery":
+        # Admit the reopened owner but suppress its recovery work, as a false
+        # successful iteration would. First-owner evidence must not satisfy this.
+        monkeypatch.setattr(restarted, "run_iteration", lambda: 0)
     assert run_test_iteration(restarted) == 0
-    report = read_report(restarted)
-    assert report.workspace_head == checkpoint
-    assert report.execution_id == execution
-    assert restarted._runtime_store.candidate(execution).confirmed
-    # Only the pre-effect cut needs a push during recovery.
-    assert len(pushes) == (0 if cut == "intent" else 1)
-    assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout.split()[0] == (
-        checkpoint
-    )
+    if defect == "redundant-push":
+        # A real successful no-op request: post-receive alone cannot see it.
+        git(restarted.repo, "push", "origin", f"{checkpoint}:{candidate.ref}")
+        second = witness.pushes("second", candidate.ref)
+        assert len(second) == (2 if cut == "intent" else 1)
+        assert second[-1][1] == 0
+        assert witness.changes("second", candidate.ref) == (
+            [["0" * 40, checkpoint]] if cut == "intent" else []
+        )
+
+    expected_failure = {
+        "skip-recovery": "second owner did not publish review",
+        "redundant-push": "second-owner candidate requests",
+    }
+    with (pytest.raises(AssertionError, match=expected_failure[defect])
+          if defect else nullcontext()):
+        assert (restarted.control_worktree / "kanban/review/T-1.md").is_file(), (
+            "second owner did not publish review"
+        )
+        report = ExecutionReportStore(restarted.control_worktree).read("T-1", execution)
+        assert report.workspace_head == checkpoint
+        assert report.execution_id == execution
+        assert restarted._runtime_store.candidate(execution).confirmed
+        first = witness.pushes("first", candidate.ref)
+        second = witness.pushes("second", candidate.ref)
+        assert len(first) == (0 if cut == "intent" else 1)
+        assert len(second) == (1 if cut == "intent" else 0), (
+            "second-owner candidate requests"
+        )
+        assert all(code == 0 for _argv, code in first + second)
+        for role in ("first", "second"):
+            assert witness.changes(role, candidate.ref) == (
+                [["0" * 40, checkpoint]]
+                if role == ("second" if cut == "intent" else "first") else []
+            )
+        assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout.split() == [
+            checkpoint, candidate.ref,
+        ]
 
 
 def test_owner_done_retires_exact_cycle_candidates(tmp_path, monkeypatch):

@@ -4,6 +4,7 @@
 """Test-only foreground service driver with deterministic crash points."""
 
 import argparse
+import json
 import os
 import signal
 import time
@@ -24,6 +25,32 @@ def main() -> int:
             type(containment.default_containment_provider()).__name__
         )
     engine = ServiceEngine(args.env)
+    recovery_witness = os.environ.get("DEVLEGATE_TEST_DELIVERY_WITNESS")
+    if recovery_witness:
+        original_integrate = engine._integrate_accepted
+
+        def witnessed_integrate(*integrate_args, **integrate_kwargs):
+            before = dict(engine._state["delivery"])
+            defect = os.environ.get("DEVLEGATE_TEST_DELIVERY_DEFECT")
+            result = (None if defect == "skip-recovery" else
+                      original_integrate(*integrate_args, **integrate_kwargs))
+            if defect == "redundant-push":
+                # Deliberately issue a successful up-to-date control request.
+                head = engine._git_runtime(
+                    engine.control_worktree, "rev-parse", "HEAD",
+                ).stdout.strip()
+                engine._git_runtime(
+                    engine.control_worktree, "push", "origin",
+                    f"{head}:refs/heads/{engine.control_branch}",
+                )
+            with Path(recovery_witness).open("a") as stream:
+                stream.write(json.dumps({
+                    "pid": os.getpid(), "before": before, "done": result,
+                    "after": engine._state.get("delivery"),
+                }) + "\n")
+            return result
+
+        engine._integrate_accepted = witnessed_integrate
     resolution_gate = os.environ.get("DEVLEGATE_TEST_RESOLUTION_GATE")
     if resolution_gate:
         gate = Path(resolution_gate)

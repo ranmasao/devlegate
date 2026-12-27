@@ -2559,13 +2559,21 @@ def test_real_service_exact_local_integration_with_foreign_descendant_stays_bloc
     finally:
         service.stop()
 
+@pytest.mark.parametrize("defect", [None, "skip-recovery", "redundant-push"])
 def test_real_service_remote_exact_control_descendant_is_recognized(
-    git_fixture, monkeypatch
+    git_fixture, monkeypatch, defect,
 ):
+    from contextlib import nullcontext
+
+    from recovery_witness import RecoveryWitness
+
     monkeypatch.chdir(git_fixture["working"])
     config, engine, attempts, _control_head = _prepare_accepted_integration(
         git_fixture, monkeypatch
     )
+    witness = RecoveryWitness(git_fixture["tmp"], git_fixture["bare"], monkeypatch)
+    control_ref = "refs/heads/devlegate/control"
+    report = ExecutionReportStore(engine.control_worktree).list("T-1")[0]
     monkeypatch.setenv(
         "DEVLEGATE_TEST_CRASH_POINT", "integration_control_push_after_effect"
     )
@@ -2578,12 +2586,31 @@ def test_real_service_remote_exact_control_descendant_is_recognized(
     service.wait_ready()
     try:
         _wait_process_death(service)
+        first_pid = service.process.pid
+        pending = _disk_state(config)["delivery"]
+        assert pending["execution_id"] == report.execution_id
+        assert pending["checkpoint"] == pending["product_settled_tip"] == (
+            report.workspace_head
+        )
+        done = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
+        assert git(engine.control_worktree, "rev-parse", f"{done}^").stdout.strip() == (
+            _control_head
+        )
+        assert git(engine.repo, "ls-remote", "origin", control_ref).stdout.split() == [
+            done, control_ref,
+        ]
+        assert git(engine.control_worktree, "show", f"{done}:kanban/done/T-1.md").stdout
+        witness.owner("publisher")
         publisher_control = _ensure_publisher_control(git_fixture)
         git(publisher_control, "fetch", "origin", "devlegate/control")
         git(publisher_control, "reset", "--hard", "origin/devlegate/control")
         (publisher_control / "later-control.txt").write_text("later\n")
         git(publisher_control, "add", "later-control.txt")
         git(publisher_control, "commit", "-m", "later control change")
+        descendant = git(publisher_control, "rev-parse", "HEAD").stdout.strip()
+        assert git(publisher_control, "rev-parse", f"{descendant}^").stdout.strip() == (
+            done
+        )
         git(
             publisher_control,
             "push",
@@ -2591,10 +2618,53 @@ def test_real_service_remote_exact_control_descendant_is_recognized(
             "HEAD:refs/heads/devlegate/control",
         )
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
+        witness.owner("second")
+        recovery = witness.root / "second-delivery.jsonl"
+        monkeypatch.setenv("DEVLEGATE_TEST_DELIVERY_WITNESS", str(recovery))
+        if defect:
+            monkeypatch.setenv("DEVLEGATE_TEST_DELIVERY_DEFECT", defect)
         service.restart()
-        service.wait_for(
-            lambda: (engine.control_worktree / "kanban/done/T-1.md").is_file()
-        )
+        service.wait_ready()
+        service.wait_for(lambda: recovery.exists() and bool(recovery.read_text()))
+        observed = json.loads(recovery.read_text().splitlines()[0])
+        assert observed["pid"] == service.process.pid != first_pid
+        assert observed["before"]["execution_id"] == report.execution_id
+        if defect == "redundant-push":
+            redundant = witness.pushes("second", control_ref)
+            assert len(redundant) == 1 and redundant[0][1] == 0
+            assert witness.changes("second", control_ref) == []
+        expected_failure = {
+            "skip-recovery": "second owner did not settle delivery",
+            "redundant-push": "second-owner control requests",
+        }
+        with (pytest.raises(AssertionError, match=expected_failure[defect])
+              if defect else nullcontext()):
+            assert observed["after"] is None, "second owner did not settle delivery"
+            assert observed["done"] == done
+            assert _disk_state(config).get("delivery") is None
+            assert engine._runtime_store.open_cycle("T-1") is None
+            assert git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip() == (
+                descendant
+            )
+            for ref, oid in ((control_ref, descendant),
+                             ("refs/heads/main", report.workspace_head)):
+                assert git(engine.repo, "ls-remote", "origin", ref).stdout.split() == [
+                    oid, ref,
+                ]
+            assert witness.pushes("second", control_ref) == [], (
+                "second-owner control requests"
+            )
+            assert witness.pushes("second", "refs/heads/main") == []
+            for ref in (control_ref, "refs/heads/main"):
+                first_requests = witness.pushes("first", ref)
+                assert len(first_requests) == 1 and first_requests[0][1] == 0
+            assert witness.changes("first", "refs/heads/main") == [[
+                report.code_base_head, report.workspace_head,
+            ]]
+            assert witness.changes("first", control_ref) == [[_control_head, done]]
+            assert witness.changes("publisher", control_ref) == [[done, descendant]]
+            assert witness.changes("second", control_ref) == []
+            assert witness.changes("second", "refs/heads/main") == []
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
         service.stop()
