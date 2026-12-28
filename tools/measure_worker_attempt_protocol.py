@@ -41,7 +41,6 @@ def main():
     from _control_support import Devlegate, control_fixture, invoke
     from runtime_helpers import run_test_iteration
 
-    import devlegate.resource_binding as resources
     from devlegate.execution_containment import LinuxCgroupContainmentProvider
     from devlegate.runtime_store import SQLiteRuntimeStore
     from devlegate.worker_supervisor import observe_worker_identity
@@ -91,15 +90,17 @@ def main():
                 return validate(connection)
 
             patch.setattr(SQLiteRuntimeStore, "_validate_schema", staticmethod(schema))
-            for name in ("_read", "_write_once"):
-                original = getattr(resources, name)
+            original_open = os.open
 
-                def worker_file(path, *a, _original=original, _name=name, **kw):
-                    if path.name.startswith("worker"):
-                        counts["worker_file" + _name] += 1
-                    return _original(path, *a, **kw)
+            def opened(path, flags, *a, **kw):
+                if isinstance(path, (str, os.PathLike)) and Path(path).name.startswith(
+                    "worker"
+                ):
+                    kind = "write" if flags & (os.O_WRONLY | os.O_RDWR) else "read"
+                    counts["worker_file_open_" + kind] += 1
+                return original_open(path, flags, *a, **kw)
 
-                patch.setattr(resources, name, worker_file)
+            patch.setattr(os, "open", opened)
             started = time.perf_counter()
             with trace.active():
                 outcome = action()

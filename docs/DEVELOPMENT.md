@@ -328,8 +328,11 @@ and dependency/disposition proof boundaries. Older databases and live series
 attempts are not converted. Settle them with their admitting runtime before the
 quiescent upgrade. The [aggregate computation inventory](aggregate-transfer-work.md)
 records current sources, SQL facts, retained effects and focused measurements.
-Current fresh schema 21 additionally replaces the pin file family with
-[native preservation facts](native-pin-work.md), without schema conversion.
+Schema 21 replaces the pin file family with
+[native preservation facts](native-pin-work.md). Current fresh schema 22 removes
+scratch intent/release files and duplicate release lineage, retaining only
+[scratch reservation and cleanup disposition](scratch-transfer-work.md) beside the
+existing native installation facts. Neither schema has a conversion path.
 
 The real-service auto-resume topology test publishes its rework review from an
 independent clone of the remote control branch. A `none` scheduler plan at the

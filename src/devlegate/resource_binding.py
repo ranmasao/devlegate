@@ -11,13 +11,10 @@ coordinator transitions and never pretend to be atomic with Git.
 from __future__ import annotations
 
 import dataclasses
-import json
 import os
 import re
 import secrets
-import stat
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import TypedDict
 
@@ -85,61 +82,6 @@ def _sync_directory(path: Path) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
-
-
-def _write_once(path: Path, value: dict[str, object]) -> None:
-    """An interrupted exclusive write remains evidence, never a retry target."""
-    _safe_path(path)
-    descriptor = os.open(
-        path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="ascii") as stream:
-            json.dump(value, stream, sort_keys=True, ensure_ascii=True)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-    finally:
-        _sync_directory(path.parent)
-
-
-def _read(path: Path, *, max_bytes: int | None = None) -> dict[str, object]:
-    _safe_path(path)
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, encoding="ascii") as stream:
-        before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode):
-            raise ExecutionWorkspaceError(f"not a regular evidence file: {path}")
-        try:
-            if max_bytes is None:
-                value = json.load(stream)
-            else:
-                raw = stream.buffer.read(max_bytes + 1)
-                after = os.fstat(stream.fileno())
-                if (len(raw) > max_bytes or before.st_size != after.st_size
-                        or before.st_mtime_ns != after.st_mtime_ns
-                        or before.st_ctime_ns != after.st_ctime_ns):
-                    raise ExecutionWorkspaceError(
-                        "resource evidence changed or exceeds read limit"
-                    )
-                value = json.loads(raw.decode("ascii"))
-        except (UnicodeError, json.JSONDecodeError) as error:
-            raise ExecutionWorkspaceError(
-                f"invalid independent resource evidence at {path}: {error}"
-            ) from error
-    if not isinstance(value, dict):
-        raise ExecutionWorkspaceError(f"invalid resource evidence: {path}")
-    return value
-
-
-def _publish_once(path: Path, value: dict) -> None:
-    """Atomically publish complete, exclusive evidence."""
-    _safe_path(path)
-    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".pending-") as temp:
-        pending = Path(temp) / "record"
-        _write_once(pending, value)
-        os.link(pending, path, follow_symlinks=False)
-        _sync_directory(path.parent)
 
 
 def _identity(path: Path) -> list[int]:
@@ -771,34 +713,13 @@ class ResourceBinding:
         self._require_settled()
         if not self.is_unlaunched_transfer():
             raise UnprovenResource("installed transfer launch absence is unproved")
-        def evidence(path):
-            try:
-                return _read(path)
-            except FileNotFoundError as error:
-                raise UnprovenResource(
-                    f"installed transfer evidence missing: {path.name}"
-                ) from error
-
         head, applied, settled = self.installation()
-        claim = evidence(self.manager.root / "transfers" / (
-            f"{self.intent['installation_attempt']}.released.json"
-        )).get("claim")
-        identity = claim.get("identity") if isinstance(claim, dict) else None
         if (
-            not isinstance(identity, dict)
-            or not applied
+            not applied
             or not settled
             or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
             or (checkpoint is not None and head != checkpoint)
             or self._expected_head() != head
-            or claim.get("head") != head
-            or any(identity.get(key) != value for key, value in {
-                "ticket": self.intent["ticket_id"],
-                "attempt": self.intent["installation_attempt"],
-                "source_generation": self.intent["generation"],
-                "checkpoint": self.intent["source_checkpoint"],
-                "target": self.intent["base"],
-            }.items())
         ):
             raise UnprovenResource("installed transfer custody or lineage differs")
 

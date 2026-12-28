@@ -22,6 +22,8 @@ from devlegate.candidate_identity import (
 )
 from devlegate.checkpoint_formation import Formation
 from devlegate.pin_identity import PIN_SCHEMA, PinError, PinFacts
+from devlegate.transfer_scratch import SCHEMA as SCRATCH_SCHEMA
+from devlegate.transfer_scratch import ScratchDisposition, TransferScratch
 from devlegate.worker_attempt import (
     WORKER_ATTEMPT_SCHEMA,
     WorkerAttempt,
@@ -52,6 +54,7 @@ class PendingApplication:
 # These declarations are also the fresh-schema boundary. No conversion of an
 # older operational database is permitted, including a partially created schema.
 _ADMISSION_SCHEMA = {
+    **SCRATCH_SCHEMA,
     "checkpoint_formation": (
         "CREATE TABLE checkpoint_formation ("
         "execution_id TEXT PRIMARY KEY NOT NULL REFERENCES execution(execution_id), "
@@ -393,7 +396,6 @@ _RESOURCE_SCHEMA = {
     "transfer_aggregate": (
         "CREATE TABLE transfer_aggregate ("
         "attempt TEXT PRIMARY KEY NOT NULL REFERENCES workspace_installation(attempt), "
-        "base TEXT NOT NULL CHECK (length(base) = 40), "
         "checkout TEXT NOT NULL, config_digest TEXT NOT NULL "
         "CHECK (length(config_digest) = 64), "
         "tree TEXT CHECK (length(tree) = 40), "
@@ -899,7 +901,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 21
+    schema_version = 22
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -1904,6 +1906,80 @@ class SQLiteRuntimeStore:
         self._replace(state, expected_revision=expected_revision, formation=formation)
 
     @staticmethod
+    def _transfer_scratch(connection, attempt):
+        row = connection.execute(
+            "SELECT storage, disposition FROM transfer_scratch WHERE attempt = ?",
+            (attempt,),
+        ).fetchone()
+        return None if row is None else TransferScratch(
+            attempt, row[0], ScratchDisposition(row[1]),
+        )
+
+    def transfer_scratch(self, attempt):
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            return self._transfer_scratch(connection, attempt)
+        finally:
+            connection.close()
+
+    def record_transfer_scratch(self, scratch: TransferScratch, *, expected_revision):
+        """Reserve scratch or seal cleanup without copying installation facts."""
+        connection = self._connect(read_only=False)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            revision = connection.execute(
+                "SELECT revision FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            if revision is None or expected_revision != f"sqlite:{revision[0]}":
+                raise RuntimeStoreError("owner revision changed before scratch effect")
+            previous = self._transfer_scratch(connection, scratch.attempt)
+            if previous == scratch:
+                self._commit(connection)
+                return
+            installation = connection.execute(
+                "SELECT i.candidate, i.settled FROM workspace_installation i "
+                "JOIN resource_custody s USING (generation) "
+                "JOIN resource_intent r USING (generation) "
+                "JOIN cycle c USING (cycle_id) "
+                "WHERE i.attempt = ? AND s.role = 'current' AND c.closed = 0 "
+                "AND c.latest_execution_id IN (i.source_execution, i.execution_id) "
+                "AND i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
+                "WHERE n.generation = i.generation)", (scratch.attempt,),
+            ).fetchone()
+            if installation is None:
+                raise RuntimeStoreError("scratch installation permission differs")
+            if previous is None:
+                if (scratch.disposition != ScratchDisposition.OPEN
+                        or installation[0] is not None):
+                    raise RuntimeStoreError(
+                        "scratch reservation requires untouched installation"
+                    )
+                connection.execute(
+                    "INSERT INTO transfer_scratch (attempt, storage) VALUES (?, ?)",
+                    (scratch.attempt, scratch.storage),
+                )
+            else:
+                if (previous.storage != scratch.storage
+                        or (previous.disposition, scratch.disposition) not in {
+                            (ScratchDisposition.OPEN, ScratchDisposition.RETAIN),
+                            (ScratchDisposition.OPEN, ScratchDisposition.REMOVE),
+                            (ScratchDisposition.REMOVE, ScratchDisposition.REMOVED),
+                        }
+                        or not installation[1]):
+                    raise RuntimeStoreError(
+                        "scratch release requires settled installation"
+                    )
+                connection.execute(
+                    "UPDATE transfer_scratch SET disposition = ? WHERE attempt = ?",
+                    (scratch.disposition, scratch.attempt),
+                )
+            self._commit(connection)
+        finally:
+            connection.close()
+
+    @staticmethod
     def _transfer_fact(connection, attempt, kind):
         if kind == "resolution":
             row = connection.execute(
@@ -1916,9 +1992,10 @@ class SQLiteRuntimeStore:
         if kind != "outcome":
             raise RuntimeStoreError("unknown aggregate transfer fact")
         row = connection.execute(
-            "SELECT a.base, a.checkout, a.config_digest, a.tree, a.head, "
+            "SELECT e.admitted_base, a.checkout, a.config_digest, a.tree, a.head, "
             "a.marker, i.target "
             "FROM transfer_aggregate a JOIN workspace_installation i USING (attempt) "
+            "JOIN execution e ON e.execution_id = i.source_execution "
             "WHERE attempt = ?", (attempt,),
         ).fetchone()
         if row is None:
@@ -1960,7 +2037,9 @@ class SQLiteRuntimeStore:
                 "JOIN resource_intent r USING (generation) "
                 "JOIN cycle c USING (cycle_id) "
                 "JOIN resource_custody s USING (generation) "
+                "JOIN transfer_scratch t ON t.attempt = i.attempt "
                 "WHERE i.attempt = ? AND i.candidate IS NULL AND c.closed = 0 "
+                "AND t.disposition = 'open' "
                 "AND s.role = 'current' "
                 "AND c.latest_execution_id IN (i.source_execution, i.execution_id) "
                 "AND i.rowid = (SELECT max(n.rowid) FROM workspace_installation n "
@@ -1978,8 +2057,8 @@ class SQLiteRuntimeStore:
                     raise RuntimeStoreError("aggregate transfer evidence differs")
             elif kind == "outcome":
                 connection.execute(
-                    "INSERT INTO transfer_aggregate VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (attempt, fact["base"], fact["path"],
+                    "INSERT INTO transfer_aggregate VALUES (?, ?, ?, ?, ?, ?)",
+                    (attempt, fact["path"],
                      fact["registration"]["config"],
                      fact["tree"], fact["head"], fact["marker"]),
                 )

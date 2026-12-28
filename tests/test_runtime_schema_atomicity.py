@@ -261,7 +261,7 @@ def test_validation_failure_rolls_back_whole_schema(tmp_path, monkeypatch):
 
     def refuse(connection):
         assert connection.in_transaction
-        assert connection.execute("PRAGMA user_version").fetchone() == (21,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (22,)
         raise RuntimeStoreError("validation failed")
 
     monkeypatch.setattr(SQLiteRuntimeStore, "_validate_schema", staticmethod(refuse))

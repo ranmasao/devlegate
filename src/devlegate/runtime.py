@@ -6432,7 +6432,8 @@ class ServiceEngine:
                 validated_control=plan.control.local_head,
             )
         elif isinstance(rework, dict) and binding.intent.get("installation_attempt"):
-            if binding.installation(current=True)[2]:
+            if (binding.installation(current=True)[2]
+                    and self._runtime_store.worker_admitted(intent["execution_id"])):
                 # A closed/proved-rejected launch does not undo the settled
                 # installation or restore its already-released scratch candidate.
                 workspace = binding.require_local(clean=True)
@@ -6442,7 +6443,8 @@ class ServiceEngine:
               and isinstance(self._state.get("automatic_retry"), dict)):
             from devlegate.transfer_transaction import ZeroDeltaTransfer
 
-            if binding.installation(current=True)[2]:
+            if (binding.installation(current=True)[2]
+                    and self._runtime_store.worker_admitted(intent["execution_id"])):
                 # Installation outlives a launch admission that never spawned.
                 # Its released isolated candidate is no longer a preparation input.
                 workspace = binding.require_local(clean=True)

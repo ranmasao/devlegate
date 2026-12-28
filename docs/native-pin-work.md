@@ -4,7 +4,8 @@ Fresh schema 21 replaces the standalone pin protocol in the existing project
 SQLite owner. There is no migration, old-file reader, history importer or external
 cleanup. Settle incompatible installations with their admitting runtime at the
 quiescent boundary in `DEVELOPMENT.md`; preserve SQLite/WAL, WIP and Git roots.
-TASK-258 still owns scratch-transfer persistence and final conformance. This
+The subsequent schema-22 [scratch custody cut](scratch-transfer-work.md) removes
+scratch intent/release files; TASK-258 still owns final conformance. This pin
 change implements neither G1 nor G6.
 
 ## Facts and ownership

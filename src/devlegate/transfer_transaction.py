@@ -143,7 +143,18 @@ class TransferTransaction:
             require_source=self.require_source, runner=owner._git_runtime,
             read_fact=self._read_fact,
             write_fact=self._write_fact,
+            read_scratch=lambda: owner._runtime_store.transfer_scratch(
+                self.identity.attempt,
+            ),
+            write_scratch=self._write_scratch,
         )
+
+    def _write_scratch(self, scratch):
+        store = self.owner._runtime_store
+        try:
+            store.record_transfer_scratch(scratch, expected_revision=store.observe()[1])
+        except RuntimeStoreError as error:
+            raise ExecutionWorkspaceError(str(error)) from error
 
     def _write_fact(self, kind, fact):
         store = self.owner._runtime_store
@@ -200,7 +211,7 @@ class TransferTransaction:
         """Retain any exposed conflict or materially ambiguous candidate."""
         self.require_source(self.identity)
         if (self.progress.get("conflict") or self.progress.get("confirmation")
-                or self.transfer.intent.exists() and not self._untouched_ready()):
+                or self.transfer.reserved() and not self._untouched_ready()):
             raise ExecutionWorkspaceError(
                 "stale candidate retained; preserve any edits before choosing "
                 f"devlegate reset {self.identity.ticket} if the source is safe to "

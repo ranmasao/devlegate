@@ -12,7 +12,7 @@ import shutil
 import stat
 import tempfile
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -30,13 +30,10 @@ from devlegate.git import (
 )
 from devlegate.resource_binding import (
     _identity,
-    _read,
     _safe_path,
     _sync_directory,
 )
-from devlegate.resource_binding import (
-    _publish_once as _publish,
-)
+from devlegate.transfer_scratch import ScratchDisposition, TransferScratch
 
 _OID = re.compile(r"[0-9a-f]{40}")
 _TOKEN = re.compile(r"[0-9a-f]{64}")
@@ -189,13 +186,6 @@ def source_resolution_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _receipt(path: Path) -> dict | None:
-    try:
-        return _read(path)
-    except FileNotFoundError:
-        return None
-
-
 class ImplementationTransfer:
     """Runs inside the existing owner region; the caller retains source evidence.
 
@@ -209,21 +199,26 @@ class ImplementationTransfer:
         require_source: Callable[[TransferIdentity], None],
         read_fact: Callable[[str], dict | None],
         write_fact: Callable[[str, dict], None],
+        read_scratch: Callable[[], TransferScratch | None],
+        write_scratch: Callable[[TransferScratch], None],
         runner: GitRunner,
     ) -> None:
         self.source = repo.absolute()
         self.root = workspace_root.absolute() / "transfers"
         self.identity = identity
-        self.intent = self.root / f"{identity.attempt}.json"
-        self.released = self.root / f"{identity.attempt}.released.json"
         self._require_owner = require_owner
         self._require_source = require_source
         self._read_fact = read_fact
         self._write_fact = write_fact
+        self._read_scratch = read_scratch
+        self._write_scratch = write_scratch
         self._runner = runner
 
     def prepare(self) -> TransferResult:
         return self._run(None)
+
+    def reserved(self) -> bool:
+        return self._read_scratch() is not None
 
     def observe(self) -> TransferResult:
         """Reobserve an existing outcome without creating another checkout."""
@@ -346,25 +341,23 @@ class ImplementationTransfer:
         return True, b, None
 
     def _observe(self, *, prepare: bool, verify_source: bool = True) -> _Progress:
-        if _receipt(self.released) is not None:
+        scratch = self._read_scratch()
+        if scratch is not None and scratch.attempt != self.identity.attempt:
+            raise _Unsafe("scratch reservation targets a different attempt")
+        if scratch is not None and scratch.disposition != ScratchDisposition.OPEN:
             raise _Unsafe("candidate has been released")
-        intent = _receipt(self.intent)
-        if intent is None and not prepare:
-            raise _Unsafe("transfer intent is unavailable")
+        if scratch is None and not prepare:
+            raise _Unsafe("transfer reservation is unavailable")
         if verify_source:
             self._require_source(self.identity)
         common = common_dir(self.source, runner=self._git)
-        if intent is None and any(self.root.is_relative_to(p) for p in (
+        if scratch is None and any(self.root.is_relative_to(p) for p in (
             *worktree_paths(self.source, runner=self._git), common,
         )):
             raise _Unsafe("transfer storage overlaps a canonical repository path")
         objects = common / "objects"
-        binding = {"identity": asdict(self.identity), "source": str(self.source),
-                   "objects": str(objects)}
-        if intent is not None and intent.get("binding") != binding:
-            raise _Unsafe("transfer attempt identity or source object store changed")
         aggregate, start, effect = self._inputs()
-        if intent is None:
+        if scratch is None:
             self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
             _sync_directory(self.root.parent)
             storage = None
@@ -375,23 +368,20 @@ class ImplementationTransfer:
                 self._create_pool(directory, objects)
                 _sync_directory(self.root)
                 storage = directory.name
-            intent = {"binding": binding, "storage": storage}
-            _publish(self.intent, intent)
+            scratch = TransferScratch(self.identity.attempt, storage)
+            self._write_scratch(scratch)
         if not aggregate:
-            if intent.get("storage") is not None or effect is None:
+            if scratch.storage is not None or effect is None:
                 raise _Unsafe("no-transfer intent differs from admitted inputs")
             tree = self._tree(self.source, start)
             ready = TransferReady(self.identity, None, start, tree, effect, False)
             return ready, None, set()
-        directory = self._directory(intent)
+        directory = self._directory(scratch)
         return self._advance(directory, aggregate, start, objects, prepare=prepare)
 
-    def _directory(self, intent: dict, *, released: bool = False) -> Path:
-        storage = intent.get("storage")
-        name = storage
-        if not isinstance(name, str) or not re.fullmatch(
-            rf"{self.identity.attempt}-[a-z0-9_]+", name,
-        ):
+    def _directory(self, scratch: TransferScratch, *, released: bool = False) -> Path:
+        name = scratch.storage
+        if scratch.attempt != self.identity.attempt or name is None:
             raise _Unsafe("invalid transfer storage name")
         directory = self.root / (f"{name}.released" if released else name)
         _safe_path(directory)
@@ -658,45 +648,66 @@ class ImplementationTransfer:
     ) -> None:
         """Seal downstream custody; remove only fully attributed, unchanged storage."""
         self._require_owner()
-        evidence = _receipt(self.released)
-        claim = {"identity": asdict(ready.identity), "path": str(ready.path),
-                 "head": ready.head, "tree": ready.tree, "effect": ready.effect,
-                 "resolved": ready.externally_resolved}
-        if evidence is None:
+        if ready.identity != self.identity:
+            raise _Unsafe("release targets a different attempt")
+        scratch = self._read_scratch()
+        if scratch is None:
+            raise _Unsafe("transfer reservation is unavailable")
+        if scratch.attempt != self.identity.attempt:
+            raise _Unsafe("scratch reservation targets a different attempt")
+        # This is an observation of the exact native installation, not a second
+        # handoff effect. Its retained C replaces the former duplicated claim.
+        require_consumed(ready)
+        if scratch.disposition == ScratchDisposition.REMOVED:
+            if scratch.storage is not None and any(
+                (self.root / name).exists() or (self.root / name).is_symlink()
+                for name in (
+                    scratch.storage, f"{scratch.storage}.released",
+                )
+            ):
+                raise _Unsafe("released storage has a new occupant; candidate retained")
+            return
+        if scratch.disposition == ScratchDisposition.OPEN:
             result, directory, expected = self._observe(
                 prepare=False, verify_source=False,
             )
             if result != ready:
                 raise _Unsafe("candidate has no matching final checkpoint evidence")
-            require_consumed(ready)
             # Unknown scratch content may contain edits. Keep the entire volume
             # (including alternates dependencies) instead of trying to adopt it.
-            storage = _read(self.intent)["storage"] if directory and {
+            removable = directory is None or {
                 p.name for p in directory.iterdir()
-            } == expected else None
-            evidence = {"claim": claim, "storage": storage, "entries": sorted(expected)}
-            _publish(self.released, evidence)
-        if evidence.get("claim") != claim or ready.identity != self.identity:
-            raise _Unsafe("release targets a different checkpoint")
-        if evidence["storage"] is not None:
-            name = evidence["storage"]
+            } == expected
+            scratch = replace(scratch, disposition=(
+                ScratchDisposition.REMOVE if removable else ScratchDisposition.RETAIN
+            ))
+            self._write_scratch(scratch)
+        if (scratch.disposition == ScratchDisposition.REMOVE
+                and scratch.storage is not None):
+            name = scratch.storage
             directory, grave = self.root / name, self.root / f"{name}.released"
             _safe_path(directory)
             _safe_path(grave)
             if directory.exists():
                 # Re-prove on retries before moving a still-visible checkout.
-                bound = self._directory(evidence)
-                objects = Path(_read(self.intent)["binding"]["objects"])
+                bound = self._directory(scratch)
+                objects = common_dir(self.source, runner=self._git) / "objects"
                 aggregate, start, _ = self._inputs()
-                result, _, _ = self._advance(
+                result, _, expected = self._advance(
                     bound, aggregate, start, objects, prepare=False,
                 )
                 entries = sorted(p.name for p in bound.iterdir())
-                if (result != ready or entries != evidence["entries"]
+                if (result != ready or entries != sorted(expected)
                         or grave.exists()):
                     raise _Unsafe("release storage has changed; candidate retained")
                 bound.rename(grave)
                 _sync_directory(self.root)
             if grave.exists():
-                shutil.rmtree(self._directory(evidence, released=True))
-                _sync_directory(self.root)
+                shutil.rmtree(self._directory(scratch, released=True))
+        if scratch.disposition == ScratchDisposition.REMOVE:
+            # Absence observed after lost removal ACK still needs a durable
+            # parent sync before SQL can acknowledge completed cleanup.
+            _sync_directory(self.root)
+            self._write_scratch(replace(
+                scratch, disposition=ScratchDisposition.REMOVED,
+            ))

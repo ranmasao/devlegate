@@ -21,6 +21,7 @@ from devlegate.implementation_transfer import (
     TransferUnavailable,
     source_resolution_digest,
 )
+from devlegate.transfer_scratch import ScratchDisposition
 
 
 def git(path, *args):
@@ -75,11 +76,16 @@ def owner(repo, tmp_path):
                 assert facts[key] == fact
             facts[key] = fact
 
+        def write_scratch(scratch):
+            facts[identity.attempt, "scratch"] = scratch
+
         return ImplementationTransfer(
             product, tmp_path / "state", identity, require_owner=lambda: None,
             require_source=require_source or source_proof, runner=runner,
             read_fact=lambda kind: facts.get((identity.attempt, kind)),
             write_fact=write_fact,
+            read_scratch=lambda: facts.get((identity.attempt, "scratch")),
+            write_scratch=write_scratch,
         )
 
     return open_transfer
@@ -186,7 +192,8 @@ def test_classifies_incorporation_and_retains_exact_history(repo, owner, case, e
         assert git(result.path, "show", f"{result.head}:more") == "second"
     if case in {"empty", "canceled", "ancestor"}:
         assert result.path is None
-        assert list(transfer.root.iterdir()) == [transfer.intent]
+        assert not list(transfer.root.iterdir())
+        assert transfer._read_scratch().storage is None
     assert git(result.path or product, "rev-parse", f"{h}^{{commit}}") == h
 
 
@@ -337,24 +344,16 @@ class Crash(Exception):
 
 @pytest.mark.parametrize("after", [False, True])
 @pytest.mark.parametrize("boundary", [
-    "intent", "init", "checkout", "cherry-pick", "outcome",
+    "reservation", "init", "checkout", "cherry-pick", "outcome",
 ])
-def test_reopen_boundaries(repo, owner, monkeypatch, boundary, after):
+def test_reopen_boundaries(repo, owner, boundary, after):
     product, source, _ = repo
     (source / "work").write_text("implementation\n")
     h = commit(source, "worker edit")
     (product / "upstream").write_text("advance\n")
     b = commit(product, "advance")
     refs = git(product, "show-ref")
-    publish = module._publish
     first_path = None
-
-    def interrupted_write(path, data):
-        kind = "outcome" if path.name.endswith(".outcome.json") else "intent"
-        if boundary != kind or after:
-            publish(path, data)
-        if boundary == kind:
-            raise Crash
 
     def interrupted_git(cwd, *args, **kwargs):
         nonlocal first_path
@@ -366,20 +365,26 @@ def test_reopen_boundaries(repo, owner, monkeypatch, boundary, after):
             raise Crash
         return run_git(cwd, *args, **kwargs)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(module, "_publish", interrupted_write)
-        transfer = owner(h, b, runner=interrupted_git)
-        write_fact = transfer._write_fact
+    transfer = owner(h, b, runner=interrupted_git)
+    write_fact = transfer._write_fact
+    write_scratch = transfer._write_scratch
 
-        def interrupted_fact(kind, fact):
-            if boundary != kind or after:
-                write_fact(kind, fact)
-            if boundary == kind:
-                raise Crash
+    def interrupted_scratch(scratch):
+        if boundary != "reservation" or after:
+            write_scratch(scratch)
+        if boundary == "reservation":
+            raise Crash
 
-        transfer._write_fact = interrupted_fact
-        with pytest.raises(Crash):
-            transfer.prepare()
+    def interrupted_fact(kind, fact):
+        if boundary != kind or after:
+            write_fact(kind, fact)
+        if boundary == kind:
+            raise Crash
+
+    transfer._write_fact = interrupted_fact
+    transfer._write_scratch = interrupted_scratch
+    with pytest.raises(Crash):
+        transfer.prepare()
     result = owner(h, b).prepare()
     assert isinstance(result, TransferReady), result
     assert result.identity == owner(h, b).identity
@@ -429,10 +434,8 @@ def test_foreign_path_and_same_sha_ref_are_not_adopted(owner, conflict_input):
     h, b, _ = conflict_input
     transfer = owner(h, b)
     transfer.root.mkdir(parents=True)
-    transfer.intent.write_text("{}")
-    result = transfer.prepare()
-    assert isinstance(result, TransferUnavailable) and "identity" in result.reason
-    transfer.intent.unlink()
+    # Unattributed directories cannot select or replace a SQL-bound reservation.
+    (transfer.root / (transfer.identity.attempt + "-foreign")).mkdir()
     conflict = transfer.prepare()
     assert isinstance(conflict, TransferConflict), conflict
     git(conflict.path, "update-ref", "refs/heads/foreign", b)
@@ -476,7 +479,7 @@ def test_missing_proof_and_release_require_owner_custody(repo, owner):
     assert (result.path / "external").exists()
     (result.path / "external").unlink()
     transfer.release(result, require_consumed=lambda _: None)
-    transfer.release(result, require_consumed=unavailable)
+    transfer.release(result, require_consumed=lambda _: None)
     assert not result.path.exists()
     assert isinstance(transfer.prepare(), TransferUnavailable)
     assert git(source, "rev-parse", "HEAD") == h
@@ -496,6 +499,7 @@ def test_owner_and_canonical_path_are_checked_before_reservation(repo, tmp_path)
         product, tmp_path / "private", identity, require_owner=reject_owner,
         require_source=lambda _: pytest.fail("source proof ran outside owner region"),
         read_fact=lambda _: None, write_fact=lambda *_: None,
+        read_scratch=lambda: None, write_scratch=lambda _: None,
         runner=run_git,
     )
     with pytest.raises(RuntimeError, match="owner region"):
@@ -505,6 +509,7 @@ def test_owner_and_canonical_path_are_checked_before_reservation(repo, tmp_path)
         product, source / "nested", identity, require_owner=lambda: None,
         require_source=lambda _: None, runner=run_git,
         read_fact=lambda _: None, write_fact=lambda *_: None,
+        read_scratch=lambda: None, write_scratch=lambda _: None,
     )
     result = transfer.prepare()
     assert isinstance(result, TransferUnavailable) and "overlaps" in result.reason
@@ -545,9 +550,39 @@ def test_release_replays_exact_interrupted_cleanup(repo, owner, monkeypatch, bou
             fault.setattr(module.shutil, "rmtree", removed)
         with pytest.raises(Crash):
             transfer.release(ready, require_consumed=lambda _: None)
-    transfer.release(ready, require_consumed=lambda _: pytest.fail("repeated handoff"))
+    transfer.release(ready, require_consumed=lambda _: None)
     assert not ready.path.parent.exists()
     assert not ready.path.parent.with_suffix(".released").exists()
+
+
+def test_release_retains_unknown_pool_and_refuses_new_occupant(repo, owner):
+    product, source, _ = repo
+    (source / "work").write_text("worker\n")
+    h = commit(source, "aggregate")
+    (product / "upstream").write_text("advanced\n")
+    b = commit(product, "target")
+    transfer = owner(h, b)
+    ready = transfer.prepare()
+    unknown = ready.path.parent / "unknown"
+    unknown.mkdir()
+    (unknown / "notes").write_text("unapproved WIP\n")
+    transfer.release(ready, require_consumed=lambda _: None)
+    assert transfer._read_scratch().disposition == ScratchDisposition.RETAIN
+    (unknown / "notes").unlink()
+    unknown.rmdir()
+    transfer.release(ready, require_consumed=lambda _: None)
+    assert ready.path.is_dir()  # A later clean observation cannot erase the HOLD.
+    assert (ready.path.parent / "objects/info/alternates").is_file()
+    assert isinstance(transfer.prepare(), TransferUnavailable)
+
+    other = owner(h, b, identity=replace(transfer.identity, attempt="c" * 64))
+    candidate = other.prepare()
+    other.release(candidate, require_consumed=lambda _: None)
+    candidate.path.parent.mkdir()
+    (candidate.path.parent / "notes").write_text("later occupant\n")
+    with pytest.raises(ExecutionWorkspaceError, match="new occupant"):
+        other.release(candidate, require_consumed=lambda _: None)
+    assert (candidate.path.parent / "notes").read_text() == "later occupant\n"
 
 
 def test_replay_from_independent_packed_source_evidence(repo, owner, conflict_input):

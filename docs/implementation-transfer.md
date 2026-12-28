@@ -1,12 +1,14 @@
 # Owner-held implementation transfer
 
 This describes the G5c.1 aggregate computation boundary. Current fresh databases
-use schema 20; older operational schemas and live series attempts are not migrated.
+use schema 22; older operational schemas and live series attempts are not migrated.
 The [in-place installation contract](in-place-installation-work.md) replaces
 physical retirement/recreation in `ResourceBinding.install_transfer` and records
 dependency effects, process/IPC recovery proof and disposition boundaries.
-See [aggregate computation work](aggregate-transfer-work.md) for the live
-producer/reader inventory, native-route choice and comparable advanced measurements.
+See [scratch custody](scratch-transfer-work.md) for the current fact/consumer
+inventory, interruption cuts and equivalent-route measurements. The earlier
+[aggregate computation work](aggregate-transfer-work.md) records the native-route
+choice and historical measurements.
 
 `ImplementationTransfer` runs inside the existing serialized repository owner
 region using the owner's Git runner. The caller durably admits a unique attempt
@@ -61,7 +63,7 @@ otherwise linear multi-commit A..H series is refused. An unchanged base is refus
 continuation uses logical custody instead. If A/H have the
 same tree, classify `source-empty` and return B. If H is
 already in B's ancestry, return B as `already-ancestor`. These cases need Git
-observations and one immutable intent, with no checkout, object copy or ref.
+observations and one relational reservation, with no checkout, object copy or ref.
 
 For a real transfer use an isolated Git checkout, index and administration
 directory with a private per-attempt object pool. Git's object alternates read
@@ -103,11 +105,11 @@ The durable inventory is:
 
 | Record | Evidence and replay boundary |
 | --- | --- |
-| Attempt intent | Binds exact A/B/H and caller identity to the source object store and, only for a real transfer, the reserved private volume name and pool. Reservation publishes atomically; an unpublished random directory is never opened by replay. |
-| `transfer_aggregate` | One immutable SQL outcome keyed/FK-bound to `workspace_installation.attempt`: A, checkout name, Git configuration digest, computed tree/HEAD and native conflict marker. B and H join the installation's exact target/checkpoint. The owner checks revision, live cycle/custody and latest operation before the transaction. A lost unpublished outcome leaves unknown scratch retained; reopen computes afresh instead of adopting it. |
+| `transfer_scratch` | Installation-attempt PK/FK, nullable random storage name, and checked cleanup disposition. A/B/H, owner, ticket, generation and canonical object location are not copied. Reservation publishes atomically; an unpublished random directory is never opened by replay. |
+| `transfer_aggregate` | One immutable SQL outcome keyed/FK-bound to `workspace_installation.attempt`: checkout name, Git configuration digest, computed tree/HEAD and native conflict marker. A joins the source execution; B and H join the installation's exact target/checkpoint. The owner checks revision, live cycle/custody, open scratch and latest operation before the transaction. A lost unpublished outcome leaves unknown scratch retained; reopen computes afresh instead of adopting it. |
 | `transfer_unmerged` | Original native index entries as scalar path/stage/mode/object-ID rows, keyed by attempt/path/stage and FK-bound to the outcome. These are native index stages, not transfer ordinals. Outcome and entries publish atomically. |
 | `transfer_resolution` | At most one immutable decision, FK-bound to the aggregate attempt: staged tree, source-byte digest and justification. It precedes deterministic object formation and expected-old HEAD update. Reopen revalidates the tree/source and observes or settles this same result without another checkout or staging an already-authorized edit. |
-| Release tombstone | Records downstream custody of exact C before removing attributed, unchanged storage. Native candidate checks and the exact reserved storage name permit interrupted rename/removal settlement. If there is unpublished scratch, retain the whole volume, including its object pool; it may contain edits and is never an adoption or automatic deletion target. |
+| Scratch disposition | `open` becomes `retain` for unknown contents, or `remove` after exact native result and settled installation proof. `remove` becomes `removed` after rename/removal and directory sync; reappearing occupants after that acknowledgement HOLD. The native grave permits partial removal replay. No separate release file or repeated C/identity/entries claim remains. |
 
 Candidate directories are outside ordinary execution checkout/ref discovery;
 ordinary Git worktree prune cannot remove them. Unsettled and exposed conflict
@@ -115,9 +117,10 @@ material has no automatic release. The owner releases a ready result only after
 the lifecycle has taken durable custody of C and any still-needed source
 evidence. Abandoned scratch is retained for explicit disposition; it does not
 prevent a fresh private computation or the downstream handoff of a proved C.
-The retained attempt reservation and release tombstone are existing filesystem
-boundaries; residual operational-file consolidation belongs to its separate audit.
-The per-segment outcome/approval files and all their writers/readers are retired.
+The attempt/release JSON writers, readers, serializers and test-only legacy file
+fixtures are retired. `require_unlaunched_install` uses exact retained installation
+and worker-admission absence, independently of scratch deletion. The per-segment
+outcome/approval files and all their writers/readers are also retired.
 
 ## Shared lifecycle transaction
 

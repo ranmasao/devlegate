@@ -136,8 +136,9 @@ ref, locks, index and raw material are still observed. Uninterrupted preservatio
 tests assert unchanged inodes as evidence of absent replacement effects, not as
 authority after restart. Affected hardlink aliasing still refuses operation-locally.
 
-`require_unlaunched_install` consumes `applied`/settled evidence plus the exact
-existing release claim and durable absence of worker admission. Historical source,
+`require_unlaunched_install` consumes `applied`/settled evidence and durable absence
+of worker admission. Schema 22 removes the redundant release claim; see
+[scratch custody](scratch-transfer-work.md). Historical source,
 worker START, effective base and review attribution stay distinct. The next
 unlaunched installation can become a source without nonexistent removal evidence.
 

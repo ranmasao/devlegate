@@ -2,8 +2,9 @@
 
 ## Production boundary
 
-The worker cut introduced schema 20; current fresh schema 21 also uses
-[native preservation pins](native-pin-work.md). Schema 20 replaced
+The worker cut introduced schema 20; fresh schema 22 also uses
+[native preservation pins](native-pin-work.md) and relational
+[scratch custody](scratch-transfer-work.md). Schema 20 replaced
 `execution_worker_admission` and the worker operation
 JSON family. There is no migration, old-file reader, history synthesis or external
 file cleanup. Quiesce an incompatible installation with its admitting runtime;
@@ -15,8 +16,8 @@ other persistence families and final conformance; this is its worker slice.
 admission, identity, settlement and historical queries. The generic operation
 dispatcher, intent/receipt serializer, directory enumeration, sequence
 reconstruction and journal-derived allocation key are removed. A worker launch
-does not create a binding directory. Only the remaining scratch-transfer producer
-needs the shared immutable-file helpers; pin ownership is now relational.
+does not create a binding directory. Schema 22 removes the last scratch-transfer
+file producer and the shared resource JSON helpers; pin ownership is relational.
 
 ### Facts and transactions
 
@@ -146,6 +147,9 @@ source/report and refusal tests use native facts or real pre-commit cuts.
 
 ## Durable operational file inventory
 
+This inventory records the worker/schema-20 cut, with the pin/schema-21 and
+[scratch/schema-22](scratch-transfer-work.md) dispositions updated below.
+
 Paths are relative to their owning state/workspace root. Retention describes the
 actual consumer, not permission to delete external evidence.
 
@@ -154,7 +158,7 @@ actual consumer, not permission to delete external evidence.
 | Former `bindings/.../worker-intent.json`, numbered attempts, receipts, `worker-retired.*.json`, `worker-stall.*.json` | Former generic `ResourceBinding` operation writers and owner/recovery/cleanup/historical readers. | **Removed** with discovery, serialization and duplicated admission. Unique facts are native typed relations, not a SQL journal. Existing external files are untouched and unread. |
 | Native worker facts and aggregate projection | Owner-only SQLite transactions; supervisor/runtime, resource/source/history consumers. Retained exact admission/identity/outcome/stall observations. | **Deduplicated**: replaces both the old admission relation and file protocol; removes stored aggregate process identity and stall decision. Not current external liveness proof. |
 | Former pin `intent.json`, `local.json`, `remote-intent.json`, `remote.json` | `abandonment_refs.create_pin` / `publish_pin`; exact owner/recovery/disposition and historical readers. | **Removed in schema 21**: one native preservation identity and monotonic effects; cycle/generation/remote attribution derives from existing subjects. See [pin inventory and measurements](native-pin-work.md). Actual Git refs/objects remain. |
-| `transfers/<attempt>.json`, `<attempt>.released.json`, scratch directory and released grave | `implementation_transfer.ReworkTransfer._observe` / `release`, transfer callers and unlaunched-install proof. Scratch identity, consumed candidate and release attribution; native Git/index content has independent postconditions. | **Remaining slice**: deduplicate against relational aggregate/reconciliation/application facts. Preserve unresolved scratch content; do not relocate it just to eliminate JSON. |
+| Former `transfers/<attempt>.json`, `<attempt>.released.json`; native scratch directory and released grave | `ImplementationTransfer._observe` / `release`, shared transfer callers. | **Files removed in schema 22**. Installation supplies lineage/result custody; only random storage and cleanup disposition survive in `transfer_scratch`. Unknown/WIP pools remain in place. Native Git/index/alternate proofs remain independent. |
 | `prompts/<execution>.json` | `worker_prompt` writes exact private payload/components/digest/review binding and constructed/sent diagnostics; `prompt_journal` validates bounded explicit inspection. Retained by exact execution. | **Content exception**. Delivery diagnostics confer no launch, retirement, success or retry authority. |
 | Kernel cgroup membership/events/kill files | `ExecutionContainment`, supervisor, watchdog and recovery; actual boundary/device/inode observations through independently proved retirement and normal boundary destruction. | **Native observation exception**. Retain exact leader/group/descendant and foreign/replaced/indeterminate refusal gates. |
 | Test provider state, `.pid`, `.exit`, `.members`, `.identity-ack` | Durable deterministic monitor and cooperative CLI fixtures; process handoff/diagnostics surviving test owner restart. | **Test-only handoff exception**. Not enduring production owner facts; no SQL writer is handed to the process. |
@@ -165,10 +169,9 @@ actual consumer, not permission to delete external evidence.
 | Execution reports, reviews, reset audit, abandonment manifests and drop disposition blobs/refs | Execution-result and lifecycle writers; published control Git plus inspection/source/cleanup consumers. Immutable published evidence or retained preservation artifacts. | **Git content exception**. Preserve actual artifacts and attribution; these are not the removed local operation journal. |
 | Operational/service/worker logs and SQLite WAL/SHM | Logging and SQLite durability/recovery; diagnostic and native database consumers. | **Justified content/native durability**. Preserve. Other coordinator/reconciliation/analysis JSON in SQLite remains owned by its existing protocol. |
 
-Remaining TASK-258 slices, in order: (1) scratch-transfer intent/release
-deduplication against existing native facts, including actual scratch identity,
-supersession, unlaunched installation and RESET/source consumers; (2) final
-producer/consumer conformance and justified content/host handoff exceptions.
+Remaining TASK-258 closure is final producer/consumer conformance across the
+retained content and host-handoff exceptions. Scratch fact/recovery and the
+remaining-family inventory are in [scratch custody](scratch-transfer-work.md).
 The [next pin-slice inventory](native-pin-work.md) bounds this proposal.
 
 ## Comparable effect measurement

@@ -760,6 +760,140 @@ def test_attribute_installation_real_owner_exit_reopens_exact_native_cut(
     assert run_test_iteration(again) == 0
 
 
+@pytest.mark.parametrize("cut", [
+    "reserve-before", "reserve-after", "release-before", "release-after",
+    "rename-before", "rename-after", "partial-removal", "remove-after",
+    "ack-before", "ack-after", "reserve-uncommitted", "release-uncommitted",
+    "ack-uncommitted",
+])
+def test_scratch_real_owner_exit_reopens_exact_cleanup(
+    multi_commit_rework, monkeypatch, cut,
+):
+    """Native Git/SQLite and real process loss around scratch custody and effects."""
+    from dataclasses import replace
+
+    from devlegate import implementation_transfer, runtime
+    from devlegate.runtime_store import RuntimeStoreError, SQLiteRuntimeStore
+    from devlegate.transfer_scratch import ScratchDisposition
+
+    owner, config, reviewed = multi_commit_rework
+    source = owner._execution_generation_binding()
+    path = source.manager.path
+    identities = path.stat().st_ino, (path / ".git").read_bytes()
+    advance_product(owner.repo)
+    index = (owner.repo / ".git/index").read_bytes()
+    record = SQLiteRuntimeStore.record_transfer_scratch
+    rename, remove = Path.rename, implementation_transfer.shutil.rmtree
+
+    def transition(store, scratch, **kwargs):
+        boundary = {
+            ScratchDisposition.OPEN: "reserve",
+            ScratchDisposition.REMOVE: "release",
+            ScratchDisposition.REMOVED: "ack",
+        }[scratch.disposition]
+        if cut == boundary + "-before":
+            os._exit(73)
+        if cut == boundary + "-uncommitted":
+            store._commit = lambda _connection: os._exit(73)
+        record(store, scratch, **kwargs)
+        if cut == boundary + "-after":
+            os._exit(73)
+
+    def renamed(directory, target):
+        if directory.parent.name == "transfers":
+            if cut == "rename-before":
+                os._exit(73)
+            result = rename(directory, target)
+            if cut == "rename-after":
+                os._exit(73)
+            return result
+        return rename(directory, target)
+
+    def removed(directory, *args, **kwargs):
+        directory = Path(directory)
+        if (directory.parent.name == "transfers"
+                and directory.name.endswith(".released")):
+            if cut == "partial-removal":
+                remove(next(directory.glob("candidate-*")))
+                os._exit(73)
+            result = remove(directory, *args, **kwargs)
+            if cut == "remove-after":
+                os._exit(73)
+            return result
+        return remove(directory, *args, **kwargs)
+
+    def child():
+        SQLiteRuntimeStore.record_transfer_scratch = transition
+        Path.rename = renamed
+        implementation_transfer.shutil.rmtree = removed
+        owner._workers.run = lambda *_a, **_k: os._exit(74)
+        run_test_iteration(owner)
+
+    process = multiprocessing.get_context("fork").Process(target=child)
+    process.start()
+    try:
+        process.join(timeout=30)
+        assert process.exitcode == 73
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=10)
+    resumed = Devlegate(config)
+    attempt = resumed._resource_intent()["installation_attempt"]
+    execution = resumed._state["execution_id"]
+    assert not resumed._runtime_store.worker_admitted(execution)
+    if not cut.startswith("reserve"):
+        assert resumed._runtime_store.installation(attempt)[1:] == (True, True)
+        # Source lineage is already proved by installation, independently of
+        # whether scratch removal has even been admitted.
+        resumed._execution_generation_binding().require_unlaunched_install()
+    launches, calls = [], []
+    original_git = runtime._git
+
+    def observed(repo, *args, **kwargs):
+        calls.append(args)
+        return original_git(repo, *args, **kwargs)
+
+    def work(workspace, _prompt, *, execution_id, **_kwargs):
+        launches.append(execution_id)
+        assert workspace.path == path
+        assert (path.stat().st_ino, (path / ".git").read_bytes()) == identities
+        return completed()
+
+    monkeypatch.setattr(runtime, "_git", observed)
+    monkeypatch.setattr(resumed._workers, "run", work)
+    assert run_test_iteration(resumed) == 0
+    assert launches == [execution]
+    scratch = resumed._runtime_store.transfer_scratch(attempt)
+    assert scratch.disposition == ScratchDisposition.REMOVED
+    root = resumed.execution_worktree_root / "transfers"
+    assert not (root / scratch.storage).exists()
+    assert not (root / (scratch.storage + ".released")).exists()
+    assert not list(root.glob("*.json"))
+    if not cut.startswith("reserve"):
+        assert not any("cherry-pick" in args or ("read-tree" in args and "-u" in args)
+                       for args in calls)
+    if cut in {"reserve-before", "reserve-uncommitted"}:
+        # Unpublished pools remain unknown; no discovery or adopted deletion.
+        assert len(list(root.iterdir())) == 1
+    else:
+        assert not list(root.iterdir())
+    assert (owner.repo / ".git/index").read_bytes() == index
+    assert git(owner.repo, "rev-parse", source.intent["ref"]).stdout.strip()
+    assert git(owner.repo, "rev-parse",
+               f"refs/devlegate/recovery/workspace/T-1/{reviewed.execution_id}"
+               ).stdout.strip() == reviewed.workspace_head
+    with pytest.raises(RuntimeStoreError, match="scratch release"):
+        resumed._runtime_store.record_transfer_scratch(
+            replace(scratch, disposition=ScratchDisposition.OPEN),
+            expected_revision=resumed._runtime_store.observe()[1],
+        )
+    again = Devlegate(config)
+    monkeypatch.setattr(again._workers, "run",
+                        lambda *_a, **_k: pytest.fail("duplicate"))
+    assert run_test_iteration(again) == 0
+
+
 @pytest.mark.parametrize("changed", [
     False, True, "net-zero", "resolved", "attributes",
     "dependency", "removed-dependency", "added-dependency", "renamed-dependency",
@@ -838,6 +972,8 @@ def test_reviewed_route_effect_measurement(
     original_sqlite_connect = runtime_store.sqlite3.connect
     original_validate = SQLiteRuntimeStore._validate_schema
     original_fsync = os.fsync
+    original_scandir, original_link = os.scandir, os.link
+    scans, publications = [], []
 
     def boundary():
         frame = sys._getframe(2)
@@ -853,6 +989,17 @@ def test_reviewed_route_effect_measurement(
         fsyncs[boundary()] += 1
         metric(phase(), "python_fsync")
         return original_fsync(descriptor)
+
+    def scandir(path):
+        scans.append(phase())
+        metric(phase(), "python_scandir")
+        return original_scandir(path)
+
+    def link(source, target, **kwargs):
+        if Path(target).is_relative_to(owner.execution_worktree_root):
+            publications.append(str(Path(target).relative_to(owner.execution_worktree_root)))
+            metric(phase(), "worker_file_publication")
+        return original_link(source, target, **kwargs)
 
     class MeasuredConnection(runtime_store.sqlite3.Connection):
         traced = False
@@ -907,6 +1054,8 @@ def test_reviewed_route_effect_measurement(
     monkeypatch.setattr(runtime_store.sqlite3, "connect", sqlite_connect)
     monkeypatch.setattr(SQLiteRuntimeStore, "_validate_schema", staticmethod(validate))
     monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(os, "link", link)
 
     def work(workspace, *_args, **_kwargs):
         if changed == "dependency":
@@ -962,6 +1111,7 @@ def test_reviewed_route_effect_measurement(
             ))
     assert run_test_iteration(owner) == 0
     elapsed = time.monotonic() - started
+    route_scans, route_publications = len(scans), list(publications)
     after = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()}
     current = ExecutionReportStore(owner.control_worktree).read(
         "T-1", owner._state["execution_id"],
@@ -1013,7 +1163,9 @@ def test_reviewed_route_effect_measurement(
            "refs": list(Counter(
                args for args in commands if "update-ref" in args).items()),
            "metadata_added": sorted(after - before),
-           "metadata_removed": sorted(before - after),
+            "metadata_removed": sorted(before - after),
+            "python_scandir": route_scans,
+            "worker_file_publications": route_publications,
             "sqlite_trace": dict(Counter(statements)),
             "sqlite_execute": dict(sql_calls),
             "sqlite_connections": dict(Counter(connections)),
@@ -1025,7 +1177,8 @@ def test_reviewed_route_effect_measurement(
         "advanced", "changed", "elapsed", "git", "git_effects", "sqlite_trace",
         "sqlite_execute", "sqlite_connections", "sqlite_schema_validations",
         "sqlite_total_row_changes_including_triggers",
-    )}, "python_fsync", sum(fsyncs.values()))
+    )}, "python_fsync", sum(fsyncs.values()), "python_scandir", route_scans,
+          "worker_file_publications", route_publications)
     print("transfer_phases", advanced, changed, phases)
     for group, metrics in phases.items():
         print("phase_summary", advanced, changed, group, dict(metrics))
@@ -1039,6 +1192,7 @@ def test_reviewed_route_effect_measurement(
         git_start, sql_start = len(commands), len(statements)
         connection_start, validation_start = len(connections), len(validations)
         rows_start, fsync_start = sum(changes), sum(fsyncs.values())
+        scans_start, publications_start = len(scans), len(publications)
         started = time.monotonic()
         if separate_phase == "startup":
             restarted = Devlegate(_config)
@@ -1055,6 +1209,8 @@ def test_reviewed_route_effect_measurement(
             "sqlite_trace": dict(Counter(statements[sql_start:])),
             "sqlite_total_row_changes_including_triggers": sum(changes) - rows_start,
             "python_fsync": sum(fsyncs.values()) - fsync_start,
+            "python_scandir": len(scans) - scans_start,
+            "worker_file_publications": len(publications) - publications_start,
         })
 
 
@@ -1576,12 +1732,8 @@ def test_published_active_transfer_replay(multi_commit_rework, monkeypatch, boun
         assert intermediate.find_worker_attempt() is None
         with pytest.raises(ExecutionWorkspaceError, match="worker launch admission"):
             intermediate.require_worker_retirement()
-        release = binding.manager.root / "transfers" / (
-            f"{intent['installation_attempt']}.released.json"
-        )
-        release.unlink()
-        with pytest.raises(ExecutionWorkspaceError, match="transfer evidence missing"):
-            intermediate.require_unlaunched_install()
+        assert not list((binding.manager.root / "transfers").glob("*.json"))
+        intermediate.require_unlaunched_install()
         # Candidate availability is not recursive historical custody proof.
         restarted._require_report_source(report, available=True)
 
@@ -2142,7 +2294,9 @@ def test_aggregate_sql_lost_outcome_and_resolution_ack(
     with sqlite3.connect(owner._runtime_store.path) as db:
         db.execute("PRAGMA foreign_keys = ON")
         row = db.execute(
-            "SELECT base, checkout, tree FROM transfer_aggregate WHERE attempt = ?",
+            "SELECT e.admitted_base, a.checkout, a.tree FROM transfer_aggregate a "
+            "JOIN workspace_installation i USING (attempt) "
+            "JOIN execution e ON e.execution_id = i.source_execution WHERE attempt = ?",
             (attempt,),
         ).fetchone()
         assert row == (source.code_base_head, path.name, None)
@@ -2154,6 +2308,25 @@ def test_aggregate_sql_lost_outcome_and_resolution_ack(
             "SELECT source_digest FROM transfer_resolution WHERE attempt = ?",
             (attempt,),
         ).fetchone() == (digest,)
+        scratch = owner._runtime_store.transfer_scratch(attempt)
+        assert db.execute(
+            "SELECT storage, disposition FROM transfer_scratch WHERE attempt = ?",
+            (attempt,),
+        ).fetchone() == (path.parent.name, "open")
+        assert scratch.storage == path.parent.name
+        for sql, parameters in (
+            ("UPDATE transfer_scratch SET disposition = 'remove' WHERE attempt = ?",
+             (attempt,)),
+            ("UPDATE transfer_scratch SET storage = NULL WHERE attempt = ?",
+             (attempt,)),
+            ("DELETE FROM transfer_scratch WHERE attempt = ?", (attempt,)),
+            ("INSERT OR REPLACE INTO transfer_scratch (attempt, storage) "
+             "VALUES (?, NULL)", (attempt,)),
+            ("INSERT INTO transfer_scratch (attempt, storage) VALUES (?, NULL)",
+             ("f" * 64,)),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(sql, parameters)
         for table in ("transfer_aggregate", "transfer_unmerged", "transfer_resolution"):
             with pytest.raises(sqlite3.IntegrityError, match="immutable"):
                 db.execute(f"DELETE FROM {table} WHERE attempt = ?", (attempt,))

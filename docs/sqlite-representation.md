@@ -1,6 +1,9 @@
 # SQLite representation and consumer inventory
 
-Current fresh schema 21 adds the [native pin relation and transaction
+Current fresh schema 22 adds the [scratch reservation/disposition
+relation](scratch-transfer-work.md), removes scratch intent/release JSON and
+derives aggregate A from its source execution rather than a duplicate column.
+Schema 21 adds the [native pin relation and transaction
 inventory](native-pin-work.md). Its single `preservation_pin` identity references
 an execution or reserved installation; it stores only exact ref/head and
 monotonic local/remote effect facts. Generation, cycle and endpoint are derived.
@@ -11,7 +14,7 @@ Resource-generation schema details below are historical through schema 14.
 Schema 16's cycle workspace and installation relations are described in the
 [cycle inventory](cycle-workspace-work.md). Schema 18 adds the bounded aggregate
 computation facts described in [implementation transfer](implementation-transfer.md):
-`transfer_aggregate` (attempt PK/FK, base, checkout, config digest, tree, HEAD,
+`transfer_aggregate` (attempt PK/FK, checkout, config digest, tree, HEAD,
 marker), `transfer_unmerged` (attempt FK, path/stage PK, mode, object ID) and
 `transfer_resolution` (attempt PK/FK, tree, justification, source digest).
 `ImplementationTransfer` produces/reads these through `TransferTransaction` and
