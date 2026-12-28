@@ -46,7 +46,7 @@ def busy_payload():
                            "stage": "worker-running", "ownership": "current-service",
                            "identity_state": "matching-live"},
         "worker_liveness": {"state": "recently active", "idle_seconds": 2},
-        "workflow_observation": {"control_head": "c" * 40, "freshness": "current",
+        "workflow_observation": {"control_head": "a" * 40, "freshness": "current",
                                  "diagnostics": []},
         "tickets": {"counts": {"todo": 3, "review": 1, "accepted": 1, "done": 180},
                     "eligible": [{"id": "LAB-1", "title": TITLE},
@@ -55,7 +55,8 @@ def busy_payload():
                     "accepted": [{"id": "LAB-3", "title": "Accepted delivery"}],
                     "blocked": None, "next": None},
         # This plan was sampled immediately before worker admission.
-        "plan": {"action": "run-worker", "reason": "first eligible ticket",
+        "plan": {"action": "run-worker",
+                 "reason": "deterministic runnable ticket selection",
                  "ticket": {"id": "LAB-1", "title": TITLE, "state": "todo"},
                  "bound": False, "observation": {"code": repo, "control": repo}},
         "integration": None, "reconciliation": None,
@@ -134,15 +135,14 @@ def test_hosted_busy_semantics_and_layout(hosted, monkeypatch, width):
     assert result == 0
     assert calls == ["status"]
     prose = " ".join(text.split())
-    assert "owned/observed" in text and "worker identity matching-live" in prose
-    assert "Title context: committed workflow" in text
-    assert "not an admitted specification" in text
-    assert "last owner decision (not current dispatch)" in text.lower()
+    assert "owned/observed" in text and "owner-published" in prose
+    assert "Title context:" not in text
+    assert "Last owner decision" not in text
     assert "Graph eligible (not dispatch)" in text
     assert "Review observation" in text and "Accepted delivery" in text
     assert "separate store sample" in text and "Done" in text and "180" in text
-    assert "Ready: yes" in text and "recently active" in text
-    assert "Guarded diagnostics: not collected" in text
+    assert "• ready • workers: 1" in text and "recently active" in text
+    assert "Guarded diagnostics" not in text
     assert "unavailable" not in text
     assert "\x1b" not in text and "\\x1b[2J" in text
     assert "café" in text and "界面" in text
@@ -207,7 +207,7 @@ def test_hosted_comparative_collections(hosted, monkeypatch, tmp_path, width, oc
     assert repos.count("clean") == 2
     if occupied:
         execution = assert_collection(
-            text, "Active executions (execution IDs abbreviated)",
+            text, "Active executions (owner-published; IDs abbreviated)",
             ("Ticket", "Execution", "Title"), ("LAB-1",), budget)
         for value in ("owned/observed", "worker-running", EXECUTION[:12],
                       "界面", "café"):
@@ -359,10 +359,10 @@ def test_hosted_states_remain_honest_and_bounded(hosted, monkeypatch, width):
     assert "Committed workflow: stale" in text
     lifecycle.update(intent="restart", ready=False)
     _, text = render(config, monkeypatch, width)
-    assert "Status: restarting" in text and "Ready: no" in text
+    assert "service restarting • not ready" in text
     lifecycle.update(intent="stop")
     _, text = render(config, monkeypatch, width)
-    assert "Status: stopping" in text
+    assert "service stopping" in text
     lifecycle.update(intent=None, ready=True)
     payload["worker_liveness"] = {"state": "stalled/recovering"}
     payload["workflow_observation"].update(freshness="unknown", diagnostics=[
@@ -466,7 +466,7 @@ def test_nonworker_owned_observation_does_not_claim_live_worker(
     payload["live_execution"].pop("identity_state")
     payload.pop("worker_liveness")
     _, text = render(config, monkeypatch)
-    assert "owned/observed" in text and "current-service evidence" in text
+    assert "owned/observed" in text and "owner-published" in text
     assert "matching-live" not in text and "Worker output" not in text
 
 
@@ -479,3 +479,182 @@ def test_diagnostic_failure_cannot_be_hidden_by_not_collected_source(
     assert "Guarded diagnostics: failed" in text
     assert "Diagnostic message: observation failed" in text
     assert "not collected on ordinary hosted status" not in text
+
+
+def make_idle(payload, lifecycle):
+    lifecycle["workers"] = {"active": 0}
+    payload["execution"] = {"phase": "idle", "source": "owner_progress"}
+    payload["owner_progress"]["runtime"] = {"phase": "idle"}
+    payload["owner_progress"]["service"]["worker_running"] = False
+    payload.pop("live_execution", None)
+    payload.pop("worker_liveness", None)
+    payload["plan"].update(action="none", reason="no runnable tickets", ticket=None)
+
+
+@pytest.mark.parametrize("width", [80, 120, 160, None])
+@pytest.mark.parametrize("occupied", [False, True])
+def test_hosted_routine_concision(hosted, monkeypatch, width, occupied):
+    payload, calls, lifecycle, config = hosted
+    for repo in payload["owner_progress"]["observation"].values():
+        repo["remote_head"] = repo["local_head"]
+    payload["tickets"]["counts"]["abandoned"] = 0
+    if not occupied:
+        make_idle(payload, lifecycle)
+    _, text = render(config, monkeypatch, width)
+    assert calls == ["status"]
+    assert text.count("service running") == 1
+    for redundant in ("Service version:", "Service instance:", "Lifecycle", "Ready:",
+                      "Active workers:", "Execution source:", "Ownership:",
+                      "Title context:", "Guarded diagnostics", "Last owner decision",
+                      "Reason:", "Abandoned"):
+        assert redundant not in text
+    assert "PID " in text and "• ready • workers:" in text
+    assert text.count("a" * 12) == 2  # one identity per repo; graph not repeated
+    assert text.count("synced") == 2 and text.count("clean") == 2
+    assert "Committed workflow: current (separate store sample)" in text
+
+
+@pytest.mark.parametrize("change,expected", [
+    ("different", "mismatch"), ("same-prefix", "mismatch"),
+    ("short", "sync unknown"), ("missing", "sync unknown"),
+    ("dirty", "dirty"), ("tracking", "upstream/special-track"),
+    ("detached", "<detached>"), ("unknown-tracking", "<unknown>"),
+])
+def test_hosted_repository_identity_concision_is_conservative(
+    hosted, monkeypatch, change, expected,
+):
+    payload, _, _, config = hosted
+    repo = dict(payload["owner_progress"]["observation"]["product"])
+    repo["remote_head"] = repo["local_head"]
+    payload["owner_progress"]["observation"]["product"] = repo
+    if change == "different":
+        repo["remote_head"] = "c" * 40
+    elif change == "same-prefix":
+        repo["remote_head"] = "a" * 12 + "b" * 28
+    elif change == "short":
+        repo["local_head"] = repo["remote_head"] = "a" * 12
+    elif change == "missing":
+        repo["remote_head"] = None
+    elif change == "dirty":
+        repo["working_tree_clean"] = False
+    elif change == "tracking":
+        repo["remote_ref"] = "upstream/special-track"
+    elif change == "detached":
+        repo["branch"] = None
+    elif change == "unknown-tracking":
+        repo["remote_ref"] = None
+    _, text = render(config, monkeypatch, 80)
+    assert expected in text
+    if change in ("different", "same-prefix", "short", "missing"):
+        assert "synced" not in text
+    if change == "same-prefix":
+        assert repo["local_head"] in text and repo["remote_head"] in text
+    assert_collection(text, "Repositories (owner progress; hashes abbreviated)",
+                      ("Plane", "Local branch / hash", "Remote ref / hash", "Tree"),
+                      ("Code", "Control"), 80)
+
+
+@pytest.mark.parametrize("change,expected", [
+    ("stale", "Committed workflow: stale @"),
+    ("different-graph", "differs from owner progress"),
+    ("unknown-graph", "Committed workflow: unknown @ <unknown>"),
+    ("old-plan", "Last owner decision (not current dispatch)"),
+    ("old-plan-tracking", "Last owner decision (not current dispatch)"),
+    ("unknown-plan", "unrecognized scheduling context"),
+    ("review-wait", "awaiting review"),
+    ("warning", "434s without output"),
+    ("unavailable-diagnostic", "Guarded diagnostics: unavailable"),
+    ("unknown-diagnostic", "Guarded diagnostics: unknown"),
+])
+def test_hosted_material_context_is_not_suppressed(
+    hosted, monkeypatch, change, expected,
+):
+    payload, _, _, config = hosted
+    if change == "stale":
+        payload["workflow_observation"]["freshness"] = "stale"
+    elif change == "different-graph":
+        payload["workflow_observation"]["control_head"] = "c" * 40
+    elif change == "unknown-graph":
+        payload["workflow_observation"] = {}
+    elif change == "old-plan":
+        payload["plan"]["observation"] = {"control": {"local_head": "c" * 40}}
+    elif change == "old-plan-tracking":
+        payload["plan"]["observation"] = copy.deepcopy(payload["plan"]["observation"])
+        payload["plan"]["observation"]["code"]["remote_ref"] = "upstream/previous"
+    elif change == "unknown-plan":
+        payload["plan"]["reason"] = "unrecognized scheduling context"
+    elif change == "review-wait":
+        payload["plan"].update(action="none", reason="awaiting review")
+    elif change == "warning":
+        payload["worker_liveness"] = {"state": "idle/warning", "idle_seconds": 434}
+    elif change == "unavailable-diagnostic":
+        payload["diagnostics"] = {"state": "unavailable", "source": "read failed",
+                                  "error": "observation refused"}
+    elif change == "unknown-diagnostic":
+        payload.pop("diagnostics")
+    _, text = render(config, monkeypatch, 120)
+    assert expected in text
+    if change == "stale":
+        assert "Title context: committed workflow" in text
+        assert "Last owner decision" in text
+
+
+def test_hosted_operator_samples(hosted, monkeypatch, tmp_path):
+    """Reproducible complete transcripts: see docs/table-layout.md."""
+    from devlegate import ipc_server
+
+    payload, calls, lifecycle, config = hosted
+    initial = copy.deepcopy(payload)
+    initial_lifecycle = copy.deepcopy(lifecycle)
+    transcripts = []
+    for scenario in ("idle", "busy", "blocked", "unverified", "stale",
+                     "reconciliation", "version-mismatch"):
+        payload.clear()
+        payload.update(copy.deepcopy(initial))
+        lifecycle.clear()
+        lifecycle.update(copy.deepcopy(initial_lifecycle))
+        monkeypatch.setattr(ipc_server, "__version__",
+                            "0.5.7" if scenario == "version-mismatch" else __version__)
+        for key, branch, head in (("product", "release/0.5.8", "2232228ef2c4"),
+                                  ("control", "devlegate/control", "ee97b5790361")):
+            repo = dict(payload["owner_progress"]["observation"][key], branch=branch,
+                        local_head=head + "0" * 28, remote_head=head + "0" * 28,
+                        remote_ref="origin/" + branch)
+            payload["owner_progress"]["observation"][key] = repo
+            payload["plan"]["observation"]["code" if key == "product" else key] = repo
+        payload["workflow_observation"]["control_head"] = "ee97b5790361" + "0" * 28
+        if scenario == "idle":
+            make_idle(payload, lifecycle)
+        elif scenario == "blocked":
+            payload["owner_progress"]["blocked_reason"] = "HOLD: failed recovery"
+            payload["plan"].update(action="blocked", reason="HOLD: failed recovery")
+            payload["diagnostics"] = {"state": "failed",
+                                      "source": "observation refused"}
+        elif scenario == "unverified":
+            payload.pop("live_execution")
+        elif scenario == "stale":
+            payload["workflow_observation"].update(
+                freshness="stale", control_head="c" * 40)
+        elif scenario == "reconciliation":
+            payload["reconciliation"] = {
+                "ticket_id": "LAB-1", "status": "blocked",
+                "reason": "product diverged; preserve checkpoint"}
+            payload["worker_liveness"] = {"state": "idle/warning", "idle_seconds": 434}
+        for width in (80, 120, 160, None):
+            calls.clear()
+            result, text = render(config, monkeypatch, width)
+            (tmp_path / f"{scenario}-{width or 'redirected'}.txt").write_text(
+                text, encoding="utf-8")
+            transcripts.append(f"=== {scenario}-{width or 'redirected'} ===\n{text}")
+            assert calls == ["status"] and result == (1 if scenario == "blocked" else 0)
+            assert max(map(_cell_width, text.splitlines())) <= (width or 100)
+            assert_collection(text, "Repositories (owner progress; hashes abbreviated)",
+                              ("Plane", "Local branch / hash", "Remote ref / hash",
+                               "Tree"),
+                              ("Code", "Control"), width or 100)
+            assert ("Last owner decision" in text) == (scenario in (
+                "blocked", "stale", "unverified"))
+            assert ("Ownership: unverified" in text) == (scenario == "unverified")
+            assert ("Warning: service version differs" in text) == (
+                scenario == "version-mismatch")
+    (tmp_path / "transcripts.txt").write_text("\n".join(transcripts), encoding="utf-8")

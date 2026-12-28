@@ -355,8 +355,8 @@ def test_status_uses_daemon_ipc_without_fallback(
 
     assert main() == 0
     human = capsys.readouterr().out
-    assert f"Service version: {__version__}" in human
-    assert "Warning: the running service uses a different" not in human
+    assert f"Devlegate {__version__} • service" in human
+    assert "Warning: service version differs" not in human
 
     monkeypatch.setattr(
         sys,
@@ -392,8 +392,8 @@ def test_status_before_diagnostics_preserves_live_identity(
     assert main() == 0
     text = capsys.readouterr().out
     if output == "table":
-        assert "Guarded diagnostics: not collected" in text
-        assert "Service instance:" in text and "Lifecycle" in text
+        assert "Guarded diagnostics" not in text
+        assert "PID " in text and "Service instance:" not in text
         assert "initializing" in text
     else:
         payload = json.loads(text) if output == "json" else nanoyaml.loads(text)

@@ -644,7 +644,7 @@ def test_status_handles_service_version_metadata(
     cli_daemon, git_fixture, monkeypatch, capsys, metadata, expected_version, warning
 ):
     config = _short_runtime_config(git_fixture)
-    expected = cli_daemon.status_view().as_dict()
+    expected = cli_daemon.published_status_payload()
     monkeypatch.setattr(
         "devlegate.cli.request",
         lambda *_args: {**expected, "service": metadata},
@@ -655,11 +655,12 @@ def test_status_handles_service_version_metadata(
         ["devlegate", "--env", str(config), "status"],
     )
 
-    assert main() == (1 if expected["plan"]["action"] == "blocked" else 0)
+    blocked = (expected.get("plan") or {}).get("action") == "blocked"
+    assert main() == (1 if blocked else 0)
     output = capsys.readouterr().out
 
-    assert f"Service version: {expected_version}" in output
-    assert ("Warning: the running service uses a different" in output) is warning
+    assert f"Devlegate {expected_version} • service" in output
+    assert ("Warning: service version differs" in output) is warning
 
 def test_cli_status_renders_fake_engine_without_runtime(
     git_fixture, monkeypatch, capsys

@@ -260,7 +260,7 @@ def test_real_service_graceful_lifecycle_waits_for_active_worker(
                 assert service.process.returncode == 130
         else:
             service.wait_for(lifecycle_status_visible, timeout=10)
-            assert "a worker is active" in status_text
+            assert "workers: 1" in status_text
         if client is not None:
             if command == "stop":
                 assert client.wait(timeout=10) == 0
@@ -1113,8 +1113,8 @@ def test_real_service_many_observers_succeed_while_worker_runs(
         assert "owned/observed" in human.stdout
         assert "Control ticket" in human.stdout
         assert "worker-running" in human.stdout
-        assert "owner-published current-service evidence" in human.stdout
-        assert "Guarded diagnostics: not collected" in human.stdout
+        assert "Active executions (owner-published; IDs abbreviated)" in human.stdout
+        assert "Guarded diagnostics" not in human.stdout
         assert '{"' not in human.stdout
         assert max(map(len, human.stdout.splitlines())) <= 100
         assert attempts.read_text().splitlines() == ["attempt"]

@@ -2284,6 +2284,44 @@ def _hosted_text(value, unknown="<unknown>"):
     return value if isinstance(value, str) and value else unknown
 
 
+def _hosted_hash(value):
+    """Only complete observed Git IDs can establish equality for presentation."""
+    return (value if isinstance(value, str) and len(value) in (40, 64)
+            and all(c in "0123456789abcdef" for c in value) else None)
+
+
+def _hosted_service_summary(view):
+    metadata = view.service_metadata or {}
+    lifecycle = metadata.get("lifecycle")
+    lifecycle = lifecycle if isinstance(lifecycle, dict) else {}
+    workers = lifecycle.get("workers")
+    active = workers.get("active") if isinstance(workers, dict) else None
+    intent = lifecycle.get("intent")
+    phase = _hosted_text(lifecycle.get("phase"), "unknown lifecycle")
+    if intent in ("stop", "restart"):
+        phase = (f"{phase}, will {intent} at checkpoint" if active else
+                 "restarting" if intent == "restart" else "stopping")
+    ready = lifecycle.get("ready")
+    readiness = ("ready" if ready is True else "not ready" if ready is False
+                 else "readiness unknown")
+    version = _hosted_text(metadata.get("version"), "unknown")
+    lines = [f"Devlegate {version} • service {phase} • {readiness}"
+             f" • workers: {active if isinstance(active, int) else '<unknown>'}"
+             + (f" • PID {metadata['pid']}" if "pid" in metadata else "")]
+    if view.service_state != "running":
+        lines.append(f"Service observation: {view.service_state}")
+    if version not in ("unknown", __version__):
+        lines.extend([
+            f"Warning: service version differs from client {__version__}.",
+            "Stop and start the service to load the current Devlegate version."])
+    # Reuse the failure projection without changing standalone status output.
+    if view.service_failure is not None:
+        lines.extend(_render_status_text(
+            None, view.service_state, {"state": "idle"}, view.service_failure
+        ).splitlines()[1:])
+    return lines
+
+
 def _hosted_execution_projection(view: ReadOnlyView) -> dict[str, object]:
     observed = view.observed_execution or {}
     phase, stage = observed.get("phase"), observed.get("stage")
@@ -2353,39 +2391,40 @@ def _render_hosted_status_text(view: ReadOnlyView) -> str:
     # attribution must review this human projection and its behavioral/layout
     # regressions as well as machine/transport tests (published_status_payload).
     execution = _hosted_execution_projection(view)
-    lines = [_render_status_text(None, view.service_state, {"state": "idle"},
-                                 view.service_failure, view.service_metadata)]
+    lines = _hosted_service_summary(view)
     if execution["state"] != "idle":
+        attribution = ("owner-published" if execution["state"] == "owned/observed"
+                       else "unverified")
         lines.extend(["", _hosted_status_grid(
-            "Active executions (execution IDs abbreviated)",
+            f"Active executions ({attribution}; IDs abbreviated)",
             ("Ticket", "Execution", "Title"),
             [(execution["ticket_id"] or "<unknown>",
               f"{execution['state']}\n"
               f"{execution['stage'] or execution['phase'] or '<unknown>'}\n"
               f"{_short_hash(execution['execution_id'])}", execution["ticket_title"])],
         )])
-        lines.append(f"Execution source: {execution['source']}"
-                     + (" (owner-published observation)"
-                        if execution["source"] == "owner_progress"
-                        else " (unattributed observation)"))
+        if execution["state"] != "owned/observed":
+            lines.append(f"Execution source: {execution['source']}"
+                         + (" (owner-published observation)"
+                            if execution["source"] == "owner_progress"
+                            else " (unattributed observation)"))
         if execution["conflicting"]:
             lines.append("Execution observation conflicts with same-sample"
                          " owner progress.")
-        if execution["state"] == "owned/observed":
-            lines.append("Ownership: owner-published current-service evidence"
-                         + ("; worker identity matching-live"
-                            if execution["stage"] == "worker-running" else ""))
-        else:
+        if execution["state"] != "owned/observed":
             lines.append("Ownership: unverified; matching owner-published evidence"
                          " absent or inconsistent.")
-        lines.append(f"Title context: {execution['title_source']};"
-                     " not an admitted specification.")
+        sample = (view.committed_workflow or {}).get("workflow_observation")
+        freshness = sample.get("freshness") if isinstance(sample, dict) else None
+        if execution["title_source"] != "committed workflow" or freshness != "current":
+            lines.append(f"Title context: {execution['title_source']};"
+                         " not an admitted specification.")
     else:
         lines.append("Execution: idle (owner-published observation)")
     liveness = view.worker_liveness
     if liveness:
         age = liveness.get("idle_seconds")
-        lines.append("Worker output (owner-published): "
+        lines.append("Worker output: "
                      f"{_hosted_text(liveness.get('state'))}"
                      + (f" ({age}s without output)"
                         if isinstance(age, (int, float)) else ""))
@@ -2396,16 +2435,31 @@ def _render_hosted_status_text(view: ReadOnlyView) -> str:
     if progress.get("blocked_reason"):
         lines.append(f"Owner blocker: {_hosted_text(progress['blocked_reason'])}")
     observation = progress.get("observation")
+    control_head = None
     if isinstance(observation, dict):
         rows = []
         for label, key in (("Code", "product"), ("Control", "control")):
             repo = observation.get(key)
             if isinstance(repo, dict):
-                branch = _hosted_text(repo.get("branch"), "<detached>")
+                branch = ("<detached>" if repo.get("branch") is None else
+                          _hosted_text(repo.get("branch")))
+                local, remote = repo.get("local_head"), repo.get("remote_head")
+                if key == "control":
+                    control_head = _hosted_hash(local)
+                equal = _hosted_hash(local) is not None and local == remote
+                mismatch = (_hosted_hash(local) is not None
+                            and _hosted_hash(remote) is not None and not equal)
+                # Different full identities with the same abbreviated prefix
+                # need exact keyed details, never a visually false equality.
+                collision = mismatch and local[:12] == remote[:12]
+                local_text = local if collision else _short_hash(_hosted_text(local))
+                remote_text = remote if collision else _short_hash(_hosted_text(remote))
                 rows.append((label, f"{branch}\n"
-                             f"{_short_hash(_hosted_text(repo.get('local_head')))}",
+                             f"{local_text}",
                              f"{_hosted_text(repo.get('remote_ref'))}\n"
-                             f"{_short_hash(_hosted_text(repo.get('remote_head')))}",
+                             + ("synced" if equal else
+                                f"{remote_text}\nmismatch" if mismatch else
+                                f"{remote_text}\nsync unknown"),
                              "clean" if repo.get("working_tree_clean") is True else
                              "dirty" if repo.get("working_tree_clean") is False
                              else "unknown"))
@@ -2419,14 +2473,19 @@ def _render_hosted_status_text(view: ReadOnlyView) -> str:
     sample = sample if isinstance(sample, dict) else {}
     freshness = _hosted_text(sample.get("freshness"), "unknown")
     lines.extend(["", f"Committed workflow: {freshness}"
-                  f" @ {_short_hash(_hosted_text(sample.get('control_head')))}"
-                  " (separate store sample)"])
+                  + ("" if freshness == "current" and control_head is not None
+                     and sample.get("control_head") == control_head else
+                     f" @ {_short_hash(_hosted_text(sample.get('control_head')))}")
+                  + ("; differs from owner progress" if control_head is not None
+                     and _hosted_hash(sample.get("control_head")) is not None
+                     and sample["control_head"] != control_head else "")
+                  + " (separate store sample)"])
     tickets = workflow.get("tickets")
     tickets = tickets if isinstance(tickets, dict) else {}
     counts = tickets.get("counts")
     if isinstance(counts, dict):
         summary = [(state.title(), count) for state, count in counts.items()
-                   if isinstance(count, int)]
+                   if type(count) is int and count > 0]
         if summary:
             lines.append(_hosted_status_grid(
                 "Workflow counts", [state for state, _ in summary],
@@ -2450,7 +2509,33 @@ def _render_hosted_status_text(view: ReadOnlyView) -> str:
                 lines.extend(["", _hosted_status_grid(
                     label, ("Ticket", "Title"), rows)])
     plan = view.owner_plan or {}
-    if plan.get("action"):
+    ticket = plan.get("ticket")
+    plan_observation = plan.get("observation")
+    plan_control = (plan_observation.get("control")
+                    if isinstance(plan_observation, dict) else None)
+    same_plan_sample = (control_head is not None and isinstance(plan_control, dict)
+                        and plan_control.get("local_head") == control_head
+                        and freshness == "current"
+                        and sample.get("control_head") == control_head)
+    plan_code = (plan_observation.get("code")
+                 if isinstance(plan_observation, dict) else None)
+    product = observation.get("product") if isinstance(observation, dict) else None
+    same_plan_sample = (same_plan_sample and isinstance(plan_code, dict)
+                        and isinstance(product, dict)
+                        and _hosted_hash(product.get("local_head")) is not None
+                        and plan_code == product
+                        and plan_control == observation.get("control"))
+    # Only known routine decisions can be redundant. Unknown reasons, waits,
+    # conflicts and decisions from another sample remain explicit history.
+    redundant_plan = same_plan_sample and (
+        plan.get("action") == "run-worker" and execution["state"] == "owned/observed"
+        and isinstance(ticket, dict) and ticket.get("id") == execution["ticket_id"]
+        and ticket.get("title") == execution["ticket_title"]
+        and plan.get("reason") in ("deterministic runnable ticket selection",
+                                   "resume persisted bound execution")
+        or plan.get("action") == "none" and execution["state"] == "idle"
+        and plan.get("reason") == "no runnable tickets")
+    if plan.get("action") and not redundant_plan:
         ticket = plan.get("ticket")
         context = (f"; ticket {_hosted_text(ticket.get('id'))}"
                    if isinstance(ticket, dict) else "")
@@ -2479,7 +2564,7 @@ def _render_hosted_status_text(view: ReadOnlyView) -> str:
             and diagnostic.get("source") == (
                 "guarded diagnostics not collected for status")
             and not any(diagnostic.get(key) for key in ("reason", "message", "error"))):
-        lines.append("Guarded diagnostics: not collected on ordinary hosted status.")
+        pass
     else:
         state = _hosted_text(diagnostic.get("state"), "unknown")
         lines.append(f"Guarded diagnostics: {state}"

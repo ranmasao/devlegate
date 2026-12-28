@@ -50,7 +50,12 @@ Hosted default status projects the separately attributed owner progress, committ
 workflow and last owner decision into semantic summaries. It uses these shared
 grids as its primary representation (redirected status uses a 100-cell presentation
 budget with the same shared width allocation as a terminal). Repository cells
-stack local branch/hash and remote ref/hash; execution cells stack observed state,
+stack local branch/hash and remote ref/hash; equal complete observed local/remote
+Git identities share one hash and a `synced` label, independently of clean/dirty
+tree state. Unknown or different identities remain explicit; different full
+hashes with the same displayed prefix use exact details rather than appearing
+equal. Tracking refs remain visible, including unusual or unknown tracking.
+Execution cells stack observed state,
 stage and abbreviated ID. Explicit wrapping policies preserve one logical row per
 item, with aligned columns and continuation lines. Workflow counts have their own
 compact single-row table under state headers.
@@ -65,6 +70,20 @@ row details. Execution IDs and repository
 hashes are explicitly labeled abbreviated; titles remain complete. This
 status-local policy does not change other commands' natural-width pipe output.
 
+Default hosted status is an operator summary. The service line combines version,
+lifecycle/readiness, worker count and PID. `owned/observed` rows describe matching
+owner-published evidence, not an independent fresh ownership proof; titles are
+observed workflow context, not exact admitted specifications. Routine matching
+source/title explanations, instance IDs (available in machine output), zero
+counts and the intentional omission of guarded diagnostics are suppressed.
+Missing/conflicting attribution or title context, stale/unknown graph samples,
+actual diagnostic failures, worker warnings, lifecycle transitions and blockers
+remain explicit. A current graph at the same full control identity as owner
+progress omits the duplicate hash while retaining separate-sample attribution.
+Known routine last decisions are omitted only when they repeat attributable
+current work or normal idle at matching repository/graph identities. Other last
+decisions remain labeled historical, never dispatch.
+
 Reproduce the realistic idle/occupied samples (including the release/0.5.8 and
 devlegate/control repositories) with:
 
@@ -76,3 +95,19 @@ Each parametrized test writes `status.txt` beneath that temporary directory for
 80/120/160-cell real pseudo-TTY output and redirected output. No operator state is
 used. Exceptional-token and synthetic multiple-execution cases are separate tests
 in the same module.
+
+Reproduce complete operator-summary transcripts for idle, busy, blocked,
+unverified, stale, reconciliation and version-mismatch cases with:
+
+```sh
+./dev test -q tests/test_hosted_status_output.py::test_hosted_operator_samples --basetemp=.pytest_cache/operator-samples
+```
+
+The test writes all 28 full transcripts to
+`.pytest_cache/operator-samples/test_hosted_operator_samples0/`, named
+`idle-80.txt`, `busy-120.txt`, `blocked-160.txt`, `stale-redirected.txt`, etc.
+`transcripts.txt` contains the complete labeled set for sequential review.
+Widths 80/120/160 use real pseudo-TTYs; redirected output uses the documented
+100-cell budget. Repository hash prefixes reproduce the incident values; full
+fixture hashes establish actual equality. These disposable IPC fixtures require
+no installed service or operator state.
