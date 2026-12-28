@@ -1,0 +1,42 @@
+{
+  "code_base_head": "4fb4dd7493448ee62b31eb6654a8f1093d1e2fbe",
+  "conclusion": "blocked",
+  "control_head": "1e173f33c38d153fa94ab9d36f9b07257261f124",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-274/fa2f2965bfa4f97b67236e211627043e02886416af063e4239b76474895b783f",
+  "execution_id": "ab695c0042d74092aae3bd97ef76a46a",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-274/fa2f2965bfa4f97b67236e211627043e02886416af063e4239b76474895b783f",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-274/ab695c0042d74092aae3bd97ef76a46a",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [
+    "Architect/Curator, coordinated with TASK-085: approve the authoritative persistent representation and atomic boundary extending existing retry admission/receipts to bind an intentional request to the exact execution, generation and rejected attempt, consume it with at most one native launch admission across reopen/replay, and forbid automatic follow-up after another rejection. Existing accepted retry receipts do not express this invariant; may that minimal authority/persistence extension be made?"
+  ],
+  "reason": "valid worker claim",
+  "remaining": [
+    "Implement retained-execution operator retry after Architect approval of the durable single-use receipt-to-launch binding, including accepted-before-dispatch recovery, atomic consumption, duplicate/lost-ACK delivery, repeated intentional retry, and rejection returning directly to HOLD. D003 remains open; RESET is not the fallback.",
+    "D011 mirrored RESET-stage deletion remains deferred to TASK-213; TASK-189 destination policy is preserved."
+  ],
+  "report_artifact": "executions/TASK-274/ab695c0042d74092aae3bd97ef76a46a.md",
+  "report_sha256": "934cd806ca39fc521fd0afc9792bef553eea47184d4ec9a7ce71bde2e0c3172a",
+  "resource_generation": "fa2f2965bfa4f97b67236e211627043e02886416af063e4239b76474895b783f",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-274",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "blocked",
+    "questions": [
+      "Architect/Curator, coordinated with TASK-085: approve the authoritative persistent representation and atomic boundary extending existing retry admission/receipts to bind an intentional request to the exact execution, generation and rejected attempt, consume it with at most one native launch admission across reopen/replay, and forbid automatic follow-up after another rejection. Existing accepted retry receipts do not express this invariant; may that minimal authority/persistence extension be made?"
+    ],
+    "remaining": [
+      "Implement retained-execution operator retry after Architect approval of the durable single-use receipt-to-launch binding, including accepted-before-dispatch recovery, atomic consumption, duplicate/lost-ACK delivery, repeated intentional retry, and rejection returning directly to HOLD. D003 remains open; RESET is not the fallback.",
+      "D011 mirrored RESET-stage deletion remains deferred to TASK-213; TASK-189 destination policy is preserved."
+    ],
+    "report": "Deliverable: docs/launch-policy-proposal.md records approved versus implemented behavior, production owners, historical evidence, exact manual-retry gap and proposed decision boundary. The cumulative implementation retains the SQL formation trigger and independent owner/containment checks, counts existing launch-failed attempt rows rather than adding a counter/journal/schema, and shares ordinary no-start settlement/reopen normalization with already-queued RESET fresh admission. This execution additionally preserved execution_start_head in the live WorkerAdmissionClosed path, added ordinary rejection-to-real-inert-worker convergence for uninterrupted and physical-reopen cases, and resolved retained lint findings.\n\nAuthority findings verified in current source: _submit_operator_command returns an existing accepted receipt's ACK on duplicate request; _record_operator_admission persists retry method/fingerprint/ticket/acceptance but no exact rejected-attempt single-use launch binding; ordinary _retry_owned/_retry_locked select failed executions and normal retry admission, rather than a retained-execution launch. Reusing or counting these receipts cannot establish atomic grant consumption. No new manual authority was invented; current no-start manual retry remains refused. This is the external architectural dependency explicitly allowed by the injected review, not a claim that manual acceptance is fulfilled.\n\nValidation commands/results:\n1. ./dev test -q --tb=short tests/test_launch_policy_evidence.py tests/test_ticket_reset.py::test_queued_reset_no_start_uses_owner_bound tests/test_ticket_reset.py::test_reset_launch_failure_retries_pending_fresh_admission tests/test_ticket_reset.py::test_queued_uncertain_launch_holds_same_operation_after_restart \u2014 final run 16 passed in 102.51s, no skips.\n2. ./dev test -q --tb=short tests/test_worker_attempt_store.py tests/test_worker_supervisor.py tests/test_worker_retirement.py \u2014 83 passed in 107.99s, no skips. Subsequent store edits only wrapped lines/shortened a docstring.\n3. ./dev test -q --tb=short tests/test_launch_policy_evidence.py::test_rejected_launch_continues_same_dirty_execution_to_real_worker tests/test_launch_policy_evidence.py::test_definitive_rejection_owner_and_reopen_cuts[drain] \u2014 3 passed in 17.28s during iteration, subsequently included in final focused run.\n4. ./dev lint \u2014 final result All checks passed across src/tests/tools. Initial retained/new line-length and import-format findings were corrected before final validation.\n5. functions.check(BASE, WORKTREE) \u2014 status clean, complete true, has_more false, diagnostics empty; entire cumulative assignment comparison, no continuation pages.\n\nProof boundaries: disposable real Git/SQLite fixtures and real delegated Linux cgroups; actual Popen initialization failure using absent cwd; physical database reopen at pre/post-settlement, pre-dispatch and durable HOLD cuts; live/restart convergence; real inert worker for successful continuation. SQLite authorizers assert zero formation INSERT attempts during rejected/unknown/HOLD paths, Git instrumentation asserts zero write-tree, and report-construction guards reject synthetic reports. Tests retain execution/generation/START, tracked and binary untracked WIP and Blackboard, assert durable two-rejection bound and distinct launch IDs, CLOSED exclusion, cancellation hold, unknown outcome hold, and no new execution/report publication. Successful real worker continuation forms a checkpoint only for the actual started attempt. Existing worker suites cover genuine fast exit and known-return retirement. No provider requests, operator resource mutation, schema change or migration was performed.\n\nLimitations: manual retry dispatch, its replay/ACK uncertainty cuts and repeated intentional requests are explicitly unimplemented pending the decision above. Physical reopen tests are deterministic interruption cuts, not power-loss measurements. Local tests do not establish hosted exact-checkpoint acceptance or integration and do not close D003 or the epic.",
+    "summary": "Implemented the safe no-start convergence subset: definitive rejection returns before post-worker effects, preserves the admitted execution and WIP, and allows one automatic retry using durable native attempt facts before HOLD. Ordinary and queued-RESET recovery share owner normalization; live drain retains START. Added physical-reopen and real inert-worker regressions and documented the outstanding manual-retry authority gap."
+  },
+  "workspace_head": "af9627b4dcc7128891a85d9be153804811a808ac"
+}
