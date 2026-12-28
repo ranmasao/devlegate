@@ -1081,6 +1081,9 @@ class ServiceEngine:
         self._refresh_published_status()
 
     def published_status_payload(self) -> dict[str, object]:
+        # Maintenance invariant: IPC/status field, meaning or attribution changes
+        # must review the CLI's _render_hosted_status_text projection and its
+        # behavioral/layout regressions, not only machine/transport tests.
         with self._snapshot_lock:
             progress = self._published_snapshot
             live_execution = self._published_live_execution

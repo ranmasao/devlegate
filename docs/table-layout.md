@@ -44,3 +44,13 @@ Control characters, including ANSI escapes, are shown as escaped text rather
 than interpreted. Tabs and carriage returns are escaped; newlines are structural.
 Table headings are not constrained by the grid width. There is no fixed 23-cell
 title width: TTY titles use the allocated space and pipes retain natural width.
+
+Hosted default status projects the separately attributed owner progress, committed
+workflow and last owner decision into semantic summaries. It uses these shared
+grids when they fit (redirected status uses a 100-cell presentation budget).
+If a hosted status grid cannot fit, its rows use labeled standalone details and
+the same escaping, display-width and word-wrapping primitives. An indivisible
+token may exceed the budget on a standalone continuation line; it never expands
+the entire frame or loses bytes. Execution IDs and repository hashes in these
+summaries are explicitly labeled abbreviated. Titles remain complete. This
+status-local fallback does not change other commands' natural-width pipe output.

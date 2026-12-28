@@ -392,7 +392,7 @@ def test_status_before_diagnostics_preserves_live_identity(
     assert main() == 0
     text = capsys.readouterr().out
     if output == "table":
-        assert "Guarded diagnostics: unavailable" in text
+        assert "Guarded diagnostics: not collected" in text
         assert "Service instance:" in text and "Lifecycle" in text
         assert "initializing" in text
     else:

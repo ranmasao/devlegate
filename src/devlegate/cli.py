@@ -55,7 +55,9 @@ from devlegate.log_reader import (
 )
 from devlegate.operational_log import service_log
 from devlegate.output import (
+    _cell_width,
     _display,
+    _wrap,
     add_output_arguments,
     emit,
     render_grid,
@@ -2237,6 +2239,235 @@ def _short_hash(value: str | None) -> str:
     return (value or "<unknown>")[:12]
 
 
+def _hosted_status_grid(title, headers, rows):
+    """Keep shared responsive tables; move oversized values outside the frame."""
+    grid = render_grid(title, headers, rows)
+    width = (shutil.get_terminal_size(fallback=(80, 24)).columns
+             if sys.stdout.isatty() else 100)
+    if all(_cell_width(line) <= width for line in grid.splitlines()):
+        return grid
+    lines = [_display(title)]
+    for row in rows:
+        for label, value in zip(headers, row):
+            # Exact indivisible tokens survive on standalone detail lines, even
+            # when wider than the terminal. Never inflate every row's frame.
+            lines.extend(_wrap(f"{label}: {_display(value)}", width, True))
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def _hosted_text(value, unknown="<unknown>"):
+    """Nested IPC observations are not validated text or identifier fields."""
+    return value if isinstance(value, str) and value else unknown
+
+
+def _hosted_execution_projection(view: ReadOnlyView) -> dict[str, object]:
+    observed = view.observed_execution or {}
+    phase, stage = observed.get("phase"), observed.get("stage")
+    ticket, execution_id = observed.get("bound_ticket"), observed.get("execution_id")
+    live = view.live_execution or {}
+    runtime = (view.owner_progress or {}).get("runtime")
+    consistent = not isinstance(runtime, dict) or all(
+        key not in runtime or runtime[key] == value for key, value in (
+            ("phase", phase), ("execution_stage", stage),
+            ("selected_ticket_id", ticket), ("execution_id", execution_id),
+        )
+    )
+    matched = (
+        phase in ("agent_pending", "agent_running")
+        and consistent and observed.get("source") == "owner_progress"
+        and isinstance(ticket, str) and bool(ticket)
+        and isinstance(execution_id, str) and bool(execution_id)
+        and (phase == "agent_running" and stage in (
+                 "worker-launch", "worker-running", "post-worker", "checkpointing",
+                 "post-checkpoint", "publishing", "post-publication", "lifecycle")
+             or phase == "agent_pending" and stage is None)
+        and live.get("ticket_id") == ticket
+        and live.get("execution_id") == execution_id
+        and "stage" in live and live.get("stage") == stage
+        and live.get("ownership") == "current-service"
+        and (stage != "worker-running" or live.get("identity_state") == "matching-live")
+        and ("identity_state" not in live or live["identity_state"] == "matching-live")
+    )
+    titles = []
+    workflow = view.committed_workflow or {}
+    tickets = workflow.get("tickets")
+    if isinstance(tickets, dict):
+        for section in ("eligible", "review", "accepted"):
+            entries = tickets.get(section)
+            if isinstance(entries, list):
+                titles.extend((entry.get("title"), "committed workflow")
+                              for entry in entries if isinstance(entry, dict)
+                              and isinstance(ticket, str) and ticket
+                              and entry.get("id") == ticket)
+    plan_ticket = (view.owner_plan or {}).get("ticket")
+    if (isinstance(plan_ticket, dict) and isinstance(ticket, str) and ticket
+            and plan_ticket.get("id") == ticket):
+        titles.append((plan_ticket.get("title"), "last owner plan"))
+    titles = [(title, source) for title, source in titles
+              if isinstance(title, str) and title]
+    unique = {title for title, _ in titles}
+    title, source = (titles[0] if len(unique) == 1
+                     else ("<unknown>", "unknown/conflicting"))
+    return {
+        "state": ("idle" if phase == "idle" and consistent
+                  and observed.get("source") == "owner_progress"
+                  and stage is None and ticket is None and execution_id is None else
+                  "owned/observed" if matched else "unverified"),
+        "phase": phase if isinstance(phase, str) else None,
+        "stage": stage if isinstance(stage, str) else None,
+        "ticket_id": ticket if isinstance(ticket, str) else None,
+        "execution_id": execution_id if isinstance(execution_id, str) else None,
+        "ticket_title": title,
+        "title_source": source,
+        "source": _hosted_text(observed.get("source"), "unknown"),
+        "conflicting": observed.get("source") == "owner_progress" and not consistent,
+    }
+
+
+def _render_hosted_status_text(view: ReadOnlyView) -> str:
+    # Maintenance invariant: changes to hosted IPC/status fields, meaning or
+    # attribution must review this human projection and its behavioral/layout
+    # regressions as well as machine/transport tests (published_status_payload).
+    execution = _hosted_execution_projection(view)
+    lines = [_render_status_text(None, view.service_state, {"state": "idle"},
+                                 view.service_failure, view.service_metadata)]
+    if execution["state"] != "idle":
+        lines.extend(["", _hosted_status_grid(
+            "Active executions (execution IDs abbreviated)",
+            ("Ticket", "State", "Stage", "Execution", "Title"),
+            [(execution["ticket_id"] or "<unknown>", execution["state"],
+              execution["stage"] or execution["phase"] or "<unknown>",
+              _short_hash(execution["execution_id"]), execution["ticket_title"])],
+        )])
+        lines.append(f"Execution source: {execution['source']}"
+                     + (" (owner-published observation)"
+                        if execution["source"] == "owner_progress"
+                        else " (unattributed observation)"))
+        if execution["conflicting"]:
+            lines.append("Execution observation conflicts with same-sample"
+                         " owner progress.")
+        if execution["state"] == "owned/observed":
+            lines.append("Ownership: owner-published current-service evidence"
+                         + ("; worker identity matching-live"
+                            if execution["stage"] == "worker-running" else ""))
+        else:
+            lines.append("Ownership: unverified; matching owner-published evidence"
+                         " absent or inconsistent.")
+        lines.append(f"Title context: {execution['title_source']};"
+                     " not an admitted specification.")
+    else:
+        lines.append("Execution: idle (owner-published observation)")
+    liveness = view.worker_liveness
+    if liveness:
+        age = liveness.get("idle_seconds")
+        lines.append("Worker output (owner-published): "
+                     f"{_hosted_text(liveness.get('state'))}"
+                     + (f" ({age}s without output)"
+                        if isinstance(age, (int, float)) else ""))
+    progress = view.owner_progress or {}
+    owner_service = progress.get("service")
+    if isinstance(owner_service, dict) and owner_service.get("lifecycle") == "blocked":
+        lines.append("Owner progress: blocked")
+    if progress.get("blocked_reason"):
+        lines.append(f"Owner blocker: {_hosted_text(progress['blocked_reason'])}")
+    observation = progress.get("observation")
+    if isinstance(observation, dict):
+        rows = []
+        for label, key in (("Code", "product"), ("Control", "control")):
+            repo = observation.get(key)
+            if isinstance(repo, dict):
+                rows.append((label, _hosted_text(repo.get("branch"), "<detached>"),
+                             _short_hash(_hosted_text(repo.get("local_head"))),
+                             f"{_hosted_text(repo.get('remote_ref'))} @ "
+                             f"{_short_hash(_hosted_text(repo.get('remote_head')))}",
+                             "clean" if repo.get("working_tree_clean") is True else
+                             "dirty" if repo.get("working_tree_clean") is False
+                             else "unknown"))
+        if rows:
+            lines.extend(["", _hosted_status_grid(
+                         "Repositories (owner progress; hashes abbreviated)",
+                         ("Plane", "Branch", "Local", "Remote", "Tree"), rows)])
+    workflow = view.committed_workflow or {}
+    sample = workflow.get("workflow_observation")
+    sample = sample if isinstance(sample, dict) else {}
+    freshness = _hosted_text(sample.get("freshness"), "unknown")
+    lines.extend(["", f"Committed workflow: {freshness}"
+                  f" @ {_short_hash(_hosted_text(sample.get('control_head')))}"
+                  " (separate store sample)"])
+    tickets = workflow.get("tickets")
+    tickets = tickets if isinstance(tickets, dict) else {}
+    counts = tickets.get("counts")
+    if isinstance(counts, dict):
+        lines.append("Workflow  " + " · ".join(
+            f"{state.title()}: {count}" for state, count in counts.items()
+            if isinstance(count, int)))
+    else:
+        lines.append("Workflow counts and queues: unknown (graph unavailable)")
+    diagnostics = sample.get("diagnostics")
+    if isinstance(diagnostics, list):
+        lines.extend(f"Workflow diagnostic: {item}" for item in diagnostics
+                     if isinstance(item, str) and item)
+    for section, label in (("review", "Review"), ("accepted", "Accepted"),
+                           ("eligible", "Graph eligible (not dispatch)")):
+        entries = tickets.get(section)
+        if isinstance(entries, list):
+            rows = [(_hosted_text(item.get("id")), _hosted_text(item.get("title")))
+                    for item in entries if isinstance(item, dict)
+                    and not (item.get("id") == execution["ticket_id"]
+                             and item.get("title") == execution["ticket_title"]
+                             and execution["state"] != "idle")]
+            if rows:
+                lines.extend(["", _hosted_status_grid(
+                    label, ("Ticket", "Title"), rows)])
+    plan = view.owner_plan or {}
+    if plan.get("action"):
+        ticket = plan.get("ticket")
+        context = (f"; ticket {_hosted_text(ticket.get('id'))}"
+                   if isinstance(ticket, dict) else "")
+        lines.extend(["", "Last owner decision (not current dispatch): "
+                      f"{_hosted_text(plan['action'])}{context}"])
+        if plan.get("reason") and plan.get("reason") != progress.get("blocked_reason"):
+            lines.append(f"Reason: {_hosted_text(plan['reason'])}")
+    for label, context, keys in (
+        ("Integration", view.integration, ("ticket_id", "state", "reason", "error")),
+        ("Reconciliation", view.reconciliation, (
+            "ticket_id", "status", "stage", "reason", "error", "original_base",
+            "observed_product", "worker_checkpoint", "product_target_eligible",
+            "product_observation", "resolution", "interruption_kind")),
+        ("Reset", view.reset, (
+            "ticket_id", "status", "stage", "reason", "fresh_execution_id")),
+    ):
+        if context:
+            rows = [(key.replace("_", " ").title(), context[key]) for key in keys
+                    if context.get(key) is not None and context.get(key) != ""
+                    and isinstance(context[key], (str, bool, int, float))]
+            if rows:
+                lines.extend(["", _hosted_status_grid(
+                    label, ("Detail", "Observation"), rows)])
+    diagnostic = view.diagnostics or {}
+    if (diagnostic.get("state") == "unavailable"
+            and diagnostic.get("source") == (
+                "guarded diagnostics not collected for status")
+            and not any(diagnostic.get(key) for key in ("reason", "message", "error"))):
+        lines.append("Guarded diagnostics: not collected on ordinary hosted status.")
+    else:
+        state = _hosted_text(diagnostic.get("state"), "unknown")
+        lines.append(f"Guarded diagnostics: {state}"
+                     + (f" — {diagnostic['source']}"
+                        if isinstance(diagnostic.get("source"), str) else ""))
+        for key in ("reason", "message", "error"):
+            if isinstance(diagnostic.get(key), str) and diagnostic[key]:
+                lines.append(f"Diagnostic {key}: {diagnostic[key]}")
+    width = (shutil.get_terminal_size(fallback=(80, 24)).columns
+             if sys.stdout.isatty() else 100)
+    return "\n".join(
+        part for line in lines for physical in _display(line).split("\n")
+        for part in (_wrap(physical, width, True)
+                     if not physical.startswith(("│", "┌", "├", "└"))
+                     else [physical]))
+
+
 def _active_execution_grid(execution: dict[str, object]) -> str:
     """Render one execution as a logical row."""
     ticket_id = str(execution.get("ticket_id") or "-")
@@ -3574,48 +3805,7 @@ def _main() -> int:
                     payload["reset"] = view.reset
                 text = ""
                 if args.output_format == "table":
-                    observed = view.observed_execution or {}
-                    phase = observed.get("phase")
-                    execution = {
-                        "state": "idle" if phase == "idle" else "unverified",
-                        "phase": phase,
-                        "stage": observed.get("stage"),
-                        "execution_id": observed.get("execution_id"),
-                        "ticket_id": observed.get("bound_ticket"),
-                        "worker_liveness": view.worker_liveness,
-                    }
-                    text = _render_status_text(
-                        None, view.service_state, execution,
-                        view.service_failure, view.service_metadata,
-                    ) + "\nGuarded diagnostics: unavailable"
-                    if view.owner_progress is not None:
-                        text += "\n" + render_grid(
-                            "Owner progress", ("Field", "Observation"), [
-                                (key, json.dumps(value, ensure_ascii=True))
-                                for key, value in view.owner_progress.items()
-                            ],
-                        )
-                    if view.committed_workflow is not None:
-                        text += "\n" + render_grid(
-                            "Workflow observation", ("Field", "Observation"), [
-                                (key, json.dumps(value, ensure_ascii=True))
-                                for key, value in view.committed_workflow.items()
-                            ],
-                        )
-                    if view.owner_plan is not None:
-                        text += "\n" + render_grid(
-                            "Last owner plan", ("Field", "Observation"), [
-                                (key, json.dumps(value, ensure_ascii=True))
-                                for key, value in view.owner_plan.items()
-                            ],
-                        )
-                    if view.integration is not None:
-                        text += "\n" + render_grid(
-                            "Integration", ("Field", "Observation"), [
-                                (key, json.dumps(value, ensure_ascii=True))
-                                for key, value in view.integration.items()
-                            ],
-                        )
+                    text = _render_hosted_status_text(view)
                 emit(payload, args.output_format, text)
                 return 1 if (
                     view.owner_plan is not None

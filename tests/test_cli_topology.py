@@ -1108,6 +1108,15 @@ def test_real_service_many_observers_succeed_while_worker_runs(
             for status in statuses
         )
         assert all(isinstance(status["plan"]["action"], str) for status in statuses)
+        human = service.cli("status")
+        assert human.returncode == 0, human.stderr
+        assert "owned/observed" in human.stdout
+        assert "Control ticket" in human.stdout
+        assert "worker-running" in human.stdout
+        assert "owner-published current-service evidence" in human.stdout
+        assert "Guarded diagnostics: not collected" in human.stdout
+        assert '{"' not in human.stdout
+        assert max(map(len, human.stdout.splitlines())) <= 100
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
         _kill_worker_identity(identity)
