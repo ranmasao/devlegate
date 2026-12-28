@@ -1,0 +1,32 @@
+{
+  "code_base_head": "34076fff93426f629c41e22b32ee922a5966046e",
+  "conclusion": "completed",
+  "control_head": "cd3a3431469a8a298ac1968b6f84cbe5f3be4dce",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-280/fe886e39c60eb4b13397ac7b91d3cc845fe50a6c772d463c5ecb373f0956ec75",
+  "execution_id": "4c610e45f9104e689302017b48f7c72d",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-280/fe886e39c60eb4b13397ac7b91d3cc845fe50a6c772d463c5ecb373f0956ec75",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-280/4c610e45f9104e689302017b48f7c72d",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-280/4c610e45f9104e689302017b48f7c72d.md",
+  "report_sha256": "77a83aa6e9c65b80767fac7d71059874e51b69f318b189a695987122d01559be",
+  "resource_generation": "fe886e39c60eb4b13397ac7b91d3cc845fe50a6c772d463c5ecb373f0956ec75",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-280",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implementation: src/devlegate/cli.py replaces serialized-dictionary hosted grids with explicit operational summaries. Ownership requires full matching ticket/execution identities, compatible phase/stage, current-service ownership and matching-live worker identity for worker-running; contradictory owner-progress identity prevents promotion. Titles are sourced from matching committed queue entries or last-plan ticket context, with conflicts left unknown. Graph eligibility and last owner decisions are expressly not dispatch. Normal guarded-diagnostics omission is distinguished from failure, including contradictory failure details carrying the normal not-collected source. Shared render_grid, escaping, display-width and wrapping primitives remain in use; oversized hosted tables fall back to complete labeled details. IDs/hashes are explicitly abbreviated in summaries, while titles and standalone indivisible tokens survive intact. Machine payload construction, exit logic, IPC acquisition and store transaction behavior are unchanged. Runtime change is a maintenance comment only.\n\nNavigation: used python3 tools/source_query.py find_symbol --root . --path src/devlegate/cli.py --name _render_status_text --limit 5 and the equivalent runtime.py published_status_payload query, then targeted ordinary source reads and searches to trace publication, live evidence, read-only routing and existing output helpers. No source-query tooling changes were made.\n\nRegression evidence: tests/test_hosted_status_output.py drives ordinary CLI main through authenticated real Unix IPC and real pseudo-TTYs at 80/120/160 columns plus redirected output. Realistic nested busy observations cover Unicode/control escaping, long titles, pre-admission last plans, review/accepted/eligible context, exact JSON/YAML values, missing/malformed/stale/mismatched/conflicting ownership, missing/conflicting titles, healthy idle, stale/missing graph, stop/restart readiness, stalled/recovering output, HOLD/failed recovery, pending integration/reconciliation/reset, diagnostic failures and intact long-token standalone details. Its fixture rejects guarded fallback and checks unchanged owner state; per-request assertions verify a single status publication. The existing real-service busy-worker topology regression now additionally inspects actual default CLI text and confirms only one worker attempt.\n\nFinal focused commands/results:\n1. ./dev test -q tests/test_hosted_status_output.py tests/test_output.py tests/test_status_projection.py tests/test_cli_broken_pipe.py tests/test_service_snapshot.py tests/test_ipc_cross_layer.py tests/test_ipc_client.py tests/test_cli_ipc.py::test_status_uses_daemon_ipc_without_fallback tests/test_cli_ipc.py::test_status_before_diagnostics_preserves_live_identity tests/test_cli_ipc.py::test_status_plan_uses_daemon_ipc_without_fallback tests/test_cli_ipc.py::test_blocked_dependency_status_uses_daemon_semantics tests/test_cli_cross_layer.py::test_status_reports_nested_code_and_control_observations tests/test_cli_cross_layer.py::test_status_table_and_machine_formats_share_service_state tests/test_cli_parser.py::test_status_handles_service_version_metadata \u2014 201 passed in 112.38s.\n2. ./dev test -q tests/test_cli_topology.py::test_real_service_many_observers_succeed_while_worker_runs tests/test_cli_topology.py::test_real_service_graceful_lifecycle_waits_for_active_worker tests/test_cli_topology.py::test_status_without_service_reports_stopped_from_local_observation tests/test_ipc_transport.py::test_ping_and_status_work_and_plan_is_rejected_over_unix_socket tests/test_ipc_dispatch.py::test_status_ipc_keeps_raw_worker_identity_private \u2014 8 passed in 43.60s.\n3. After adding the diagnostic-source contradiction guard and its regression: ./dev test -q tests/test_hosted_status_output.py \u2014 25 passed in 20.93s. A subsequent edit only wrapped the guard's source comparison for lint.\n4. Final ./dev lint across src, tests and tools \u2014 All checks passed.\n5. Final Change Explorer check(BASE, WORKTREE) \u2014 clean, complete=true, has_more=false, no diagnostics; covers all six changed/added files including the new regression file.\n\nEarlier iteration failures were corrected: assertions now account for truthful word wrapping and standalone long-token continuation; lint line-length/import-spacing findings were resolved. Existing Git/SQLite status observation, single-transaction attribution, standalone output, lifecycle, version and broken-pipe regressions passed in the focused cohorts above. Samples are disposable fixture observations; they do not assert facts about any installed service or infer a historical backend ownership defect.",
+    "summary": "Restored semantic hosted status output with conservative owner-published execution attribution, attributable ticket titles, distinct workflow and last-decision context, and concise operational diagnostics. Reused shared responsive tables with a hosted-status-only standalone-detail fallback, documented the layout policy, and added producer/projection maintenance invariants and CLI/IPC regressions."
+  },
+  "workspace_head": "f78c9aba2b0e495615027f4f0fe3664a3902bb36"
+}
