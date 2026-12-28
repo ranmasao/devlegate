@@ -17,7 +17,8 @@ Continuation lines are part of the same logical row (borders omitted):
            | with a continuation
 
 On a TTY the renderer subtracts three cells per column plus one for the frame.
-Title, reason, detail and description are word-wrapped; other grid columns are
+Title, reason, detail and description are word-wrapped by default; callers can
+select explicit column policies and a presentation width. Other grid columns are
 fixed. Key/value labels are fixed and values wrap at spaces. Tokens are never
 split or truncated, so IDs, hashes, URLs, refs and paths stay intact. Wrappable
 columns have a 12-cell preferred minimum, raised to the longest token. If these
@@ -47,10 +48,31 @@ title width: TTY titles use the allocated space and pipes retain natural width.
 
 Hosted default status projects the separately attributed owner progress, committed
 workflow and last owner decision into semantic summaries. It uses these shared
-grids when they fit (redirected status uses a 100-cell presentation budget).
-If a hosted status grid cannot fit, its rows use labeled standalone details and
-the same escaping, display-width and word-wrapping primitives. An indivisible
-token may exceed the budget on a standalone continuation line; it never expands
-the entire frame or loses bytes. Execution IDs and repository hashes in these
-summaries are explicitly labeled abbreviated. Titles remain complete. This
-status-local fallback does not change other commands' natural-width pipe output.
+grids as its primary representation (redirected status uses a 100-cell presentation
+budget with the same shared width allocation as a terminal). Repository cells
+stack local branch/hash and remote ref/hash; execution cells stack observed state,
+stage and abbreviated ID. Explicit wrapping policies preserve one logical row per
+item, with aligned columns and continuation lines. Workflow counts have their own
+compact single-row table under state headers.
+
+If indivisible tokens prevent a hosted grid from fitting, only the exceptional
+tokens move to standalone details, keyed by a `[D1]`-style marker in the cell and
+the logical row number and column in the detail label. The remaining comparative
+table stays bounded. Exact tokens can exceed the budget on these detail lines;
+they are never split or silently truncated. Only truly tiny terminals (under 40
+cells, or unable to hold even the column headers) fall back to explicitly labeled
+row details. Execution IDs and repository
+hashes are explicitly labeled abbreviated; titles remain complete. This
+status-local policy does not change other commands' natural-width pipe output.
+
+Reproduce the realistic idle/occupied samples (including the release/0.5.8 and
+devlegate/control repositories) with:
+
+```sh
+./dev test tests/test_hosted_status_output.py::test_hosted_comparative_collections --basetemp=.pytest_cache/status-samples
+```
+
+Each parametrized test writes `status.txt` beneath that temporary directory for
+80/120/160-cell real pseudo-TTY output and redirected output. No operator state is
+used. Exceptional-token and synthetic multiple-execution cases are separate tests
+in the same module.

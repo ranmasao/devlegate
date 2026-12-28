@@ -50,6 +50,7 @@ def render_grid(
     rows: Iterable[Iterable[Any]],
     *,
     policies: Iterable[ColumnPolicy] | None = None,
+    width: int | None = None,
 ) -> str:
     header_values = [_display(value) for value in headers]
     row_values = [[_display(value) for value in row] for row in rows]
@@ -70,7 +71,7 @@ def render_grid(
     )
     if len(selected) != len(header_values):
         raise ValueError("table policies must match the header width")
-    return _render(title, header_values, row_values, selected)
+    return _render(title, header_values, row_values, selected, width=width)
 
 
 def _cell_width(value: str) -> int:
@@ -129,6 +130,8 @@ def _render(
     header: list[str] | None,
     rows: list[list[str]],
     policies: list[ColumnPolicy],
+    *,
+    width: int | None = None,
 ) -> str:
     columns = ([header] if header is not None else []) + rows
     count = len(policies)
@@ -154,10 +157,11 @@ def _render(
                 )
             )
     widths = natural[:]
-    tty = sys.stdout.isatty()
+    tty = width is not None or sys.stdout.isatty()
     if tty:
         budget = max(
-            0, shutil.get_terminal_size(fallback=(80, 24)).columns - 3 * count - 1
+            0, (width if width is not None else
+                shutil.get_terminal_size(fallback=(80, 24)).columns) - 3 * count - 1
         )
         if sum(widths) > budget:
             target = max(budget, sum(minimum))

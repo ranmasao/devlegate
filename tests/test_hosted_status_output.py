@@ -85,7 +85,7 @@ def hosted(cli_daemon, git_fixture, monkeypatch):
     assert cli_daemon._state == before
 
 
-def render(config, monkeypatch, width=None, output=None):
+def render(config, monkeypatch, width=None, output=None, action=None):
     argv = ["devlegate", "--env", str(config), "status"]
     if output:
         argv.append(f"--{output}")
@@ -94,7 +94,7 @@ def render(config, monkeypatch, width=None, output=None):
         if width is None:
             stream = io.StringIO()
             with redirect_stdout(stream):
-                result = cli.main()
+                result = (action or cli.main)()
             return result, stream.getvalue()
         master, slave = pty.openpty()
         termios.tcsetwinsize(slave, (30, width))
@@ -119,7 +119,7 @@ def render(config, monkeypatch, width=None, output=None):
                 patch.setattr(sys, "__stdout__", stream)
                 with redirect_stdout(stream):
                     assert stream.isatty()
-                    result = cli.main()
+                    result = (action or cli.main)()
             reader.join(5)
             assert not reader.is_alive()
         finally:
@@ -140,7 +140,7 @@ def test_hosted_busy_semantics_and_layout(hosted, monkeypatch, width):
     assert "last owner decision (not current dispatch)" in text.lower()
     assert "Graph eligible (not dispatch)" in text
     assert "Review observation" in text and "Accepted delivery" in text
-    assert "separate store sample" in text and "Done: 180" in text
+    assert "separate store sample" in text and "Done" in text and "180" in text
     assert "Ready: yes" in text and "recently active" in text
     assert "Guarded diagnostics: not collected" in text
     assert "unavailable" not in text
@@ -153,6 +153,120 @@ def test_hosted_busy_semantics_and_layout(hosted, monkeypatch, width):
     assert any(line.startswith("┌") for line in text.splitlines())
     assert EXECUTION not in text  # explicitly abbreviated, exact value below
     assert payload["execution"]["execution_id"] == EXECUTION
+
+
+def assert_collection(text, title, headers, identities, budget):
+    """Check this collection's frame and logical rows, not an unrelated border."""
+    section = text.split(title + "\n", 1)[1]
+    frame = section[:section.index("┘") + 1].splitlines()
+    assert frame[0].startswith("┌") and frame[-1].startswith("└")
+    assert all(_cell_width(line) <= budget for line in frame)
+    assert all(header in frame[1] for header in headers)
+    # One separator for each logical data row; continuation lines have none.
+    assert sum(line.startswith("├") for line in frame) == len(identities)
+    for identity in identities:
+        assert sum(identity in line for line in frame if line.startswith("│")) == 1
+    return "\n".join(frame)
+
+
+@pytest.mark.parametrize("width", [80, 120, 160, None])
+@pytest.mark.parametrize("occupied", [False, True], ids=["idle", "occupied"])
+def test_hosted_comparative_collections(hosted, monkeypatch, tmp_path, width, occupied):
+    payload, calls, lifecycle, config = hosted
+    product, control = payload["owner_progress"]["observation"].values()
+    # Distinct dicts: the ordinary incident values must fit without details.
+    product = dict(product, branch="release/0.5.8", local_head="2232228ef2c4",
+                   remote_ref="origin/release/0.5.8", remote_head="2232228ef2c4")
+    control = dict(control, branch="devlegate/control", local_head="ee97b5790361",
+                   remote_ref="origin/devlegate/control", remote_head="ee97b5790361")
+    payload["owner_progress"]["observation"] = {"product": product, "control": control}
+    for section in ("review", "accepted", "eligible"):
+        payload["tickets"][section] = [
+            {"id": f"{section.upper()}-{index}",
+             "title": f"{section} item {index} 界面 café \x1b[2J "
+                      + "complete useful title " * 5}
+            for index in (1, 2)]
+    if not occupied:
+        lifecycle["workers"] = {"active": 0}
+        payload["execution"] = {"phase": "idle", "source": "owner_progress"}
+        payload["owner_progress"]["runtime"] = {"phase": "idle"}
+        payload.pop("worker_liveness")
+        payload.pop("live_execution")
+        payload["plan"] = {"action": "none", "reason": "awaiting review"}
+    result, text = render(config, monkeypatch, width)
+    (tmp_path / "status.txt").write_text(text, encoding="utf-8")
+    assert result == 0 and calls == ["status"]
+    budget = width or 100
+    repos = assert_collection(text, "Repositories (owner progress; hashes abbreviated)",
+                              ("Plane", "Local branch / hash",
+                               "Remote ref / hash", "Tree"),
+                              ("Code", "Control"), budget)
+    for value in ("release/0.5.8", "origin/release/0.5.8", "2232228ef2c4",
+                  "devlegate/control", "origin/devlegate/control", "ee97b5790361"):
+        assert value in repos
+    assert repos.count("clean") == 2
+    if occupied:
+        execution = assert_collection(
+            text, "Active executions (execution IDs abbreviated)",
+            ("Ticket", "Execution", "Title"), ("LAB-1",), budget)
+        for value in ("owned/observed", "worker-running", EXECUTION[:12],
+                      "界面", "café"):
+            assert value in execution
+    for section, label in (("review", "Review"), ("accepted", "Accepted"),
+                            ("eligible", "Graph eligible (not dispatch)")):
+        tickets = assert_collection(text, label, ("Ticket", "Title"),
+                                    [f"{section.upper()}-{i}" for i in (1, 2)], budget)
+        assert tickets.count("complete") == 10
+        assert tickets.count("\\x1b[2J") == 2
+    assert_collection(text, "Workflow counts", ("Todo", "Review", "Accepted", "Done"),
+                      ("180",), budget)
+    assert "[D" not in text
+    assert max(map(_cell_width, text.splitlines())) <= budget
+
+
+@pytest.mark.parametrize("width", [80, 120, 160, None])
+def test_hosted_exception_keeps_comparative_table(hosted, monkeypatch, width):
+    payload, _, _, config = hosted
+    token = "exact-token-" + "界" * 200
+    ref = "refs/heads/" + "r" * 180
+    repos = payload["owner_progress"]["observation"]
+    repos["product"] = dict(repos["product"], remote_ref=ref)
+    payload["tickets"]["review"] = [
+        {"id": "LAB-2", "title": "ordinary review title"},
+        {"id": "LAB-5", "title": "before " + token + " after"}]
+    _, text = render(config, monkeypatch, width)
+    frame = assert_collection(text, "Review", ("Ticket", "Title"),
+                              ("LAB-2", "LAB-5"), width or 100)
+    assert "ordinary review title" in frame
+    assert "before [D1] after" in frame
+    assert f"[D1] Row 2, Title:\n{token}" in text
+    assert text.count(token) == 1
+    frame = assert_collection(text, "Repositories (owner progress; hashes abbreviated)",
+                              ("Plane", "Local branch / hash", "Remote ref / hash"),
+                              ("Code", "Control"), width or 100)
+    assert "origin/main" in frame and "[D1]" in frame
+    assert f"[D1] Row 1, Remote ref / hash:\n{ref}" in text
+    assert text.count(ref) == 1
+    assert all(_cell_width(line) <= (width or 100) for line in text.splitlines()
+               if line.startswith(("┌", "├", "└", "│")))
+
+
+@pytest.mark.parametrize("width", [80, 120, 160, None])
+def test_hosted_synthetic_execution_rows(monkeypatch, width):
+    rows = [(f"LAB-{i}", f"owned/observed\nworker-running\n1234567890a{i}",
+             f"Execution {i} 界面 café " + "complete title " * 5) for i in (1, 2, 3)]
+
+    def show():
+        print(cli._hosted_status_grid(
+            "Executions", ("Ticket", "Execution", "Title"), rows))
+        return 0
+
+    _, text = render(None, monkeypatch, width, action=show)
+    frame = assert_collection(text, "Executions", ("Ticket", "Execution", "Title"),
+                              ("LAB-1", "LAB-2", "LAB-3"), width or 100)
+    assert frame.count("owned/observed") == 3
+    assert frame.count("worker-running") == 3
+    assert frame.count("complete") == 15
 
 
 @pytest.mark.parametrize("change", [
@@ -336,7 +450,7 @@ def test_hosted_title_context_and_indivisible_detail(hosted, monkeypatch):
     payload["tickets"]["eligible"][0]["title"] = token
     payload["plan"]["ticket"]["title"] = token
     _, text = render(config, monkeypatch, 80)
-    assert f"Title:\n{token}" in text
+    assert f", Title:\n{token}" in text
     assert all(_cell_width(line) <= 80 for line in text.splitlines()
                if line.startswith(("┌", "├", "└", "│")))
 

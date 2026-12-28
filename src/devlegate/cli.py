@@ -55,6 +55,7 @@ from devlegate.log_reader import (
 )
 from devlegate.operational_log import service_log
 from devlegate.output import (
+    ColumnPolicy,
     _cell_width,
     _display,
     _wrap,
@@ -2240,20 +2241,42 @@ def _short_hash(value: str | None) -> str:
 
 
 def _hosted_status_grid(title, headers, rows):
-    """Keep shared responsive tables; move oversized values outside the frame."""
-    grid = render_grid(title, headers, rows)
+    """Keep comparative rows, with exact exceptional tokens in keyed details."""
     width = (shutil.get_terminal_size(fallback=(80, 24)).columns
              if sys.stdout.isatty() else 100)
-    if all(_cell_width(line) <= width for line in grid.splitlines()):
-        return grid
-    lines = [_display(title)]
-    for row in rows:
-        for label, value in zip(headers, row):
-            # Exact indivisible tokens survive on standalone detail lines, even
-            # when wider than the terminal. Never inflate every row's frame.
-            lines.extend(_wrap(f"{label}: {_display(value)}", width, True))
-        lines.append("")
-    return "\n".join(lines).rstrip()
+    values = [[_display(value) for value in row] for row in rows]
+    if width < max(40, sum(map(_cell_width, headers)) + 3 * len(headers) + 1):
+        return "\n".join([_display(title), "Narrow terminal; row details:"] + [
+            part for index, row in enumerate(values, 1)
+            for label, value in zip(headers, row)
+            for part in _wrap(f"Row {index} {label}: {value}", width, True)])
+    # All hosted columns have explicit semantic wrapping. Ref/hash and execution
+    # facts are stacked by their producers, not split inside an exact token.
+    policies = [ColumnPolicy(wrap=True, minimum=_cell_width(h)) for h in headers]
+    budget = width - 3 * len(headers) - 1
+    details = []
+    while True:
+        minima = [max([_cell_width(h)] + [
+            _cell_width(word) for row in values
+            for line in row[i].split("\n") for word in line.split(" ")])
+            for i, h in enumerate(headers)]
+        if sum(minima) <= budget:
+            break
+        # A truly indivisible value must not evict ordinary comparative rows.
+        candidates = [(_cell_width(word), r, c, word)
+                      for r, row in enumerate(values) for c, value in enumerate(row)
+                      for line in value.split("\n") for word in line.split(" ")
+                      if _cell_width(word) > max(_cell_width(headers[c]), 8)]
+        if not candidates:
+            break
+        _, r, c, token = max(candidates)
+        marker = f"[D{len(details) // 2 + 1}]"
+        values[r][c] = "\n".join(
+            " ".join(marker if word == token else word for word in line.split(" "))
+            for line in values[r][c].split("\n"))
+        details.extend([f"{marker} Row {r + 1}, {headers[c]}:", token])
+    grid = render_grid(title, headers, values, policies=policies, width=width)
+    return "\n".join([grid] + details)
 
 
 def _hosted_text(value, unknown="<unknown>"):
@@ -2335,10 +2358,11 @@ def _render_hosted_status_text(view: ReadOnlyView) -> str:
     if execution["state"] != "idle":
         lines.extend(["", _hosted_status_grid(
             "Active executions (execution IDs abbreviated)",
-            ("Ticket", "State", "Stage", "Execution", "Title"),
-            [(execution["ticket_id"] or "<unknown>", execution["state"],
-              execution["stage"] or execution["phase"] or "<unknown>",
-              _short_hash(execution["execution_id"]), execution["ticket_title"])],
+            ("Ticket", "Execution", "Title"),
+            [(execution["ticket_id"] or "<unknown>",
+              f"{execution['state']}\n"
+              f"{execution['stage'] or execution['phase'] or '<unknown>'}\n"
+              f"{_short_hash(execution['execution_id'])}", execution["ticket_title"])],
         )])
         lines.append(f"Execution source: {execution['source']}"
                      + (" (owner-published observation)"
@@ -2377,9 +2401,10 @@ def _render_hosted_status_text(view: ReadOnlyView) -> str:
         for label, key in (("Code", "product"), ("Control", "control")):
             repo = observation.get(key)
             if isinstance(repo, dict):
-                rows.append((label, _hosted_text(repo.get("branch"), "<detached>"),
-                             _short_hash(_hosted_text(repo.get("local_head"))),
-                             f"{_hosted_text(repo.get('remote_ref'))} @ "
+                branch = _hosted_text(repo.get("branch"), "<detached>")
+                rows.append((label, f"{branch}\n"
+                             f"{_short_hash(_hosted_text(repo.get('local_head')))}",
+                             f"{_hosted_text(repo.get('remote_ref'))}\n"
                              f"{_short_hash(_hosted_text(repo.get('remote_head')))}",
                              "clean" if repo.get("working_tree_clean") is True else
                              "dirty" if repo.get("working_tree_clean") is False
@@ -2387,7 +2412,8 @@ def _render_hosted_status_text(view: ReadOnlyView) -> str:
         if rows:
             lines.extend(["", _hosted_status_grid(
                          "Repositories (owner progress; hashes abbreviated)",
-                         ("Plane", "Branch", "Local", "Remote", "Tree"), rows)])
+                          ("Plane", "Local branch / hash", "Remote ref / hash", "Tree"),
+                          rows)])
     workflow = view.committed_workflow or {}
     sample = workflow.get("workflow_observation")
     sample = sample if isinstance(sample, dict) else {}
@@ -2399,9 +2425,12 @@ def _render_hosted_status_text(view: ReadOnlyView) -> str:
     tickets = tickets if isinstance(tickets, dict) else {}
     counts = tickets.get("counts")
     if isinstance(counts, dict):
-        lines.append("Workflow  " + " · ".join(
-            f"{state.title()}: {count}" for state, count in counts.items()
-            if isinstance(count, int)))
+        summary = [(state.title(), count) for state, count in counts.items()
+                   if isinstance(count, int)]
+        if summary:
+            lines.append(_hosted_status_grid(
+                "Workflow counts", [state for state, _ in summary],
+                [[count for _, count in summary]]))
     else:
         lines.append("Workflow counts and queues: unknown (graph unavailable)")
     diagnostics = sample.get("diagnostics")
