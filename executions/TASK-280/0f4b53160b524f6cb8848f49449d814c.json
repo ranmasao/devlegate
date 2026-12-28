@@ -1,0 +1,32 @@
+{
+  "code_base_head": "2232228ef2c491ab226a53bd65d7f3f13ba1a728",
+  "conclusion": "completed",
+  "control_head": "8f8d834492e905af101038b44abd721b6a4fc227",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-280/3ca346a6d50b21134f64b89f230bd4f2185fae5e7ec58d23e3ae7ce2946d14f6",
+  "execution_id": "0f4b53160b524f6cb8848f49449d814c",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-280/3ca346a6d50b21134f64b89f230bd4f2185fae5e7ec58d23e3ae7ce2946d14f6",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-280/0f4b53160b524f6cb8848f49449d814c",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-280/0f4b53160b524f6cb8848f49449d814c.md",
+  "report_sha256": "985cf66e482891d943902b400df4c6ce7b988cd113c3a681b74c92d61c3bedbd",
+  "resource_generation": "3ca346a6d50b21134f64b89f230bd4f2185fae5e7ec58d23e3ae7ce2946d14f6",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-280",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implementation: hosted status supplies explicit wrapping policies and a presentation width to the existing shared render_grid allocator. Repository cells stack branch/ref and abbreviated hash; execution cells stack observed state, stage and abbreviated execution ID. Ordinary rows stay aligned; exceptional indivisible tokens receive cell markers and exact standalone details keyed to logical row/column. Only terminals narrower than 40 cells or the header footprint use labeled row fallback. Workflow counts use one numeric row under state headers. Other commands retain existing default rendering behavior.\n\nAdmission/source research: used `python3 tools/source_query.py find_symbol --root . --path src/devlegate/cli.py --name _hosted_status --limit 30`, then exact adjacent source reads. Confirmed runtime published_status_payload still performs the integrated committed-status store observation, independently attributes owner progress/live evidence/workflow/last plan, and intentionally omits guarded diagnostics. Existing producer and human-projection maintenance-invariant comments remain inside their functions. Runtime, ownership matching, title attribution, IPC, machine payload and persistence mechanisms were not edited.\n\nFinal successful validation:\n1. `./dev test tests/test_hosted_status_output.py tests/test_output.py tests/test_status_projection.py --basetemp=.pytest_cache/status-samples` \u2014 139 passed in 46.58s. Covers real IPC human output, every nonempty ordinary repository/execution/review/accepted/eligible collection's bounded frame/header/logical rows at PTY 80/120/160 and redirected 100 columns, exact incident repository values, long/wide/combining Unicode and escaped controls, multi-item tickets and synthetic multi-row executions, exceptional title/ref details, unchanged equivalent JSON/YAML, evidence mismatch/malformed attribution, lifecycle/diagnostic cases and stopped/shared output.\n2. `./dev test tests/test_cli_ipc.py tests/test_cli_broken_pipe.py tests/test_service_snapshot.py tests/test_ipc_dispatch.py -k 'status or read_only or absence or lifecycle or snapshot or progress'` \u2014 82 passed, 75 deselected in 97.27s. Includes real status IPC, broken pipes, lifecycle visibility, owner-progress and committed-store snapshot/read-only regressions. Later edits were confined to the human layout/detail projection and were covered by command 1.\n3. `./dev lint` \u2014 All checks passed across src/tests/tools after final edits.\n4. Change Explorer `check(BASE, WORKTREE)` \u2014 clean, complete=true, has_more=false, no diagnostics after final edits.\n\nAn earlier combined seven-file command with a 120-second tool limit timed out during test_cli_ipc.py after the hosted/output/projection files had passed; it did not provide a complete result. The successful completed cohorts above establish the focused validation. Initial lint reported five long lines, subsequently fixed; final lint passed.\n\nRendered evidence: inspected all eight saved idle/occupied ordinary samples (PTY 80/120/160 plus redirected output). The incident repositories remain a short 4-column comparative table at every budget, preserving both branches, remote refs, local/remote identities and clean state. Active execution and ticket frames use available width for complete wrapped titles. Workflow counts remain aligned under headers. Source attribution and last-owner-decision/not-current-dispatch labels remain visible. Ordinary samples have no detail markers or oversized frames; exceptional-token tests separately prove that long exact title/ref tokens survive outside bounded comparative tables.\n\nReproduction and sample paths are documented in docs/table-layout.md: `./dev test tests/test_hosted_status_output.py::test_hosted_comparative_collections --basetemp=.pytest_cache/status-samples`. Full samples are written to `.pytest_cache/status-samples/test_hosted_comparative_collec{0..7}/status.txt`: 0/1/2/3 are idle 80/120/160/redirected, 4/5/6/7 are occupied 80/120/160/redirected. These disposable fixtures use real local IPC without operator state; PID/instance metadata naturally varies. The test command reproduces representative idle and occupied 80/120-column text as required. No hosted exact-checkpoint CI claim is made.",
+    "summary": "Restored bounded comparative tables for hosted status repositories, executions and ticket collections using the shared responsive layout algorithm, with compact workflow counts and row-keyed exceptional-token details. Added per-collection pseudo-TTY regressions and documented the fallback policy and reproducible idle/occupied samples."
+  },
+  "workspace_head": "0b94e3640c6d902d52849a7322c92f2f876099e0"
+}
