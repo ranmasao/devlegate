@@ -1,0 +1,32 @@
+{
+  "code_base_head": "34076fff93426f629c41e22b32ee922a5966046e",
+  "conclusion": "completed",
+  "control_head": "f70f4580522856df51574de492e32df2b08c73dc",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-280/fe886e39c60eb4b13397ac7b91d3cc845fe50a6c772d463c5ecb373f0956ec75",
+  "execution_id": "036d3bc8821144b49a829e74bb8900d0",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-280/fe886e39c60eb4b13397ac7b91d3cc845fe50a6c772d463c5ecb373f0956ec75",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-280/036d3bc8821144b49a829e74bb8900d0",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-280/036d3bc8821144b49a829e74bb8900d0.md",
+  "report_sha256": "9d0228cff1da3626d3d1129d72398e60e4321652408317348c60b91b689bf4d5",
+  "resource_generation": "fe886e39c60eb4b13397ac7b91d3cc845fe50a6c772d463c5ecb373f0956ec75",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-280",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Retained the existing semantic tables, shared layout primitives, runtime/CLI maintenance comments and machine route. Rework changes are confined to src/devlegate/cli.py and tests/test_hosted_status_output.py. Text-only normalization protects repository local/remote hashes and workflow control hashes before abbreviation, plus nested textual summary fields; JSON/YAML assertions compare the entire equivalent payload, including malformed integer/dictionary/list values. A coherent idle fixture now clears active owner runtime identity and live evidence; an explicit idle-versus-active same-source regression reports conflict without asserting idle, ownership or recovery. Missing/null, unknown string, map and list sources are exercised through authenticated hosted CLI for both idle and active observations. Existing pseudo-TTY 80/120/160 and redirected output cases remain covered.\nValidation: ./dev test -q tests/test_hosted_status_output.py tests/test_output.py tests/test_cli_ipc.py tests/test_status_projection.py tests/test_service_snapshot.py tests/test_cli_broken_pipe.py tests/test_cli_topology.py::test_status_without_service_reports_stopped_from_local_observation \u2014 248 passed in 214.69s. An initial attempt hit the 120-second command timeout; the complete rerun used 300 seconds. After lint-driven line wrapping, limiting the conflict label to attributable owner_progress sources, and adding missing-source cases, ./dev test -q tests/test_hosted_status_output.py \u2014 43 passed in 33.44s. ./dev lint \u2014 All checks passed across src/tests/tools. check(BASE, WORKTREE) \u2014 clean, complete=true, has_more=false, no diagnostics. Earlier focused iteration had six failures due to an overbroad test assertion rejecting '123' inside the valid execution ID; corrected to reject the malformed workflow hash in its hash context. Initial lint line-length findings were corrected.\nNavigation: this rework used direct bounded source reads and symbol searches at the locations identified in the review; no additional Code Explorer invocation was needed. Retained earlier optional navigation work was not modified. No service/schema/transport/machine-payload changes or additional reads were introduced. Exact-checkpoint hosted CI is outside worker validation.",
+    "summary": "Hardened hosted status text against malformed nested hashes and semantic fields, rendering unknown values without changing machine data. Corrected idle and source attribution so contradictory owner-progress samples and missing, malformed or unrecognized sources remain unverified, with real authenticated IPC CLI regressions."
+  },
+  "workspace_head": "2232228ef2c491ab226a53bd65d7f3f13ba1a728"
+}
