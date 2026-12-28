@@ -1,0 +1,32 @@
+{
+  "code_base_head": "4fb4dd7493448ee62b31eb6654a8f1093d1e2fbe",
+  "conclusion": "completed",
+  "control_head": "5e206d17cb70be40a6a4fa57ff7ca5e205c2996e",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-274/fa2f2965bfa4f97b67236e211627043e02886416af063e4239b76474895b783f",
+  "execution_id": "e827ac7358014cbd8a28e64434126a34",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-274/fa2f2965bfa4f97b67236e211627043e02886416af063e4239b76474895b783f",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-274/e827ac7358014cbd8a28e64434126a34",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-274/e827ac7358014cbd8a28e64434126a34.md",
+  "report_sha256": "cbf48e83a2f0a79eeed379d33fcc10ebe031d867f9fa871cd35414fd9a322f95",
+  "resource_generation": "fa2f2965bfa4f97b67236e211627043e02886416af063e4239b76474895b783f",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-274",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Authority and scope: followed the injected current review's approved retained-execution receipt/native-launch architecture and its lifecycle correction directive. Preserved unique launch-key consumption, one automatic repetition, explicit retry semantics, same-generation WIP/START/Blackboard, strict unknown-outcome proof, and existing schema/triggers. D011 remains deferred to TASK-213; TASK-189 destination policy and TASK-085/D004 CLI lost-ID/general coordination work are unchanged. This claims worker implementation and local evidence, not hosted CI acceptance, integration, or epic closure.\n\nBoundary evidence: native admission now occurs under the existing operator/lifecycle locks while the aggregate remains pending. Before that gate, drain preserves pending state and an unconsumed grant. After durable native admission, supervisor drain closes the launch without spawning and settles CLOSED. An interrupted insert rolls back to pending; an acknowledged-lost committed insert or failed subsequent stage publication reopens as exact ADMITTED/worker-launch and remains held as unknown. No absence-based reconstruction of arbitrary missing native authority was added. Activity/watchdog/endpoints are cleaned in the shared finally path; worker-running publication is cleared before settlement can fail. The original lifecycle regression remains unchanged and passes.\n\nAdded deterministic matrix: first launch with no prior native row, automatic repetition, and manual grant, each at gate-drain, before-insert, before-commit, after-commit, insert-drain, stage-drain, and stage-error cuts (21 cases). Each physically reopens SQLite, checks preserved execution/resource intent and Blackboard (plus preexisting retry WIP), asserts zero spawn during the cut/drain, and verifies pending/CLOSED versus unknown behavior and exact manual launch-key consumption. Checks also assert zero checkpoint formation/report rows. Existing launch-policy evidence retains formation INSERT/write-tree/synthetic-report guards. A separate delegated real inert executable proves first-launch stage drain starts no process, then physical reopen invokes exactly one continuation with the same execution/generation/START and a real process-started report.\n\nValidation (Python 3.14.10; real delegated containment available; passing final runs had no skips):\n- ./dev test tests/test_daemon_lifecycle.py::test_stop_after_agent_running_commit_still_drains_attempt tests/test_cli_ipc.py::test_interactive_retry_selects_only_requested_candidate \u2014 2 passed.\n- ./dev test tests/test_daemon_lifecycle.py tests/test_cli_ipc.py tests/test_force_retry.py \u2014 129 passed in 320.16s.\n- ./dev test tests/test_worker_attempt_store.py tests/test_worker_supervisor.py tests/test_no_start_retry.py tests/test_launch_policy_evidence.py \u2014 98 passed in 305.11s.\n- ./dev test tests/test_ticket_reset.py -vv -o faulthandler_timeout=90 \u2014 81 passed in 557.80s.\n- Final affected verification after moving snapshot cleanup before settlement: ./dev test tests/test_daemon_lifecycle.py::test_stop_after_agent_running_commit_still_drains_attempt tests/test_cli_ipc.py::test_interactive_retry_selects_only_requested_candidate tests/test_no_start_retry.py::test_native_admission_boundary_reopens_without_stranding_or_duplicate_spawn tests/test_launch_policy_evidence.py \u2014 35 passed in 151.36s.\n- Final ./dev lint \u2014 All checks passed across src, tests, tools.\n- Final Change Explorer check(BASE, WORKTREE) \u2014 status clean, complete=true, has_more=false, no diagnostics; cumulative retained and current assignment edits covered.\n\nEarlier iteration failures were corrected: the moved generation check initially ran after ADMITTED and was moved before admission; the new cut fixture initially introduced WIP after its clean-workspace observation and was corrected to preserve prior rejection WIP; the inert executable initially omitted its completion claim and now emits one. Initial 120-second cohort runs and a combined 600-second worker/RESET run timed out; completed split runs above supersede those incomplete validations. No real provider requests or operator resources were used. Hosted exact-checkpoint CI remains orchestration-owned and was not claimed or run here.",
+    "summary": "Moved native worker admission ahead of worker-launch publication, with pending-to-ADMITTED reopen projection and shared cleanup for admission refusal and errors. Updated the interactive retry fixture and added real SQLite/delegated-containment cut regressions plus an inert-worker restart continuation; documented the lifecycle boundary."
+  },
+  "workspace_head": "53ac0810ae00722d73e43a9151c3c1a03521a49b"
+}
