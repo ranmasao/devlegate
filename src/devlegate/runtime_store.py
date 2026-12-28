@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import secrets
 import sqlite3
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -14,6 +16,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from devlegate.blackboard_store import (
+    ENTRY_BYTES,
+    ENTRY_COUNT,
+    TICKET_BYTES,
+    BlackboardError,
+    Note,
+    _validate,
+)
+from devlegate.blackboard_store import SCHEMA as BLACKBOARD_SCHEMA
 from devlegate.candidate_identity import (
     CANDIDATE_SCHEMA,
     Candidate,
@@ -55,6 +66,26 @@ class PendingApplication:
 # older operational database is permitted, including a partially created schema.
 _ADMISSION_SCHEMA = {
     **SCRATCH_SCHEMA,
+    **BLACKBOARD_SCHEMA,
+    "blackboard_budget": (
+        "CREATE TABLE blackboard_budget ("
+        "execution_id TEXT PRIMARY KEY NOT NULL REFERENCES execution(execution_id))"
+    ),
+    "blackboard_budget_no_update": (
+        "CREATE TRIGGER blackboard_budget_no_update BEFORE UPDATE ON blackboard_budget "
+        "BEGIN SELECT RAISE(ABORT, 'blackboard reservation is immutable'); END"
+    ),
+    "blackboard_budget_no_delete": (
+        "CREATE TRIGGER blackboard_budget_no_delete BEFORE DELETE ON blackboard_budget "
+        "BEGIN SELECT RAISE(ABORT, 'blackboard reservation is retained'); END"
+    ),
+    "blackboard_budget_no_replace": (
+        "CREATE TRIGGER blackboard_budget_no_replace BEFORE INSERT "
+        "ON blackboard_budget "
+        "WHEN EXISTS (SELECT 1 FROM blackboard_budget "
+        "WHERE execution_id = NEW.execution_id) "
+        "BEGIN SELECT RAISE(ABORT, 'blackboard reservation is immutable'); END"
+    ),
     "checkpoint_formation": (
         "CREATE TABLE checkpoint_formation ("
         "execution_id TEXT PRIMARY KEY NOT NULL REFERENCES execution(execution_id), "
@@ -901,7 +932,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 22
+    schema_version = 23
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -2725,6 +2756,141 @@ class SQLiteRuntimeStore:
             return PendingApplication(*row) if row is not None else None
         finally:
             connection.close()
+
+    def reserve_blackboard_budget(self, execution_id: str, ticket_id: str) -> bool:
+        """Commit one grant before any response or note effect, never replay a grant.
+
+        Called only by the owner after independent socket/worker authorization.
+        A failed or unknown commit grants nothing to this channel. Reopen observes
+        either rollback (no response was permitted) or a spent immutable row.
+        """
+        connection = None
+        try:
+            connection = self._connect(read_only=False)
+            self._validate_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT s.payload FROM runtime_state s, execution e "
+                "JOIN cycle c USING (cycle_id) WHERE s.id = 1 "
+                "AND e.execution_id = ? AND c.ticket_id = ? "
+                "AND c.latest_execution_id = e.execution_id AND c.closed = 0",
+                (execution_id, ticket_id),
+            ).fetchone()
+            state = json.loads(row[0]) if row is not None else None
+            if (not isinstance(state, dict) or state.get("phase") != "agent_running"
+                    or state.get("execution_id") != execution_id):
+                raise RuntimeStoreError("blackboard execution is not current")
+            if connection.execute(
+                "SELECT 1 FROM blackboard_budget WHERE execution_id = ?",
+                (execution_id,),
+            ).fetchone() is not None:
+                return False
+            connection.execute(
+                "INSERT INTO blackboard_budget (execution_id) VALUES (?)",
+                (execution_id,),
+            )
+            self._commit(connection)
+            return True
+        except Exception as error:
+            if connection is not None:
+                try:
+                    connection.rollback()
+                except sqlite3.Error:
+                    pass  # A lost connection still cannot authorize a response.
+            raise RuntimeStoreError("blackboard budget unavailable") from error
+        finally:
+            if connection is not None:
+                try:
+                    connection.close()
+                except sqlite3.Error as error:
+                    raise RuntimeStoreError("blackboard budget unavailable") from error
+
+    @contextmanager
+    def _blackboard_connection(self, *, read_only: bool):
+        """Use the owner's database; failures stay inside the optional tool."""
+        connection = None
+        try:
+            connection = self._connect(read_only=read_only)
+            self._validate_schema(connection)
+            if not read_only:
+                connection.execute("BEGIN IMMEDIATE")
+            yield connection
+        except BlackboardError:
+            raise
+        except Exception as error:
+            raise BlackboardError("UNAVAILABLE") from error
+        finally:
+            if connection is not None:
+                try:
+                    # Also rolls back a save whose commit failed or was unknown.
+                    connection.close()
+                except sqlite3.Error as error:
+                    raise BlackboardError("UNAVAILABLE") from error
+
+    def save_blackboard_note(
+        self, ticket: str, execution: str, title: str, content: str, format: str,
+    ) -> dict:
+        raw = _validate(title, content, format)
+        digest = hashlib.sha256(raw).hexdigest()
+        with self._blackboard_connection(read_only=False) as connection:
+            if connection.execute(
+                "SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
+                "WHERE e.execution_id = ? AND c.ticket_id = ?", (execution, ticket),
+            ).fetchone() is None:
+                raise BlackboardError("UNAVAILABLE")
+            duplicate = connection.execute(
+                "SELECT id FROM blackboard_note WHERE ticket_id = ? AND sha256 = ? "
+                "AND title = ? AND format = ? AND content = ? LIMIT 1",
+                (ticket, digest, title, format, content),
+            ).fetchone()
+            if duplicate is not None:
+                return {"status": "OK", "id": duplicate[0], "duplicate": True}
+            count, used = connection.execute(
+                "SELECT count(*), COALESCE(sum(byte_length), 0) "
+                "FROM blackboard_note WHERE ticket_id = ?", (ticket,),
+            ).fetchone()
+            if count >= ENTRY_COUNT or used + len(raw) > TICKET_BYTES:
+                raise BlackboardError("LIMIT_EXCEEDED")
+            note_id = secrets.token_hex(16)
+            connection.execute(
+                "INSERT INTO blackboard_note (id, ticket_id, title, format, content, "
+                "sha256, creation_order, creator_execution, cursor_key) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (note_id, ticket, title, format, content, digest, count + 1,
+                 execution, secrets.token_hex(16)),
+            )
+            self._commit(connection)
+            return {"status": "OK", "id": note_id, "duplicate": False}
+
+    def list_blackboard_notes(self, ticket: str, *, before: int) -> tuple[Note, ...]:
+        with self._blackboard_connection(read_only=True) as connection:
+            rows = connection.execute(
+                "SELECT id, title, format, byte_length, sha256, creation_order, "
+                "creator_execution, cursor_key FROM blackboard_note "
+                "WHERE ticket_id = ? AND creation_order < ? "
+                "ORDER BY creation_order DESC LIMIT ?", (ticket, before, ENTRY_COUNT),
+            ).fetchall()
+            return tuple(Note(*row) for row in rows)
+
+    def blackboard_note(
+        self, ticket: str, note_id: str, *, metadata: bool = False,
+    ) -> Note | None:
+        with self._blackboard_connection(read_only=True) as connection:
+            row = connection.execute(
+                "SELECT id, title, format, byte_length, sha256, creation_order, "
+                "creator_execution, cursor_key" + ("" if metadata else ", content")
+                + " FROM blackboard_note WHERE id = ? AND ticket_id = ?",
+                (note_id, ticket),
+            ).fetchone()
+            if row is None:
+                return None
+            note = Note(*row)
+            if not metadata and (
+                len(note.content.encode("utf-8")) > ENTRY_BYTES
+                or hashlib.sha256(note.content.encode()).hexdigest() != note.sha256
+            ):
+                raise BlackboardError("INTEGRITY_ERROR")
+            return note
 
     def worker_admitted(self, execution_id: str) -> bool:
         connection = self._connect(read_only=True)

@@ -93,7 +93,7 @@ def test_integrate_reopen_and_repeat(tmp_path, monkeypatch, retained):
         settled_reset = owner._state["ticket_reset"]
         assert settled_reset["status"] == "started"
         assert settled_reset["fresh_execution_id"] == first.execution_id
-    board = BlackboardStore(owner.state_dir, owner._state_key, "T-1")
+    board = BlackboardStore(owner._runtime_store, "T-1")
     note = board.save("Prior findings", "Keep this note.", "text",
                       execution=first.execution_id)
     accepted = publish("review", "accepted", review=first)

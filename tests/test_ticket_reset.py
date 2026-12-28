@@ -240,7 +240,7 @@ def test_reset_deferred_cycle_does_not_close_or_retire_bound_other_work(owner):
 def test_reset_stopped_dirty_generation_restarts_without_old_content(
     owner, monkeypatch,
 ):
-    board = BlackboardStore(owner.state_dir, owner._state_key, "T-1")
+    board = BlackboardStore(owner._runtime_store, "T-1")
     original_note = board.save(
         "Historical inventory", "pinned inputs", "text",
         execution=owner._state["execution_id"],

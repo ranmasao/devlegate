@@ -176,5 +176,7 @@ not replacement scratch authority:
 The former worker operation files, pin files, scratch intent/release files and
 their resource JSON helper serializers have no current producer or reader.
 Retained unknown scratch volumes are WIP/content, not operational journal records.
-Final program conformance and host/content-exception review remain the TASK-258
-closure inventory; this slice introduces no generic framework or production repair.
+The current [TASK-258 conformance inventory](filesystem-persistence-conformance.md)
+rechecks host/content exceptions and records the separately admitted complete
+Blackboard note/budget file replacement omitted above. This slice introduces no
+generic framework or production repair.

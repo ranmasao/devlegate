@@ -1,6 +1,34 @@
 # SQLite representation and consumer inventory
 
-Current fresh schema 22 adds the [scratch reservation/disposition
+Current fresh schema **23** replaces blackboard execution-budget marker files with
+`blackboard_budget(execution_id)`, an immutable execution PK/FK. The first
+authenticated request commits this one fact through the existing owner transaction
+before any response or note mutation. Exact current running execution/ticket/latest
+open cycle checks precede insertion; existing rows refuse reconstructed channels.
+Remaining bytes stay in channel memory. Rollback grants nothing; committed/lost
+grants never refill. UPDATE, DELETE and replacement INSERT cannot rewrite a grant.
+
+The same coherent fresh schema also replaces all note files with `blackboard_note`:
+`id` PK, `ticket_id`, `title`, checked `format`, exact `content`, generated UTF-8
+`byte_length`, `sha256`, `creation_order`, `creator_execution` FK and private
+`cursor_key`. Content is an opaque immutable worker document; other fields are
+typed values, not JSON records. The project database is the project boundary;
+ticket identity deliberately spans executions, RESET and reopened cycles.
+The owner transaction checks exact creating execution/ticket lineage and performs
+indexed exact duplicate selection before quota admission. SQL independently
+refuses missing/foreign lineage, skipped/colliding order, duplicate notes,
+out-of-bounds content/count/ticket bytes and UPDATE/DELETE/replacement INSERT.
+`UNIQUE(ticket_id, creation_order)` supplies ordered bounded metadata reads;
+`(ticket_id, sha256, title, format)` indexes duplicate candidates, with exact
+content equality; PK lookup reads one body. No durable aggregate counters,
+serialized records, scan adapters or additional owner are added. Notes and grants
+are retained for database lifetime. `BlackboardStore` is now only the bounded
+renderer over `SQLiteRuntimeStore` save/list/read methods. There is no legacy
+note/marker reader, import, migration or operator-file deletion. This complete
+schema replaces the unintegrated budget-only schema-23 declaration, which is not
+adopted on open. See [blackboard](blackboard.md#owner-reservation-and-restart-boundary).
+
+Schema 22 adds the [scratch reservation/disposition
 relation](scratch-transfer-work.md), removes scratch intent/release JSON and
 derives aggregate A from its source execution rather than a duplicate column.
 Schema 21 adds the [native pin relation and transaction
@@ -9,6 +37,9 @@ an execution or reserved installation; it stores only exact ref/head and
 monotonic local/remote effect facts. Generation, cycle and endpoint are derived.
 All four standalone pin JSON families and hashed binding-directory ownership are
 retired without migration or old-file fallback.
+The current [filesystem conformance inventory](filesystem-persistence-conformance.md)
+classifies retained host/content/native exceptions and the resolved blackboard
+store replacement; it does not normalize the residual SQLite aggregate.
 
 Resource-generation schema details below are historical through schema 14.
 Schema 16's cycle workspace and installation relations are described in the
@@ -162,15 +193,13 @@ the exact sent text and consumed review, not a regenerated current template.
 They are not SQLite operational relation payloads. External JSON binding formats
 remain unchanged; SQL rows do not replace their evidence obligations.
 
-Pin intent/publication receipts, candidate segment
-outcomes/approvals/release, lifecycle outcomes and Git DROP disposition blobs
-remain separate file/Git stores, **not a separate SQLite store**. Some contain
-operative intent as well as immutable evidence. G2 removes physical generation
-witnesses and redundant creation/handoff receipts, not every effect journal.
-Their remaining producer/reader/lifetime/removal boundaries are enumerated in
-[logical custody work](logical-custody-work.md#retained-effect-evidence-and-its-removal-condition).
-Resource authorization alone cannot establish that an effect occurred or that a
-worker/resource retired.
+The earlier logical-custody inventory of pin receipts and candidate segment
+outcomes/approvals/release is historical. Pins and scratch reservation/disposition
+are now relational as described above; worker and formation/installation facts
+also have native owners. Lifecycle outcomes and Git DROP disposition blobs remain
+at their separate host/Git boundaries; the current filesystem inventory names
+their actual consumers and lifetimes. Resource authorization alone still cannot
+establish that an effect occurred or that a worker/resource retired.
 
 ## Reproducible row and proof inspection
 

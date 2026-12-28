@@ -10,6 +10,7 @@ import select
 import shutil
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -37,6 +38,12 @@ from devlegate.blackboard_store import (
 )
 from devlegate.execution_result import ExecutionReportStore
 from devlegate.ipc_protocol import encode_frame
+from devlegate.runtime_store import (
+    AdmissionRequest,
+    ResourceAuthorization,
+    RuntimeStoreError,
+    SQLiteRuntimeStore,
+)
 from devlegate.worker_prompt import (
     WorkDirective,
     WorkerPromptInput,
@@ -176,19 +183,48 @@ def exchange(channel, request, *, lost=False, raw=None):
     return json.loads(output[4:]), len(output)
 
 
+def admit_board_execution(runtime, execution="A", ticket="T-1", cycle=None):
+    generation = hashlib.sha256((cycle or execution).encode()).hexdigest()
+    runtime.admit(
+        {"phase": "agent_pending", "execution_id": execution,
+         "execution_resource_generation": generation},
+        AdmissionRequest(execution, ticket, "a" * 40, "b" * 40, "c" * 40, cycle),
+        expected_revision=runtime.observe()[1],
+        resource=None if cycle else ResourceAuthorization(
+            generation, execution, ticket, "c" * 40, "/repo/.git",
+            f"/work/{ticket}/{generation}",
+            f"refs/heads/devlegate/work/{ticket}/{generation}",
+            "origin", "/remote.git", None, False,
+        ),
+    )
+    if runtime.custody(generation)[0] != "current":
+        runtime.settle_custody(generation, "c" * 40,
+                               expected_revision=runtime.observe()[1])
+    runtime.replace({"phase": "agent_running", "execution_id": execution})
+
+
 def test_socket_limits_scope_and_lost_response(tmp_path, short_state_dir):
-    store = BlackboardStore(tmp_path, "project", "T-1")
+    runtime = SQLiteRuntimeStore(tmp_path, "project")
+    store = BlackboardStore(runtime, "T-1")
+    admit_board_execution(runtime)
+    def reserve():
+        return runtime.reserve_blackboard_budget("A", "T-1")
+
     endpoint = short_state_dir / "board"
     allowed = False
     content = ('🙂"\\\n' * 2340) + "tail"
     assert len(content.encode()) == ENTRY_BYTES
     save = {"action": "save", "title": "Inventory", "content": content}
-    with BlackboardChannel(endpoint, store, "A", lambda pid: allowed) as channel:
+    with BlackboardChannel(
+        endpoint, store, "A", lambda pid: allowed, reserve,
+    ) as channel:
         assert exchange(channel, save)[0] is None
         allowed = True
         assert exchange(channel, {**save, "token": "0" * 64})[0] is None
         oversized = struct.pack(">I", REQUEST_BYTES + 1)
         assert exchange(channel, {}, raw=oversized)[0] is None
+        with sqlite3.connect(runtime.path) as connection:
+            assert not connection.execute("SELECT * FROM blackboard_budget").fetchall()
         assert exchange(channel, {"action": "list"})[0]["entries"] == []
         over = {**save, "title": "large", "content": content + "x"}
         assert exchange(channel, over)[0] == {"status": "LIMIT_EXCEEDED"}
@@ -215,9 +251,14 @@ def test_socket_limits_scope_and_lost_response(tmp_path, short_state_dir):
         assert exchange(channel, save)[0] is None
 
     # An owner reconstruction cannot mint another budget for the same attempt.
-    with BlackboardChannel(endpoint, store, "A", lambda pid: True) as stale:
+    runtime = SQLiteRuntimeStore(tmp_path, "project")
+    with BlackboardChannel(endpoint, store, "A", lambda pid: True, reserve) as stale:
         assert exchange(stale, {"action": "list"})[0] is None
-    with BlackboardChannel(endpoint, store, "B", lambda pid: True) as successor:
+    admit_board_execution(runtime, "B", cycle="A")
+    with BlackboardChannel(
+        endpoint, store, "B", lambda pid: True,
+        lambda: runtime.reserve_blackboard_budget("B", "T-1"),
+    ) as successor:
         ack, _ = exchange(successor, save)
         assert ack == {"status": "OK", "id": note_id, "duplicate": True}
         parts = []
@@ -230,16 +271,115 @@ def test_socket_limits_scope_and_lost_response(tmp_path, short_state_dir):
                 break
             read["cursor"] = page["next_cursor"]
         assert "".join(parts).encode() == content.encode()
-    foreign = BlackboardStore(tmp_path, "project", "T-2")
-    with BlackboardChannel(endpoint, foreign, "C", lambda pid: True) as unrelated:
+    foreign = BlackboardStore(runtime, "T-2")
+    admit_board_execution(runtime, "C", "T-2")
+    with BlackboardChannel(
+        endpoint, foreign, "C", lambda pid: True,
+        lambda: runtime.reserve_blackboard_budget("C", "T-2"),
+    ) as unrelated:
         assert exchange(unrelated, {"action": "list"})[0]["entries"] == []
         assert exchange(unrelated, {"action": "read", "id": note_id})[0] == {
             "status": "NOT_FOUND",
         }
+    assert not (tmp_path / "blackboard").exists()
+
+
+@pytest.mark.parametrize("cut", ["before", "closed", "after", "lost"])
+def test_budget_commit_cuts_and_physical_reopen(
+    tmp_path, short_state_dir, monkeypatch, cut,
+):
+    runtime = SQLiteRuntimeStore(tmp_path, "project")
+    admit_board_execution(runtime)
+    board = BlackboardStore(runtime, "T-1")
+    endpoint = short_state_dir / "board"
+    real_commit = runtime._commit
+    observed = []
+
+    def commit(connection):
+        # A separate physical connection sees no uncommitted reservation.
+        with sqlite3.connect(runtime.path) as reader:
+            observed.append(reader.execute(
+                "SELECT * FROM blackboard_budget",
+            ).fetchall())
+        assert connection.in_transaction
+        if len(observed) == 1:
+            assert not connection.execute("SELECT 1 FROM blackboard_note").fetchone()
+        if cut == "before":
+            raise OSError("failed commit")
+        if cut == "closed":
+            connection.close()
+            raise sqlite3.OperationalError("lost connection before commit")
+        real_commit(connection)
+        if cut == "after":
+            raise OSError("unknown commit outcome")
+
+    monkeypatch.setattr(runtime, "_commit", commit)
+    request = {"action": "save", "title": "cut", "content": "preserve bytes 🙂"}
+    with BlackboardChannel(
+        endpoint, board, "A", lambda pid: True,
+        lambda: runtime.reserve_blackboard_budget("A", "T-1"),
+    ) as channel:
+        assert exchange(channel, request, lost=cut == "lost")[0] is None
+        assert channel._disabled or cut == "lost"
+    assert observed == ([[], [("A",)]] if cut == "lost" else [[]])
+    fresh = SQLiteRuntimeStore(tmp_path, "project")
+    with sqlite3.connect(fresh.path) as connection:
+        assert connection.execute("SELECT * FROM blackboard_budget").fetchall() == (
+            [] if cut in {"before", "closed"} else [("A",)]
+        )
+    assert len(board.list(None)["entries"]) == (1 if cut == "lost" else 0)
+    board = BlackboardStore(fresh, "T-1")
+    with BlackboardChannel(
+        endpoint, board, "A", lambda pid: True,
+        lambda: fresh.reserve_blackboard_budget("A", "T-1"),
+    ) as reopened:
+        reply, _ = exchange(reopened, request)
+        if cut in {"before", "closed"}:
+            assert reply["status"] == "OK"  # Rollback granted no response or mutation.
+        else:
+            assert reply is None  # Committed/lost grants are never refilled.
+    assert not (tmp_path / "blackboard").exists()
+
+
+def test_budget_current_execution_and_native_constraints(tmp_path, short_state_dir):
+    runtime = SQLiteRuntimeStore(tmp_path, "project")
+    admit_board_execution(runtime)
+    for execution, ticket in (("unknown", "T-1"), ("A", "T-2")):
+        with pytest.raises(RuntimeStoreError):
+            runtime.reserve_blackboard_budget(execution, ticket)
+    runtime.replace({"phase": "agent_pending", "execution_id": "A"})
+    with pytest.raises(RuntimeStoreError):
+        runtime.reserve_blackboard_budget("A", "T-1")
+    runtime.replace({"phase": "agent_running", "execution_id": "A"})
+    admit_board_execution(runtime, "B", cycle="A")
+    board = BlackboardStore(runtime, "T-1")
+    with BlackboardChannel(
+        short_state_dir / "board", board, "A", lambda pid: True,
+        lambda: runtime.reserve_blackboard_budget("A", "T-1"),
+    ) as stale:
+        request = {"action": "save", "title": "stale", "content": "x"}
+        assert exchange(stale, request)[0] is None
+    assert board.list(None)["entries"] == []
+    assert runtime.reserve_blackboard_budget("B", "T-1")
+    with runtime._connect(read_only=False) as connection:
+        columns = connection.execute("PRAGMA table_info(blackboard_budget)").fetchall()
+        assert columns == [(0, "execution_id", "TEXT", 1, None, 1)]
+        for sql in (
+            "INSERT INTO blackboard_budget VALUES ('unknown')",
+            "INSERT INTO blackboard_budget VALUES (NULL)",
+            "INSERT INTO blackboard_budget VALUES ('B')",
+            "INSERT OR REPLACE INTO blackboard_budget VALUES ('B')",
+            "UPDATE blackboard_budget SET execution_id = 'A'",
+            "DELETE FROM blackboard_budget",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(sql)
 
 
 def test_store_quotas_and_bound_cursors(tmp_path):
-    store = BlackboardStore(tmp_path, "project", "T-1")
+    runtime = SQLiteRuntimeStore(tmp_path, "project")
+    admit_board_execution(runtime)
+    store = BlackboardStore(runtime, "T-1")
     for index in range(TICKET_BYTES // ENTRY_BYTES):
         store.save(str(index), "x" * ENTRY_BYTES, "text", execution="A")
     with pytest.raises(BlackboardError, match="LIMIT_EXCEEDED"):
@@ -248,7 +388,10 @@ def test_store_quotas_and_bound_cursors(tmp_path):
         store.save(f"{index:02} " + "界" * 52, "", "text", execution="A")
     with pytest.raises(BlackboardError, match="LIMIT_EXCEEDED"):
         store.save("over", "", "text", execution="A")
+    admit_board_execution(runtime, "B", cycle="A")
     assert store.save("0", "x" * ENTRY_BYTES, "text", execution="B")["duplicate"]
+    other = SQLiteRuntimeStore(tmp_path, "other-project")
+    admit_board_execution(other)
     orders = []
     cursor = None
     pages = 0
@@ -261,66 +404,170 @@ def test_store_quotas_and_bound_cursors(tmp_path):
         cursor = page["next_cursor"]
         if cursor is None:
             break
-        foreign = BlackboardStore(tmp_path, "other-instance", "T-1")
+        foreign = BlackboardStore(other, "T-1")
         with pytest.raises(BlackboardError, match="INVALID_CURSOR"):
             foreign.list(cursor)
+        store = BlackboardStore(SQLiteRuntimeStore(tmp_path, "project"), "T-1")
     assert pages > 1
     assert orders == list(range(ENTRY_COUNT, 0, -1))
+    with runtime._connect(read_only=False) as connection:
+        # Native bounds hold even for an owner insert bypassing the Python quota.
+        for ticket, order in (("T-1", ENTRY_COUNT + 1), ("T-2", 1)):
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(
+                    "INSERT INTO blackboard_note "
+                    "(id, ticket_id, title, format, content, "
+                    "sha256, creation_order, creator_execution, cursor_key) "
+                    "VALUES (?, ?, 'overflow', 'text', 'x', ?, ?, 'A', ?)",
+                    ("f" * 32, ticket, hashlib.sha256(b"x").hexdigest(),
+                     order, "e" * 32),
+                )
 
 
-@pytest.mark.parametrize("failure", ["file-sync", "publish-sync"])
-def test_failed_publication_and_corrupt_records(tmp_path, monkeypatch, failure):
-    store = BlackboardStore(tmp_path, "project", "T-1")
-    store.list(None)
-    real_fsync = os.fsync
+def test_stable_indexed_cursors_and_native_byte_bound(tmp_path):
+    runtime = SQLiteRuntimeStore(tmp_path, "project")
+    admit_board_execution(runtime)
+    board = BlackboardStore(runtime, "T-1")
+    for index in range(TICKET_BYTES // ENTRY_BYTES):
+        board.save(str(index), "界" * 5461, "text", execution="A")
+    with runtime._connect(read_only=False) as connection:
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO blackboard_note (id, ticket_id, title, format, content, "
+                "sha256, creation_order, creator_execution, cursor_key) "
+                "VALUES (?, 'T-1', 'overflow', 'text', '123456789', ?, 9, 'A', ?)",
+                ("f" * 32, hashlib.sha256(b"123456789").hexdigest(), "e" * 32),
+            )
+        for sql, args, index_name in (
+            ("SELECT id FROM blackboard_note "
+             "WHERE ticket_id = ? AND creation_order < ? "
+             "ORDER BY creation_order DESC LIMIT 32", ("T-1", 33),
+             "sqlite_autoindex_blackboard_note_2"),
+            ("SELECT content FROM blackboard_note WHERE id = ? AND ticket_id = ?",
+             ("f" * 32, "T-1"), "sqlite_autoindex_blackboard_note_1"),
+            ("SELECT id FROM blackboard_note WHERE ticket_id = ? AND sha256 = ? "
+             "AND title = ? AND format = ? AND content = ? LIMIT 1",
+             ("T-1", "0" * 64, "x", "text", "x"), "blackboard_note_duplicate"),
+        ):
+            plan = str(connection.execute("EXPLAIN QUERY PLAN " + sql, args).fetchall())
+            assert "SEARCH" in plan and index_name in plan
+            assert "SCAN" not in plan and "TEMP B-TREE" not in plan
+    entry = board.list(None)["entries"][0]
+    first = board.read(entry["id"], None)
+    cursor = first["next_cursor"]
+    assert cursor
+    fresh = BlackboardStore(SQLiteRuntimeStore(tmp_path, "project"), "T-1")
+    assert fresh.read(entry["id"], cursor) == board.read(entry["id"], cursor)
+    other = board.list(None)["entries"][1]
+    with pytest.raises(BlackboardError, match="INVALID_CURSOR"):
+        fresh.read(other["id"], cursor)
+    with pytest.raises(BlackboardError, match="INVALID_CURSOR"):
+        fresh.list(cursor)
 
-    def fsync(fd):
-        target = os.readlink(f"/proc/self/fd/{fd}")
-        published = False
-        if failure == "publish-sync" and os.path.isdir(target):
-            with os.scandir(fd) as entries:
-                published = any(entry.name.endswith(".json") for entry in entries)
-        if published or (failure == "file-sync" and target.endswith("/.pending")):
-            raise OSError("injected storage failure")
-        real_fsync(fd)
+
+@pytest.mark.parametrize("cut", ["before", "closed", "after", "committed"])
+def test_note_transaction_cuts_and_physical_reopen(tmp_path, monkeypatch, cut):
+    runtime = SQLiteRuntimeStore(tmp_path, "project")
+    admit_board_execution(runtime)
+    assert runtime.reserve_blackboard_budget("A", "T-1")
+    board = BlackboardStore(runtime, "T-1")
+    real_commit = runtime._commit
+    observed = []
+
+    def commit(connection):
+        with sqlite3.connect(runtime.path) as reader:
+            assert reader.execute("SELECT * FROM blackboard_budget").fetchall() == [
+                ("A",),
+            ]
+            observed.append(reader.execute("SELECT id FROM blackboard_note").fetchall())
+        assert connection.in_transaction
+        if cut == "before":
+            raise OSError("failed note commit")
+        if cut == "closed":
+            connection.close()
+            raise sqlite3.OperationalError("connection lost")
+        real_commit(connection)
+        if cut == "after":
+            raise OSError("unknown note commit outcome")
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "fsync", fsync)
-        with pytest.raises(BlackboardError, match="UNAVAILABLE"):
-            store.save("inventory", "abc", "text", execution="A")
-    assert store.list(None)["entries"] == []
-    store.save("inventory", "abc", "text", execution="B")
-    record = next((tmp_path / "blackboard").glob("*/*/*.json"))
-    record.with_name(".pending").write_bytes(b"{interrupted")
-    assert len(store.list(None)["entries"]) == 1
-    record.write_bytes(record.read_bytes().replace(b"abc", b"def"))
-    with pytest.raises(BlackboardError, match="INTEGRITY_ERROR"):
-        store.list(None)
+        patch.setattr(runtime, "_commit", commit)
+        content = "café\u0000🙂\u202e\n"
+        if cut == "committed":
+            saved = board.save("Inventory", content, "diagnostic", execution="A")
+        else:
+            with pytest.raises(BlackboardError, match="UNAVAILABLE"):
+                board.save("Inventory", content, "diagnostic", execution="A")
+    assert observed == [[]]
+    fresh = SQLiteRuntimeStore(tmp_path, "project")
+    reopened = BlackboardStore(fresh, "T-1")
+    entries = reopened.list(None)["entries"]
+    assert len(entries) == (1 if cut in {"after", "committed"} else 0)
+    ack = reopened.save("Inventory", content, "diagnostic", execution="A")
+    assert ack["duplicate"] == bool(entries)
+    if cut == "committed":
+        assert ack["id"] == saved["id"]
+    assert reopened.read(ack["id"], None)["content"] == "café\u0000🙂\u202e\n"
+    assert not fresh.reserve_blackboard_budget("A", "T-1")
 
 
-def test_symlinks_and_parallel_writers_fail_closed(tmp_path):
-    state = tmp_path / "state"
-    state.mkdir()
-    foreign = tmp_path / "foreign"
-    foreign.mkdir()
-    board_path = state / "blackboard"
-    board_path.symlink_to(foreign, target_is_directory=True)
-    store = BlackboardStore(state, "project", "T-1")
-    with pytest.raises(BlackboardError, match="UNAVAILABLE"):
-        store.save("title", "content", "text", execution="A")
-    assert not list(foreign.iterdir())
-    board_path.unlink()
-    with store._directory(store._ticket):
+def test_native_note_constraints_isolation_and_no_legacy_access(tmp_path, monkeypatch):
+    runtime = SQLiteRuntimeStore(tmp_path, "project")
+    admit_board_execution(runtime)
+    board = BlackboardStore(runtime, "T-1")
+    legacy = tmp_path / "blackboard"
+    legacy.mkdir()
+    sentinel = legacy / "old.json"
+    sentinel.write_bytes(b"do not inspect or delete")
+    # Actual old file machinery is forbidden, even if stale or hostile WIP exists.
+    def forbidden(*args, **kwargs):
+        raise AssertionError("legacy filesystem access")
+
+    with monkeypatch.context() as patch:
+        for operation in ("scandir", "open", "fsync", "rename", "unlink"):
+            patch.setattr(os, operation, forbidden)
+        saved = board.save("Inventory", "abc", "text", execution="A")
+        assert board.read(saved["id"], None)["content"] == "abc"
+        assert len(board.list(None)["entries"]) == 1
+    assert sentinel.read_bytes() == b"do not inspect or delete"
+    assert list(legacy.iterdir()) == [sentinel]
+    for execution, ticket in (("unknown", "T-1"), ("A", "T-2")):
         with pytest.raises(BlackboardError, match="UNAVAILABLE"):
-            store.save("title", "content", "text", execution="B")
-    saved = store.save("title", "content", "text", execution="A")
-    record = next(board_path.glob("*/*/*.json"))
-    record.unlink()
-    sentinel = foreign / "private"
-    sentinel.write_bytes(b"must not read")
-    record.symlink_to(sentinel)
-    with pytest.raises(BlackboardError, match="INTEGRITY_ERROR"):
-        store.read(saved["id"], None)
+            BlackboardStore(runtime, ticket).save("x", "x", "text", execution=execution)
+    with runtime._connect(read_only=False) as connection:
+        row = connection.execute("SELECT * FROM blackboard_note").fetchone()
+        columns = [
+            c[1] for c in connection.execute("PRAGMA table_xinfo(blackboard_note)")
+        ]
+        assert columns == [
+            "id", "ticket_id", "title", "format", "content", "byte_length",
+            "sha256", "creation_order", "creator_execution", "cursor_key",
+        ]
+        assert row[5] == 3 and row[8] == "A"
+        insert = ("INSERT OR REPLACE INTO blackboard_note "
+                  "(id, ticket_id, title, format, content, sha256, creation_order, "
+                  "creator_execution, cursor_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        valid = [
+            "f" * 32, "T-1", "Other", "text", "abc", hashlib.sha256(b"abc").hexdigest(),
+            2, "A", "e" * 32,
+        ]
+        variants = [
+            {0: saved["id"]}, {6: 1}, {2: "Inventory"}, {1: "T-2", 6: 1},
+            {7: "unknown"}, {6: 3}, {6: 33}, {2: "x" * 161},
+            {4: "x" * (ENTRY_BYTES + 1)}, {3: "unknown"}, {0: "invalid"},
+        ]
+        for changes in variants:
+            values = valid.copy()
+            for index, value in changes.items():
+                values[index] = value
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(insert, values)
+        for sql in ("UPDATE blackboard_note SET content = 'changed'",
+                    "DELETE FROM blackboard_note"):
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(sql)
+        assert connection.execute("SELECT * FROM blackboard_note").fetchall() == [row]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 @pytest.mark.parametrize("directive", list(WorkDirective))
@@ -381,6 +628,14 @@ const crypto = require("node:crypto")
   const mode = fs.readFileSync(path.join(__dirname, "mode"), "utf8")
   if (mode === "unavailable") {
     assert.equal(before.status, "UNAVAILABLE")
+    fs.writeFileSync("implementation.txt", "ordinary execution\n")
+    fs.rmSync(loader, {recursive: true})
+    report()
+    return
+  }
+  if (mode === "note-unavailable") {
+    assert.equal(before.status, "OK")
+    assert.equal((await call(input)).status, "UNAVAILABLE")
     fs.writeFileSync("implementation.txt", "ordinary execution\n")
     fs.rmSync(loader, {recursive: true})
     report()
@@ -455,7 +710,7 @@ function report() {
     return repo, config, state, control
 
 
-@pytest.mark.parametrize("next_attempt", ["rework", "crash", "unavailable"])
+@pytest.mark.parametrize("next_attempt", ["rework", "crash"])
 def test_live_worker_handoff_via_materialized_adapter(
     tmp_path, blackboard_worker, next_attempt,
 ):
@@ -465,18 +720,50 @@ def test_live_worker_handoff_via_materialized_adapter(
         _exercise_worker_handoff(tmp_path, state, control, live_service, next_attempt)
 
 
-def _exercise_worker_handoff(tmp_path, state, control, live_service, next_attempt):
-    reports = ExecutionReportStore(control)
-    if next_attempt == "unavailable":
-        target = tmp_path / "denied-board"
-        target.mkdir()
-        (state / "blackboard").symlink_to(target, target_is_directory=True)
-        with live_service() as service:
+@pytest.mark.parametrize("failure", ["blackboard_budget", "blackboard_note"])
+def test_budget_storage_failure_preserves_ordinary_worker_outcome(
+    tmp_path, blackboard_worker, failure,
+):
+    repo, config, state, control = blackboard_worker
+    (tmp_path / "mode").write_text(
+        "unavailable" if failure == "blackboard_budget" else "note-unavailable",
+    )
+    # Fail the real optional commit in the owner process, leaving the ordinary
+    # workflow store usable. The worker still uses the deployed authenticated TS.
+    script = '''
+import sys
+from devlegate.runtime_store import SQLiteRuntimeStore
+from devlegate.cli import main
+original = SQLiteRuntimeStore._commit
+def commit(self, connection):
+    if connection.execute("SELECT 1 FROM FAILURE_TABLE").fetchone():
+        raise OSError("injected reservation storage failure")
+    original(self, connection)
+SQLiteRuntimeStore._commit = commit
+sys.argv = ["devlegate", "--env", sys.argv[-1], "foreground"]
+raise SystemExit(main())
+'''.replace("FAILURE_TABLE", failure)
+    with _blackboard_services(repo, config) as create:
+        service = create()
+        service.command = (sys.executable, "-c", script, str(config))
+        with service:
+            reports = ExecutionReportStore(control)
             service.wait_for(lambda: len(reports.list("T-1")) == 1, timeout=30)
         assert reports.list("T-1")[0].result.claim.outcome == "completed"
-        assert not list(target.iterdir())
-        return
+        runtime = SQLiteRuntimeStore(state, service.locator.state_key)
+        with sqlite3.connect(runtime.path) as connection:
+            expected = [] if failure == "blackboard_budget" else [
+                (reports.list("T-1")[0].execution_id,),
+            ]
+            assert connection.execute("SELECT * FROM blackboard_budget").fetchall() == (
+                expected
+            )
+            assert not connection.execute("SELECT * FROM blackboard_note").fetchall()
+        assert not (state / "blackboard").exists()
 
+
+def _exercise_worker_handoff(tmp_path, state, control, live_service, next_attempt):
+    reports = ExecutionReportStore(control)
     if next_attempt == "crash":
         with live_service() as service:
             service.wait_for(
@@ -486,7 +773,9 @@ def _exercise_worker_handoff(tmp_path, state, control, live_service, next_attemp
             )
         (tmp_path / "mode").write_text("resume")
         with live_service() as service:
-            store = BlackboardStore(state, service.locator.state_key, "T-1")
+            store = BlackboardStore(
+                SQLiteRuntimeStore(state, service.locator.state_key), "T-1",
+            )
             entry, = store.list(None)["entries"]
             page = store.read(entry["id"], None)
             assert entry["title"] == "PBS inventory"
@@ -521,7 +810,8 @@ def _exercise_worker_handoff(tmp_path, state, control, live_service, next_attemp
     assert not os.path.exists(endpoint)
     first = reports.list("T-1")[0]
     # Fill the board between attempts under the same stopped instance.
-    store = BlackboardStore(state, service.locator.state_key, "T-1")
+    runtime = SQLiteRuntimeStore(state, service.locator.state_key)
+    store = BlackboardStore(runtime, "T-1")
     original, = store.list(None)["entries"]
     for index in range(ENTRY_COUNT - 1):
         store.save(f"quota fixture {index}", "", "text", execution=first.execution_id)
@@ -547,11 +837,15 @@ def _exercise_worker_handoff(tmp_path, state, control, live_service, next_attemp
     )
     assert second.result.claim is not None
     assert second.result.claim.outcome == "completed"
-    records = list((state / "blackboard").glob("*/*/*.json"))
-    assert len(records) == ENTRY_COUNT
-    original_path = next(path for path in records if path.stem == original["id"])
-    record = json.loads(original_path.read_bytes())
-    assert record["creator_execution"] == first.execution_id
+    with sqlite3.connect(runtime.path) as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM blackboard_note",
+        ).fetchone() == (ENTRY_COUNT,)
+        assert connection.execute(
+            "SELECT creator_execution FROM blackboard_note WHERE id = ?",
+            (original["id"],),
+        ).fetchone() == (first.execution_id,)
+    assert not (state / "blackboard").exists()
 
 
 def test_blackboard_aborted_start_retires_only_its_own_processes(

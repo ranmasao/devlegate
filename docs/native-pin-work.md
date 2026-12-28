@@ -158,12 +158,13 @@ Subsequent recovery corrections add the read-only settled DROP proof and the
 bounded recursive checks at RESET/DROP last-source boundaries, plus their
 regressions. The snapshot line counts above are not final-size claims.
 
-Shared safe-path/read/write/publish/fsync helpers remain because the actual
-`implementation_transfer` scratch intent/release producer still uses them.
-Prompt/containment handoff, logs, physical dependency storage and other persistence
-families have not been folded into the pin model.
+At this historical schema-21 cut, shared safe-path/read/write/publish/fsync helpers
+remained for the `implementation_transfer` scratch intent/release producer.
+Schema 22 subsequently removed that producer and the resource JSON helpers; see
+[scratch custody](scratch-transfer-work.md). Prompt/containment handoff, logs and
+physical dependency storage remain separate from the pin model.
 
-Next TASK-258 slice: replace `transfers/<attempt>.json` and
+The historical next-slice proposal was to replace `transfers/<attempt>.json` and
 `<attempt>.released.json` together with `ReworkTransfer._observe`/`release`,
 unlaunched-install proof, supersession, RESET disposal and source packaging. Derive
 A/H/B, assignment, candidate and consumed installation from existing
@@ -171,7 +172,9 @@ A/H/B, assignment, candidate and consumed installation from existing
 retain only unique scratch identity and release/disposition observations. Preserve
 unresolved edited scratch content and the physical dependency object pools. Do not
 relocate scratch merely to remove JSON. Final producer/consumer conformance and
-justified payload/host handoff exceptions follow that bounded slice.
+justified payload/host handoff exceptions follow that bounded slice. The current
+[conformance inventory](filesystem-persistence-conformance.md) records its completed
+replacement and the remaining closure finding.
 
 ## Comparable real Git / SQLite measurement
 

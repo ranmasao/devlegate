@@ -169,10 +169,10 @@ actual consumer, not permission to delete external evidence.
 | Execution reports, reviews, reset audit, abandonment manifests and drop disposition blobs/refs | Execution-result and lifecycle writers; published control Git plus inspection/source/cleanup consumers. Immutable published evidence or retained preservation artifacts. | **Git content exception**. Preserve actual artifacts and attribution; these are not the removed local operation journal. |
 | Operational/service/worker logs and SQLite WAL/SHM | Logging and SQLite durability/recovery; diagnostic and native database consumers. | **Justified content/native durability**. Preserve. Other coordinator/reconciliation/analysis JSON in SQLite remains owned by its existing protocol. |
 
-Remaining TASK-258 closure is final producer/consumer conformance across the
-retained content and host-handoff exceptions. Scratch fact/recovery and the
-remaining-family inventory are in [scratch custody](scratch-transfer-work.md).
-The [next pin-slice inventory](native-pin-work.md) bounds this proposal.
+The current [TASK-258 conformance inventory](filesystem-persistence-conformance.md)
+rechecks these retained exceptions and records the separately admitted complete
+Blackboard store replacement. Scratch fact/recovery is in [scratch custody](scratch-transfer-work.md);
+the integrated [pin inventory](native-pin-work.md) records the preceding cut.
 
 ## Comparable effect measurement
 

@@ -18,6 +18,7 @@ from devlegate.blackboard_store import (
     serialize,
 )
 from devlegate.ipc_protocol import encode_frame
+from devlegate.runtime_store import RuntimeStoreError
 from devlegate.worker_request_channel import WorkerRequestChannel, WorkerRequestError
 
 REQUEST_BYTES = 128 * 1024
@@ -39,11 +40,13 @@ class BlackboardChannel(WorkerRequestChannel):
     """Serve only the owner-bound ticket to one proven live execution."""
 
     def __init__(self, path: Path, store: BlackboardStore, execution: str,
-                 authorized: Callable[[int], bool]) -> None:
+                 authorized: Callable[[int], bool],
+                 reserve_budget: Callable[[], bool]) -> None:
         self.token = secrets.token_hex(32)
         self._store = store
         self._execution = execution
         self._authorized = authorized
+        self._reserve_budget = reserve_budget
         self._reserved = False
         self._disabled = False
         super().__init__(path, self._blackboard_reply, requests=4096,
@@ -83,8 +86,8 @@ class BlackboardChannel(WorkerRequestChannel):
 
         if not self._reserved:
             try:
-                self._reserved = self._store.reserve_execution_budget(self._execution)
-            except BlackboardError:
+                self._reserved = self._reserve_budget()
+            except RuntimeStoreError:
                 pass
             if not self._reserved:
                 raise WorkerRequestError("blackboard budget unavailable")

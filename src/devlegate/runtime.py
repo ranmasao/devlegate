@@ -5225,11 +5225,14 @@ class ServiceEngine:
                     )
                 )
                 store = BlackboardStore(
-                    self.state_dir, self._state_key, selected_ticket.id,
+                    self._runtime_store, selected_ticket.id,
                 )
                 channel = resources.enter_context(BlackboardChannel(
                     Path(board_root) / "board.sock", store,
                     execution_id, worker_authorized,
+                    lambda: self._runtime_store.reserve_blackboard_budget(
+                        execution_id, selected_ticket.id,
+                    ),
                 ))
                 blackboard = PreparedBlackboard.install(
                     channel, Path(board_root) / "opencode",

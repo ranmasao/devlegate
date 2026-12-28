@@ -329,10 +329,15 @@ attempts are not converted. Settle them with their admitting runtime before the
 quiescent upgrade. The [aggregate computation inventory](aggregate-transfer-work.md)
 records current sources, SQL facts, retained effects and focused measurements.
 Schema 21 replaces the pin file family with
-[native preservation facts](native-pin-work.md). Current fresh schema 22 removes
+[native preservation facts](native-pin-work.md). Schema 22 removes
 scratch intent/release files and duplicate release lineage, retaining only
 [scratch reservation and cleanup disposition](scratch-transfer-work.md) beside the
-existing native installation facts. Neither schema has a conversion path.
+existing native installation facts. Current fresh schema 23 replaces the complete
+[Blackboard file store](blackboard.md) with immutable ticket-scoped notes and an
+execution-bound budget reservation. None of these schemas has a conversion path.
+The [filesystem conformance inventory](filesystem-persistence-conformance.md)
+records current producer/consumer closure, justified host/content/native resources
+and the separately admitted complete Blackboard persistence replacement.
 
 The real-service auto-resume topology test publishes its rework review from an
 independent clone of the remote control branch. A `none` scheduler plan at the
