@@ -243,7 +243,13 @@ from devlegate.worker_activity import (
     WatchdogPolicy,
     WorkerActivity,
 )
-from devlegate.worker_attempt import WorkerAttempt, WorkerAttemptState
+from devlegate.worker_attempt import (
+    NO_START_HOLD,
+    NoStartDispatch,
+    WorkerAttempt,
+    WorkerAttemptError,
+    WorkerAttemptState,
+)
 from devlegate.worker_egress import WorkerRunResult
 from devlegate.worker_prompt import (
     WorkDirective,
@@ -583,6 +589,7 @@ class OperatorCommand:
     plan_digest: str | None = None
     transfer_plan: ActiveTransfer | None = None
     retry_retained: bool = False
+    no_start_dispatch: NoStartDispatch | None = None
     admission_event: threading.Event = dataclasses.field(
         default_factory=threading.Event
     )
@@ -2131,6 +2138,24 @@ class ServiceEngine:
                 raise DevlegateError("workspace cleanup limit must be positive")
             return
         if command.method == "retry":
+            self._recover_no_start()
+            eligibility = self._runtime_store.no_start_eligibility(self._state)
+            if not command.force and eligibility.worker is not None:
+                if (eligibility.reason != NO_START_HOLD
+                        or command.ticket_id != self._bound_ticket_id()):
+                    raise DevlegateError("ticket is not currently retryable")
+                self._validate_retry_admission(command.ticket_id)
+                self._require_execution_generation(clean=False)
+                binding = self._execution_generation_binding()
+                self._require_handoff_worker_retirement(binding)
+                worker = eligibility.worker
+                command.execution_id = worker.execution_id
+                command.no_start_dispatch = NoStartDispatch(
+                    worker.execution_id, self._execution_admission().cycle_id,
+                    worker.generation, worker.attempt, worker.launch_id,
+                    worker.start, secrets.token_hex(16),
+                )
+                return
             current = self._state.get("reconciliation") or {}
             if (
                 not command.force and self._state.get("phase") == "idle"
@@ -2261,6 +2286,7 @@ class ServiceEngine:
                         "execution_id",
                         "result",
                         "cohort",
+                        "no_start_dispatch",
                     }
                 )
                 or not {"method", "fingerprint", "ticket_id", "accepted"}.issubset(
@@ -2281,6 +2307,14 @@ class ServiceEngine:
             result = receipt.get("result")
             if result is not None and not isinstance(result, dict):
                 raise DevlegateError("invalid mutable request receipt result")
+            if "no_start_dispatch" in receipt:
+                try:
+                    binding = NoStartDispatch.restore(receipt["no_start_dispatch"])
+                except WorkerAttemptError as error:
+                    raise DevlegateError(str(error)) from error
+                if (receipt["method"] != "retry" or receipt["accepted"] is not True
+                        or binding.execution_id != execution_id):
+                    raise DevlegateError("invalid no-start retry receipt")
             cohort = receipt.get("cohort")
             if cohort is not None and (
                 not isinstance(cohort, list)
@@ -2322,6 +2356,10 @@ class ServiceEngine:
             execution_id = getattr(command, "execution_id", None)
             if execution_id is not None:
                 receipt["execution_id"] = execution_id
+            if command.no_start_dispatch is not None:
+                receipt["no_start_dispatch"] = dataclasses.asdict(
+                    command.no_start_dispatch,
+                )
             if command.method == "cleanup-workspaces":
                 if command.onto is None:
                     raise DevlegateError("workspace cleanup limit is missing")
@@ -3515,6 +3553,7 @@ class ServiceEngine:
         dispositions: tuple[ReviewDisposition, ...] = (),
         delivery_update: DeliveryUpdate | None = None,
         worker_return: tuple[WorkerAttempt, int, tuple[int, int]] | None = None,
+        worker_admission: WorkerAttempt | None = None,
         **fields: object,
     ) -> None:
         if getattr(self._state_write_active, "saving", False):
@@ -3543,6 +3582,7 @@ class ServiceEngine:
                     dispositions=dispositions,
                     delivery_update=delivery_update,
                     worker_return=worker_return,
+                    worker_admission=worker_admission,
                     **fields,
                 )
                 if self._state.get("failed_executions") != previous_failures:
@@ -3579,6 +3619,7 @@ class ServiceEngine:
         dispositions: tuple[ReviewDisposition, ...] = (),
         delivery_update: DeliveryUpdate | None = None,
         worker_return: tuple[WorkerAttempt, int, tuple[int, int]] | None = None,
+        worker_admission: WorkerAttempt | None = None,
         **fields: object,
     ) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -3657,21 +3698,30 @@ class ServiceEngine:
             if cycle is None or cycle.cycle_id != admitted.cycle_id:
                 raise DevlegateError("cannot reactivate a closed implementation cycle")
         try:
-            if worker_return is not None:
+            if worker_return is not None or worker_admission is not None:
                 if (admission is not None or reserve_resource is not None
                         or close_cycles or release_resources or cancel_resources
                         or publications or dispositions or delivery_update is not None):
                     raise RuntimeStoreError(
-                        "worker return is a separate owner transaction",
+                        "worker boundary is a separate owner transaction",
                     )
                 persisted, revision = self._runtime_store.observe()
                 if persisted != self._state:
                     raise RuntimeStoreError(
-                        "runtime state changed before worker return",
+                        "runtime state changed before worker boundary",
                     )
-                self._runtime_store.record_worker_return(
-                    state, worker_return, expected_revision=revision,
-                )
+                if worker_admission is not None:
+                    if worker_return is not None:
+                        raise RuntimeStoreError(
+                            "cannot admit and return a worker together",
+                        )
+                    self._runtime_store.admit_worker_attempt(
+                        state, worker_admission, expected_revision=revision,
+                    )
+                else:
+                    self._runtime_store.record_worker_return(
+                        state, worker_return, expected_revision=revision,
+                    )
             elif (admission is not None or reserve_resource is not None
                     or close_cycles or release_resources or cancel_resources
                     or publications or dispositions or delivery_update is not None):
@@ -3959,6 +4009,7 @@ class ServiceEngine:
             )
         if self._stop_requested() and self._state.get("phase") != "merge_pending":
             return 0
+        self._recover_no_start()
         if self._state.get("phase") == "idle":
             settled_candidates = False
             held_tickets = tuple(self._discard_operation_tickets())
@@ -4469,6 +4520,10 @@ class ServiceEngine:
                  "reason": failure.reason, "kind": "failed"}
                 for failure in failures if failure.retryable
             )
+            if execution_plan.reason == NO_START_HOLD:
+                candidates += ({"id": execution_plan.ticket_id,
+                                "title": execution_plan.ticket_title,
+                                "reason": execution_plan.reason, "kind": "no-start"},)
         with self._snapshot_lock:
             self._published_retry_candidates = candidates
         self._publish_service_snapshot(
@@ -4532,6 +4587,10 @@ class ServiceEngine:
             with self._snapshot_lock:
                 self._published_plan = self._owner_display_plan(execution_plan)
         if execution_plan.action == "blocked":
+            if pending_agent_execution and self._runtime_store.no_start_eligibility(
+                self._state,
+            ).reason == execution_plan.reason:
+                raise WorkspacePreparationBlockedError(execution_plan.reason)
             if pending_agent_execution and execution_plan.reason.startswith(
                 (
                     "control revision changed",
@@ -5271,7 +5330,7 @@ class ServiceEngine:
             f"worker prompt constructed: execution={execution_id} "
             f"directive={directive.value} sha256={prompt_digest}"
         )
-        # This is the last safe gate before committing agent_running.
+        # Avoid prompt persistence when a lifecycle drain is already visible.
         if self._stop_before_admission():
             return 0
         if directive == WorkDirective.REWORK:
@@ -5317,27 +5376,8 @@ class ServiceEngine:
         _log(
             f"worker prompt persisted: execution={execution_id} sha256={prompt_digest}"
         )
-        self._save_state(
-            "agent_running",
-            execution_stage="worker-launch",
-            transfer_progress=None,
-            execution_start_head=workspace.head,
-            execution_base_head=workspace.base_head,
-            execution_branch=workspace.branch,
-            execution_path=str(workspace.path),
-            execution_id=execution_id,
-            worker_prompt_sha256=prompt_digest,
-            worker_prompt_directive=directive.value,
-            worker_identity=None,
-        )
-        self._owned_execution_id = execution_id
-        self._require_execution_generation(clean=not workspace.dirty)
-        self._publish_service_snapshot(lifecycle="worker", worker_running=True)
-        self._refresh_published_status()
         worker_returned = False
         activity = WorkerActivity()
-        with self._snapshot_lock:
-            self._watchdog_view = (execution_id, activity)
         warning_generation: int | None = None
         policy = self._watchdog_policy
         reset_stop = ResetStop(self, selected_ticket.id, execution_id)
@@ -5406,13 +5446,43 @@ class ServiceEngine:
             with self._operator_command_lock, self._lifecycle_lock:
                 return activity.classify(snapshot[1], policy.recovery, persist)
 
-        launch_id = secrets.token_hex(16)
-        self._record_worker_effect(
-            self._execution_generation_binding().admit_worker,
-            workspace.head, launch_id, self._workers.launch_evidence(launch_id),
-        )
         retry_fresh_launch = False
         try:
+            eligibility = self._runtime_store.no_start_eligibility(self._state)
+            if eligibility.reason is not None:
+                raise WorkspacePreparationBlockedError(eligibility.reason)
+            launch_id = (eligibility.grant.launch_id if eligibility.grant is not None
+                         else secrets.token_hex(16))
+            with self._operator_command_lock, self._lifecycle_lock:
+                # Native authority and launch state commit together before spawn.
+                # After this gate the supervisor owns drain-before-spawn closure;
+                # an uncertain commit must remain ADMITTED on reopen.
+                if self._stop_before_admission():
+                    return 0
+                self._require_execution_generation(clean=not workspace.dirty)
+                binding = self._execution_generation_binding()
+                worker_admission = binding.prepare_worker_admission(
+                    workspace.head, launch_id, self._workers.launch_evidence(launch_id),
+                )
+                self._save_state(
+                    "agent_running",
+                    worker_admission=worker_admission,
+                    execution_stage="worker-launch",
+                    transfer_progress=None,
+                    execution_start_head=workspace.head,
+                    execution_base_head=workspace.base_head,
+                    execution_branch=workspace.branch,
+                    execution_path=str(workspace.path),
+                    execution_id=execution_id,
+                    worker_prompt_sha256=prompt_digest,
+                    worker_prompt_directive=directive.value,
+                    worker_identity=None,
+                )
+                self._owned_execution_id = execution_id
+            self._publish_service_snapshot(lifecycle="worker", worker_running=True)
+            self._refresh_published_status()
+            with self._snapshot_lock:
+                self._watchdog_view = (execution_id, activity)
             try:
                 worker_run = self._workers.run(
                     workspace,
@@ -5445,7 +5515,7 @@ class ServiceEngine:
                 self._save_state(
                     "agent_pending",
                     execution_stage=None,
-                    execution_start_head=None,
+                    execution_start_head=workspace.head,
                     pending_execution_report=None,
                     worker_identity=None,
                 )
@@ -5460,6 +5530,7 @@ class ServiceEngine:
                 revisions.close()
             if blackboard is not None:
                 blackboard.channel.close()
+            self._publish_service_snapshot(lifecycle="processing", worker_running=False)
             if worker_returned and worker_run.worker_group_retired:
                 binding = self._execution_generation_binding()
                 worker = binding.worker_attempt()
@@ -5472,16 +5543,10 @@ class ServiceEngine:
                     worker_run.process_returncode,
                 )
                 reset = owned_queued_reset()
-                if reset is not None and not worker_run.process_started:
-                    # No worker ran. Keep the same bound admission resumable.
-                    reason = worker_run.transport_error or "worker launch failed"
-                    self._save_state(
-                        "agent_pending", execution_stage=None,
-                        execution_start_head=None,
-                        pending_execution_report=None, worker_identity=None,
-                        ticket_reset={**reset, "blocker": reason},
-                    )
-                    log_blocked(self, reset, reason, reset["blocker"])
+                if outcome == WorkerAttemptState.LAUNCH_FAILED:
+                    # The normal owner recovery path owns no-start continuation,
+                    # including a queued RESET's already admitted fresh execution.
+                    self._recover_no_start()
                     retry_fresh_launch = True
                 else:
                     # A fast process may exit before PID capture. Commit its
@@ -5497,7 +5562,6 @@ class ServiceEngine:
                         log_progress(
                             self._state["ticket_reset"], "fresh execution started",
                         )
-            self._publish_service_snapshot(lifecycle="processing", worker_running=False)
             self._refresh_published_status()
         if not worker_run.worker_group_retired:
             if worker_run.return_observed and worker_run.boundary_stamp is not None:
@@ -5527,6 +5591,12 @@ class ServiceEngine:
                 "containment before retrying"
             )
         if retry_fresh_launch:
+            reason = self._runtime_store.no_start_eligibility(self._state).reason
+            if reason is not None:
+                self._publish_service_snapshot(
+                    lifecycle="blocked", blocked_reason=reason, worker_running=False,
+                )
+                raise WorkspacePreparationBlockedError(reason)
             return 0
         reset = self._state.get("ticket_reset")
         if isinstance(reset, dict) and reset["status"] == "queued" and (
@@ -6429,7 +6499,17 @@ class ServiceEngine:
             predecessor = ResourceBinding.for_execution(manager, previous)
         from devlegate.reviewed_continuation import applies, prepare
 
-        if applies(self, binding, rework):
+        worker = binding.find_worker_attempt()
+        if worker is not None and worker.state in {
+            WorkerAttemptState.CLOSED, WorkerAttemptState.LAUNCH_FAILED,
+        }:
+            # A rejected launch never invalidates local WIP or its installation.
+            # Re-observe current custody and START instead of preparing again.
+            self._require_handoff_worker_retirement(binding)
+            workspace = binding.require_local(clean=False)
+            if workspace.head != worker.start:
+                raise ExecutionWorkspaceError("no-start execution START changed")
+        elif applies(self, binding, rework):
             workspace = prepare(
                 self, binding, rework, predecessor,
                 validated_control=plan.control.local_head,
@@ -6545,6 +6625,51 @@ class ServiceEngine:
             raise WorkflowBlockedError(
                 f"known worker return held pending retirement: {error}",
             ) from error
+
+    def _recover_no_start(self) -> None:
+        """Normalize settled native facts only; planning owns dispatch refusal.
+
+        No workspace/containment proof or HOLD may stop ordinary control sync.
+        All independent proofs are re-observed before native launch admission.
+        """
+        if self._state.get("phase") not in {"agent_pending", "agent_running"}:
+            return
+        worker = self._runtime_store.worker_attempt(
+            str(self._state.get("execution_id")),
+        )
+        if worker is None or worker.state not in {
+            WorkerAttemptState.CLOSED, WorkerAttemptState.LAUNCH_FAILED,
+        }:
+            return
+        from devlegate.ticket_reset import cancelling, log_blocked, queued_for_worker
+
+        ticket = self._bound_ticket_id()
+        if cancelling(self, ticket, worker.execution_id):
+            return
+        reset = self._state.get("ticket_reset")
+        queued = queued_for_worker(self._state, reset, ticket, worker.execution_id)
+        eligibility = self._runtime_store.no_start_eligibility(self._state)
+        reason = (eligibility.reason or (
+            "operator retry accepted; fresh admission checks pending"
+            if eligibility.grant is not None else
+            "worker did not start; one automatic launch remains "
+            "after fresh admission checks"
+        ))
+        fields = {} if queued is None else {
+            "ticket_reset": {**queued, "blocker": reason},
+        }
+        if (self._state.get("phase") != "agent_pending"
+                or self._state.get("execution_stage") is not None
+                or self._state.get("execution_start_head") != worker.start
+                or self._state.get("pending_execution_report") is not None
+                or fields and reset != fields["ticket_reset"]):
+            self._save_state(
+                "agent_pending", execution_stage=None,
+                execution_start_head=worker.start, pending_execution_report=None,
+                worker_identity=None, **fields,
+            )
+            if queued is not None:
+                log_blocked(self, queued, reason, queued["blocker"])
 
     def _retire_known_worker_boundary(self, worker) -> None:
         """Retire the exact returned allocation without signal permission.
@@ -11360,7 +11485,7 @@ class ServiceEngine:
             self._recover_abandonment_owned(command)
             return 0
         if command.method == "retry":
-            if command.retry_retained:
+            if command.retry_retained or command.no_start_dispatch is not None:
                 self._workspace_preparation_blocker = None
                 self.wake()
                 return 0
@@ -13438,6 +13563,12 @@ class ServiceEngine:
                         True,
                         **identity,
                     )
+                eligibility = self._runtime_store.no_start_eligibility(state)
+                if eligibility.reason is not None:
+                    return ExecutionPlan(
+                        "blocked", eligibility.reason,
+                        ticket.id, ticket.title, ticket.state, True, **identity,
+                    )
             return ExecutionPlan(
                 "run-worker",
                 "resume persisted bound execution",
@@ -13565,6 +13696,8 @@ class ServiceEngine:
         )
         failures, _selected = self._status_failures(state, git, store, plan)
         candidates: list[tuple[str, str, str]] = []
+        if plan.reason == NO_START_HOLD and plan.ticket_id is not None:
+            candidates.append((plan.ticket_id, plan.ticket_title, plan.reason))
         for failure in failures:
             if failure.retryable:
                 candidates.append((failure.ticket_id, failure.title, failure.reason))
@@ -13572,7 +13705,8 @@ class ServiceEngine:
 
     def _interactive_retry_candidates(self) -> tuple[RetryCandidate, ...]:
         return tuple(
-            RetryCandidate(ticket_id, title, reason, "failed")
+            RetryCandidate(ticket_id, title, reason,
+                           "no-start" if reason == NO_START_HOLD else "failed")
             for ticket_id, title, reason in self._retry_candidates()
         )
 
@@ -13636,6 +13770,7 @@ class ServiceEngine:
         """Execute retry semantics under an authority lock held by the caller."""
         if stop_event is not None and stop_event.is_set():
             return 0
+        self._recover_no_start()
         if self._state.get("phase") == "agent_running" and not force:
             execution_ticket = self._bound_ticket_id()
             if execution_ticket != ticket_id:
@@ -13654,6 +13789,17 @@ class ServiceEngine:
         stop_event: threading.Event | None = None,
         force: bool = False,
     ) -> int:
+        eligibility = self._runtime_store.no_start_eligibility(self._state)
+        if not force and eligibility.worker is not None:
+            command = OperatorCommand(
+                secrets.token_hex(16), "retry", _retry_request_fingerprint(ticket_id),
+                ticket_id,
+            )
+            self._admit_operator_command(command)
+            if stop_event is None:
+                return self.run_iteration()
+            with self._stop_context(stop_event):
+                return self.run_iteration()
         forced = False
         if force:
             forced_authorization = self._state.get("force_retry_authorization")

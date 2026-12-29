@@ -4,6 +4,7 @@
 """Native worker facts against production cycle/custody and SQLite boundaries."""
 
 import ast
+import json
 import sqlite3
 import subprocess
 import sys
@@ -23,13 +24,13 @@ from devlegate.worker_attempt import (
     WorkerAttemptError,
     WorkerAttemptState,
     WorkerStall,
-    admit_attempt,
     advance_attempt,
     identify_attempt,
     read_attempt,
     read_stall,
     record_stall,
 )
+from devlegate.worker_attempt import admit_attempt as insert_attempt
 from devlegate.worker_supervisor import (
     WorkerProcessIdentity,
     _capture_worker_identity,
@@ -68,6 +69,22 @@ def admission(store, subject, *, attempt=1, **changes):
         containment_id=f"test-only:{launch_id}", launch_root="/root",
         root_device=1, root_inode=2, launch_boot="boot",
     ), **changes)
+
+
+def admit_attempt(connection, worker):
+    """Keep low-level SQL tests on the atomic aggregate/native launch contract."""
+    insert_attempt(connection, worker)
+    payload, revision = connection.execute(
+        "SELECT payload, revision FROM runtime_state WHERE id = 1",
+    ).fetchone()
+    state = json.loads(payload)
+    state.update(phase="agent_running", execution_stage="worker-launch",
+                 transfer_progress=None, execution_start_head=worker.start,
+                 worker_prompt_sha256="a" * 64, worker_prompt_directive="fresh")
+    connection.execute(
+        "UPDATE runtime_state SET payload = ?, revision = ? WHERE id = 1",
+        (json.dumps(state), revision + 1),
+    )
 
 
 def transition(connection, before, state, revision, **changes):
@@ -166,11 +183,31 @@ def test_lost_admission_acknowledgement_and_precommit_cut_survive_sqlite_restart
         assert read_attempt(reader, subject.execution_id) is None
         connection.commit()  # Acknowledgement can now be lost.
         assert read_attempt(reader, subject.execution_id) == first
-        with pytest.raises(sqlite3.IntegrityError):
+        with pytest.raises(WorkerAttemptError, match="revision changed"):
             admit_attempt(connection, first)
         assert read_attempt(reader, subject.execution_id) == first
     finally:
         reader.close()
+
+
+def test_pending_with_admitted_worker_is_refused_without_projection(native):
+    from native_worker_support import admit_native
+
+    from devlegate.runtime_store import RuntimeStoreError
+
+    store, subject, connection = native
+    worker = admission(store, subject)
+    admit_native(store, worker)
+    state = store.load()
+    state.update(phase="agent_pending", execution_stage=None)
+    store.replace(state)  # Deliberately corrupt an otherwise atomic boundary.
+    reopened = SQLiteRuntimeStore(store.path.parent, "project")
+    with pytest.raises(RuntimeStoreError, match="pending execution has admitted"):
+        reopened.load()
+    assert read_attempt(connection, subject.execution_id) == worker
+    assert json.loads(connection.execute(
+        "SELECT payload FROM runtime_state WHERE id = 1",
+    ).fetchone()[0]) == state
 
 
 def test_known_return_and_report_commit_atomically_without_retry_permission(native):
@@ -252,7 +289,7 @@ def test_revision_latest_execution_and_custody_gate_mutations_but_not_history(na
                         store.observe()[1])
     successor = replace(subject, execution_id="second")
     admit(store, successor, cycle=subject.execution_id)
-    with pytest.raises(sqlite3.IntegrityError, match="admission"):
+    with pytest.raises(WorkerAttemptError, match="not the current admission"):
         admit_attempt(connection, admission(store, subject, attempt=2))
     store.retire_custody(subject.generation, settled=False,
                         execution_id=successor.execution_id,

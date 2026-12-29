@@ -11,6 +11,8 @@ a database capability.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import sqlite3
 from dataclasses import dataclass, replace
@@ -88,6 +90,109 @@ class WorkerAttemptError(ValueError):
     """The owner observation cannot advance the exact admitted attempt."""
 
 
+@dataclass(frozen=True)
+class NoStartDispatch:
+    """Immutable evidence in an accepted retry receipt; launch_id consumes it."""
+
+    execution_id: str
+    cycle_id: str
+    generation: str
+    prior_attempt: int
+    prior_launch_id: str
+    start: str
+    launch_id: str
+
+    @classmethod
+    def restore(cls, value):
+        if (not isinstance(value, dict) or set(value) != set(cls.__dataclass_fields__)
+                or type(value.get("prior_attempt")) is not int
+                or value["prior_attempt"] < 1
+                or any(not isinstance(value[k], str) or not value[k]
+                       for k in cls.__dataclass_fields__ if k != "prior_attempt")):
+            raise WorkerAttemptError("invalid no-start retry binding")
+        return cls(**value)
+
+
+NO_START_HOLD = (
+    "worker did not start: two proved launch rejections; automatic retry "
+    "allowance exhausted. Correct the local launch prerequisite, then run "
+    "devlegate retry <ticket-id> to retry once with this execution and WIP"
+)
+
+
+@dataclass(frozen=True)
+class NoStartEligibility:
+    worker: WorkerAttempt | None = None
+    reason: str | None = None
+    grant: NoStartDispatch | None = None
+
+
+def no_start_eligibility(connection, state) -> NoStartEligibility:
+    """One derived dispatch decision, also checked inside native admission.
+
+    This is not a resource, workflow, containment or lifecycle proof. Those gates
+    remain with the serialized owner and the native admission constraints.
+    """
+    execution = state.get("execution_id")
+    if not execution or state.get("phase") not in {"agent_pending", "agent_running"}:
+        return NoStartEligibility()
+    worker = read_attempt(connection, execution)
+    if worker is None or worker.state not in {
+        WorkerAttemptState.CLOSED, WorkerAttemptState.LAUNCH_FAILED,
+    }:
+        return NoStartEligibility()
+    if (state.get("execution_interruption_kind") is not None
+            or state.get("manual_retry_required") is not None):
+        return NoStartEligibility(worker, "no-start execution was cancelled; "
+                                  "inspect the cancellation before operator retry")
+    reset = state.get("ticket_reset") or {}
+    if reset and (reset.get("status") not in {"queued", "started"}
+                  or reset.get("status") == "queued" and (
+                      reset.get("fresh_execution_id") != execution
+                      or reset.get("fresh_generation") != worker.generation
+                  )):
+        return NoStartEligibility(worker, "ticket reset takes priority over retry")
+    rejected = connection.execute(
+        "SELECT count(*) FROM worker_attempt WHERE execution_id = ? "
+        "AND state = 'launch-failed'", (execution,),
+    ).fetchone()[0]
+    if rejected < 2:
+        return NoStartEligibility(worker)
+    subject = connection.execute(
+        "SELECT e.cycle_id, c.ticket_id FROM execution e JOIN cycle c USING (cycle_id) "
+        "WHERE e.execution_id = ? AND c.closed = 0 AND c.latest_execution_id = ?",
+        (execution, execution),
+    ).fetchone()
+    grants = []
+    fingerprint = (hashlib.sha256(json.dumps(
+        {"method": "retry", "payload": {"ticket_id": subject[1]}},
+        sort_keys=True, separators=(",", ":"),
+    ).encode()).hexdigest() if subject is not None else None)
+    for receipt in state.get("mutable_receipts", {}).values():
+        value = receipt.get("no_start_dispatch")
+        if value is None:
+            continue
+        grant = NoStartDispatch.restore(value)
+        if (subject is not None and receipt.get("method") == "retry"
+                and receipt.get("accepted") is True
+                and receipt.get("fingerprint") == fingerprint
+                and receipt.get("ticket_id") == subject[1]
+                and receipt.get("execution_id") == execution
+                and (grant.execution_id, grant.cycle_id, grant.generation,
+                     grant.prior_attempt, grant.prior_launch_id, grant.start) == (
+                         execution, subject[0], worker.generation, worker.attempt,
+                         worker.launch_id, worker.start,
+                     ) and not connection.execute(
+                         "SELECT 1 FROM worker_attempt WHERE launch_id = ?",
+                         (grant.launch_id,),
+                     ).fetchone()):
+            grants.append(grant)
+    if len(grants) > 1:
+        raise WorkerAttemptError("conflicting no-start retry receipts")
+    return NoStartEligibility(worker, None if grants else NO_START_HOLD,
+                              grants[0] if grants else None)
+
+
 _ATTEMPT_FIELDS = tuple(WorkerAttempt.__dataclass_fields__)
 
 
@@ -134,8 +239,36 @@ def admit_attempt(connection: sqlite3.Connection, admission: WorkerAttempt) -> N
     A lost acknowledgement must be resolved by reading the launch key. Calling
     admission again is not a replay permission, even with identical arguments.
     """
-    _begin(connection, admission.owner_revision)
+    if not connection.in_transaction:
+        _begin(connection, admission.owner_revision)
+    else:
+        revision = connection.execute(
+            "SELECT revision FROM runtime_state WHERE id = 1",
+        ).fetchone()
+        if revision is None or admission.owner_revision != f"sqlite:{revision[0]}":
+            raise WorkerAttemptError("owner revision changed before worker effect")
     try:
+        row = connection.execute(
+            "SELECT payload FROM runtime_state WHERE id = 1",
+        ).fetchone()
+        state = json.loads(row[0])
+        eligibility = no_start_eligibility(connection, state)
+        prior = read_attempt(connection, admission.execution_id)
+        if (prior is not None and prior.state in {
+            WorkerAttemptState.CLOSED, WorkerAttemptState.LAUNCH_FAILED,
+        } and eligibility.worker != prior):
+            raise WorkerAttemptError("no-start dispatch is not the current admission")
+        if eligibility.worker is not None:
+            if eligibility.reason is not None:
+                raise WorkerAttemptError(eligibility.reason)
+            if (admission.execution_id != eligibility.worker.execution_id
+                    or admission.generation != eligibility.worker.generation
+                    or admission.start != eligibility.worker.start
+                    or eligibility.grant is not None
+                    and admission.launch_id != eligibility.grant.launch_id):
+                raise WorkerAttemptError(
+                    "no-start dispatch differs from retry authority",
+                )
         connection.execute(
             "INSERT INTO worker_attempt (" + ", ".join(_ATTEMPT_FIELDS)
             + ") VALUES (" + ", ".join("?" for _ in _ATTEMPT_FIELDS) + ")",

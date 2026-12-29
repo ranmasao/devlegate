@@ -599,10 +599,10 @@ class ResourceBinding:
             raise UnprovenResource("worker launch admission is missing")
         return worker
 
-    def admit_worker(
+    def prepare_worker_admission(
         self, start: str, launch_id: str, launch: dict | None,
     ) -> WorkerAttempt:
-        """Commit the exact owner facts before the supervisor may launch."""
+        """Collect exact facts for the owner's atomic pre-launch state write."""
         if launch is None:
             raise UnprovenResource("worker launch containment evidence is unavailable")
         self.require_current()
@@ -618,10 +618,6 @@ class ResourceBinding:
             root_device=launch["identity"][0], root_inode=launch["identity"][1],
             launch_boot=launch["boot"],
         )
-        try:
-            store.admit_worker_attempt(worker)
-        except RuntimeStoreError as error:
-            raise UnprovenResource(str(error)) from error
         return worker
 
     def identify_worker(self, identity) -> None:

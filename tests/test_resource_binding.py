@@ -76,7 +76,7 @@ def test_missing_launch_boundary_cannot_admit_worker(resources):
     with pytest.raises(
         ExecutionWorkspaceError, match="containment evidence is unavailable",
     ):
-        binding.admit_worker(workspace.head, "a" * 32, None)
+        binding.prepare_worker_admission(workspace.head, "a" * 32, None)
     assert binding.store(binding.manager).observe() == before
     assert binding.find_worker_attempt() is None
 

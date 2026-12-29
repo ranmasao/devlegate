@@ -1036,7 +1036,7 @@ def test_checkpoint_replay_refuses_contradictory_start_pin_before_effect(
     assert not list((control / "executions").glob("T-1/*.json"))
 
 
-def test_checkpoint_refuses_contradictory_start_before_checkpoint_intent(
+def test_launch_refuses_contradictory_start_before_native_admission(
     tmp_path, monkeypatch
 ):
     from devlegate.resource_binding import ResourceBinding
@@ -1045,12 +1045,13 @@ def test_checkpoint_refuses_contradictory_start_before_checkpoint_intent(
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    original_begin = ResourceBinding.admit_worker
+    original_begin = ResourceBinding.prepare_worker_admission
 
     def wrong_start(binding, start, launch_id, launch):
+        trace.clear()
         return original_begin(binding, "1" * 40, launch_id, launch)
 
-    monkeypatch.setattr(ResourceBinding, "admit_worker", wrong_start)
+    monkeypatch.setattr(ResourceBinding, "prepare_worker_admission", wrong_start)
     trace = []
     original_git = runtime_module._git
 
@@ -1061,22 +1062,22 @@ def test_checkpoint_refuses_contradictory_start_before_checkpoint_intent(
     monkeypatch.setattr(runtime_module, "_git", traced)
 
     def worker(workspace, _prompt, **_kwargs):
-        (workspace.path / "change.txt").write_text("worker change\n")
-        trace.clear()
-        return WorkerRunResult(0, None, WorkerClaim("completed", "done", (), ()), None)
+        pytest.fail("contradictory START must refuse before worker invocation")
 
     monkeypatch.setattr(devlegate._workers, "run", worker)
-    with pytest.raises(DevlegateError, match="execution start HEAD differs"):
+    with pytest.raises(
+        DevlegateError, match="worker admission differs from launch state",
+    ):
         run_test_iteration(devlegate)
     effects = {"add", "commit", "fetch", "push", "update-ref"}
     assert not any(args[0] in effects for args in trace), [
         args for args in trace if args[0] in effects
     ]
     binding = devlegate._execution_generation_binding()
-    assert binding.worker_attempt().start == "1" * 40
+    assert binding.find_worker_attempt() is None
     assert devlegate._runtime_store.formation(devlegate._state["execution_id"]) is None
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
-    assert (execution / "change.txt").read_text() == "worker change\n"
+    assert not (execution / "change.txt").exists()
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == git(
         working, "rev-parse", "HEAD"
     ).stdout.strip()
@@ -2754,7 +2755,11 @@ def test_matching_live_worker_identity_refuses_retry_without_signaling(
     binding = devlegate._execution_generation_binding()
     provider = devlegate._workers.containment_provider
     launch_id = secrets.token_hex(16)
-    binding.admit_worker(workspace.head, launch_id, provider.launch_evidence(launch_id))
+    from native_worker_support import admit_bound_worker
+
+    admit_bound_worker(
+        binding, workspace.head, launch_id, provider.launch_evidence(launch_id),
+    )
     boundary = provider.create(launch_id)
     helper = boundary.spawn(
         [sys.executable, "-c", "import time; time.sleep(60)"],

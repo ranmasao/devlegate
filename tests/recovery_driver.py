@@ -377,7 +377,9 @@ def main() -> int:
 
         engine._record_operator_admission = record
 
-    return run_service(engine)
+    return run_service(
+        engine, host_mode=os.environ.get("DEVLEGATE_TEST_HOST_MODE", "direct"),
+    )
 
 
 if __name__ == "__main__":

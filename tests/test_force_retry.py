@@ -326,7 +326,11 @@ def test_force_retry_holds_unstamped_empty_linux_boundary_until_actual_retiremen
     )
     binding = engine._execution_generation_binding()
     launch_id = uuid.uuid4().hex
-    binding.admit_worker(workspace.head, launch_id, provider.launch_evidence(launch_id))
+    from native_worker_support import admit_bound_worker
+
+    admit_bound_worker(
+        binding, workspace.head, launch_id, provider.launch_evidence(launch_id),
+    )
     boundary = provider.create(launch_id)
     process = boundary.spawn(
         [sys.executable, "-c", "import pathlib,sys; sys.stdin.read(); "

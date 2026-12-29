@@ -198,6 +198,7 @@ def persist_agent_running(
 
         run_native_worker(binding, workspace.head,
                           provider=devlegate._workers.containment_provider)
+        devlegate._state = devlegate._runtime_store.load()
         (workspace.path / "prior-checkpoint.txt").write_text("prior checkpoint\n")
         head = form_checkpoint(binding).after_head
         if publish:
@@ -238,7 +239,8 @@ def persist_agent_running(
         worker = run_native_worker(binding, workspace.head, retire=False,
                                    identify=record_handoff,
                                    provider=devlegate._workers.containment_provider)
-        devlegate._state["worker_identity"] = worker.identity
+        devlegate._state = devlegate._runtime_store.load()
+        assert devlegate._state["worker_identity"] == worker.identity
     return workspace, control
 
 def persist_stranded_worker(
@@ -273,6 +275,7 @@ def prepare_bound_publication(engine, *, execution_id="publication-proof"):
     workspace = binding.prepare()
     run_native_worker(binding, workspace.head,
                       provider=engine._workers.containment_provider)
+    engine._state = engine._runtime_store.load()
     report = dataclasses.replace(
         build_execution_report(
             execution_id=execution_id, ticket_id="T-1", code_base_head=base,
@@ -297,6 +300,7 @@ def prepare_bound_publication(engine, *, execution_id="publication-proof"):
         changed_paths="implementation.txt",
         control_head=control_head,
         execution_stage="post-worker",
+        worker_identity=None,
         pending_execution_report=report.as_dict(),
     )
     return binding, workspace
@@ -330,6 +334,7 @@ def prepare_bound_publication_with_predecessor(engine):
     workspace = binding.prepare_handoff(prior)
     run_native_worker(binding, workspace.head,
                       provider=engine._workers.containment_provider)
+    engine._state = engine._runtime_store.load()
     report = dataclasses.replace(
         build_execution_report(
             execution_id=binding.intent["execution_id"], ticket_id="T-1",
@@ -355,6 +360,7 @@ def prepare_bound_publication_with_predecessor(engine):
         changed_paths="implementation.txt",
         control_head=control_head,
         execution_stage="post-worker",
+        worker_identity=None,
         pending_execution_report=report.as_dict(),
     )
     return binding, workspace, predecessor

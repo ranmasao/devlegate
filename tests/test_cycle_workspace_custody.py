@@ -6,7 +6,7 @@
 from dataclasses import replace
 
 import pytest
-from native_worker_support import native_admission
+from native_worker_support import admit_native, native_admission
 
 from devlegate.runtime_store import (
     AdmissionRequest,
@@ -57,7 +57,7 @@ def test_multiple_permissions_have_one_custody_and_no_handoff_writes(
         actual = store.resource_for_execution(execution)
         assert actual.authorization == replace(subject, execution_id=execution)
         assert actual.admission.execution_id == execution
-        store.admit_worker_attempt(native_admission(store, execution))
+        admit_native(store, native_admission(store, execution))
     assert store.resource_for_execution("first").authorization == subject
     assert store.custody(subject.generation) == ("current", subject.effective_base)
     for sql in statements:
@@ -73,7 +73,7 @@ def test_multiple_permissions_have_one_custody_and_no_handoff_writes(
             "SELECT name FROM sqlite_master WHERE name = 'resource_admission'",
         ).fetchone() is None
     with pytest.raises(RuntimeStoreError, match="invalid worker attempt admission"):
-        store.admit_worker_attempt(native_admission(store, "first"))
+        admit_native(store, native_admission(store, "first"))
 
 
 def test_permission_commit_loss_is_atomic_and_replays_exactly(tmp_path, monkeypatch):

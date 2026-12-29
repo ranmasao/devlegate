@@ -65,6 +65,7 @@ def admit_source_consumer(owner, origin, *, failed=False, ticket="T-2",
         workspace = binding.prepare()
         run_native_worker(binding, workspace.head,
                           provider=owner._workers.containment_provider)
+        owner._state = owner._runtime_store.load()
         git(workspace.path, "read-tree", "--reset", "-u", origin.workspace_head)
         # Reproduce the independently authorized exact source with ordinary Git,
         # not legacy checkpoint JSON or inferred ancestry. Equal object identity

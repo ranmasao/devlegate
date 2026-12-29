@@ -752,6 +752,12 @@ def test_real_cli_force_restart_escalates_existing_graceful_lifecycle(
         receipt_path = service.locator.state_dir / "lifecycle" / (
             f"{service.locator.state_key}.json"
         )
+        # The client observes the exact request receipt; the latest-outcome view
+        # is published separately and may still contain the retiring handoff.
+        service.wait_for(
+            lambda: json.loads(receipt_path.read_text()).get("state") == "completed",
+            timeout=10,
+        )
         receipt = json.loads(receipt_path.read_text())
         assert receipt["request_id"] == first_request_id
         assert receipt["state"] == "completed"
@@ -1217,7 +1223,13 @@ def test_real_service_distinct_concurrent_retries_do_not_duplicate_worker(
         _kill_worker_identity(_disk_state(config).get("worker_identity"))
         service.stop()
 
-def test_real_service_worker_launch_restart_stays_fail_closed(git_fixture, monkeypatch):
+@pytest.mark.parametrize("action", ["stop", "restart"])
+def test_real_service_worker_launch_restart_stays_fail_closed(
+    git_fixture, monkeypatch, action,
+):
+    from devlegate.lifecycle_receipt import read as read_lifecycle
+    from devlegate.worker_attempt import WorkerAttemptState
+
     monkeypatch.chdir(git_fixture["working"])
     service, config, _engine, attempts = _recovery_execution_service(
         git_fixture, monkeypatch, "worker-launch"
@@ -1225,6 +1237,13 @@ def test_real_service_worker_launch_restart_stays_fail_closed(git_fixture, monke
     try:
         _wait_process_death(service)
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
+        committed = ServiceEngine(config)._runtime_store
+        execution = committed.load()["execution_id"]
+        worker = committed.worker_attempt(execution)
+        assert worker.state == WorkerAttemptState.ADMITTED
+        assert worker.identity is None
+        if action == "restart":
+            monkeypatch.setenv("DEVLEGATE_TEST_HOST_MODE", "internal")
         service.restart()
         service.wait_for(
             lambda: service.cli("status", "--json").returncode == 1
@@ -1234,11 +1253,31 @@ def test_real_service_worker_launch_restart_stays_fail_closed(git_fixture, monke
         assert json.loads(status.stdout)["execution"]["phase"] == "agent_running"
         assert _disk_state(config)["execution_stage"] == "worker-launch"
         assert json.loads(status.stdout)["plan"]["reason"] == (
-            "worker launch admission is missing"
+            "worker external outcome is unknown"
         )
         assert not attempts.exists()
+        result = service.cli(action)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert service.process.wait(timeout=10) == 1
+        receipt = read_lifecycle(service.locator)
+        assert receipt["action"] == action
+        assert receipt["state"] == "failed"
+        assert receipt["error"] == "worker group retirement is unproven"
+        assert read_lifecycle(
+            service.locator, instance_id=receipt["instance_id"],
+            request_id=receipt["request_id"],
+        ) == receipt
+        assert not service.locator.daemon_authority_present()
+        assert not service.locator.socket_path.exists()
+        reopened = ServiceEngine(config)._runtime_store
+        assert reopened.worker_attempt(execution) == worker
+        assert reopened.formation(execution) is None
+        assert reopened.load().get("pending_execution_report") is None
+        assert not attempts.exists()
     finally:
-        service.stop()
+        # This fixture intentionally cannot prove retirement. Teardown must not
+        # replace a failed assertion with the harness's successful-stop contract.
+        service.kill()
 
 @pytest.mark.parametrize("interruption", [None, "worker_stalled"])
 def test_real_service_matching_live_worker_restart_does_not_duplicate(

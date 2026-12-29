@@ -45,7 +45,9 @@ def cleanup_workflow_trace(monkeypatch):
     return counts
 
 
-def _bound_cleanup_workspace(manager, control, base, execution_id, *, owner=None):
+def _bound_cleanup_workspace(
+    manager, control, base, execution_id, *, owner=None, settle_worker=False,
+):
     binding = ResourceBinding.plan(
         manager, execution_id=execution_id, base=base,
         control=git(control, "rev-parse", "HEAD").stdout.strip(),
@@ -60,10 +62,16 @@ def _bound_cleanup_workspace(manager, control, base, execution_id, *, owner=None
 
         commit_resource_plan(binding)
     workspace = binding.prepare()
-    if owner is None:
+    if owner is None or settle_worker:
         run_native_worker(binding, workspace.head)
     if owner is not None:
+        # Native admission/retirement advances the durable owner revision.
+        owner._state = owner._runtime_store.load()
         owner._save_state("idle", clear_execution=True)
+        reopened = Devlegate(owner.env_file, repository=owner.repo)
+        assert reopened._state == owner._state
+        if settle_worker:
+            assert reopened._runtime_store.worker_attempt(execution_id).settled
     else:
         # Isolated effect fixtures retain admission without leaving a partial
         # coordinator pretending to be runnable by a later real service owner.
@@ -85,11 +93,10 @@ def _settled_cleanup_workspace(
     manager = manager or ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1",
     )
-    workspace, generation = _bound_cleanup_workspace(
+    workspace, _generation = _bound_cleanup_workspace(
         manager, engine.control_worktree, base, execution_id, owner=engine,
+        settle_worker=True,
     )
-    binding = ResourceBinding.for_generation(manager, execution_id, generation)
-    run_native_worker(binding, workspace.head)
     return workspace
 
 
@@ -2204,6 +2211,7 @@ def test_immediate_workspace_retirement_ignores_unrelated_runtime_state(tmp_path
         live_binding, live_workspace.head, retire=False,
         provider=engine._workers.containment_provider,
     )
+    engine._state = engine._runtime_store.load()
     engine._save_state(
         "agent_running", **{
             "local_head": checkpoint,

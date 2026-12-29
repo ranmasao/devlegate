@@ -7,7 +7,7 @@ import sqlite3
 from dataclasses import replace
 
 import pytest
-from native_worker_support import native_admission
+from native_worker_support import admit_native, native_admission
 
 from devlegate.runtime_store import (
     AdmissionRequest,
@@ -245,7 +245,7 @@ def test_dependency_intent_is_atomic_typed_and_immutable(tmp_path, effect):
                 connection.execute(statement)
     assert store.installation(target.installation_attempt) == ("f" * 40, False, False)
     with pytest.raises(RuntimeStoreError, match="invalid worker attempt admission"):
-        store.admit_worker_attempt(native_admission(store, first.execution_id))
+        admit_native(store, native_admission(store, first.execution_id))
 
 
 def test_superseded_operation_cannot_mutate_or_retarget(tmp_path):
@@ -287,7 +287,7 @@ def test_worker_requires_settled_linked_installation(tmp_path, admit_before_inst
         reserve(store, first, target)
     execution = target.execution_id if admit_before_install else first.execution_id
     with pytest.raises(RuntimeStoreError, match="invalid worker attempt admission"):
-        store.admit_worker_attempt(native_admission(store, execution))
+        admit_native(store, native_admission(store, execution))
     with store._connect(read_only=False) as connection:
         from devlegate.worker_attempt import admit_attempt
 
@@ -297,9 +297,9 @@ def test_worker_requires_settled_linked_installation(tmp_path, admit_before_inst
     install(store, target, applied=True, settled=True)
     if not admit_before_install:
         with pytest.raises(RuntimeStoreError, match="invalid worker attempt admission"):
-            store.admit_worker_attempt(native_admission(store, first.execution_id))
+            admit_native(store, native_admission(store, first.execution_id))
         admit(store, target, cycle=first.execution_id)
-    store.admit_worker_attempt(native_admission(store, target.execution_id))
+    admit_native(store, native_admission(store, target.execution_id))
     assert store.worker_admitted(target.execution_id)
     assert not store.worker_admitted(first.execution_id)
 
@@ -309,24 +309,24 @@ def test_worker_admission_is_exact_execution_evidence_not_custody(tmp_path):
     first = resource()
     admit(store, first)
     with pytest.raises(RuntimeStoreError, match="invalid worker attempt admission"):
-        store.admit_worker_attempt(native_admission(store, first.execution_id))
+        admit_native(store, native_admission(store, first.execution_id))
     materialize(store, first)
     revision = store.observe()[1]
-    store.admit_worker_attempt(native_admission(store, first.execution_id,
+    admit_native(store, native_admission(store, first.execution_id,
                                                revision=revision))
-    with pytest.raises(RuntimeStoreError, match="invalid worker attempt admission"):
-        store.admit_worker_attempt(native_admission(store, first.execution_id,
+    with pytest.raises(RuntimeStoreError, match="revision changed"):
+        admit_native(store, native_admission(store, first.execution_id,
                                                    revision=revision))
     second = replace(first, execution_id="second")
     admit(store, second, cycle=first.execution_id)
     with pytest.raises(RuntimeStoreError, match="revision changed"):
-        store.admit_worker_attempt(native_admission(store, second.execution_id,
+        admit_native(store, native_admission(store, second.execution_id,
                                                    revision=revision))
     revision = store.observe()[1]
     with pytest.raises(RuntimeStoreError, match="invalid worker attempt admission"):
-        store.admit_worker_attempt(native_admission(store, first.execution_id,
+        admit_native(store, native_admission(store, first.execution_id,
                                                    revision=revision))
-    store.admit_worker_attempt(native_admission(store, second.execution_id,
+    admit_native(store, native_admission(store, second.execution_id,
                                                revision=revision))
     assert store.worker_admitted(first.execution_id)
     assert store.worker_admitted(second.execution_id)
@@ -334,7 +334,7 @@ def test_worker_admission_is_exact_execution_evidence_not_custody(tmp_path):
     target = operation(second)
     admit(store, target, cycle=first.execution_id)
     with pytest.raises(RuntimeStoreError, match="invalid worker attempt admission"):
-        store.admit_worker_attempt(native_admission(store, target.execution_id))
+        admit_native(store, native_admission(store, target.execution_id))
 
 
 @pytest.mark.parametrize("changes", [

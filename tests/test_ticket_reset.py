@@ -41,6 +41,86 @@ from devlegate.worker_supervisor import (
 )
 
 
+@pytest.mark.parametrize("cut", ["before-transaction", "insert-rollback", "committed"])
+def test_queued_reset_launch_admission_is_atomic(owner, monkeypatch, cut):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import devlegate.runtime_store as runtime_store
+    from devlegate.worker_attempt import WorkerAttemptState
+
+    class Lost(BaseException):
+        pass
+
+    admit(owner, "T-1")
+    advance(owner)
+    saved = {}
+    inserted = []
+    insert = runtime_store.admit_attempt
+    commit = runtime_store.SQLiteRuntimeStore._commit
+    save = owner._save_state
+
+    def reopen():
+        with ThreadPoolExecutor(max_workers=1) as readers:
+            return readers.submit(Devlegate, owner.env_file).result(timeout=10)
+
+    def observe_pending():
+        observed = reopen()
+        assert observed._state == saved["pending"]
+        assert observed._state["phase"] == "agent_pending"
+        assert observed._runtime_store.worker_attempt(
+            observed._state["execution_id"],
+        ) is None
+
+    def save_launch(phase, **fields):
+        if fields.get("worker_admission") is not None:
+            saved["pending"] = copy.deepcopy(owner._state)
+            observe_pending()
+            if cut == "before-transaction":
+                raise Lost()
+        save(phase, **fields)
+
+    def insert_launch(connection, worker):
+        observe_pending()
+        insert(connection, worker)
+        inserted.append(worker)
+        observe_pending()
+        if cut == "insert-rollback":
+            raise Lost()
+
+    def commit_launch(store, connection):
+        commit(store, connection)
+        if inserted:
+            raise Lost()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, "_save_state", save_launch)
+        patch.setattr(runtime_store, "admit_attempt", insert_launch)
+        patch.setattr(runtime_store.SQLiteRuntimeStore, "_commit", commit_launch)
+        patch.setattr(
+            owner._workers, "run", lambda *_a, **_kw: pytest.fail("premature spawn"),
+        )
+        with pytest.raises(Lost):
+            run_test_iteration(owner)
+    restored = reopen()
+    execution = restored._state["execution_id"]
+    assert restored._state["ticket_reset"] == saved["pending"]["ticket_reset"]
+    assert restored._state["ticket_reset"]["status"] == "queued"
+    if cut == "committed":
+        assert restored._state["phase"] == "agent_running"
+        assert restored._state["execution_stage"] == "worker-launch"
+        assert restored._runtime_store.worker_attempt(execution).state == (
+            WorkerAttemptState.ADMITTED
+        )
+        with pytest.raises(DevlegateError, match="unknown"):
+            run_test_iteration(restored)
+    else:
+        observe_pending()
+        restored.request_lifecycle("stop", "precommit-reset-drain")
+        assert run_test_iteration(restored) == 0
+    assert restored._runtime_store.formation(execution) is None
+    assert restored._state.get("pending_execution_report") is None
+
+
 def test_reset_lifecycle_journal_tracks_persisted_transitions(owner, monkeypatch):
     import devlegate.ticket_reset as reset
 
@@ -653,8 +733,9 @@ def test_dirty_submodule_discard_requires_proved_administration(
     assert admit(owner, "T-1")["status"] == "blocked"
 
 
+@pytest.mark.parametrize("rejections", [1, 2])
 def test_reset_launch_failure_retries_pending_fresh_admission(
-    owner, monkeypatch, tmp_path,
+    owner, monkeypatch, tmp_path, rejections,
 ):
     import devlegate.ticket_reset as reset
 
@@ -707,6 +788,9 @@ def test_reset_launch_failure_retries_pending_fresh_admission(
     assert admit(owner, "T-1")["status"] == "blocked"
     assert any("stage=queued blocked" in line for line in entries)
     assert not any("stage=started" in line for line in entries)
+    if rejections == 2:
+        with pytest.raises(DevlegateError, match="two proved launch rejections"):
+            run_test_iteration(owner)
     pending_id = owner._state["execution_id"]
     pending = copy.deepcopy(owner._state["ticket_reset"])
     owner.env_file.write_text(owner.env_file.read_text() + "\nOPENCODE_MODEL=changed\n")
@@ -720,7 +804,15 @@ def test_reset_launch_failure_retries_pending_fresh_admission(
             return boundary
 
     restored._workers.containment_provider = ObservedProvider()
+    if rejections == 2:
+        from devlegate.runtime import OperatorCommand, _retry_request_fingerprint
 
+        command = OperatorCommand("reset-no-start", "retry",
+                                  _retry_request_fingerprint("T-1"), "T-1")
+        with restored._lock():
+            restored._admit_operator_command(command)
+        restored = Devlegate(owner.env_file)
+        restored._workers.containment_provider = ObservedProvider()
     assert run_test_iteration(restored) == 0
     assert restored._state["execution_id"] == pending_id
     assert restored._workers.opencode_model == pending["fresh_configuration"][
@@ -732,7 +824,7 @@ def test_reset_launch_failure_retries_pending_fresh_admission(
     assert report.result.process_started
     assert report.result.claim.summary == "fast"
     assert launches.read_text().splitlines() == ["started"]
-    assert len(allocations) == 2
+    assert len(allocations) == rejections + 1
     assert allocations[0][0] != allocations[1][0]
     assert all(launch_id != pending_id for launch_id, _ in allocations)
     assert all(LinuxCgroupContainmentProvider().observe(identity) == "absent"
@@ -744,6 +836,141 @@ def test_reset_launch_failure_retries_pending_fresh_admission(
         **pending, "status": "started", "blocker": None,
     }
     assert sum("stage=started" in line for line in entries) == 1
+
+
+@pytest.mark.parametrize("cut", [
+    "live", "before-settle", "after-settle", "pending", "before-dispatch",
+])
+def test_queued_reset_no_start_uses_owner_bound(owner, monkeypatch, tmp_path, cut):
+    import sqlite3
+
+    from devlegate.resource_binding import ResourceBinding
+    from devlegate.runtime import WorkspacePreparationBlockedError
+    from devlegate.runtime_store import SQLiteRuntimeStore
+
+    capability = probe_containment()
+    if not capability.usable:
+        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
+    admit(owner, "T-1")
+    advance(owner)
+    launches, inserts, trees = [], [], []
+
+    class Lost(BaseException):
+        pass
+
+    class Rejected(LinuxCgroupContainmentProvider):
+        def create(self, launch_id):
+            boundary = super().create(launch_id)
+            spawn = boundary.spawn
+
+            def reject(command, **kwargs):
+                launches.append(launch_id)
+                (kwargs["cwd"] / "retained-wip").write_text("retain\n")
+                return spawn(command, **{**kwargs, "cwd": tmp_path / "absent"})
+
+            boundary.spawn = reject
+            return boundary
+
+    connect = SQLiteRuntimeStore._connect
+
+    def observed_connect(store, **kwargs):
+        connection = connect(store, **kwargs)
+
+        def observe(action, table, _column, _database, _source):
+            if (launches and action == sqlite3.SQLITE_INSERT
+                    and table == "checkpoint_formation"):
+                inserts.append(table)
+            return sqlite3.SQLITE_OK
+
+        connection.set_authorizer(observe)
+        return connection
+
+    monkeypatch.setattr(SQLiteRuntimeStore, "_connect", observed_connect)
+
+    def instrument(engine):
+        engine._workers.containment_provider = Rejected()
+        monkeypatch.setattr(
+            engine._workers, "run", WorkerSupervisor.run.__get__(engine._workers),
+        )
+        monkeypatch.setattr(
+            engine, "_worker_return_report",
+            lambda *_: pytest.fail("fabricated report"),
+        )
+        git = engine._git_runtime
+
+        def observed_git(path, *args, **kwargs):
+            if launches and "write-tree" in args:
+                trees.append(args)
+            return git(path, *args, **kwargs)
+
+        monkeypatch.setattr(engine, "_git_runtime", observed_git)
+
+    instrument(owner)
+    settle = ResourceBinding.settle_worker
+
+    def cut_settle(binding, *args, **kwargs):
+        if cut == "before-settle":
+            raise Lost()
+        settle(binding, *args, **kwargs)
+        if cut == "after-settle":
+            raise Lost()
+
+    monkeypatch.setattr(ResourceBinding, "settle_worker", cut_settle)
+    if cut in {"before-settle", "after-settle"}:
+        with pytest.raises(Lost):
+            run_test_iteration(owner)
+    else:
+        assert run_test_iteration(owner) == 0
+    monkeypatch.setattr(ResourceBinding, "settle_worker", settle)
+    first = owner._execution_generation_binding().worker_attempt()
+    reset = copy.deepcopy(owner._state["ticket_reset"])
+    before = owner._runtime_store.path
+    with sqlite3.connect(before) as connection:
+        executions = connection.execute("SELECT count(*) FROM execution").fetchone()
+        reports = connection.execute(
+            "SELECT count(*) FROM report_publication",
+        ).fetchone()
+    if cut == "before-dispatch":
+        restored = Devlegate(owner.env_file)
+        instrument(restored)
+        admit_worker = ResourceBinding.prepare_worker_admission
+        def cut_admit(*_args, **_kwargs):
+            raise Lost()
+
+        monkeypatch.setattr(ResourceBinding, "prepare_worker_admission", cut_admit)
+        with pytest.raises(Lost):
+            run_test_iteration(restored)
+        monkeypatch.setattr(ResourceBinding, "prepare_worker_admission", admit_worker)
+    for reopen in range(3):
+        restored = owner if cut == "live" and reopen == 0 else Devlegate(owner.env_file)
+        if restored is not owner:
+            instrument(restored)
+        if cut == "before-settle":
+            with pytest.raises(DevlegateError, match="unknown"):
+                run_test_iteration(restored)
+        else:
+            with pytest.raises(
+                WorkspacePreparationBlockedError, match="two proved launch rejections",
+            ):
+                run_test_iteration(restored)
+            assert len(launches) == 2 and len(set(launches)) == 2
+        current = restored._state["ticket_reset"]
+        assert current["status"] == "queued"
+        assert current["fresh_execution_id"] == first.execution_id
+        assert current["operation_id"] == reset["operation_id"]
+        latest = restored._execution_generation_binding().worker_attempt()
+        assert latest.start == first.start and latest.generation == first.generation
+        assert restored._state.get("pending_execution_report") is None
+        workspace = restored._execution_generation_binding().manager.path
+        assert (workspace / "retained-wip").read_text() == "retain\n"
+        with sqlite3.connect(before) as connection:
+            assert connection.execute(
+                "SELECT count(*) FROM execution",
+            ).fetchone() == executions
+            assert connection.execute(
+                "SELECT count(*) FROM report_publication",
+            ).fetchone() == reports
+    assert not inserts and not trees
 
 
 @pytest.mark.parametrize("field", ["fresh_execution_id", "fresh_generation"])

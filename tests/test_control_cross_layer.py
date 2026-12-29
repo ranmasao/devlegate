@@ -412,17 +412,33 @@ def test_unchanged_empty_generation_remains_a_noop(tmp_path, monkeypatch):
     assert run_test_iteration(devlegate) == 0
     assert calls == []
 
-def test_persisted_agent_running_still_refuses_ordinary_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stage", [None, "pre-checkpoint"])
+def test_persisted_agent_running_still_refuses_ordinary_restart(
+    tmp_path, monkeypatch, stage,
+):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(working)
     devlegate = Devlegate(config)
-    persist_agent_running(devlegate, state)
+    workspace, _control = persist_agent_running(devlegate, state, launch_worker=False)
+    devlegate._save_state("agent_running", execution_stage=stage)
+    before = devlegate._runtime_store.observe()
+    head = git(workspace.path, "rev-parse", "HEAD").stdout
+    devlegate = Devlegate(config)
+    assert devlegate._state.get("execution_stage") == stage
+    assert devlegate._runtime_store.worker_attempt("interrupted-old") is None
+    monkeypatch.setattr(
+        devlegate._workers, "run", lambda *_args, **_kwargs: pytest.fail(
+            "unsupported execution must not invoke a worker",
+        ),
+    )
 
     with pytest.raises(DevlegateError, match="unsafe execution stage"):
         run_test_iteration(devlegate)
     assert devlegate._state["phase"] == "agent_running"
     assert "execution_interruption_kind" not in devlegate._state
+    assert devlegate._runtime_store.observe() == before
+    assert git(workspace.path, "rev-parse", "HEAD").stdout == head
 
 def test_check_reports_stranded_runtime_state_not_ready(tmp_path, monkeypatch, capsys):
     working, config, state = control_fixture(tmp_path)

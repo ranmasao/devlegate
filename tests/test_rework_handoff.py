@@ -105,6 +105,97 @@ def multi_commit_rework(tmp_path, monkeypatch, request):
     return owner, config, report
 
 
+@pytest.mark.parametrize("cut", ["before-transaction", "insert-rollback", "committed"])
+def test_reviewed_advanced_launch_is_one_observable_transaction(
+    multi_commit_rework, monkeypatch, cut,
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import devlegate.runtime_store as runtime_store
+    from devlegate.worker_attempt import WorkerAttemptState
+
+    owner, config, _reviewed = multi_commit_rework
+    (owner.repo / "advanced.txt").write_text("independent product advance\n")
+    git(owner.repo, "add", "advanced.txt")
+    git(owner.repo, "commit", "-m", "Advance product before reviewed installation")
+    git(owner.repo, "push", owner.remote_name, "HEAD:main")
+    saved = {}
+    inserted = []
+    admit = runtime_store.admit_attempt
+    commit = runtime_store.SQLiteRuntimeStore._commit
+    save = owner._save_state
+
+    def reopen():
+        # A concurrent reader opens its own physical SQLite connection while
+        # the owner's native INSERT is uncommitted.
+        with ThreadPoolExecutor(max_workers=1) as readers:
+            return readers.submit(Devlegate, config).result(timeout=10)
+
+    def observe_pending():
+        observed = reopen()
+        assert observed._state == saved["pending"]
+        assert observed._state["phase"] == "agent_pending"
+        assert observed._state.get("execution_stage") is None
+        assert isinstance(observed._state["transfer_progress"], dict)
+        assert observed._state["rework_provenance"]
+        assert observed._runtime_store.worker_attempt(
+            observed._state["execution_id"],
+        ) is None
+
+    def save_launch(phase, **fields):
+        if fields.get("worker_admission") is not None:
+            saved["pending"] = copy.deepcopy(owner._state)
+            observe_pending()
+            if cut == "before-transaction":
+                raise ProcessLoss()
+        save(phase, **fields)
+
+    def insert(connection, worker):
+        observe_pending()
+        admit(connection, worker)
+        inserted.append(worker)
+        observe_pending()
+        if cut == "insert-rollback":
+            raise ProcessLoss()
+
+    def commit_launch(store, connection):
+        commit(store, connection)
+        if inserted:
+            observed = reopen()
+            assert observed._state["phase"] == "agent_running"
+            assert observed._state["execution_stage"] == "worker-launch"
+            assert observed._state["transfer_progress"] is None
+            assert observed._state["worker_prompt_sha256"]
+            assert observed._state["worker_prompt_directive"] == "rework"
+            assert observed._runtime_store.worker_attempt(
+                observed._state["execution_id"],
+            ) == inserted[0]
+            raise ProcessLoss()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, "_save_state", save_launch)
+        patch.setattr(runtime_store, "admit_attempt", insert)
+        patch.setattr(runtime_store.SQLiteRuntimeStore, "_commit", commit_launch)
+        with pytest.raises(ProcessLoss):
+            run_test_iteration(owner)
+    restored = reopen()
+    if cut == "committed":
+        worker = restored._runtime_store.worker_attempt(restored._state["execution_id"])
+        assert worker.state == WorkerAttemptState.ADMITTED
+        with pytest.raises(DevlegateError, match="unknown"):
+            run_test_iteration(restored)
+    else:
+        observe_pending()
+        def unexpected_worker(*_args, **_kwargs):
+            pytest.fail("draining precommit continuation must not spawn")
+
+        monkeypatch.setattr(restored._workers, "run", unexpected_worker)
+        restored.request_lifecycle("stop", "precommit-drain")
+        assert run_test_iteration(restored) == 0
+    assert restored._runtime_store.formation(restored._state["execution_id"]) is None
+    assert restored._state.get("pending_execution_report") is None
+
+
 @pytest.mark.parametrize("multi_commit_rework", ["canonical"], indirect=True)
 @pytest.mark.parametrize("decoy", [False, True], ids=["absent-origin", "decoy-origin"])
 @pytest.mark.parametrize("cut", [False, True], ids=["uninterrupted", "nested-replay"])
@@ -1222,7 +1313,7 @@ def test_closed_admission_keeps_advanced_installation_and_exact_real_retry(
 
     owner, config, prior = multi_commit_rework
     target = advance_product(owner.repo)
-    original_admit = ResourceBinding.admit_worker
+    original_admit = ResourceBinding.prepare_worker_admission
     starts = []
 
     def admission(binding, start, launch_id, launch):
@@ -1236,7 +1327,7 @@ def test_closed_admission_keeps_advanced_installation_and_exact_real_retry(
         return WorkerSupervisor.run(owner._workers, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(ResourceBinding, "admit_worker", admission)
+        patch.setattr(ResourceBinding, "prepare_worker_admission", admission)
         patch.setattr(owner._workers, "run", closed)
         assert run_test_iteration(owner) == 0
     binding = owner._execution_generation_binding()

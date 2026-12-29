@@ -1122,7 +1122,13 @@ class SQLiteRuntimeStore:
                 )
             worker = (read_attempt(connection, execution_id)
                       if isinstance(execution_id, str)
-                      and state.get("phase") == "agent_running" else None)
+                      and state.get("phase") in {"agent_pending", "agent_running"}
+                      else None)
+            if (state.get("phase") == "agent_pending" and worker is not None
+                    and worker.state == WorkerAttemptState.ADMITTED):
+                raise RuntimeStoreError(
+                    "pending execution has admitted worker authority",
+                )
             if worker is not None:
                 state["worker_identity"] = None
             if (worker is not None and state.get("phase") == "agent_running"
@@ -1144,7 +1150,8 @@ class SQLiteRuntimeStore:
                                       WorkerAttemptState.LAUNCH_FAILED}:
                     state.update(
                         phase="agent_pending", execution_stage=None,
-                        execution_start_head=None, pending_execution_report=None,
+                        execution_start_head=worker.start,
+                        pending_execution_report=None,
                     )
             admission = closed = None
             if execution_id is not None:
@@ -2362,6 +2369,7 @@ class SQLiteRuntimeStore:
         cycle_discard: tuple[str, str, str] | None = None,
         formation: Formation | None = None,
         worker_return: tuple[WorkerAttempt, int, tuple[int, int]] | None = None,
+        worker_admission: WorkerAttempt | None = None,
     ) -> dict[str, object] | None:
         if "accepted_integration" in state:
             raise RuntimeStoreError("obsolete accepted integration aggregate")
@@ -2386,6 +2394,28 @@ class SQLiteRuntimeStore:
                     "runtime state generation changed before intent commit"
                 )
             revision = 1 if row is None else row[0] + 1
+            if worker_admission is not None:
+                if worker_admission.owner_revision != expected_revision:
+                    raise RuntimeStoreError(
+                        "owner revision changed before worker admission",
+                    )
+                if (expected_revision is None
+                        or state.get("phase") != "agent_running"
+                        or state.get("execution_stage") != "worker-launch"
+                        or state.get("execution_id") != worker_admission.execution_id
+                        or state.get("execution_resource_generation")
+                        != worker_admission.generation
+                        or state.get("execution_start_head") != worker_admission.start
+                        or state.get("transfer_progress") is not None
+                        or state.get("worker_identity") is not None
+                        or not state.get("worker_prompt_sha256")
+                        or not state.get("worker_prompt_directive")):
+                    raise RuntimeStoreError(
+                        "worker admission differs from launch state",
+                    )
+                # The native validator reads the pre-transition authoritative
+                # aggregate and prior attempt before the owner revision changes.
+                admit_attempt(connection, worker_admission)
             if worker_return is not None:
                 from devlegate.execution_result import ExecutionReport
 
@@ -2941,6 +2971,17 @@ class SQLiteRuntimeStore:
         finally:
             connection.close()
 
+    def no_start_eligibility(self, state):
+        from devlegate.worker_attempt import no_start_eligibility
+
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            connection.execute("BEGIN")
+            return no_start_eligibility(connection, state)
+        finally:
+            connection.close()
+
     @contextmanager
     def pin_facts(self, *, read_only=False):
         """Share one schema validation and connection for a bounded pin operation."""
@@ -2967,8 +3008,12 @@ class SQLiteRuntimeStore:
         finally:
             connection.close()
 
-    def admit_worker_attempt(self, admission: WorkerAttempt) -> None:
-        self._worker_effect(admit_attempt, admission)
+    def admit_worker_attempt(
+        self, state: dict[str, object], admission: WorkerAttempt, *,
+        expected_revision: str,
+    ) -> None:
+        self._replace(state, expected_revision=expected_revision,
+                      worker_admission=admission)
 
     def identify_worker_attempt(
         self, admission: WorkerAttempt, identity, *, expected_revision: str,

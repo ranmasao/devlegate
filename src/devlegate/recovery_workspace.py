@@ -20,6 +20,7 @@ from devlegate.execution_workspace import (
 )
 from devlegate.recovery import validate_execution_binding
 from devlegate.resource_binding import ResourceBinding
+from devlegate.worker_attempt import WorkerAttemptState
 
 
 class WorkspaceRecoveryCapabilities(Protocol):
@@ -95,6 +96,19 @@ def inspect_bound_workspace(
     )
     if topology.classification == "REUSABLE":
         return topology
+
+    worker = binding.find_worker_attempt()
+    if (topology.reason == "execution worktree is dirty"
+            and worker is not None
+            and worker.state in {
+                WorkerAttemptState.CLOSED, WorkerAttemptState.LAUNCH_FAILED,
+            }):
+        workspace = binding.require_local(clean=False)
+        if workspace.head == worker.start:
+            return WorkspaceInspection(
+                "REUSABLE",
+                "no-start workspace retains exact START and local custody", workspace,
+            )
 
     # The generation gate above proves the exact installed local checkpoint.
     # Preserve pre-worker edits independently of review candidate publication.

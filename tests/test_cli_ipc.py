@@ -1449,7 +1449,15 @@ def test_retry_without_ticket_rejects_non_tty(monkeypatch, tmp_path):
         devlegate.retry()
 
 def test_interactive_retry_selects_only_requested_candidate(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from devlegate.worker_attempt import NoStartEligibility
+
     devlegate = object.__new__(Devlegate)
+    devlegate._state = {}
+    devlegate._runtime_store = SimpleNamespace(
+        no_start_eligibility=lambda _state: NoStartEligibility(),
+    )
     candidates = (("T-1", "one", "first"), ("T-2", "two", "second"))
     selected = []
     monkeypatch.setattr(devlegate, "_retry_candidates", lambda: candidates)

@@ -24,14 +24,52 @@ def native_admission(store, execution_id, *, revision=None):
     )
 
 
+def admit_native(store, worker):
+    """Build a launch projection for isolated SQL constraint tests.
+
+    Real-process fixtures use admit_bound_worker's current-owner checks first.
+    These lower-level tests may deliberately submit mismatched authority.
+    """
+    state, revision = store.observe()
+    state.update(
+        phase="agent_running", execution_stage="worker-launch",
+        execution_id=worker.execution_id,
+        execution_resource_generation=worker.generation,
+        execution_start_head=worker.start, transfer_progress=None,
+        worker_identity=None, worker_prompt_sha256="a" * 64,
+        worker_prompt_directive="fresh",
+    )
+    store.admit_worker_attempt(state, worker, expected_revision=revision)
+
+
+def admit_bound_worker(binding, start, launch_id, launch):
+    from devlegate.resource_binding import UnprovenResource
+    from devlegate.runtime_store import RuntimeStoreError
+
+    worker = binding.prepare_worker_admission(start, launch_id, launch)
+    try:
+        store = binding.store(binding.manager)
+        state = store.load()
+        if (state.get("phase") not in {"agent_pending", "agent_running"}
+                or state.get("execution_id") != worker.execution_id
+                or state.get("execution_resource_generation") != worker.generation):
+            raise UnprovenResource(
+                "invalid worker attempt admission: fixture is not the current owner",
+            )
+        admit_native(store, worker)
+    except RuntimeStoreError as error:
+        raise UnprovenResource(str(error)) from error
+    return worker
+
+
 def run_native_worker(binding, start=None, *, retire=True, identify=True,
                       provider=None, admitted=False, identity_handler=None):
     provider = provider or containment.default_containment_provider()
     launch_id = (binding.worker_attempt().launch_id if admitted
                  else secrets.token_hex(16))
     if not admitted:
-        binding.admit_worker(start or binding._expected_head(), launch_id,
-                             provider.launch_evidence(launch_id))
+        admit_bound_worker(binding, start or binding._expected_head(), launch_id,
+                           provider.launch_evidence(launch_id))
     result = _run_opencode(
         [sys.executable, "-c", "import sys,time; sys.stdin.read(); time.sleep(.1)"],
         "", execution_id=binding.intent["execution_id"],
