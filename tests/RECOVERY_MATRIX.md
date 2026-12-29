@@ -29,6 +29,14 @@ repositories, and worktrees.
 | accepted control push effect | ticket + H + R durable; remote=R--C | Recognize exact C as already published and clear intent | N/A | No | Remote contradiction blocks |
 | mutable receipt after ACK | Receipt is admission evidence only | Preserve receipt; do not dispatch it | N/A | No | New request id is required for liveness |
 
+The generic launch and mutable-receipt rows above have a specific current
+exception: proved settled no-start uses the native bounded continuation and exact
+immutable manual dispatch grant described in
+[`docs/launch-policy-proposal.md`](../docs/launch-policy-proposal.md). Unknown
+ADMITTED remains HOLD; ordinary historical receipts remain non-dispatchable.
+The scoped [D004 decision map](../docs/ipc-admission-recovery-design.md) records
+the remaining ordinary admission, lost-ACK and lost-ID gaps and proposed tests.
+
 The `checkpointing` and `publishing` rows have no unbound live implementation.
 Normal execution and replay first prove the one current generation, valid
 durable start HEAD, retirement of every launched handoff generation (or install

@@ -22,6 +22,14 @@ disposition when a later validation can resolve it.
 | `lifecycle` | Bound report plus product and control lineage | Apply or recognize the exact lifecycle effect | Offer drop only after exact evidence and absent worker proof |
 | Accepted integration | Exact ACCEPT, A/H/P, native delivery and exact control/product topology | Publish only reviewed H or recognize canonical inclusion, then settle exact DONE | HOLD incompatible product; no post-review transformation |
 
+For settled no-start versus unknown launch, the exact bounded continuation and
+immutable manual dispatch grant are specified in
+[launch recovery](launch-policy-proposal.md). Ordinary historical mutable
+receipts do not inherit that grant. The remaining IPC admission/ACK/lost-ID cuts
+and proposed bounded coordination follow-up are documented in the
+[D004 research and design](ipc-admission-recovery-design.md); that proposal is
+not implemented recovery policy.
+
 There is no live workspace-repair backend and no automatic SHA repair.
 `recovery_workspace.py` only inspects a persisted pre-worker binding read-only;
 a topology that cannot be proved reusable is reported as `UNSAFE` and blocked.
