@@ -1,0 +1,32 @@
+{
+  "code_base_head": "3cfc9b01c545a4d85274c0038aa9b4034040b6ea",
+  "conclusion": "completed",
+  "control_head": "612a0082bbaf2b52eb09df0313eef14522ba69d6",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-282/6ed1e09e7362682370a38039c3bb2a99590175fa782360a5af15320195e46caf",
+  "execution_id": "2d676e653ee948b6bbc929042e9813ee",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-282/6ed1e09e7362682370a38039c3bb2a99590175fa782360a5af15320195e46caf",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-282/2d676e653ee948b6bbc929042e9813ee",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-282/2d676e653ee948b6bbc929042e9813ee.md",
+  "report_sha256": "2205eed98ce33c3d65c643a85c8f95f8df326659b5e9db5a8ef1010e3d22a326",
+  "resource_generation": "6ed1e09e7362682370a38039c3bb2a99590175fa782360a5af15320195e46caf",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-282",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implementation: .devlegate/worker.md adds guidance for outline/find_symbol/references via python3 tools/source_query.py before broad reads where suitable. It explicitly treats lexical results as leads rather than semantic proof and retains read/grep/glob for comments, exact implementation, unsupported scopes and unavailable tools.\nPrompt inclusion evidence: .devlegate/project.md selects .devlegate/worker.md for workers; src/devlegate/runtime.py passes project_context to WorkerPromptInput and render_worker_prompt; src/devlegate/worker_prompt.py includes its documents in Project Worker Instructions. The existing test_project_practices_and_acceptance_gate_are_routed_only_to_their_roles now inspects constructed prompts using the current worker.md and asserts the navigation guidance appears for FRESH, RESUME and REWORK while absent for unrelated project contexts. Generic prompt templates and runtime tooling were unchanged.\nValidation: ./dev test -q tests/test_worker_prompt.py tests/test_source_query.py \u2014 80 passed in 1.81s. ./dev lint \u2014 All checks passed (src, tests, tools). Change Explorer changes(BASE, WORKTREE) identified only .devlegate/worker.md and tests/test_worker_prompt.py; both complete diffs were reviewed. check(BASE, WORKTREE) returned status clean, complete=true, has_more=false, diagnostics=[].\nScope of evidence: constructed prompt content and existing source-query behavior were verified; no inference experiment was performed and no semantic completeness or token savings claim is made.",
+    "summary": "Added five-line project-local worker guidance preferring bounded source-query navigation where suitable, with the real CLI and documentation paths, lexical limitations and ordinary-tool fallbacks. Extended the existing constructed-prompt routing regression to cover that guidance across worker directives and its absence from unrelated project prompts."
+  },
+  "workspace_head": "52b84698cf7af360b70e56e3d6c76f270064a1c6"
+}
