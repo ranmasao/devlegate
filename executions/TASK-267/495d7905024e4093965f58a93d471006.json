@@ -1,0 +1,32 @@
+{
+  "code_base_head": "52b84698cf7af360b70e56e3d6c76f270064a1c6",
+  "conclusion": "completed",
+  "control_head": "f46282abe0acb6af9b10e1f4a04e91e8ff3fb2ca",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-267/09bc4d90829c6223123a788942ee6798420ed507d0a878944c00b85689cef338",
+  "execution_id": "495d7905024e4093965f58a93d471006",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-267/09bc4d90829c6223123a788942ee6798420ed507d0a878944c00b85689cef338",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-267/495d7905024e4093965f58a93d471006",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-267/495d7905024e4093965f58a93d471006.md",
+  "report_sha256": "14dd6e6adbc2a261603893e31500e0e204d95d5caebae6ea8d2cfcd7fc1ad73e",
+  "resource_generation": "09bc4d90829c6223123a788942ee6798420ed507d0a878944c00b85689cef338",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-267",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implemented the bounded reopened presentation correction in tools/native_install.py and tools/build_distribution.py, with documentation in docs/DEVELOPMENT.md and docs/table-layout.md. Human rendering consumes existing observations only; it uses the shared layout helpers, labeled registration rows below 80 columns, and explicit sizing for redirected output. Full paths and indivisible identities remain intact. The existing serialized manager-candidate envelope is expanded into attributed scalar fields only at display time; admission, observation producers, restart-inventory JSONL serialization, and runtime schema policy are unchanged.\n\nFinal focused validation command: ./dev test -q tests/test_native_install.py tests/test_native_install_preflight.py tests/test_output.py tests/test_distribution_graph.py tests/test_project_registry.py tests/test_systemd_supervisor.py tests/test_runtime_store.py \u2014 332 passed in 108.31s. The first invocation of this same command reached the tool's 120-second timeout without a reported test failure; the complete successful retry used a 300-second timeout. ./dev lint \u2014 All checks passed across src, tests and tools. Change Explorer check(BASE, WORKTREE) \u2014 clean, complete=true, has_more=false, no diagnostics. BASE and HEAD were the same admitted base, with no retained task checkpoints.\n\nRegression evidence includes real ./dev package native-install subprocess routes for ordinary output, default --plan and explicit --plan --json, using disposable host-discovery substitutions and real registry/SQLite inventory. These refuse an incompatible registration without changing fixture files or invoking build/install effects. In-process helper routes additionally cover two stopped compatible registrations, an active compatible registration, incompatible, absent, partially initialized, corrupt and missing-configuration states at 45- and 100-column widths. A disposable successful installation verifies that the preflight journal project records equal the structured projection and only the previously running eligible owner is restored. --json without --plan refuses before installed-package discovery. Existing exact-package, real stop-receipt/process-boundary, changed-authority/registry/schema, failure-restoration, manager and SQLite regressions remain passing.\n\nTested cross-schema limit: the retained isolated process-boundary regression builds and installs a same-display-version wheel with synthetic schema 21 declarations, compared with checkout schema 23; it is not a historical Arch payload or a historical schema decoder. It verifies source/installed reader separation, incompatible offline refusal, absent state, and preserved DB/WAL, registry, refs and dirty WIP. Historical packages were not fetched and no live host installation was performed. Existing matched CLI interfaces still cannot provide comprehensive retirement/worker-launch/containment/external-effect proof for an incompatible offline registration; explicit acknowledgement remains fail-closed, with the documented supported alternative of authorized external preparation or separate build/install at an independently verified quiescent fleet boundary.",
+    "summary": "Native-install and read-only plan now default to responsive human fleet diagnostics with comparative rows, attributed evidence, and conspicuous blockers. Explicit --plan --json emits complete project and blocker arrays, while --json without --plan is refused before observations or effects. Documentation and output-route regressions cover the revised presentation and preserved restart-inventory contract."
+  },
+  "workspace_head": "80c18479e532d7f02eeae5074c2fd47b4284fb02"
+}
