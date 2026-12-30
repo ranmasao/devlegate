@@ -1,0 +1,32 @@
+{
+  "code_base_head": "52b84698cf7af360b70e56e3d6c76f270064a1c6",
+  "conclusion": "completed",
+  "control_head": "c2404b86301ac2b8f90f3e9cbc262f124fb8b5c6",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-267/09bc4d90829c6223123a788942ee6798420ed507d0a878944c00b85689cef338",
+  "execution_id": "d4a8d80fe261401aa960981719dcfcf3",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-267/09bc4d90829c6223123a788942ee6798420ed507d0a878944c00b85689cef338",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-267/d4a8d80fe261401aa960981719dcfcf3",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-267/d4a8d80fe261401aa960981719dcfcf3.md",
+  "report_sha256": "20948eaa86789b8d27fffeacebb18cb5129ad80494e3e96973db3fd3e25876a9",
+  "resource_generation": "09bc4d90829c6223123a788942ee6798420ed507d0a878944c00b85689cef338",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-267",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Presentation correction: FleetPlan.display retains the comparative summary grids, but renders per-project details and numbered blockers as labeled standalone lines using the existing output escaping, display-width and wrapping helpers. Full paths, hashes and other indivisible evidence remain intact. Human rendering consumes existing observations only; structured --plan --json and restart-inventory serialization remain independent. Documentation and renderer maintenance comments explain the overflow policy.\n\nRegression evidence: Existing human-plan cases now cover 45/100-column budgets with realistic absolute .local/state/devlegate/<64-hex>.sqlite3 paths, 64-hex manager hashes and a long installed-reader path appearing in incompatible actions/blockers. Assertions enforce grid widths and permit overflow only for a single token on attributed evidence lines. Existing real ./dev subprocess routes exercise ordinary installation refusal, human plan and explicit JSON at redirected 80 columns, preserving read-only state snapshots. Removed redundant JSON-width combinations. Existing successful disposable-install restoration/journal equivalence coverage was retained. Updated fixture directory creation and state snapshot paths to preserve invalid-database and DB/WAL preservation proof with the realistic nested state location.\n\nValidation commands/results:\n- ./dev test -q tests/test_native_install_preflight.py::test_complete_plan_aggregates_without_initialization_or_service_effects tests/test_native_install_preflight.py::test_dev_helper_fleet_output_routes_are_read_only tests/test_native_install.py::test_human_install_route_preserves_plan_and_restart_inventory \u2014 8 passed after adapting assertions to wrapped prose.\n- ./dev test -q tests/test_native_install.py tests/test_native_install_preflight.py tests/test_distribution_graph.py tests/test_output.py tests/test_project_registry.py tests/test_systemd_supervisor.py \u2014 initial run 260 passed, 4 failed. All failures were invalid-database fixture setup using mkdir without parents after the nested state-path change; corrected that setup. The five other files passed in this run and were unchanged afterward.\n- ./dev test -q tests/test_native_install_preflight.py \u2014 final affected-file rerun: 34 passed in 29.11s, including corrected invalid-database fixtures and the installed/source process-boundary preservation test.\n- ./dev lint \u2014 final run: All checks passed across src, tests and tools.\n- functions.check(BASE, WORKTREE) \u2014 final cumulative result clean, complete=true, has_more=false, no diagnostics; covers retained assignment edits and rework.\n\nLimits: The retained cross-schema regression uses an actual disposable installed wheel with synthetic schema 21 against checkout schema 23 at the same display version, not historical Arch payloads. Existing installed interfaces still cannot prove comprehensive incompatible-project offline eligibility; those cases remain specifically blocked with the documented external preparation/separate-build alternative. No host package installation or live host service changes were performed.",
+    "summary": "Replaced native-install human detail and blocker grids with attributed, word-wrapped standalone lines so exact long evidence tokens do not widen surrounding output. Strengthened realistic-width and development-helper route regressions and documented the layout policy."
+  },
+  "workspace_head": "030477066e8357e3b426a5a3748ca17c14ef781d"
+}
