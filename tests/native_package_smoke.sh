@@ -43,6 +43,22 @@ for tool in python python3 pip pip3 opencode; do
     fi
 done
 devlegate --version
+# Exercise OpenCode preparation using the installed self-contained interpreter.
+PEX_INTERPRETER=1 devlegate -c '
+import tempfile
+from importlib.resources import files
+from pathlib import Path
+from devlegate.opencode_adapter import OpenCodeAdapter
+with tempfile.TemporaryDirectory() as temporary:
+    with OpenCodeAdapter("unused", "inert/model", "").prepare(Path(temporary)) as launch:
+        config = Path(launch.environment["OPENCODE_CONFIG_DIR"])
+        assert (config / "tools/devlegate_report.ts").read_bytes() == (
+            files("devlegate").joinpath("opencode_tools/report.ts").read_bytes()
+        )
+        assert (config / "plugins/diagnostics.js").is_file()
+    assert not config.exists()
+print("installed OpenCode preparation passed")
+'
 # Exercise the installed application Git adapter and actual capabilities,
 # accepting the target distribution's Git without an exact version predicate.
 PEX_INTERPRETER=1 devlegate -c '

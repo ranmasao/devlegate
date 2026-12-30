@@ -267,7 +267,7 @@ def test_reset_requeues_exact_blob_and_discards_rework(owner, state, monkeypatch
     assert owner._runtime_store.execution(old_execution) == old_admission
     assert "PAST_FEEDBACK_MUST_NOT_CONTINUE" not in captured[0][1]
     assert captured[0][0].head == current_product
-    assert owner._workers.opencode_model == "fresh-model"
+    assert owner._workers.adapter.opencode_model == "fresh-model"
     assert owner._state["execution_resource_generation"] != (
         owner._state["ticket_reset"]["binding"]
     )
@@ -465,7 +465,7 @@ def test_live_reset_cancels_before_checkpoint_and_restarts_fresh(
     def fresh_worker(workspace, prompt, **kwargs):
         assert kwargs["execution_id"] != runs[0][2]
         assert workspace.head == current
-        assert restarted._workers.opencode_model == "fresh-model"
+        assert restarted._workers.adapter.opencode_model == "fresh-model"
         assert git(workspace.path, "status", "--porcelain").stdout == ""
         assert not (workspace.path / "old-source.py").exists()
         assert "OLD_TRACKED_CODE" not in prompt
@@ -815,7 +815,7 @@ def test_reset_launch_failure_retries_pending_fresh_admission(
         restored._workers.containment_provider = ObservedProvider()
     assert run_test_iteration(restored) == 0
     assert restored._state["execution_id"] == pending_id
-    assert restored._workers.opencode_model == pending["fresh_configuration"][
+    assert restored._workers.adapter.opencode_model == pending["fresh_configuration"][
         "opencode_model"
     ]
     [report] = [report for report in

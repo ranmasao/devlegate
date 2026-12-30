@@ -14,6 +14,7 @@ import shutil
 import pytest
 
 from devlegate.execution_workspace import ExecutionWorkspace
+from devlegate.opencode_adapter import OpenCodeAdapter
 from devlegate.worker_egress import WorkerClaim
 from devlegate.worker_supervisor import WorkerSupervisor
 
@@ -59,7 +60,7 @@ const path = require("node:path")
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
 
     def run(inputs):
-        result = WorkerSupervisor(str(worker), "inert/model", "").run(
+        result = WorkerSupervisor(OpenCodeAdapter(str(worker), "inert/model", "")).run(
             workspace, json.dumps(inputs), execution_id="execution-1",
         )
         assert result.process_returncode == 0

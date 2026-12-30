@@ -525,6 +525,11 @@ def prove_python_install(artifact: Artifact, source: Source, work: Path) -> None
             f"{artifact.kind} isolated install proof failed:\n"
             f"{result.stdout}\n{result.stderr}"
         )
+    run(
+        [str(proof_python), str(Path(__file__).with_name(
+            "probe_opencode_preparation.py",
+        ))], cwd=work, env=environment,
+    )
 
 
 def build_python_artifact(

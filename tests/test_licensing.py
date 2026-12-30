@@ -272,6 +272,13 @@ def test_built_wheel_and_sdist_carry_complete_license_boundaries(tmp_path) -> No
     installed = tmp_path / "coverage-equivalent" / "installed"
     with zipfile.ZipFile(wheel) as archive:
         names = set(archive.namelist())
+        resources = {
+            path.relative_to(ROOT / "src").as_posix(): path.read_bytes()
+            for path in (ROOT / "src/devlegate/opencode_tools").glob("*.ts")
+        }
+        assert resources
+        for name, payload in resources.items():
+            assert archive.read(name) == payload
         dist_info = next(name for name in names if name.endswith(".dist-info/METADATA"))
         metadata = Parser().parsestr(archive.read(dist_info).decode("utf-8"))
         assert metadata["Version"] == __version__
@@ -331,6 +338,9 @@ def test_built_wheel_and_sdist_carry_complete_license_boundaries(tmp_path) -> No
             f"{root}/src/devlegate/default_templates/prompts/core_contract.txt",
         }
         assert expected <= names
+        for name, payload in resources.items():
+            member = archive.extractfile(f"{root}/src/{name}")
+            assert member is not None and member.read() == payload
         assert {
             member.name.removeprefix(f"{root}/src/devlegate/")
             for member in archive.getmembers()
@@ -347,8 +357,7 @@ def test_built_wheel_and_sdist_carry_complete_license_boundaries(tmp_path) -> No
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from devlegate.blackboard_channel import blackboard_tool
-from devlegate.change_channel import comparison_tool, revisions_tool
+from devlegate.opencode_adapter import blackboard_tool, comparison_tool, revisions_tool
 from devlegate.worker_prompt import (
     WorkDirective, WorkerPromptInput, build_worker_prompt,
 )
@@ -363,6 +372,18 @@ assert 'optional ticket-local history' in prompt
 """, str(installed)],
         cwd=tmp_path, check=True, capture_output=True,
     )
+
+    # Exercise Traversable resources both after wheel extraction and via zipimport.
+    # Neither interpreter may fall back to the source checkout's package.
+    probe = ROOT / "tools/probe_opencode_preparation.py"
+    for package_path in (installed, wheel):
+        subprocess.run(
+            [sys.executable, "-I", "-c", "import runpy, sys; "
+             "sys.path.insert(0, sys.argv[1]); "
+             "runpy.run_path(sys.argv[2], run_name='__main__')",
+             str(package_path), str(probe)],
+            cwd=tmp_path, check=True, capture_output=True,
+        )
 
 
 def _distribution_source() -> DISTRIBUTION.Source:

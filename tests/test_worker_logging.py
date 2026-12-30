@@ -12,6 +12,7 @@ from _worker_support import event, report, run_worker
 
 import devlegate.worker_supervisor as worker_supervisor
 from devlegate.execution_workspace import ExecutionWorkspace
+from devlegate.opencode_adapter import OpenCodeAdapter
 from devlegate.operational_log import open_execution_log
 from devlegate.worker_egress import OpenCodeRunResult
 from devlegate.worker_supervisor import WorkerSupervisor
@@ -66,7 +67,8 @@ def test_execution_logs_are_distinct_and_survive_worker_completion(
     tmp_path,
 ):
     supervisor = WorkerSupervisor(
-        logging_worker(tmp_path, event("worker output")), "provider/model", "",
+        OpenCodeAdapter(logging_worker(tmp_path, event("worker output")),
+                        "provider/model", ""),
         state_dir=tmp_path / "state",
         state_key="state-key", show_worker_output=False,
     )
@@ -109,7 +111,7 @@ def test_stalled_output_sink_does_not_validate_claim_or_block_log_close(
     monkeypatch.setattr(worker_supervisor, "open_execution_log", lambda *_: StalledLog())
     monkeypatch.setattr(worker_supervisor, "WORKER_TERMINATION_TIMEOUT", 0.1)
     supervisor = WorkerSupervisor(
-        logging_worker(tmp_path, report()), "provider/model", "",
+        OpenCodeAdapter(logging_worker(tmp_path, report()), "provider/model", ""),
         state_dir=tmp_path, state_key="key",
     )
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
@@ -151,7 +153,7 @@ def test_execution_log_handoff_markers_follow_sink_and_worker_order(
     monkeypatch.setattr(worker_supervisor, "open_execution_log", open_log)
     monkeypatch.setattr(worker_supervisor, "service_log", log)
     monkeypatch.setattr(worker_supervisor, "_run_opencode", run_opencode)
-    supervisor = WorkerSupervisor("opencode", "provider/model", "", state_dir=tmp_path / "state", state_key="key")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "provider/model", ""), state_dir=tmp_path / "state", state_key="key")
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     result = supervisor.run(workspace, "prompt", execution_id="execution-1")
     assert result.process_returncode == 0
@@ -173,7 +175,7 @@ def test_execution_log_open_failure_has_no_handoff_or_worker_launch(
     monkeypatch.setattr(worker_supervisor, "open_execution_log", open_log)
     monkeypatch.setattr(worker_supervisor, "service_log", events.append)
     monkeypatch.setattr(worker_supervisor, "_run_opencode", lambda *_args, **_kwargs: pytest.fail("worker launched after log failure"))
-    supervisor = WorkerSupervisor("opencode", "provider/model", "", state_dir=tmp_path / "state", state_key="key")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "provider/model", ""), state_dir=tmp_path / "state", state_key="key")
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     result = supervisor.run(workspace, "prompt", execution_id="execution-1")
     assert result.process_returncode == -1
@@ -198,7 +200,7 @@ def test_popen_failure_has_start_but_no_completion_marker(monkeypatch, tmp_path)
     monkeypatch.setattr(worker_supervisor, "open_execution_log", open_log)
     monkeypatch.setattr(worker_supervisor, "service_log", lambda message: events.append(("service", message)))
     monkeypatch.setattr(worker_supervisor.subprocess, "Popen", fail_to_launch)
-    supervisor = WorkerSupervisor("opencode", "provider/model", "", state_dir=tmp_path / "state", state_key="key")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "provider/model", ""), state_dir=tmp_path / "state", state_key="key")
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     result = supervisor.run(workspace, "prompt", execution_id="execution-1")
     assert result.process_returncode == -1
@@ -229,7 +231,7 @@ def test_successful_popen_precedes_completion_marker_and_log_close(
     monkeypatch.setattr(worker_supervisor, "open_execution_log", open_log)
     monkeypatch.setattr(worker_supervisor, "service_log", log)
     monkeypatch.setattr(worker_supervisor.subprocess, "Popen", popen)
-    supervisor = WorkerSupervisor(logging_worker(tmp_path), "provider/model", "", state_dir=tmp_path / "state", state_key="key")
+    supervisor = WorkerSupervisor(OpenCodeAdapter(logging_worker(tmp_path), "provider/model", ""), state_dir=tmp_path / "state", state_key="key")
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     result = supervisor.run(workspace, "prompt", execution_id="execution-1")
     assert result.process_returncode == 0

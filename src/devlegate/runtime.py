@@ -166,6 +166,7 @@ from devlegate.git import (
 from devlegate.git import (
     merge_base as git_merge_base,
 )
+from devlegate.opencode_adapter import OpenCodeAdapter, PreparedBlackboard
 from devlegate.operational_log import service_log
 from devlegate.platform_support import HOSTED_RUNTIME_ERROR, hosted_runtime_supported
 from devlegate.project_context import (
@@ -260,7 +261,6 @@ from devlegate.worker_prompt import (
     write_worker_prompt_artifact,
 )
 from devlegate.worker_supervisor import (
-    PreparedBlackboard,
     WorkerAdmissionClosed,
     WorkerProcessIdentity,
     WorkerSupervisionError,
@@ -861,9 +861,9 @@ class ServiceEngine:
         self._lifecycle_force = False
         self._service_ready = False
         self._workers = WorkerSupervisor(
-            self.opencode_bin,
-            self.opencode_model,
-            self.opencode_agent,
+            OpenCodeAdapter(
+                self.opencode_bin, self.opencode_model, self.opencode_agent,
+            ),
             state_dir=self.state_dir,
             state_key=self._state_key,
             show_worker_output=show_worker_output,
@@ -5517,7 +5517,9 @@ class ServiceEngine:
                 )
             for attribute, value in queued_reset["fresh_configuration"].items():
                 setattr(self, attribute, value)
-                setattr(self._workers, attribute, value)
+            self._workers.adapter = OpenCodeAdapter(
+                self.opencode_bin, self.opencode_model, self.opencode_agent,
+            )
 
         if execution_id is None:
             execution_id = self._state.get("execution_id")

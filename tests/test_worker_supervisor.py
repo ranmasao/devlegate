@@ -18,6 +18,7 @@ from devlegate.execution_containment import (
     probe_containment,
 )
 from devlegate.execution_workspace import ExecutionWorkspace
+from devlegate.opencode_adapter import OpenCodeAdapter, worker_environment
 from devlegate.worker_egress import OpenCodeRunResult
 from devlegate.worker_supervisor import (
     WorkerAdmissionClosed,
@@ -26,7 +27,6 @@ from devlegate.worker_supervisor import (
     _capture_worker_identity,
     _run_opencode,
     _wait_process,
-    worker_environment,
 )
 
 
@@ -149,7 +149,7 @@ def test_supervisor_tracks_live_execution_ownership(tmp_path, monkeypatch):
         return OpenCodeRunResult(0)
 
     monkeypatch.setattr("devlegate.worker_supervisor._run_opencode", fake_run)
-    supervisor = WorkerSupervisor("opencode", "model", "")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "model", ""))
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     thread = threading.Thread(
         target=lambda: result.append(
@@ -182,7 +182,7 @@ def test_supervisor_uses_workspace_and_prompt_as_worker_boundary(tmp_path, monke
         return OpenCodeRunResult(0)
 
     monkeypatch.setattr("devlegate.worker_supervisor._run_opencode", fake_run)
-    supervisor = WorkerSupervisor("opencode", "model", "agent")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "model", "agent"))
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     result = supervisor.run(workspace, "prompt", execution_id="execution-1")
 
@@ -223,7 +223,7 @@ def test_drain_and_worker_launch_have_one_admission_linearization_point(
         return OpenCodeRunResult(0)
 
     monkeypatch.setattr("devlegate.worker_supervisor._run_opencode", fake_run)
-    supervisor = WorkerSupervisor("opencode", "model", "")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "model", ""))
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     owner = threading.Thread(
         target=supervisor.run,
@@ -286,7 +286,8 @@ def test_failed_allocation_does_not_infer_retirement_from_missing_callback(tmp_p
             raise ContainmentError("allocation already belongs to a process")
 
     supervisor = WorkerSupervisor(
-        "unused", "model", "", containment_provider=ForeignAllocation(),
+        OpenCodeAdapter("unused", "model", ""),
+        containment_provider=ForeignAllocation(),
     )
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     try:
@@ -339,7 +340,9 @@ def test_real_retirement_binds_launch_key_and_captured_process_birth(tmp_path):
          "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(60)",
          str(ready)], start_new_session=True,
     )
-    supervisor = WorkerSupervisor("unused", "model", "", containment_provider=provider)
+    supervisor = WorkerSupervisor(
+        OpenCodeAdapter("unused", "model", ""), containment_provider=provider,
+    )
     try:
         deadline = time.monotonic() + 5
         while not ready.exists() and time.monotonic() < deadline:
@@ -393,7 +396,9 @@ def test_absent_boundary_does_not_prove_live_captured_leader_retired(
             return launch
 
     provider = AbsentBoundary()
-    supervisor = WorkerSupervisor("unused", "model", "", containment_provider=provider)
+    supervisor = WorkerSupervisor(
+        OpenCodeAdapter("unused", "model", ""), containment_provider=provider,
+    )
     try:
         identity = _capture_worker_identity(process, uuid.uuid4().hex,
                                             launch["containment"])

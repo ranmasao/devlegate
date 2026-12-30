@@ -152,6 +152,10 @@ def test_repository_integration_is_excluded_but_product_templates_remain(
     (project / "src/devlegate/default_templates/generated_marker.txt").write_text(
         "GENERATED FILE. DO NOT EDIT DIRECTLY.\n"
     )
+    resources = project / "src/devlegate/opencode_tools"
+    resources.mkdir()
+    for path in (ROOT / "src/devlegate/opencode_tools").glob("*.ts"):
+        (resources / path.name).write_bytes(path.read_bytes())
     commit_all(project, "integration boundary")
     output = tmp_path / "output"
     assert build(project, "v6.0.0", output).returncode == 0
@@ -166,6 +170,12 @@ def test_repository_integration_is_excluded_but_product_templates_remain(
         "devlegate-6.0.0/src/devlegate/default_templates/generated_marker.txt"
         in names
     )
+    with tarfile.open(output / "devlegate-6.0.0-full-source.tar.gz") as archive:
+        for path in resources.iterdir():
+            member = archive.extractfile(
+                f"devlegate-6.0.0/src/devlegate/opencode_tools/{path.name}"
+            )
+            assert member is not None and member.read() == path.read_bytes()
 
 
 def test_unowned_manifest_target_fails_closed(tmp_path: Path) -> None:
