@@ -192,10 +192,6 @@ def cli_daemon(git_fixture, monkeypatch, request):
     if getattr(request, "param", True):
         engine._sync_control()
     engine.ensure_hosted_views()
-    retry_candidates = engine.retry_candidates_view
-    engine.published_retry_candidates_view = retry_candidates
-    drop_candidates = engine.drop_candidates_view
-    engine.published_drop_candidates_view = drop_candidates
     server = UnixIPCServer(engine, engine.ipc_socket_path)
     server.start()
     try:

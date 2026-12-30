@@ -317,7 +317,16 @@ def admit(owner, ticket_id):
             return response(previous)
     elif active(owner):
         raise ValueError("another ticket reset is in progress")
+    # Queue claim is not native RESET admission. Observe without excluding
+    # lifecycle ingress/writes, then compare this exact authority at the gate.
+    owner._require_fresh_reset_admission()
     head, _remote_head = owner._sync_control()
+    # Control synchronization can settle independently admitted observations and
+    # advance the native revision. Bind the plan after that owner work returns.
+    owner._require_fresh_reset_admission()
+    observed_state, observed_revision = owner._runtime_store.observe()
+    if observed_state != owner._state:
+        raise ValueError("reset runtime authority changed; restart required")
     control = _control(owner, head)
     if owner._status_runtime(owner.control_worktree):
         raise ValueError("reset blocked: control worktree is dirty")
@@ -411,7 +420,14 @@ def admit(owner, ticket_id):
     if cycle is not None and reopening and not reopening.includes(
         owner.control_worktree, cycle.admitted_control, runner=owner._git_runtime,
     ):
-        owner._prepare_reopened_ticket(ticket_id, head, reopening)
+        with owner._state_write_lock:
+            owner._require_fresh_reset_admission()
+            if owner._state != observed_state:
+                raise ValueError("reset runtime authority changed; select again")
+        owner._prepare_reopened_ticket(
+            ticket_id, head, reopening, reset_admission=True,
+        )
+        observed_state, observed_revision = owner._runtime_store.observe()
         cycle = owner._runtime_store.open_cycle(ticket_id)
         current = owner._bound_ticket_id() == ticket_id
     live_reports = [
@@ -425,7 +441,11 @@ def admit(owner, ticket_id):
     if ticket.state == "todo" and not live_reports and not current and cycle is None:
         manager = _manager(owner, ticket_id)
         if _namespace_absent(owner, manager):
-            owner.wake()
+            with owner._state_write_lock:
+                owner._require_fresh_reset_admission()
+                if owner._state != observed_state:
+                    raise ValueError("reset runtime authority changed; select again")
+                owner.wake()
             return {"accepted": True, "ticket_id": ticket_id,
                     "status": "already-fresh", "reason": None}
     binding = owner._resource_intent() if (
@@ -510,8 +530,10 @@ def admit(owner, ticket_id):
             owner._state.get("pending_execution_report"),
         )
         owner._require_checkpoint_authority(pending)
+    owner._require_fresh_reset_admission()
     persisted, revision = owner._runtime_store.observe()
-    if persisted != owner._state:
+    if (persisted != owner._state or persisted != observed_state
+            or revision != observed_revision):
         raise ValueError("reset runtime authority changed; restart required")
     intent = {
         "schema": SCHEMA, "operation_id": secrets.token_hex(16),
@@ -549,10 +571,14 @@ def admit(owner, ticket_id):
                 raise ValueError("reset worker launch-root identity differs")
             intent["worker_launch_id"] = worker.launch_id
             intent["admission_sha256"] = canonical_digest(_immutable(intent))
-    owner._save_state(
-        str(owner._state["phase"]), ticket_reset=intent,
-        expected_store_revision=revision,
-    )
+    with owner._state_write_lock:
+        owner._require_fresh_reset_admission()
+        if owner._state != observed_state:
+            raise ValueError("reset runtime authority changed; select again")
+        owner._save_state(
+            str(owner._state["phase"]), ticket_reset=intent,
+            expected_store_revision=revision,
+        )
     log_progress(intent, "admitted")
     return response(intent)
 
@@ -560,10 +586,9 @@ def admit(owner, ticket_id):
 def poll_worker(owner):
     """Run on the worker's owner thread, never on an IPC thread."""
     with owner._operator_command_lock:
-        command = owner._operator_command
-        if command is None or command.method != "reset":
+        command = owner._claim_waiting_operator_command(reset_only=True)
+        if command is None:
             return
-        owner._operator_command = None
     try:
         owner._admit_operator_command(command)
     except Exception:
@@ -571,6 +596,9 @@ def poll_worker(owner):
         # interrupt the worker whose owner happened to process it.
         if command.admission_error is None:
             raise
+    finally:
+        with owner._operator_command_lock:
+            owner._forget_operator_command(command)
 
 
 class ResetStop:

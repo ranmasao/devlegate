@@ -649,7 +649,7 @@ def test_sigkill_parent_and_retry_refuses_duplicate_worker(
         )
         stdout, stderr = second.communicate(timeout=10)
         assert second.returncode == 1, (stdout, stderr)
-        assert "service busy; mutable request was not admitted" in stderr
+        assert "expired before claim; request was not admitted" in stderr
         assert len(marker.read_text().splitlines()) == 1
     finally:
         if first.poll() is None:

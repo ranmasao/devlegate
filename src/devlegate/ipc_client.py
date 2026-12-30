@@ -11,6 +11,7 @@ from pathlib import Path
 
 from devlegate.ipc_protocol import (
     IPCProtocolError,
+    encode_frame,
     encode_request,
     parse_response,
     receive_frame,
@@ -28,17 +29,28 @@ class IPCClientError(Exception):
         application: bool = False,
         uncertain: bool = False,
         code: str | None = None,
+        request_id: str | None = None,
     ) -> None:
         super().__init__(message)
         self.application = application
         self.uncertain = uncertain
         self.code = code
+        self.request_id = request_id
 
 
-def _uncertain_message(method: str) -> str:
-    if method == "retry":
-        return "retry request outcome is uncertain; inspect status before retrying"
-    return f"{method} request outcome is uncertain; inspect status before retrying"
+def _uncertain_message(method: str, request_id: str) -> str:
+    if method in {"stop", "restart", "reset"}:
+        return (
+            f"{method} request outcome is uncertain; "
+            f"transport request id: {request_id}; "
+            "use `devlegate service status` with the same configuration for domain "
+            "evidence; the transport ID is not the canonical domain identity"
+        )
+    return (
+        f"{method} request outcome is uncertain; request id: {request_id}; "
+        f"inspect with `devlegate inspect service --request-id {request_id}` "
+        "before submitting another mutation"
+    )
 
 
 def request(
@@ -46,30 +58,37 @@ def request(
     method: str,
     payload: dict[str, object] | None = None,
     *,
-    timeout: float = 2.0,
+    timeout: float | None = None,
     mutable: bool = False,
     request_id: str | None = None,
 ) -> dict[str, object]:
-    """Issue one bounded request, replaying an ambiguous mutable delivery once."""
-    request_id = request_id or uuid.uuid4().hex
+    """Issue a bounded request, joining exact existing evidence after response loss."""
+    request_id = uuid.uuid4().hex if request_id is None else request_id
+    timeout = (7.0 if mutable else 2.0) if timeout is None else timeout
+    try:
+        encode_frame(encode_request(request_id, method, payload or {}))
+    except IPCProtocolError as error:
+        raise IPCClientError(
+            f"invalid local request: {error}", code=error.code, request_id=request_id,
+        ) from error
     attempts = 2 if mutable else 1
+    ambiguous = False
     for attempt in range(attempts):
         try:
             return _request_once(
-                socket_path,
-                method,
-                payload,
-                request_id=request_id,
-                timeout=timeout,
-                mutable=mutable,
+                socket_path, method, payload, request_id=request_id,
+                timeout=timeout, mutable=mutable, retransmission=bool(attempt),
             )
         except IPCClientError as error:
-            if mutable and attempt > 0 and not error.application:
+            if mutable and ambiguous:
                 raise IPCClientError(
-                    _uncertain_message(method),
-                    uncertain=True,
+                    _uncertain_message(method, request_id), uncertain=True,
+                    request_id=request_id, code="outcome_unknown",
                 ) from error
-            if not mutable or not error.uncertain or attempt + 1 == attempts:
+            error.request_id = request_id
+            ambiguous = error.uncertain
+            if (not mutable or error.application or not error.uncertain
+                    or attempt + 1 == attempts):
                 raise
 
 
@@ -81,6 +100,7 @@ def _request_once(
     request_id: str,
     timeout: float,
     mutable: bool,
+    retransmission: bool = False,
 ) -> dict[str, object]:
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     connection.settimeout(timeout)
@@ -91,14 +111,16 @@ def _request_once(
             connected = True
             stream = connection.makefile("rwb")
             try:
-                send_frame(stream, encode_request(request_id, method, payload or {}))
+                send_frame(stream, encode_request(
+                    request_id, method, payload or {}, retransmission=retransmission,
+                ))
                 payload = receive_frame(stream)
             finally:
                 stream.close()
         except (OSError, IPCProtocolError) as error:
             if mutable and connected:
                 raise IPCClientError(
-                    _uncertain_message(method),
+                    _uncertain_message(method, request_id),
                     uncertain=True,
                 ) from error
             raise IPCClientError(f"service IPC unavailable: {error}") from error
@@ -107,7 +129,7 @@ def _request_once(
     if payload is None:
         if mutable:
             raise IPCClientError(
-                _uncertain_message(method),
+                _uncertain_message(method, request_id),
                 uncertain=True,
             )
         raise IPCClientError("service IPC returned no response")
@@ -116,28 +138,33 @@ def _request_once(
     except IPCProtocolError as error:
         if mutable:
             raise IPCClientError(
-                _uncertain_message(method),
+                _uncertain_message(method, request_id),
                 uncertain=True,
             ) from error
         raise IPCClientError(f"service IPC protocol error: {error}") from error
     if response.request_id != request_id:
         if mutable:
             raise IPCClientError(
-                _uncertain_message(method),
+                _uncertain_message(method, request_id),
                 uncertain=True,
             )
         raise IPCClientError("service IPC response id does not match request")
     if not response.ok:
         error = response.error or {}
+        uncertain = error.get("code") in {"outcome_unknown", "ambiguous_effect"}
         raise IPCClientError(
-            f"service error: {error.get('message', 'unknown application error')}",
+            ((_uncertain_message(method, request_id)
+              + f"; service error: {error.get('message', 'unknown admission outcome')}")
+             if uncertain else
+             f"service error: {error.get('message', 'unknown application error')}"),
             application=True,
+            uncertain=uncertain,
             code=error.get("code") if isinstance(error.get("code"), str) else None,
         )
     if response.result is None:
         if mutable:
             raise IPCClientError(
-                _uncertain_message(method),
+                _uncertain_message(method, request_id),
                 uncertain=True,
             )
         raise IPCClientError("service IPC response has no result")
@@ -169,7 +196,9 @@ def _decode_candidates(
 
 
 def decode_retry_candidates(value: dict[str, object]) -> tuple[dict[str, str], ...]:
-    return _decode_candidates(value, "retry")
+    return _decode_candidates(value, "retry", {
+        "expected_execution", "expected_cycle", "expected_generation",
+    })
 
 
 def decode_drop_candidates(value: dict[str, object]) -> tuple[dict[str, str], ...]:

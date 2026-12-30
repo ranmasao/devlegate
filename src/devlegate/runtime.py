@@ -274,6 +274,36 @@ from devlegate.workflow_projection import (
 )
 
 
+class AdmissionOutcomeUnknown(DevlegateError):
+    """The owner may have committed authority or a domain effect."""
+
+    code = "outcome_unknown"
+
+    def __init__(
+        self, request_id: str, detail: str | None = None, *, method: str | None = None,
+    ) -> None:
+        recovery = (
+            f"transport request id: {request_id}; use `devlegate service status` "
+            "with the same configuration for canonical domain evidence "
+            if method in {"stop", "restart", "reset"} else
+            "inspect with "
+            f"`devlegate inspect service --request-id {request_id}` "
+        )
+        super().__init__(
+            "service admission outcome is unknown; " + recovery +
+            "before submitting another mutation"
+            + (f": {detail}" if detail else "")
+        )
+
+
+class AdmissionRejected(DevlegateError):
+    """A definite native-admission refusal with a machine-readable reason."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class WorkflowBlockedError(DevlegateError):
     """The repository cannot currently be interpreted safely for scheduling."""
 
@@ -596,6 +626,12 @@ class OperatorCommand:
     admission_result: dict[str, object] | None = None
     admission_error: DevlegateError | None = None
     cancelled: threading.Event = dataclasses.field(default_factory=threading.Event)
+    claim_deadline: float = 0.0
+    waiters: int = 0
+    claimed: bool = False
+    expected_retry: dict[str, str] | None = None
+    cleanup_cohort: list[dict[str, str]] | None = None
+    request_attachments: dict[str, int] = dataclasses.field(default_factory=dict)
 
 
 def _mutation_fingerprint(method: str, payload: dict[str, str]) -> str:
@@ -607,12 +643,14 @@ def _mutation_fingerprint(method: str, payload: dict[str, str]) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _retry_request_fingerprint(ticket_id: str, force: bool = False) -> str:
-    if not force:
-        return _mutation_fingerprint("retry", {"ticket_id": ticket_id})
-    return _mutation_fingerprint(
-        "retry", {"ticket_id": ticket_id, "force": "1" if force else "0"}
-    )
+def _retry_request_fingerprint(
+    ticket_id: str, force: bool = False,
+    expected: dict[str, str] | None = None,
+) -> str:
+    payload = {"ticket_id": ticket_id, **(expected or {})}
+    if force:
+        payload["force"] = "1"
+    return _mutation_fingerprint("retry", payload)
 
 
 def _drop_request_fingerprint(ticket_id: str, execution_id: str) -> str:
@@ -672,7 +710,9 @@ def _log_cleanup_decision(scope: str, decision: dict[str, object]) -> None:
     )
 
 
-OPERATOR_ADMISSION_TIMEOUT = 1.0
+OPERATOR_ADMISSION_TIMEOUT = 5.0
+OPERATOR_WAITING_CAPACITY = 8
+OPERATOR_WAITER_CAPACITY = 8
 OBSERVATION_WAIT_SECONDS = 1.75  # Leave time for the default 2s IPC response.
 
 
@@ -802,7 +842,9 @@ class ServiceEngine:
         self._state_write_active = threading.local()
         self._state_write_uncertain = False
         self._receipt_lock = threading.Lock()
-        self._operator_command: OperatorCommand | None = None
+        self._operator_waiting: list[OperatorCommand] = []
+        self._operator_requests: dict[str, OperatorCommand] = {}
+        self._operator_settled: dict[str, OperatorCommand] = {}
         self._operator_active = False
         self._operator_active_command: OperatorCommand | None = None
         self._scheduler_active = False
@@ -811,6 +853,8 @@ class ServiceEngine:
         self._service_shutdown = threading.Event()
         self._foreground_abort_requested = False
         self._lifecycle_lock = threading.RLock()
+        self._lifecycle_ingress = threading.Condition()
+        self._lifecycle_force_contenders = 0
         self._lifecycle_intent: str | None = None
         self._lifecycle_phase = "running"
         self._lifecycle_request_id: str | None = None
@@ -840,6 +884,7 @@ class ServiceEngine:
         self._published_reset: dict | None = None
         self._watchdog_view: tuple[str, WorkerActivity | None] | None = None
         self._published_retry_candidates: tuple[dict[str, str], ...] | None = None
+        self._published_bound_retry: tuple[str, dict[str, str]] | None = None
         self._automatic_drop_recovery_execution: str | None = None
         self._published_snapshot = ServiceSnapshot(
             lifecycle="initialized",
@@ -877,28 +922,91 @@ class ServiceEngine:
         """Accept one process-local lifecycle intent and close worker admission."""
         if intent not in {"stop", "restart"}:
             raise DevlegateError(f"unsupported lifecycle intent: {intent}")
-        with self._operator_command_lock:
+        from devlegate.ipc_protocol import mutation_retransmission
+
+        if mutation_retransmission.get():
             with self._lifecycle_lock:
-                if self._lifecycle_intent not in {None, intent}:
-                    raise DevlegateError(
-                        f"service {self._lifecycle_intent} is already accepted"
+                if self._lifecycle_request_id != request_id:
+                    raise AdmissionOutcomeUnknown(request_id, method=intent)
+        if force:
+            with self._lifecycle_ingress:
+                self._lifecycle_force_contenders += 1
+                self._lifecycle_ingress.notify_all()
+        try:
+            self._claim_lifecycle_intent(intent, request_id, force=force)
+            if force:
+                # Close ingress before waiting for admitted native settlement.
+                # A failed/uncertain write never grants supervisor permission.
+                with self._state_write_lock:
+                    with self._lifecycle_lock:
+                        escalate = (not self._lifecycle_force
+                                    and self._lifecycle_phase != "settling")
+                    if escalate:
+                        try:
+                            self._record_forced_lifecycle_abort()
+                        except (DevlegateError, OSError) as error:
+                            if self._state_write_uncertain:
+                                raise AdmissionOutcomeUnknown(
+                                    request_id, str(error), method=intent,
+                                ) from error
+                            raise
+                        with self._lifecycle_lock:
+                            self._lifecycle_force = True
+                        self._publish_force_permission()
+                        self.wake()
+            return self.lifecycle_status_payload()
+        finally:
+            if force:
+                with self._lifecycle_ingress:
+                    self._lifecycle_force_contenders -= 1
+                    self._lifecycle_ingress.notify_all()
+
+    def _claim_lifecycle_intent(
+        self, intent: str, request_id: str, *, force: bool,
+    ) -> None:
+        from devlegate.ipc_protocol import mutation_retransmission
+
+        deadline = time.monotonic() + OPERATOR_ADMISSION_TIMEOUT
+        while True:
+            with self._operator_command_lock, self._lifecycle_ingress:
+                defer = (not force and self._lifecycle_force_contenders
+                         and self._lifecycle_intent is None)
+                if not defer:
+                    with self._lifecycle_lock:
+                        if (mutation_retransmission.get()
+                                and self._lifecycle_request_id != request_id):
+                            raise AdmissionOutcomeUnknown(request_id, method=intent)
+                        if self._lifecycle_intent not in {None, intent}:
+                            raise AdmissionRejected("domain_conflict",
+                                f"service {self._lifecycle_intent} is already accepted",
+                            )
+                        if self._lifecycle_phase == "settling":
+                            if self._lifecycle_intent is None:
+                                raise AdmissionRejected("draining",
+                                    "service owner is already exiting",
+                                )
+                            return
+                        if self._lifecycle_intent is None:
+                            self._workers.begin_drain()
+                            self._lifecycle_intent = intent
+                            self._lifecycle_phase = "draining"
+                            self._lifecycle_request_id = request_id
+                            self.wake()
+                    self._reject_pending_operator_command_on_shutdown()
+                    self._lifecycle_ingress.notify_all()
+                    return
+            # Never wait while holding the ordinary coordinator gate. Only
+            # uncommitted graceful contenders defer to a registered force.
+            with self._lifecycle_ingress:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AdmissionRejected("lifecycle_priority",
+                        "forced lifecycle contender has priority; "
+                        "request was not admitted",
                     )
-                if self._lifecycle_phase == "settling":
-                    if self._lifecycle_intent is None:
-                        raise DevlegateError("service owner is already exiting")
-                    return self.lifecycle_status_payload()
-                if self._lifecycle_intent is None:
-                    self._workers.begin_drain()
-                    self._lifecycle_intent = intent
-                    self._lifecycle_phase = "draining"
-                    self._lifecycle_request_id = request_id
-                    self.wake()
-                if force and not self._lifecycle_force:
-                    self._record_forced_lifecycle_abort()
-                    self._lifecycle_force = True
-                    self._publish_force_permission()
-                    self.wake()
-                return self.lifecycle_status_payload()
+                if (self._lifecycle_force_contenders
+                        and self._lifecycle_intent is None):
+                    self._lifecycle_ingress.wait(remaining)
 
     def _publish_force_permission(self) -> None:
         stop_event = self._stop_event
@@ -997,7 +1105,7 @@ class ServiceEngine:
 
     def settle_lifecycle(self) -> dict[str, object]:
         """Freeze admission after owner work returns, before testing retirement."""
-        with self._lifecycle_lock:
+        with self._state_write_lock, self._lifecycle_lock:
             self._lifecycle_phase = "settling"
             return self.lifecycle_status_payload()
 
@@ -1173,6 +1281,16 @@ class ServiceEngine:
                 dict(candidate) for candidate in self._published_retry_candidates
             )
 
+    def published_retry_target_view(self, ticket_id: str) -> tuple[dict[str, str], ...]:
+        """Publish an explicit target binding without asserting retry eligibility."""
+        with self._snapshot_lock:
+            bound = self._published_bound_retry
+            if bound is None or bound[0] != ticket_id:
+                return ()
+            return ({"id": ticket_id, "title": ticket_id, "kind": "bound",
+                     "reason": "owner must freshly validate retry eligibility",
+                     **bound[1]},)
+
     def published_drop_candidates_view(self) -> tuple[dict[str, str], ...]:
         with self._snapshot_lock:
             return tuple(
@@ -1188,16 +1306,82 @@ class ServiceEngine:
         return self.published_drop_candidates_view()
 
     def submit_retry(
-        self, ticket_id: str, *, force: bool = False, request_id: str
+        self, ticket_id: str, *, force: bool = False, request_id: str,
+        expected: dict[str, str] | None = None,
     ) -> dict[str, object]:
         """Submit one retry intent and wait only for owner-side admission."""
+        if expected is None:
+            receipt = self._mutable_receipt(request_id)
+            if (receipt is not None and receipt.get("method") == "retry"
+                    and receipt.get("fingerprint") == _retry_request_fingerprint(
+                        ticket_id, force,
+                    )):
+                # Direct owner retry has no waiting interval. Its exact native
+                # no-start receipt remains readable without fresh queue binding.
+                return self._submit_operator_command(
+                    method="retry", ticket_id=ticket_id, request_id=request_id,
+                    fingerprint=_retry_request_fingerprint(ticket_id, force),
+                    force=force,
+                )
+        if expected is None and force:
+            with self._snapshot_lock:
+                bound = self._published_bound_retry
+            if bound is None or bound[0] != ticket_id:
+                raise DevlegateError("forced retry execution binding is unavailable")
+            expected = dict(bound[1])
+        if expected is None:
+            candidates = self.published_retry_candidates_view()
+            candidate = next((c for c in candidates if c["id"] == ticket_id), None)
+            if candidate is None:
+                raise DevlegateError(
+                    f"ticket {ticket_id} has no published retry binding; "
+                    "inspect retry candidates before retrying"
+                )
+            expected = {key: candidate[key] for key in (
+                "expected_execution", "expected_cycle", "expected_generation",
+            )}
+        expected = dict(expected)
         return self._submit_operator_command(
             method="retry",
             ticket_id=ticket_id,
             request_id=request_id,
-            fingerprint=_retry_request_fingerprint(ticket_id, force),
+            fingerprint=_retry_request_fingerprint(ticket_id, force, expected),
             force=force,
+            expected_retry=expected,
+            execution_id=expected["expected_execution"],
         )
+
+    def _retry_binding(
+        self, ticket_id: str, *, execution_id: str | None = None,
+    ) -> dict[str, str]:
+        """Owner observation only; eligibility is proved separately at admission."""
+        admission = (self._runtime_store.execution(execution_id)
+                     if execution_id is not None
+                     else self._runtime_store.open_cycle(ticket_id))
+        if admission is None:
+            raise DevlegateError(f"ticket {ticket_id} has no current execution cycle")
+        if admission.ticket_id != ticket_id:
+            raise AdmissionRejected("domain_conflict",
+                f"retry execution {admission.execution_id} belongs to "
+                f"{admission.ticket_id}, expected {ticket_id}",
+            )
+        resource = self._runtime_store.resource_for_execution(admission.execution_id)
+        return {
+            "expected_execution": admission.execution_id,
+            "expected_cycle": admission.cycle_id,
+            "expected_generation": resource.authorization.generation,
+        }
+
+    def _failed_retry_binding(self, ticket_id: str) -> dict[str, str]:
+        failures = self._state.get("failed_executions")
+        metadata = failures.get(ticket_id) if isinstance(failures, dict) else None
+        execution = metadata.get("execution_id") if isinstance(metadata, dict) else None
+        if not isinstance(execution, str) or not execution:
+            raise AdmissionRejected("domain_conflict",
+                f"failed retry binding for {ticket_id} is unknown; "
+                "inspect the execution",
+            )
+        return self._retry_binding(ticket_id, execution_id=execution)
 
     def submit_drop(
         self, ticket_id: str, execution_id: str, *, request_id: str
@@ -1430,6 +1614,40 @@ class ServiceEngine:
                 }
             return json.loads(json.dumps(cleanup))
 
+    def inspect_request(self, request_id: str) -> dict[str, object]:
+        """Read committed admission separately from process-local coordination."""
+        receipt = self._runtime_store.observe_request_receipt(request_id)
+        progress: dict[str, object] = {"state": "unavailable"}
+        # Observation must never wait behind ordinary validation or Git effects.
+        if self._operator_command_lock.acquire(blocking=False):
+            try:
+                progress = {"state": "not_observed"}
+                command = (self._operator_requests.get(request_id)
+                           or self._operator_settled.get(request_id))
+                if command is not None:
+                    progress = {
+                        "state": "claimed" if command.claimed else "queued",
+                        "method": command.method, "ticket_id": command.ticket_id,
+                        "execution_id": command.execution_id,
+                        "canonical_request_id": command.request_id,
+                        "waiters": command.waiters,
+                    }
+                    if command.admission_result is not None:
+                        progress["state"] = "admitted"
+                    elif command.admission_error is not None:
+                        progress["state"] = "settled_with_error"
+                        progress["reason"] = getattr(
+                            command.admission_error, "code", "domain_conflict",
+                        )
+            finally:
+                self._operator_command_lock.release()
+        return {
+            "schema": "devlegate.inspect-request.v1", "object_type": "service",
+            "request_id": request_id, "receipt": receipt,
+            "live_progress": progress, "samples_atomic": False,
+            "informational": True, "mutation_authorized": False,
+        }
+
     def _submit_operator_command(
         self,
         *,
@@ -1441,23 +1659,12 @@ class ServiceEngine:
         execution_id: str | None = None,
         force: bool = False,
         plan_digest: str | None = None,
+        expected_retry: dict[str, str] | None = None,
     ) -> dict[str, object]:
+        from devlegate.ipc_protocol import mutation_retransmission
+
         new_command = False
         with self._operator_command_lock:
-            if self._state_write_uncertain:
-                raise DevlegateError(
-                    "runtime state write outcome uncertain; restart required"
-                )
-            if self._service_shutdown.is_set() or (
-                self._stop_event is not None and self._stop_event.is_set()
-            ):
-                raise DevlegateError(
-                    "service is shutting down; runtime command was not admitted"
-                )
-            if self._lifecycle_drain_pending():
-                raise DevlegateError(
-                    "service is draining; runtime command was not admitted"
-                )
             receipt = self._mutable_receipt(request_id)
             if receipt is not None:
                 if (
@@ -1465,7 +1672,7 @@ class ServiceEngine:
                     or receipt.get("fingerprint") != fingerprint
                     or receipt.get("accepted") is not True
                 ):
-                    raise DevlegateError(
+                    raise AdmissionRejected("request_id_collision",
                         f"request id collision: {method} request semantics differ"
                     )
                 if method == "cleanup-workspaces" and isinstance(
@@ -1484,33 +1691,35 @@ class ServiceEngine:
                         onto,
                         execution_id,
                     )
-            existing = self._operator_command or self._operator_active_command
-            if method == "reset" and self._operator_command is None and (
-                existing is not None and existing.method != "reset"
-                and self.service_snapshot().worker_running
-            ):
-                # A worker launched by retry/recovery still polls its owner for
-                # reset admission. Preserve that operator command's ownership
-                # while allowing the cancellation request into the owner queue.
-                existing = None
+            self._expire_operator_commands()
+            existing = (self._operator_requests.get(request_id)
+                        or self._operator_settled.get(request_id))
+            if mutation_retransmission.get() and existing is None:
+                raise AdmissionOutcomeUnknown(request_id, method=method)
+            if existing is None and method == "reset":
+                existing = next((entry for entry in self._operator_requests.values()
+                                 if entry.method == "reset"
+                                 and entry.fingerprint == fingerprint), None)
             if existing is not None:
-                if existing.request_id == request_id or (
-                    method == existing.method == "reset"
-                    and fingerprint == existing.fingerprint
-                ):
-                    if existing.method != method or existing.fingerprint != fingerprint:
-                        raise DevlegateError(
-                            f"request id collision: {method} request semantics differ"
-                        )
-                    command = existing
-                else:
-                    raise DevlegateError(
-                        "service busy; mutable request was not admitted"
+                if existing.method != method or existing.fingerprint != fingerprint:
+                    raise AdmissionRejected("request_id_collision",
+                        f"request id collision: {method} request semantics differ"
                     )
+                command = existing
             else:
-                if self._scheduler_active and method != "reset":
-                    raise DevlegateError(
-                        "service busy; mutable request was not admitted"
+                if self._state_write_uncertain:
+                    raise AdmissionOutcomeUnknown(
+                        request_id,
+                        "runtime state write outcome uncertain; restart required",
+                        method=method,
+                    )
+                if self._operator_admission_closed():
+                    raise AdmissionRejected("draining",
+                        "service is draining; runtime command was not admitted",
+                    )
+                if len(self._operator_waiting) >= OPERATOR_WAITING_CAPACITY:
+                    raise AdmissionRejected("queue_full",
+                        "owner admission queue full; request was not admitted"
                     )
                 command = OperatorCommand(
                     request_id=request_id,
@@ -1521,37 +1730,87 @@ class ServiceEngine:
                     execution_id=execution_id,
                     force=force,
                     plan_digest=plan_digest,
+                    expected_retry=(dict(expected_retry) if expected_retry else None),
+                    claim_deadline=time.monotonic() + OPERATOR_ADMISSION_TIMEOUT,
                 )
-                self._operator_command = command
+                self._operator_waiting.append(command)
+                self._operator_requests[request_id] = command
                 new_command = True
+            if (command.waiters >= OPERATOR_WAITER_CAPACITY
+                    or (request_id not in command.request_attachments
+                        and len(command.request_attachments)
+                        >= OPERATOR_WAITER_CAPACITY)):
+                raise AdmissionRejected("waiter_limit",
+                    "owner admission waiter limit reached; request was not attached"
+                )
+            command.waiters += 1
+            command.request_attachments[request_id] = (
+                command.request_attachments.get(request_id, 0) + 1
+            )
+            if request_id != command.request_id:
+                self._operator_requests[request_id] = command
         if new_command:
             self.wake()
-        if command.admission_event.is_set():
-            return self._admission_result(command)
-        if not command.admission_event.wait(OPERATOR_ADMISSION_TIMEOUT):
+        try:
+            command.admission_event.wait(
+                max(0, command.claim_deadline - time.monotonic()),
+            )
             with self._operator_command_lock:
-                if self._operator_command is command:
-                    self._operator_command = None
-                    command.cancelled.set()
-                    command.admission_error = DevlegateError(
-                        "service admission coordination timed out; "
-                        "request was not admitted"
+                self._expire_operator_commands()
+                if command.admission_event.is_set():
+                    return self._admission_result(command)
+                receipt = self._mutable_receipt(command.request_id)
+                if (not self._state_write_uncertain and receipt is not None
+                        and receipt.get("fingerprint") == command.fingerprint
+                        and receipt.get("accepted") is True
+                        and command.method not in {"cleanup-workspaces", "reset"}):
+                    return self._operator_ack(
+                        command.method, command.ticket_id, command.onto,
+                        command.execution_id,
                     )
-                    command.admission_event.set()
-                    return self._admission_result(command)
-                if (
-                    command.admission_event.is_set()
-                    or command.admission_result is not None
-                ):
-                    return self._admission_result(command)
-                # The owner may have released the lock after committing, but
-                # not yet published its completion or error.
-                raise DevlegateError(
-                    "service admission outcome is unknown; "
-                    + (f"repeat devlegate reset {ticket_id}" if method == "reset"
-                       else "retry with the same request id")
+                raise AdmissionOutcomeUnknown(command.request_id, method=command.method)
+        finally:
+            with self._operator_command_lock:
+                command.waiters -= 1
+                count = command.request_attachments[request_id] - 1
+                # Detached RESET aliases still identify this exact intent until
+                # settlement. Bound distinct associations as well as waiters;
+                # cycling disconnected aliases must not grow an active intent.
+                command.request_attachments[request_id] = count
+                self._forget_operator_command(command)
+
+    def _forget_operator_command(self, command: OperatorCommand) -> None:
+        if (not command.waiters and command.admission_event.is_set()
+                and command is not self._operator_active_command):
+            identities = command.request_attachments.keys() | {command.request_id}
+            for request_id in identities:
+                self._operator_requests.pop(request_id, None)
+                self._retain_operator_result(request_id, command)
+
+    def _retain_operator_result(
+        self, request_id: str, command: OperatorCommand,
+    ) -> None:
+        self._operator_settled[request_id] = command
+        while len(self._operator_settled) > (
+            OPERATOR_WAITING_CAPACITY * OPERATOR_WAITER_CAPACITY
+        ):
+            del self._operator_settled[next(iter(self._operator_settled))]
+
+    def _expire_operator_commands(self) -> None:
+        """Called under the same gate as claim; expiry cannot cancel a claim."""
+        now = time.monotonic()
+        for command in tuple(self._operator_waiting):
+            cancelled = command.cancelled.is_set()
+            if now >= command.claim_deadline or cancelled:
+                self._operator_waiting.remove(command)
+                command.cancelled.set()
+                reason = "cancelled" if cancelled else "expired"
+                command.admission_error = AdmissionRejected(
+                    f"{reason}_before_claim",
+                    f"owner admission {reason} before claim; request was not admitted",
                 )
-        return self._admission_result(command)
+                command.admission_event.set()
+                self._forget_operator_command(command)
 
     def _validate_retry_admission(self, ticket_id: str, force: bool = False) -> None:
         """Validate retry admission on the owner thread."""
@@ -2136,8 +2395,12 @@ class ServiceEngine:
                 raise DevlegateError("workspace cleanup limit is invalid") from error
             if limit < 1:
                 raise DevlegateError("workspace cleanup limit must be positive")
+            command.cleanup_cohort = self._stage_workspace_cleanup_cohort(
+                command, limit,
+            )
             return
         if command.method == "retry":
+            self._require_retry_binding(command)
             self._recover_no_start()
             eligibility = self._runtime_store.no_start_eligibility(self._state)
             if not command.force and eligibility.worker is not None:
@@ -2339,10 +2602,30 @@ class ServiceEngine:
                 raise DevlegateError("invalid workspace cleanup cohort")
             return dict(receipt)
 
+    def _require_retry_binding(self, command: OperatorCommand) -> None:
+        if command.expected_retry is not None:
+            try:
+                observed = self._retry_binding(command.ticket_id)
+            except (DevlegateError, RuntimeStoreError) as error:
+                raise AdmissionRejected("domain_conflict",
+                    f"retry binding unavailable for {command.ticket_id}; "
+                    f"expected {command.expected_retry}, "
+                    f"observed unavailable ({error}); "
+                    "inspect retry candidates and select again",
+                ) from error
+            if observed != command.expected_retry:
+                raise AdmissionRejected("domain_conflict",
+                    f"retry binding changed for {command.ticket_id}; "
+                    f"expected {command.expected_retry}, observed {observed}; "
+                    "inspect retry candidates and select again"
+                )
+
     def _record_operator_admission(self, command: OperatorCommand) -> None:
         if command.method == "drop":
             self._drop_owned(command.ticket_id, command.execution_id)
-        with self._receipt_lock:
+        # Publish immutable replacement maps only after native settlement.
+        # Receipt readers must not wait behind Git or the writer transaction.
+        with self._state_write_lock:
             receipts = self._state.get("mutable_receipts", {})
             if not isinstance(receipts, dict):
                 raise DevlegateError("invalid mutable request receipt state")
@@ -2361,34 +2644,9 @@ class ServiceEngine:
                     command.no_start_dispatch,
                 )
             if command.method == "cleanup-workspaces":
-                if command.onto is None:
-                    raise DevlegateError("workspace cleanup limit is missing")
-                previous = receipts.get(command.request_id)
-                if isinstance(previous, dict) and isinstance(
-                    previous.get("cohort"), list
-                ):
-                    if any("control_head" not in item for item in previous["cohort"]):
-                        raise DevlegateError(
-                            "retained cleanup cohort has no control admission identity"
-                        )
-                    receipt["cohort"] = previous["cohort"]
-                else:
-                    head = self._resolve_commit_runtime(self.control_worktree, "HEAD")
-                    if head is None:
-                        raise DevlegateError("workspace cleanup control is unavailable")
-                    receipt["cohort"] = [
-                        {**target, "control_head": head}
-                        for target in self._workspace_cleanup_cohort(int(command.onto))
-                    ]
-                    for target in receipt["cohort"]:
-                        subjects = self._runtime_store.live_resources_for_ticket(
-                            target["ticket_id"],
-                        )
-                        current = [s for s in subjects if self._runtime_store.custody(
-                            s.authorization.generation,
-                        )[0] in {"current", "retiring"}]
-                        if len(current) == 1:
-                            target["generation"] = current[0].authorization.generation
+                if command.cleanup_cohort is None:
+                    raise DevlegateError("workspace cleanup cohort was not validated")
+                receipt["cohort"] = command.cleanup_cohort
             if command.method == "retry" and command.force:
                 self._force_retry_transition(
                     command.ticket_id, command.request_id, receipt, updated
@@ -2439,6 +2697,35 @@ class ServiceEngine:
                 **({"transfer_progress": transfer_progress} if transfer_progress
                    else {}),
             )
+
+    def _stage_workspace_cleanup_cohort(
+        self, command: OperatorCommand, limit: int,
+    ) -> list[dict[str, str]]:
+        previous = self._mutable_receipt(command.request_id)
+        if previous is not None and isinstance(previous.get("cohort"), list):
+            if any("control_head" not in item for item in previous["cohort"]):
+                raise DevlegateError(
+                    "retained cleanup cohort has no control admission identity",
+                )
+            return [dict(target) for target in previous["cohort"]]
+        head = self._resolve_commit_runtime(self.control_worktree, "HEAD")
+        if head is None:
+            raise DevlegateError("workspace cleanup control is unavailable")
+        cohort = [
+            {**target, "control_head": head}
+            for target in self._workspace_cleanup_cohort(limit)
+        ]
+        for target in cohort:
+            subjects = self._runtime_store.live_resources_for_ticket(
+                target["ticket_id"],
+            )
+            current = [subject for subject in subjects
+                       if self._runtime_store.custody(
+                           subject.authorization.generation,
+                       )[0] in {"current", "retiring"}]
+            if len(current) == 1:
+                target["generation"] = current[0].authorization.generation
+        return cohort
 
     def _workspace_cleanup_cohort(
         self, limit: int, *, rotate: bool = True
@@ -2610,105 +2897,148 @@ class ServiceEngine:
         try:
             with self._operator_command_lock:
                 if command.cancelled.is_set():
-                    raise DevlegateError(
-                        "service busy; mutable request was not admitted"
+                    raise AdmissionRejected("cancelled_before_claim",
+                        "request cancelled before claim; request was not admitted"
                     )
-                if self._lifecycle_drain_pending():
-                    raise DevlegateError(
+                if self._operator_admission_closed():
+                    raise AdmissionRejected("draining",
                         "service is draining; runtime command was not admitted"
                     )
-                if command.method == "reset":
-                    from devlegate.ticket_reset import admit
-
-                    try:
-                        command.admission_result = admit(self, command.ticket_id)
-                    except (ValueError, RuntimeError, OSError,
-                            ExecutionWorkspaceError) as error:
-                        raise DevlegateError(str(error)) from error
-                    return
+            if command.method != "reset":
                 self._validate_operator_admission(command)
-                if command.cancelled.is_set():
-                    raise DevlegateError(
-                        "service busy; mutable request was not admitted"
+            else:
+                from devlegate.ticket_reset import admit
+
+                try:
+                    command.admission_result = admit(self, command.ticket_id)
+                except (ValueError, RuntimeError, OSError,
+                        ExecutionWorkspaceError) as error:
+                    raise DevlegateError(str(error)) from error
+                return
+            # Preserve native effect/settlement serialization with force writes.
+            # Expensive observation above never holds the coordinator gate.
+            with self._state_write_lock:
+                if self._operator_admission_closed():
+                    raise AdmissionRejected("draining",
+                        "service is draining; runtime command was not admitted"
                     )
+                if command.method == "retry":
+                    self._require_retry_binding(command)
                 recording = True
                 self._record_operator_admission(command)
-                if command.method == "cleanup-workspaces":
-                    assert command.onto is not None
-                    result = self.cleanup_workspaces(
-                        apply=command.force,
-                        limit=int(command.onto),
-                        targets=(self._mutable_receipt(command.request_id) or {}).get(
-                            "cohort"
-                        ),
-                        completed_only=True,
-                    )
-                    command.admission_result = result
-                    self._state["workspace_cleanup"] = {
-                        "status": "applied",
-                        "limit": int(command.onto),
-                        "decisions": result.get("decisions", []),
-                    }
-                    with self._receipt_lock:
-                        receipts = self._state.get("mutable_receipts", {})
-                        if not isinstance(receipts, dict):
-                            raise DevlegateError(
-                                "invalid mutable request receipt state"
-                            )
-                        receipt = receipts.get(command.request_id)
-                        if not isinstance(receipt, dict):
-                            raise DevlegateError(
-                                "workspace cleanup admission receipt is missing"
-                            )
-                        updated = dict(receipts)
-                        updated[command.request_id] = {**receipt, "result": result}
-                    self._save_state(
-                        str(self._state["phase"]), mutable_receipts=updated,
-                        workspace_cleanup=self._state["workspace_cleanup"],
-                    )
-                    return
-                command.admission_result = self._operator_ack(
-                    command.method,
-                    command.ticket_id,
-                    command.onto,
-                    getattr(command, "execution_id", None),
+            if command.method == "cleanup-workspaces":
+                assert command.onto is not None
+                result = self.cleanup_workspaces(
+                    apply=command.force,
+                    limit=int(command.onto),
+                    targets=(self._mutable_receipt(command.request_id) or {}).get(
+                        "cohort"
+                    ),
+                    completed_only=True,
                 )
+                command.admission_result = result
+                self._state["workspace_cleanup"] = {
+                    "status": "applied",
+                    "limit": int(command.onto),
+                    "decisions": result.get("decisions", []),
+                }
+                with self._receipt_lock:
+                    receipts = self._state.get("mutable_receipts", {})
+                    if not isinstance(receipts, dict):
+                        raise DevlegateError("invalid mutable request receipt state")
+                    receipt = receipts.get(command.request_id)
+                    if not isinstance(receipt, dict):
+                        raise DevlegateError(
+                            "workspace cleanup admission receipt is missing",
+                        )
+                    updated = dict(receipts)
+                    updated[command.request_id] = {**receipt, "result": result}
+                self._save_state(
+                    str(self._state["phase"]), mutable_receipts=updated,
+                    workspace_cleanup=self._state["workspace_cleanup"],
+                )
+                return
+            command.admission_result = self._operator_ack(
+                command.method, command.ticket_id, command.onto,
+                getattr(command, "execution_id", None),
+            )
         except DevlegateError as error:
-            if not recording:
+            if isinstance(error, AdmissionRejected) and not self._state_write_uncertain:
+                # Native admission gates can still refuse after observation has
+                # entered a domain operation, before its fresh authority exists.
                 command.admission_error = error
                 raise
-            command.admission_error = DevlegateError(
-                "service admission outcome is unknown; retry with the same request id: "
-                f"{error}"
+            if not recording:
+                if self._state_write_uncertain:
+                    command.admission_error = AdmissionOutcomeUnknown(
+                        command.request_id, str(error), method=command.method,
+                    )
+                elif isinstance(error, AdmissionOutcomeUnknown):
+                    command.admission_error = error
+                    raise
+                else:
+                    command.admission_error = AdmissionRejected(
+                        "domain_conflict", str(error),
+                    )
+                raise command.admission_error from error
+            command.admission_error = AdmissionOutcomeUnknown(
+                command.request_id, str(error), method=command.method,
             )
+            self._state_write_uncertain = True
             raise command.admission_error from error
         except (GitObservationError, GitAncestryError) as error:
-            command.admission_error = DevlegateError(
-                "service admission outcome is unknown; retry with the same request id"
-                if recording else "service busy; mutable request was not admitted"
+            if recording:
+                self._state_write_uncertain = True
+            command.admission_error = (
+                AdmissionOutcomeUnknown(
+                    command.request_id, str(error), method=command.method,
+                )
+                if recording else AdmissionRejected("domain_conflict",
+                    f"admission evidence unavailable: {error}; "
+                    "request was not admitted",
+                )
             )
             raise command.admission_error from error
         except Exception:
-            command.admission_error = DevlegateError(
-                "service admission outcome is unknown; retry with the same request id"
+            if recording:
+                self._state_write_uncertain = True
+            command.admission_error = AdmissionOutcomeUnknown(
+                command.request_id, method=command.method,
             )
             raise
         finally:
+            if command.admission_result is None and command.admission_error is None:
+                command.admission_error = AdmissionOutcomeUnknown(
+                    command.request_id, method=command.method,
+                )
             command.admission_event.set()
 
     def _take_operator_command(self) -> OperatorCommand | None:
         with self._operator_command_lock:
-            if (
-                self._operator_command is None
-                or self._operator_active
-                or self._scheduler_active
-            ):
+            if self._operator_active or self._scheduler_active:
                 return None
-            command = self._operator_command
-            self._operator_command = None
+            command = self._claim_waiting_operator_command()
+            if command is None:
+                return None
             self._operator_active = True
             self._operator_active_command = command
             return command
+
+    def _claim_waiting_operator_command(
+        self, *, reset_only: bool = False,
+    ) -> OperatorCommand | None:
+        """Owner-only selection under the short coordinator gate."""
+        self._expire_operator_commands()
+        if self._operator_admission_closed():
+            self._reject_pending_operator_command_on_shutdown()
+            return None
+        reset = next((c for c in self._operator_waiting if c.method == "reset"), None)
+        command = reset or (self._operator_waiting[0]
+                            if self._operator_waiting and not reset_only else None)
+        if command is not None:
+            self._operator_waiting.remove(command)
+            command.claimed = True
+        return command
 
     def _claim_owner_work(
         self, allow_operator: bool
@@ -2716,9 +3046,8 @@ class ServiceEngine:
         with self._operator_command_lock:
             if self._operator_active or self._scheduler_active:
                 return None, False
-            if allow_operator and self._operator_command is not None:
-                command = self._operator_command
-                self._operator_command = None
+            command = self._claim_waiting_operator_command() if allow_operator else None
+            if command is not None:
                 self._operator_active = True
                 self._operator_active_command = command
                 return command, False
@@ -2727,8 +3056,11 @@ class ServiceEngine:
 
     def _release_operator_command(self) -> None:
         with self._operator_command_lock:
+            command = self._operator_active_command
             self._operator_active = False
             self._operator_active_command = None
+            if command is not None:
+                self._forget_operator_command(command)
 
     def _release_scheduler_iteration(self) -> None:
         with self._operator_command_lock:
@@ -2736,17 +3068,34 @@ class ServiceEngine:
 
     def _reject_pending_operator_command_on_shutdown(self) -> None:
         with self._operator_command_lock:
-            command = self._operator_command
-            self._operator_command = None
-            if command is not None:
-                command.admission_error = DevlegateError(
+            commands = tuple(self._operator_waiting)
+            self._operator_waiting.clear()
+            for command in commands:
+                command.admission_error = AdmissionRejected("draining",
                     "service is shutting down; runtime command was not admitted"
                 )
                 command.admission_event.set()
+                self._forget_operator_command(command)
 
     def _operator_command_pending(self) -> bool:
         with self._operator_command_lock:
-            return self._operator_command is not None
+            self._expire_operator_commands()
+            return bool(self._operator_waiting)
+
+    def _operator_admission_closed(self) -> bool:
+        return (self._service_shutdown.is_set()
+                or self._stop_before_admission())
+
+    def _require_fresh_reset_admission(self) -> None:
+        """Check only fresh effects; committed RESET settlement stays replayable."""
+        if self._state_write_uncertain:
+            raise DevlegateError(
+                "reset runtime write outcome uncertain; restart required",
+            )
+        if self._operator_admission_closed():
+            raise AdmissionRejected(
+                "draining", "service is draining; reset was not admitted",
+            )
 
     def service_snapshot(self) -> ServiceSnapshot:
         """Return the latest published snapshot without performing observation I/O."""
@@ -2832,7 +3181,13 @@ class ServiceEngine:
         """Publish owner progress without acquiring guarded workflow evidence."""
         self._publish_service_snapshot()
         live_execution = self.live_execution_evidence()
+        ticket = self._bound_ticket_id()
+        try:
+            bound_retry = (ticket, self._retry_binding(ticket)) if ticket else None
+        except (RuntimeStoreError, DevlegateError):
+            bound_retry = None
         with self._snapshot_lock:
+            self._published_bound_retry = bound_retry
             self._published_live_execution = live_execution
             reset = self._state.get("ticket_reset")
             if isinstance(reset, dict):
@@ -3057,7 +3412,9 @@ class ServiceEngine:
 
     def _stop_before_admission(self) -> bool:
         """Return whether a new mutable operation must not be committed."""
-        return self._stop_requested() or self._lifecycle_drain_pending()
+        with self._lifecycle_ingress, self._lifecycle_lock:
+            return (self._stop_requested() or self._lifecycle_intent is not None
+                    or bool(self._lifecycle_force_contenders))
 
     def _committed_workflow(self, head: str) -> WorkflowProjection:
         from . import workflow_index
@@ -4517,13 +4874,15 @@ class ServiceEngine:
                     )
             candidates = tuple(
                 {"id": failure.ticket_id, "title": failure.title,
-                 "reason": failure.reason, "kind": "failed"}
+                 "reason": failure.reason, "kind": "failed",
+                 **self._failed_retry_binding(failure.ticket_id)}
                 for failure in failures if failure.retryable
             )
             if execution_plan.reason == NO_START_HOLD:
                 candidates += ({"id": execution_plan.ticket_id,
-                                "title": execution_plan.ticket_title,
-                                "reason": execution_plan.reason, "kind": "no-start"},)
+                                 "title": execution_plan.ticket_title,
+                                 "reason": execution_plan.reason, "kind": "no-start",
+                                 **self._retry_binding(execution_plan.ticket_id)},)
         with self._snapshot_lock:
             self._published_retry_candidates = candidates
         self._publish_service_snapshot(
@@ -5422,7 +5781,7 @@ class ServiceEngine:
             def persist(idle: float) -> bool:
                 if (
                     self._stop_before_admission()
-                    or self._operator_command is not None
+                    or self._operator_command_pending()
                     or self._state_write_uncertain
                     or self._owned_execution_id != execution_id
                     or not self._workers.owns(execution_id)
@@ -5443,7 +5802,7 @@ class ServiceEngine:
                     self._watchdog_view = (execution_id, None)
                 return True
 
-            with self._operator_command_lock, self._lifecycle_lock:
+            with self._state_write_lock:
                 return activity.classify(snapshot[1], policy.recovery, persist)
 
         retry_fresh_launch = False
@@ -5453,17 +5812,17 @@ class ServiceEngine:
                 raise WorkspacePreparationBlockedError(eligibility.reason)
             launch_id = (eligibility.grant.launch_id if eligibility.grant is not None
                          else secrets.token_hex(16))
-            with self._operator_command_lock, self._lifecycle_lock:
+            self._require_execution_generation(clean=not workspace.dirty)
+            binding = self._execution_generation_binding()
+            worker_admission = binding.prepare_worker_admission(
+                workspace.head, launch_id, self._workers.launch_evidence(launch_id),
+            )
+            with self._state_write_lock:
                 # Native authority and launch state commit together before spawn.
                 # After this gate the supervisor owns drain-before-spawn closure;
                 # an uncertain commit must remain ADMITTED on reopen.
                 if self._stop_before_admission():
                     return 0
-                self._require_execution_generation(clean=not workspace.dirty)
-                binding = self._execution_generation_binding()
-                worker_admission = binding.prepare_worker_admission(
-                    workspace.head, launch_id, self._workers.launch_evidence(launch_id),
-                )
                 self._save_state(
                     "agent_running",
                     worker_admission=worker_admission,
@@ -6930,6 +7289,7 @@ class ServiceEngine:
 
     def _prepare_reopened_ticket(
         self, ticket_id: str, head: str, reopening: Reopening,
+        *, reset_admission: bool = False,
     ) -> None:
         """Settle retained prior integration resources before a fresh admission."""
         self._assert_repository_owner()
@@ -6997,9 +7357,12 @@ class ServiceEngine:
                 cycle.cycle_id
             ):
                 raise WorkflowBlockedError("previous integration cycle differs")
-            self._save_state(
-                "idle", close_cycles=(settled_report.execution_id,),
-            )
+            with self._state_write_lock:
+                if reset_admission:
+                    self._require_fresh_reset_admission()
+                self._save_state(
+                    "idle", close_cycles=(settled_report.execution_id,),
+                )
         if retained:
             report = self._accepted_execution_report(
                 ticket_id, evidence_head=integration, historical=True,
@@ -7007,9 +7370,14 @@ class ServiceEngine:
                               if isinstance(retirement, dict)
                               and retirement.get("branch") == manager.branch else None),
             )
-            self._retire_integrated_workspace(
-                ticket_id, report, integration, reopening=reopening,
-            )
+            with self._state_write_lock:
+                if reset_admission:
+                    self._require_fresh_reset_admission()
+                self._retire_integrated_workspace(
+                    ticket_id, report, integration, reopening=reopening,
+                    before_fresh_effect=(self._require_fresh_reset_admission
+                                         if reset_admission else None),
+                )
         self._ticket_store(head=head, require_clean=True)
         fields = {}
         if isinstance(failure, dict) and historical(failure.get("control_head")):
@@ -7026,7 +7394,10 @@ class ServiceEngine:
         if resolved:
             fields["reconciliation"] = None
         if fields:
-            self._save_state("idle", clear_execution=old_execution, **fields)
+            with self._state_write_lock:
+                if reset_admission:
+                    self._require_fresh_reset_admission()
+                self._save_state("idle", clear_execution=old_execution, **fields)
 
     def _published_report(
         self, execution_id: str,
@@ -8339,6 +8710,7 @@ class ServiceEngine:
     def _retire_integrated_workspace(
         self, ticket_id: str, report: ExecutionReport, integration_head: str, *,
         reopening: Reopening | None = None,
+        before_fresh_effect: Callable[[], None] | None = None,
     ) -> bool:
         """Retire only the checkout proven by the accepted-to-done commit."""
         if report.resource_generation is None:
@@ -8390,6 +8762,7 @@ class ServiceEngine:
                 )
             return self._retire_done_candidates(
                 report, integration_head, reopening=reopening,
+                before_fresh_effect=before_fresh_effect,
             )
         if registration is None:
             if manager.path.exists() or any(
@@ -8400,10 +8773,12 @@ class ServiceEngine:
                 )
             retained = self._retire_done_candidates(
                 report, integration_head, reopening=reopening,
+                before_fresh_effect=before_fresh_effect,
             )
             self._retire_execution_refs(
                 report.execution_branch, report.workspace_head, report=report,
                 reopening=reopening,
+                before_fresh_effect=before_fresh_effect,
             )
             return retained
         workspace = manager._validate_existing(registration, report.workspace_head)
@@ -8413,17 +8788,28 @@ class ServiceEngine:
         self._revalidate_cleanup_retirement(
             report, manager, registration, reopening=reopening,
         )
-        manager.retire(workspace, report.workspace_head)
+        if before_fresh_effect is None:
+            manager.retire(workspace, report.workspace_head)
+        else:
+            manager.retire(
+                workspace, report.workspace_head,
+                before_remove=lambda: (before_fresh_effect()
+                    if binding.custody()[0] == "current" else None),
+            )
         retained = self._retire_done_candidates(
             report, integration_head, reopening=reopening,
+            before_fresh_effect=before_fresh_effect,
         )
         self._retire_execution_refs(
             report.execution_branch, report.workspace_head, report=report,
             reopening=reopening,
+            before_fresh_effect=before_fresh_effect,
         )
         return retained
 
-    def _retire_done_candidates(self, report, control, *, reopening=None):
+    def _retire_done_candidates(
+        self, report, control, *, reopening=None, before_fresh_effect=None,
+    ):
         """Release exact cycle sources after DONE and independent dependency proof."""
         def require_finished(candidate=None):
             self._assert_cleanup_has_no_execution_dependency(
@@ -8434,6 +8820,11 @@ class ServiceEngine:
             )
             if candidate is not None and candidate.retirement_kind == "abandonment":
                 self._require_abandonment_remote_authority()
+            if (candidate is not None and before_fresh_effect is not None
+                    and self._runtime_store.candidate(
+                        candidate.creating_execution,
+                    ).retirement_kind is None):
+                before_fresh_effect()
 
         require_finished()
         retained = False
@@ -8515,6 +8906,7 @@ class ServiceEngine:
         completed_only: bool = False,
         reopening: Reopening | None = None,
         cleanup_workflow: Callable[[], TicketStore] | None = None,
+        before_fresh_effect: Callable[[], None] | None = None,
     ) -> None:
         """Release only exact, already-published disposable execution refs."""
         self._assert_repository_owner()
@@ -8637,6 +9029,9 @@ class ServiceEngine:
             # worktree registrations so foreign checkouts are retained.
             if self._resolve_commit_runtime(self.repo, local_ref) != expected_head:
                 raise WorkflowBlockedError("local execution ref changed before removal")
+            if (before_fresh_effect is not None
+                    and custody.custody()[0] == "current"):
+                before_fresh_effect()
             custody.retire_custody()
 
             # Persist recovery authority before the destructive compare-and-
@@ -8694,6 +9089,9 @@ class ServiceEngine:
         )
         if remote_head is None:
             if local_head is None:
+                if (before_fresh_effect is not None
+                        and custody.custody()[0] == "current"):
+                    before_fresh_effect()
                 custody.retire_custody()
             custody.retire_custody(settled=True)
             return
@@ -9374,35 +9772,38 @@ class ServiceEngine:
                         target, manager._registrations(), completed_only=completed_only,
                         screen_workflow=proof_workflow,
                     )
-                    if current is not None:
-                        manager.retire(current, target["head"])
-                    # A cohort may be resuming failed immediate DONE cleanup.
-                    # Settle candidate effects before releasing the last local
-                    # resource/custody root; workspace absence alone does not
-                    # imply that immutable remote sources were retired.
-                    if self._runtime_store.cycle_candidates(_binding.execution_id):
-                        report = self._accepted_execution_report(
-                            ticket_id, cleanup_head=target["head"], historical=True,
-                        )
-                        if report.execution_id != _binding.execution_id:
+                    with self._state_write_lock:
+                        if self._operator_admission_closed():
                             raise WorkflowBlockedError(
-                                "candidate cleanup differs from integrated execution",
+                                "service is draining; cleanup target was not admitted",
                             )
-                        integration = self._find_accepted_integration_commit(
-                            ticket_id, report,
+                        if current is not None:
+                            manager.retire(current, target["head"])
+                        # Settle this exact native cleanup before force can
+                        # change owner state. The cohort is not effect authority.
+                        if self._runtime_store.cycle_candidates(_binding.execution_id):
+                            report = self._accepted_execution_report(
+                                ticket_id, cleanup_head=target["head"], historical=True,
+                            )
+                            if report.execution_id != _binding.execution_id:
+                                raise WorkflowBlockedError(
+                                    "candidate cleanup differs from "
+                                    "integrated execution",
+                                )
+                            integration = self._find_accepted_integration_commit(
+                                ticket_id, report,
+                            )
+                            if integration is None:
+                                raise WorkflowBlockedError(
+                                    "candidate cleanup lacks exact DONE attribution",
+                                )
+                            retained = self._retire_done_candidates(report, integration)
+                        # Ref retirement retains its own fresh exact proofs.
+                        self._retire_execution_refs(
+                            manager.branch, target["head"], candidate=target,
+                            completed_only=completed_only,
+                            cleanup_workflow=proof_workflow,
                         )
-                        if integration is None:
-                            raise WorkflowBlockedError(
-                                "candidate cleanup lacks exact DONE attribution",
-                            )
-                        retained = self._retire_done_candidates(report, integration)
-                    # Ref retirement independently re-observes the candidate
-                    # before each deletion, including on interrupted re-entry.
-                    self._retire_execution_refs(
-                        manager.branch, target["head"], candidate=target,
-                        completed_only=completed_only,
-                        cleanup_workflow=proof_workflow,
-                    )
                     decision["resources"] = {
                         "worktree": "absent",
                         "local_ref": "absent",
@@ -10143,6 +10544,10 @@ class ServiceEngine:
             if existing != payload:
                 raise DevlegateError("drop disposition intent is inconsistent")
             return
+        if self._stop_before_admission():
+            raise AdmissionRejected("draining",
+                "service is draining; fresh DROP intent was not admitted",
+            )
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
         blob = hash_object(self.repo, encoded, runner=self._git_runtime)
         if blob.returncode or not blob.stdout.strip():
@@ -10826,6 +11231,13 @@ class ServiceEngine:
                 raise RuntimeStoreError(
                     "runtime state changed before aggregate formation"
                 )
+            if (formation.purpose == "force" and formation.stage == "admitted"
+                    and self._stop_before_admission()
+                    and self._runtime_store.formation(formation.execution_id) is None):
+                raise AdmissionRejected("draining",
+                    "service is draining; fresh forced-retry checkpoint "
+                    "was not admitted",
+                )
             try:
                 self._runtime_store.advance_formation(
                     self._state, formation, expected_revision=revision,
@@ -11439,6 +11851,8 @@ class ServiceEngine:
                 once=once, stop_event=stop_event, lock_handle=lock_handle
             )
         finally:
+            self._service_shutdown.set()
+            self._reject_pending_operator_command_on_shutdown()
             if owned_here:
                 self.end_hosted_owner()
 
@@ -11551,7 +11965,7 @@ class ServiceEngine:
                 scheduler_active = False
                 if self._startup_admission_window:
                     self._startup_admission_window = False
-                    self._service_wake.wait(OPERATOR_ADMISSION_TIMEOUT)
+                    self._service_wake.wait(1.0)
                     self._service_wake.clear()
                     if self._lifecycle_exit_ready():
                         continue

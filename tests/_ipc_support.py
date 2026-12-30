@@ -69,7 +69,7 @@ def make_engine(tmp_path, monkeypatch, state_override=None):
 
 def request(socket_path, request_id, method, payload=None):
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    connection.settimeout(5)
+    connection.settimeout(7)
     connection.connect(str(socket_path))
     stream = connection.makefile("rwb")
     send_frame(stream, encode_request(request_id, method, payload or {}))

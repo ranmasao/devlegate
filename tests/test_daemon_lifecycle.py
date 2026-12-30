@@ -11,11 +11,15 @@ def test_lifecycle_drain_rejects_submitted_command_before_owner_admission(
 ):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
     submitted = []
+    queued = threading.Event()
+    monkeypatch.setattr(engine, "wake", queued.set)
 
     def submit():
         try:
             submitted.append(
-                engine.submit_retry("T-1", request_id="retry-before-drain")
+                engine.submit_cleanup_workspaces(
+                    apply=True, limit=1, request_id="before-drain",
+                )
             )
         except DevlegateError as error:
             submitted.append(error)
@@ -24,21 +28,19 @@ def test_lifecycle_drain_rejects_submitted_command_before_owner_admission(
         target=submit
     )
     thread.start()
-    deadline = time.monotonic() + 5
-    while not engine._operator_command_pending() and time.monotonic() < deadline:
-        time.sleep(0.01)
+    assert queued.wait(2)
     assert engine._operator_command_pending()
     engine.request_lifecycle("stop", "stop-request")
     command, scheduler = engine._claim_owner_work(True)
-    assert scheduler is False
-    assert isinstance(command, OperatorCommand)
-    with pytest.raises(DevlegateError, match="draining"):
-        engine._admit_operator_command(command)
-    engine._release_operator_command()
+    assert scheduler is True
+    assert command is None
+    engine._release_scheduler_iteration()
     thread.join(5)
     assert not thread.is_alive()
     assert len(submitted) == 1
     assert isinstance(submitted[0], DevlegateError)
+    assert submitted[0].code == "draining"
+    assert engine._mutable_receipt("before-drain") is None
 
 def test_drop_rejects_lifecycle_drain_before_owner_admission(tmp_path, monkeypatch):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)

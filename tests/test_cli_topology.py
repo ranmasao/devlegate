@@ -15,55 +15,135 @@ from devlegate.systemd_supervisor import render_unit, unit_name
 
 
 def _authorize_product(service, config, pending, target, *, execution=None):
-    result = None
-
-    def attempt():
-        nonlocal result
-        result = service.cli(
-            "reconcile", "authorize-product", "T-1", "--to", target,
-            "--execution", execution or pending["execution_id"],
-        )
-        if result.returncode and (
-            "service busy; mutable request was not admitted" in result.stderr
-        ):
-            assert _disk_state(config)["reconciliation"] == pending
-            return False
-        return True
-
-    service.wait_for(attempt)
-    return result
-
-
-def test_reconciliation_admission_retry_only_retries_explicit_busy(monkeypatch):
-    pending = {"status": "pending", "execution_id": "execution"}
-    monkeypatch.setattr(__import__(__name__), "_disk_state", lambda _: {
-        "reconciliation": pending
-    })
-
-    class Service:
-        def __init__(self, responses):
-            self.responses = iter(responses)
-            self.attempts = 0
-
-        def cli(self, *args):
-            self.attempts += 1
-            return next(self.responses)
-
-        def wait_for(self, predicate):
-            while not predicate():
-                pass
-
-    busy = subprocess.CompletedProcess(
-        [], 1, "", "service busy; mutable request was not admitted"
+    return service.cli(
+        "reconcile", "authorize-product", "T-1", "--to", target,
+        "--execution", execution or pending["execution_id"],
     )
-    success = subprocess.CompletedProcess([], 0, "", "")
-    other = subprocess.CompletedProcess([], 1, "", "admission coordination timed out")
-    service = Service([busy, success])
-    assert _authorize_product(service, None, pending, "target") is success
-    assert service.attempts == 2
-    service = Service([other])
-    assert _authorize_product(service, None, pending, "target") is other
-    assert service.attempts == 1
+
+
+def _fill_operator_waiting_queue(service):
+    """Observe all eight unclaimed entries before sending lifecycle contenders."""
+    pool = ThreadPoolExecutor(max_workers=15)
+    pending = [pool.submit(
+        ipc_request, service.locator.socket_path, "cleanup-workspaces",
+        {"apply": True, "limit": 1}, mutable=True, request_id=f"waiting-{index}",
+    ) for index in range(8)]
+    try:
+        for index in range(8):
+            service.wait_for(lambda: ipc_request(
+                service.locator.socket_path, "inspect",
+                {"object_type": "service", "request_id": f"waiting-{index}"},
+            )["live_progress"]["state"] == "queued", timeout=3)
+        pending.extend(pool.submit(
+            ipc_request, service.locator.socket_path, "cleanup-workspaces",
+            {"apply": True, "limit": 1}, mutable=True, request_id="waiting-0",
+        ) for _ in range(7))
+        service.wait_for(lambda: ipc_request(
+            service.locator.socket_path, "inspect",
+            {"object_type": "service", "request_id": "waiting-0"},
+        )["live_progress"]["waiters"] == 8, timeout=3)
+        with pytest.raises(IPCClientError) as raised:
+            ipc_request(service.locator.socket_path, "cleanup-workspaces",
+                        {"apply": True, "limit": 1}, mutable=True,
+                        request_id="waiting-0")
+        assert raised.value.code == "waiter_limit"
+        assert ipc_request(service.locator.socket_path, "status")["service"]["ready"]
+        with pytest.raises(IPCClientError) as raised:
+            ipc_request(service.locator.socket_path, "cleanup-workspaces",
+                        {"apply": True, "limit": 1}, mutable=True,
+                        request_id="queue-overflow")
+        assert raised.value.code == "queue_full"
+        return pool, pending
+    except BaseException:
+        pool.shutdown(wait=True)
+        raise
+
+
+def _assert_operator_waiters_drained(pending):
+    for future in pending:
+        with pytest.raises(IPCClientError) as raised:
+            future.result(timeout=3)
+        assert raised.value.code == "draining"
+        assert not raised.value.uncertain
+
+
+def test_reset_poll_bypasses_ordinary_waiter_without_nested_mutation(
+    git_fixture, monkeypatch,
+):
+    monkeypatch.chdir(git_fixture["working"])
+    config = _recovery_config(git_fixture)
+    _service_engine_with_control(git_fixture, config)
+    _add_service_ticket(ServiceEngine(config))
+    worker = git_fixture["tmp"] / "reset-poll-worker.py"
+    pid_file = worker.with_suffix(".pid")
+    interrupted = worker.with_suffix(".interrupted")
+    release = worker.with_suffix(".release")
+    worker.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, pathlib, signal, time\n"
+        f"pid = pathlib.Path({str(pid_file)!r})\n"
+        "if pid.exists(): raise SystemExit(1)\n"
+        "def interrupt(*_):\n"
+        f"    pathlib.Path({str(interrupted)!r}).touch()\n"
+        f"    while not pathlib.Path({str(release)!r}).exists(): time.sleep(.01)\n"
+        "    raise SystemExit(1)\n"
+        "signal.signal(signal.SIGINT, interrupt)\n"
+        "signal.signal(signal.SIGTERM, interrupt)\n"
+        "pid.write_text(str(os.getpid()))\n"
+        "time.sleep(60)\n"
+    )
+    worker.chmod(0o755)
+    config.write_text(config.read_text().replace("OPENCODE_BIN=true",
+                                                f"OPENCODE_BIN={worker}"))
+    service = LiveService(git_fixture["working"], config)
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        service.start()
+        service.wait_ready()
+        service.wait_for(lambda: pid_file.exists() and
+                         _disk_state(config).get("execution_stage") == "worker-running")
+        pending = pool.submit(ipc_request, service.locator.socket_path,
+                              "cleanup-workspaces", {"apply": True, "limit": 1},
+                              mutable=True, request_id="ordinary-before-reset")
+        service.wait_for(lambda: ipc_request(service.locator.socket_path, "inspect", {
+            "object_type": "service", "request_id": "ordinary-before-reset",
+        })["live_progress"]["state"] == "queued")
+        reset = ipc_request(service.locator.socket_path, "reset", {"ticket_id": "T-1"},
+                            mutable=True, request_id="worker-poll-reset")
+        assert reset["accepted"] is True
+        service.wait_for(interrupted.exists)
+        state = _disk_state(config)
+        assert state["ticket_reset"]["operation_id"] == reset["operation_id"]
+        assert "ordinary-before-reset" not in state.get("mutable_receipts", {})
+        observation = ipc_request(service.locator.socket_path, "inspect", {
+            "object_type": "service", "request_id": "ordinary-before-reset",
+        })
+        assert observation["live_progress"]["state"] == "queued"
+        assert not pending.done()
+        release.touch()
+        try:
+            result = pending.result(timeout=10)
+            assert result["dry_run"] is False
+        except IPCClientError as error:
+            assert error.code in {"expired_before_claim", "domain_conflict"}
+            if error.code == "domain_conflict":
+                assert "ticket reset is in progress" in str(error)
+            assert not error.uncertain
+            assert "ordinary-before-reset" not in _disk_state(config).get(
+                "mutable_receipts", {},
+            )
+        service.wait_for(lambda: _disk_state(config)["ticket_reset"]["status"]
+                         in {"queued", "started"}, timeout=30)
+    finally:
+        release.touch()
+        pool.shutdown(wait=True)
+        if service.process is not None and service.process.poll() is None:
+            service.kill()
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
 
 @pytest.mark.parametrize("output", ["--json", "--yaml"])
 def test_restart_rejects_output_formats(output):
@@ -443,6 +523,7 @@ def test_real_cli_force_stop_escalates_existing_graceful_lifecycle(
         config.read_text().replace("OPENCODE_BIN=true", f"OPENCODE_BIN={worker}")
     )
     service = LiveService(git_fixture["working"], config)
+    pool = None
     try:
         service.start()
         service.wait_ready()
@@ -453,8 +534,10 @@ def test_real_cli_force_stop_escalates_existing_graceful_lifecycle(
             ),
             timeout=30,
         )
+        pool, pending = _fill_operator_waiting_queue(service)
         graceful = service.cli("stop", timeout=10)
         assert graceful.returncode == 0, (graceful.stdout, graceful.stderr)
+        _assert_operator_waiters_drained(pending)
         lifecycle = ipc_request(service.locator.socket_path, "ping")["lifecycle"]
         first_request_id = lifecycle["request_id"]
         assert lifecycle["intent"] == "stop"
@@ -489,7 +572,11 @@ def test_real_cli_force_stop_escalates_existing_graceful_lifecycle(
         assert receipt["request_id"] == first_request_id
         assert receipt["state"] == "completed"
         assert _disk_state(config)["execution_interruption_kind"] == "operator_abort"
+        assert not any(key.startswith("waiting-") for key in
+                       _disk_state(config).get("mutable_receipts", {}))
     finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
         if service.process is not None and service.process.poll() is None:
             service.kill()
         if pid_file.exists():
@@ -715,6 +802,7 @@ def test_real_cli_force_restart_escalates_existing_graceful_lifecycle(
     )
     service = LiveService(git_fixture["working"], config)
     graceful = None
+    pool = None
     try:
         service.start()
         service.wait_ready()
@@ -725,6 +813,7 @@ def test_real_cli_force_restart_escalates_existing_graceful_lifecycle(
             ),
             timeout=30,
         )
+        pool, pending = _fill_operator_waiting_queue(service)
         graceful = service.start_cli("restart")
         service.wait_for(
             lambda: ipc_request(service.locator.socket_path, "ping")["lifecycle"][
@@ -736,6 +825,7 @@ def test_real_cli_force_restart_escalates_existing_graceful_lifecycle(
         first_request_id = ipc_request(service.locator.socket_path, "ping")[
             "lifecycle"
         ]["request_id"]
+        _assert_operator_waiters_drained(pending)
         forced = service.cli("restart", "--force", timeout=30)
 
         assert forced.returncode == 0, (forced.stdout, forced.stderr)
@@ -761,9 +851,18 @@ def test_real_cli_force_restart_escalates_existing_graceful_lifecycle(
         receipt = json.loads(receipt_path.read_text())
         assert receipt["request_id"] == first_request_id
         assert receipt["state"] == "completed"
+        assert _disk_state(config).get("manual_retry_required") is None
+        for index in range(8):
+            lookup = ipc_request(service.locator.socket_path, "inspect", {
+                "object_type": "service", "request_id": f"waiting-{index}",
+            })
+            assert lookup["receipt"]["certainty"] == "unknown"
+            assert lookup["live_progress"]["state"] == "not_observed"
         with pytest.raises(ProcessLookupError):
             os.kill(int(pid_file.read_text()), 0)
     finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
         if graceful is not None and graceful.poll() is None:
             graceful.kill()
             graceful.wait(timeout=5)
@@ -1136,6 +1235,11 @@ def test_real_service_same_request_id_retries_concurrently_once(
         git_fixture, monkeypatch
     )
     try:
+        candidate = ipc_request(service.locator.socket_path, "retry-candidates",
+                                {"ticket_id": "T-1"})["candidates"][0]
+        payload = {"ticket_id": "T-1", **{key: candidate[key] for key in (
+            "expected_execution", "expected_cycle", "expected_generation",
+        )}}
         barrier = threading.Barrier(2)
 
         def submit():
@@ -1143,7 +1247,7 @@ def test_real_service_same_request_id_retries_concurrently_once(
             return ipc_request(
                 service.locator.socket_path,
                 "retry",
-                {"ticket_id": "T-1"},
+                payload,
                 mutable=True,
                 request_id="same-request",
                 timeout=10,
@@ -1182,6 +1286,11 @@ def test_real_service_distinct_concurrent_retries_do_not_duplicate_worker(
         git_fixture, monkeypatch
     )
     try:
+        candidate = ipc_request(service.locator.socket_path, "retry-candidates",
+                                {"ticket_id": "T-1"})["candidates"][0]
+        payload = {"ticket_id": "T-1", **{key: candidate[key] for key in (
+            "expected_execution", "expected_cycle", "expected_generation",
+        )}}
         barrier = threading.Barrier(2)
 
         def submit(request_id):
@@ -1190,7 +1299,7 @@ def test_real_service_distinct_concurrent_retries_do_not_duplicate_worker(
                 return ipc_request(
                     service.locator.socket_path,
                     "retry",
-                    {"ticket_id": "T-1"},
+                    payload,
                     mutable=True,
                     request_id=request_id,
                     timeout=10,
@@ -1204,7 +1313,7 @@ def test_real_service_distinct_concurrent_retries_do_not_duplicate_worker(
         assert sum(isinstance(reply, dict) for reply in replies) == 1
         errors = [reply for reply in replies if isinstance(reply, IPCClientError)]
         assert len(errors) == 1
-        assert "service busy; mutable request was not admitted" in str(errors[0])
+        assert errors[0].code == "expired_before_claim"
         service.wait_for(
             lambda: (
                 _disk_state(config).get("execution_stage") == "worker-running"
@@ -1864,19 +1973,7 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
             attempt = _disk_state(config)["execution_id"]
 
             def confirm_cli(path):
-                response = None
-
-                def submitted():
-                    nonlocal response
-                    response = service.cli(
-                        "reconcile", "resolve", "T-1", str(path),
-                    )
-                    return "service busy; mutable request was not admitted" not in (
-                        response.stderr
-                    )
-
-                service.wait_for(submitted)
-                return response
+                return service.cli("reconcile", "resolve", "T-1", str(path))
 
             def published_wait():
                 result = service.cli("status", "--json")
@@ -1946,28 +2043,11 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
                 payload = {"ticket_id": "T-1", "candidate": str(candidate),
                            "candidate_digest": source_resolution_digest(candidate)}
 
-                def confirm():
-                    result = None
-
-                    def submit():
-                        nonlocal result
-                        try:
-                            result = ipc_request(
-                                service.locator.socket_path, "reconcile-resolve",
-                                payload,
-                                mutable=True, request_id="confirm-rework",
-                            )
-                        except IPCClientError as error:
-                            if "mutable request was not admitted" in str(error):
-                                return False
-                            raise
-                        return True
-
-                    service.wait_for(submit)
-                    return result
-
                 with pytest.raises(IPCClientError, match="outcome is uncertain"):
-                    confirm()
+                    ipc_request(
+                        service.locator.socket_path, "reconcile-resolve", payload,
+                        mutable=True, request_id="confirm-rework",
+                    )
                 _wait_process_death(service)
                 crashed = _disk_state(config)
                 assert crashed["transfer_progress"]["confirmation"] == {
@@ -1986,7 +2066,10 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
                 service = LiveService(product, config)
                 service.start()
                 service.wait_ready()
-                assert confirm() == {"accepted": True, "ticket_id": "T-1"}
+                assert ipc_request(
+                    service.locator.socket_path, "reconcile-resolve", payload,
+                    mutable=True, request_id="confirm-rework",
+                ) == {"accepted": True, "ticket_id": "T-1"}
             else:
                 try:
                     response = confirm_cli(candidate)
@@ -2053,7 +2136,10 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
             added = Path(reworked.execution_path) / "resolution.txt"
             assert added.read_text() == doctest
         if rework == "lost-confirmation":
-            assert confirm() == {"accepted": True, "ticket_id": "T-1"}
+            assert ipc_request(
+                service.locator.socket_path, "reconcile-resolve", payload,
+                mutable=True, request_id="confirm-rework",
+            ) == {"accepted": True, "ticket_id": "T-1"}
         assert service.process is not None and service.process.poll() is None
     finally:
         if follower is not None and follower.poll() is None:
@@ -3228,7 +3314,9 @@ def test_real_service_crash_during_mutable_response_reports_uncertain_delivery(
         result = service.cli("retry", "T-1", timeout=20)
         assert result.returncode != 0
         assert "retry request outcome is uncertain" in result.stderr
-        assert "inspect status before retrying" in result.stderr
+        request_id = next(line.split()[1] for line in result.stderr.splitlines()
+                          if line.startswith("request "))
+        assert f"inspect service --request-id {request_id}" in result.stderr
         _wait_process_death(service)
         assert service.process.returncode == -signal.SIGKILL
         crashed = _disk_state(config)
@@ -3241,6 +3329,18 @@ def test_real_service_crash_during_mutable_response_reports_uncertain_delivery(
             for receipt in receipts.values()
             if isinstance(receipt, dict)
         )
+        assert receipts[request_id]["accepted"] is True
+        observed = service.cli(
+            "inspect", "service", "--request-id", request_id, "--json",
+        )
+        assert observed.returncode == 0, observed.stderr
+        lookup = json.loads(observed.stdout)
+        assert lookup["receipt"]["certainty"] == "committed_admission"
+        assert lookup["receipt"]["ticket_id"] == "T-1"
+        assert lookup["live_progress"]["state"] == "unavailable"
+        assert not lookup["mutation_authorized"]
+        assert _disk_state(config) == crashed
+        assert not attempts.exists()
         service.locator.socket_path.unlink(missing_ok=True)
     finally:
         service.stop()

@@ -17,8 +17,10 @@ from test_clean_preview import owner as owner
 from test_clean_preview import snapshot
 
 from devlegate import cli
+from devlegate.ipc_client import IPCClientError
+from devlegate.ipc_client import request as ipc_request
 from devlegate.ipc_protocol import IPCRequest
-from devlegate.ipc_server import dispatch_request
+from devlegate.ipc_server import UnixIPCServer, dispatch_request
 from devlegate.resource_binding import ResourceBinding
 from devlegate.runtime import DevlegateError, WorkflowBlockedError
 
@@ -114,6 +116,103 @@ def test_apply_retains_audit_and_replays_durable_result_after_restart(done):
         )
 
 
+@pytest.mark.parametrize("boundary", ["cohort", "target"])
+def test_force_closes_fresh_cleanup_at_observation_boundaries(
+    done, monkeypatch, boundary,
+):
+    manager = done_manager(done)
+    head = git(done.repo, "rev-parse", manager.branch).stdout.strip()
+    entered, release = threading.Event(), threading.Event()
+    stage = done._stage_workspace_cleanup_cohort
+    observe = done._observe_cleanup_candidate
+    calls = []
+
+    def stage_cohort(*args):
+        result = stage(*args)
+        if boundary == "cohort":
+            entered.set()
+            assert release.wait(5)
+        return result
+
+    def observe_target(*args, **kwargs):
+        result = observe(*args, **kwargs)
+        calls.append(result)
+        if boundary == "target" and len(calls) == 2:
+            entered.set()
+            assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(done, "_stage_workspace_cleanup_cohort", stage_cohort)
+    monkeypatch.setattr(done, "_observe_cleanup_candidate", observe_target)
+    results, owner_errors = [], []
+    authority = done._lock()
+    server = UnixIPCServer(done, done.ipc_socket_path, lifecycle=(
+        lambda intent, rid, force: done.request_lifecycle(intent, rid, force=force)
+    ))
+    server.start()
+    done._service_wake.clear()
+
+    def client():
+        try:
+            results.append(ipc_request(
+                done.ipc_socket_path, "cleanup-workspaces",
+                {"apply": True, "limit": 20},
+                mutable=True, request_id="held-cleanup",
+            ))
+        except IPCClientError as error:
+            results.append(error)
+
+    def owner():
+        done.begin_hosted_owner()
+        try:
+            done._admit_operator_command(command)
+        except DevlegateError as error:
+            owner_errors.append(error)
+        finally:
+            done._release_operator_command()
+            done.end_hosted_owner()
+
+    requester = threading.Thread(target=client)
+    executor = threading.Thread(target=owner)
+    requester.start()
+    try:
+        assert done._service_wake.wait(2)
+        command, scheduler = done._claim_owner_work(True)
+        assert command is not None and not scheduler
+        executor.start()
+        assert entered.wait(3)
+        observed = ipc_request(done.ipc_socket_path, "inspect", {
+            "object_type": "service", "request_id": "held-cleanup",
+        })
+        assert observed["live_progress"]["state"] == "claimed"
+        assert observed["receipt"]["certainty"] == (
+            "unknown" if boundary == "cohort" else "committed_admission"
+        )
+        forced = ipc_request(done.ipc_socket_path, "stop", {"force": True},
+                             mutable=True, request_id="force-cleanup")
+        assert forced["force"] is True
+        assert not release.is_set()  # Force did not wait for held Git observation.
+    finally:
+        release.set()
+        if executor.ident is not None:
+            executor.join(8)
+        done._reject_pending_operator_command_on_shutdown()
+        requester.join(16)
+        server.stop()
+        authority.close()
+    assert not executor.is_alive() and not requester.is_alive()
+    assert manager.path.exists()
+    assert git(done.repo, "rev-parse", manager.branch).stdout.strip() == head
+    if boundary == "cohort":
+        assert owner_errors[0].code == "draining"
+        assert results[0].code == "draining"
+        assert done._mutable_receipt("held-cleanup") is None
+    else:
+        assert not owner_errors
+        assert results[0]["decisions"][0]["status"] == "blocked"
+        assert "draining" in results[0]["decisions"][0]["reason"]
+
+
 @pytest.mark.parametrize("change", ["dirty", "locked", "remote"])
 def test_prune_preserves_unsafe_or_unproven_resources(done, change, tmp_path):
     manager = done_manager(done)
@@ -206,30 +305,45 @@ def test_released_cohort_replay_refuses_reappearing_same_head_resource(
 
 def test_concurrent_prune_cannot_bypass_owner_admission(done):
     done.begin_hosted_owner()
-    results = []
+    done._service_wake.clear()
+    results = {}
     errors = []
 
-    def first():
+    def submit(request_id):
         try:
-            results.append(done.submit_cleanup_workspaces(
-                apply=True, limit=1, request_id="first",
-            ))
+            results[request_id] = done.submit_cleanup_workspaces(
+                apply=True, limit=1, request_id=request_id,
+            )
         except Exception as error:
             errors.append(error)
 
-    thread = threading.Thread(target=first)
-    thread.start()
-    assert done._service_wake.wait(2)
-    with pytest.raises(DevlegateError, match="busy"):
-        done.submit_cleanup_workspaces(apply=True, limit=1, request_id="second")
-    command, _ = done._claim_owner_work(True)
-    done._admit_operator_command(command)
-    done._release_operator_command()
-    thread.join(5)
-    done.end_hosted_owner()
+    threads = []
+    try:
+        for request_id in ("first", "second"):
+            done._service_wake.clear()
+            thread = threading.Thread(target=submit, args=(request_id,))
+            threads.append(thread)
+            thread.start()
+            assert done._service_wake.wait(2)
+        assert [c.request_id for c in done._operator_waiting] == ["first", "second"]
+        assert not done._state.get("mutable_receipts")
+        for request_id in ("first", "second"):
+            command, _ = done._claim_owner_work(True)
+            assert command.request_id == request_id
+            try:
+                done._admit_operator_command(command)
+            finally:
+                done._release_operator_command()
+    finally:
+        done._reject_pending_operator_command_on_shutdown()
+        for thread in threads:
+            thread.join(5)
+            assert not thread.is_alive()
+        done.end_hosted_owner()
     assert not errors
-    assert results[0]["decisions"][0]["status"] == "retired"
-    assert "second" not in done._state["mutable_receipts"]
+    assert results["first"]["decisions"][0]["status"] == "retired"
+    assert results["second"]["dry_run"] is False
+    assert done._state["mutable_receipts"]["second"]["accepted"] is True
 
 
 @pytest.mark.parametrize("ref_only", [False, True])
@@ -583,7 +697,7 @@ def test_inventory_output(
 
     def request(_path, method, payload, **kwargs):
         assert method == ("workspace-ls" if command == "ls" else "cleanup-workspaces")
-        assert not kwargs["mutable"]
+        assert not kwargs.get("mutable", False)
         return result
 
     monkeypatch.setattr(cli, "request", request)

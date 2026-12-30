@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import struct
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import BinaryIO
 
@@ -32,6 +33,7 @@ class IPCRequest:
     request_id: str
     method: str
     payload: dict[str, object]
+    retransmission: bool = False
 
     @property
     def id(self) -> str:
@@ -106,8 +108,11 @@ def parse_request(payload: bytes) -> IPCRequest:
     value = _decode_json(payload)
     if not isinstance(value, dict):
         raise IPCProtocolError("invalid_request", "request must be a JSON object")
-    if set(value) != _REQUEST_FIELDS:
+    if set(value) not in (_REQUEST_FIELDS, _REQUEST_FIELDS | {"retransmission"}):
         raise IPCProtocolError("invalid_request", "request fields are invalid")
+    retransmission = value.get("retransmission", False)
+    if type(retransmission) is not bool:
+        raise IPCProtocolError("invalid_request", "retransmission must be boolean")
     version = value["version"]
     if not isinstance(version, int) or isinstance(version, bool):
         raise IPCProtocolError("invalid_request", "request version must be an integer")
@@ -116,23 +121,25 @@ def parse_request(payload: bytes) -> IPCRequest:
     request_id = value["id"]
     method = value["method"]
     request_payload = value["payload"]
-    if not isinstance(request_id, str) or not request_id:
-        raise IPCProtocolError("invalid_request", "request id must be non-empty text")
+    validate_request_id(request_id)
     if not isinstance(method, str) or not method:
         raise IPCProtocolError(
             "invalid_request", "request method must be non-empty text"
         )
     if not isinstance(request_payload, dict):
         raise IPCProtocolError("invalid_request", "request payload must be an object")
-    return IPCRequest(version, request_id, method, request_payload)
+    return IPCRequest(version, request_id, method, request_payload, retransmission)
 
 
 def encode_request(
-    request_id: str, method: str, payload: dict[str, object]
+    request_id: str, method: str, payload: dict[str, object], *,
+    retransmission: bool = False,
 ) -> bytes:
     """Encode one version-one request payload."""
-    _require_text(request_id, "request id")
+    validate_request_id(request_id)
     _require_text(method, "request method")
+    if type(retransmission) is not bool:
+        raise IPCProtocolError("invalid_request", "retransmission must be boolean")
     if not isinstance(payload, dict):
         raise IPCProtocolError("invalid_request", "request payload must be an object")
     return _encode_json(
@@ -141,8 +148,26 @@ def encode_request(
             "id": request_id,
             "method": method,
             "payload": payload,
+            **({"retransmission": True} if retransmission else {}),
         }
     )
+
+
+# Request-local transport restriction, never execution or domain authority.
+mutation_retransmission: ContextVar[bool] = ContextVar(
+    "mutation_retransmission", default=False,
+)
+
+
+def validate_request_id(request_id: object) -> None:
+    """Keep exact recoverable identifiers bounded and safe in diagnostics."""
+    if (not isinstance(request_id, str) or not 1 <= len(request_id) <= 256
+            or not all(char.isascii() and (char.isalnum() or char in "_-.")
+                       for char in request_id)):
+        raise IPCProtocolError(
+            "invalid_request",
+            "request id must be 1..256 ASCII letters, digits, _, - or .",
+        )
 
 
 def parse_response(payload: bytes) -> IPCResponse:
@@ -275,4 +300,5 @@ __all__ = [
     "parse_response",
     "receive_frame",
     "send_frame",
+    "validate_request_id",
 ]

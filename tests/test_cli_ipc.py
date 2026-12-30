@@ -257,14 +257,8 @@ def test_real_service_drop_retire_old_lineage_and_runs_fresh(
         assert candidates["candidates"][0]["id"] == "T-1"
         assert candidates["candidates"][0]["execution_id"] == old_execution
         assert candidates["candidates"][0]["stage"] == "lifecycle"
-        def submit_drop_when_owner_is_ready():
-            result = service.cli("drop", "T-1")
-            if result.returncode == 0:
-                return True
-            assert "service busy" in result.stderr
-            return False
-
-        service.wait_for(submit_drop_when_owner_is_ready, timeout=10)
+        result = service.cli("drop", "T-1")
+        assert result.returncode == 0, (result.stdout, result.stderr)
         disposition_ref = f"refs/devlegate/dispositions/T-1/{old_execution}"
         evidence_ref = f"refs/devlegate/executions/T-1/{old_execution}"
         assert (
@@ -467,8 +461,15 @@ def test_retry_uses_daemon_authority_and_never_constructs_cli_engine(
     cli_daemon, git_fixture, monkeypatch, capsys
 ):
     accepted = []
+    binding = {"expected_execution": "E1", "expected_cycle": "C1",
+               "expected_generation": "a" * 64}
+    monkeypatch.setattr(cli_daemon, "published_retry_candidates_view", lambda: ({
+        "id": "T-1", "title": "Ticket", "reason": "failed", "kind": "failed",
+        **binding,
+    },))
 
-    def submit(ticket_id, *, request_id):
+    def submit(ticket_id, *, request_id, expected):
+        assert expected == binding
         accepted.append(ticket_id)
         return {"accepted": True, "ticket_id": ticket_id}
 
@@ -737,13 +738,15 @@ def test_retry_interactive_candidates_are_rendered_and_selected_locally(
         cli_daemon,
         "published_retry_candidates_view",
         lambda: (
-            {"id": "T-1", "title": "T-1", "reason": "failed", "kind": "failed"},
+            {"id": "T-1", "title": "T-1", "reason": "failed", "kind": "failed",
+             "expected_execution": "E1", "expected_cycle": "C1",
+             "expected_generation": "a" * 64},
         ),
     )
     monkeypatch.setattr(
         cli_daemon,
         "submit_retry",
-        lambda ticket_id, *, request_id: (
+        lambda ticket_id, *, request_id, expected: (
             submitted.append(ticket_id) or {"accepted": True, "ticket_id": ticket_id}
         ),
     )
@@ -774,7 +777,9 @@ def test_retry_interactive_cancel_submits_no_mutation(
         cli_daemon,
         "published_retry_candidates_view",
         lambda: (
-            {"id": "T-1", "title": "Ticket", "reason": "failed", "kind": "failed"},
+            {"id": "T-1", "title": "Ticket", "reason": "failed", "kind": "failed",
+             "expected_execution": "E1", "expected_cycle": "C1",
+             "expected_generation": "a" * 64},
         ),
     )
     monkeypatch.setattr(cli_daemon, "submit_retry", submitted.append)
@@ -1287,14 +1292,8 @@ def test_real_service_stale_status_cannot_authorize_second_retry(
     try:
         stale = json.loads(service.cli("status", "--json").stdout)
         assert stale["execution"]["phase"] == "idle"
-        def submit_first_retry_when_owner_is_ready():
-            result = service.cli("retry", "T-1", timeout=10)
-            if result.returncode == 0:
-                return True
-            assert "service busy" in result.stderr
-            return False
-
-        service.wait_for(submit_first_retry_when_owner_is_ready, timeout=10)
+        result = service.cli("retry", "T-1", timeout=10)
+        assert result.returncode == 0, (result.stdout, result.stderr)
         service.wait_for(
             lambda: (
                 _disk_state(config).get("execution_stage") == "worker-running"
@@ -1307,7 +1306,7 @@ def test_real_service_stale_status_cannot_authorize_second_retry(
             ),
             timeout=30,
         )
-        with pytest.raises(IPCClientError, match="service busy"):
+        with pytest.raises(IPCClientError, match="expired before claim") as raised:
             ipc_request(
                 service.locator.socket_path,
                 "retry",
@@ -1316,6 +1315,8 @@ def test_real_service_stale_status_cannot_authorize_second_retry(
                 request_id="stale-retry",
                 timeout=10,
             )
+        assert raised.value.code == "expired_before_claim"
+        assert not raised.value.uncertain
         assert attempts.read_text().splitlines() == ["attempt"]
     finally:
         _kill_worker_identity(_disk_state(config).get("worker_identity"))

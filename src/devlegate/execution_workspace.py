@@ -170,9 +170,10 @@ class ExecutionWorkspaceManager:
         self._validate_workspace(workspace, verify_status=False)
         self._verify_submodules(workspace.path, clean=clean)
 
-    def retire(self, workspace: ExecutionWorkspace, expected_head: str) -> None:
+    def retire(self, workspace: ExecutionWorkspace, expected_head: str, *,
+               before_remove=None) -> None:
         """Remove one validated, clean execution worktree registration."""
-        self._retire(workspace, expected_head)
+        self._retire(workspace, expected_head, before_remove=before_remove)
 
     def retire_abandoned(self, workspace: ExecutionWorkspace, expected_head: str,
                          authorize) -> None:
@@ -185,7 +186,7 @@ class ExecutionWorkspaceManager:
         self._retire(workspace, expected_head, authorize=authorize)
 
     def _retire(self, workspace: ExecutionWorkspace, expected_head: str,
-                authorize=None) -> None:
+                authorize=None, before_remove=None) -> None:
         if workspace.ticket_id != self.ticket_id or workspace.branch != self.branch:
             raise ExecutionWorkspaceError("execution workspace identity is invalid")
         if workspace.path != self.path or workspace.head != expected_head:
@@ -221,6 +222,8 @@ class ExecutionWorkspaceManager:
         self._verify_submodules(self.path)
         if authorize is not None:
             authorize()
+        if before_remove is not None:
+            before_remove()
         removed = self._runner(
             self.repo, "worktree", "remove", "--force", str(self.path), check=False
         )

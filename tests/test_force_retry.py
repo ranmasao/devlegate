@@ -21,6 +21,9 @@ from _control_support import (
 from devlegate.cli import DevlegateError
 import devlegate.runtime as runtime
 from devlegate.execution_workspace import ExecutionWorkspaceError
+from devlegate.git import resolve_object
+from devlegate.ipc_server import UnixIPCServer
+from _ipc_support import request as ipc_request
 from devlegate.runtime import (
     OperatorCommand,
     ServiceEngine,
@@ -39,21 +42,29 @@ def _force_command(request_id="force-request"):
     )
 
 
-def test_force_retry_timeout_after_evidence_before_receipt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cut", ["before-formation", "after-effects"])
+def test_force_retry_timeout_after_evidence_before_receipt(tmp_path, monkeypatch, cut):
     engine, workspace, _control, _old_control = _prepare_changed_descendant(
         tmp_path, monkeypatch
     )
     (workspace.path / "progress.txt").write_text("preserved\n")
-    monkeypatch.setattr(runtime, "OPERATOR_ADMISSION_TIMEOUT", 0.05)
+    engine.ensure_hosted_views()
+    expected = engine._retry_binding("T-1")
+    if cut == "after-effects":
+        monkeypatch.setattr(runtime, "OPERATOR_ADMISSION_TIMEOUT", 0.05)
     queued = threading.Event()
     timed_out = threading.Event()
     evidence_saved = threading.Event()
     release = threading.Event()
     responses = []
     original_save = engine._save_state
+    original_formation = engine._record_formation
+    head = git(workspace.path, "rev-parse", "HEAD").stdout.strip()
 
     def wake():
-        event = engine._operator_command.admission_event
+        if not engine._operator_waiting:
+            return
+        event = engine._operator_waiting[0].admission_event
         original_wait = event.wait
 
         def wait(timeout):
@@ -66,40 +77,97 @@ def test_force_retry_timeout_after_evidence_before_receipt(tmp_path, monkeypatch
         queued.set()
 
     def save(phase, **fields):
-        if "force_retry_provenance" in fields:
+        if cut == "after-effects" and "force_retry_provenance" in fields:
             evidence_saved.set()
             assert release.wait(10)
         return original_save(phase, **fields)
 
+    def record_formation(formation):
+        if (cut == "before-formation" and formation.purpose == "force"
+                and formation.stage == "admitted"):
+            evidence_saved.set()
+            assert release.wait(10)
+        return original_formation(formation)
+
     monkeypatch.setattr(engine, "wake", wake)
     monkeypatch.setattr(engine, "_save_state", save)
-    client = threading.Thread(target=lambda: responses.append(engine.submit_retry(
-        "T-1", force=True, request_id="force-request"
+    monkeypatch.setattr(engine, "_record_formation", record_formation)
+    server = UnixIPCServer(engine, engine.ipc_socket_path, lifecycle=(
+        lambda intent, rid, force: engine.request_lifecycle(intent, rid, force=force)
+    ))
+    server.start()
+    forced = []
+    drainer = threading.Thread(target=lambda: forced.append(ipc_request(
+        engine.ipc_socket_path, "force-at-checkpoint", "stop", {"force": True},
     )))
+    def submit():
+        try:
+            responses.append(engine.submit_retry(
+                "T-1", force=True, request_id="force-request", expected=expected,
+            ))
+        except DevlegateError as error:
+            responses.append(error)
+
+    client = threading.Thread(target=submit)
     client.start()
     assert queued.wait(5)
     command, _ = engine._claim_owner_work(True)
-    owner = threading.Thread(target=engine._admit_operator_command, args=(command,))
+    owner_errors = []
+
+    def admit():
+        try:
+            engine._admit_operator_command(command)
+        except DevlegateError as error:
+            owner_errors.append(error)
+
+    owner = threading.Thread(target=admit)
     owner.start()
     try:
         assert evidence_saved.wait(10)
-        assert timed_out.wait(5)
-        assert git(
-            engine.repo,
-            "show",
-            "refs/devlegate/recovery/force-retry/T-1/E1:progress.txt",
-        ).stdout == "preserved\n"
+        if cut == "after-effects":
+            assert timed_out.wait(5)
+            assert git(
+                engine.repo, "show",
+                "refs/devlegate/recovery/force-retry/T-1/E1:progress.txt",
+            ).stdout == "preserved\n"
+        else:
+            assert engine._runtime_store.formation("E1") is None
+        drainer.start()
+        from test_ipc_waiting import wait_for
+
+        wait_for(engine, engine._lifecycle_drain_pending)
+        assert not forced
     finally:
         release.set()
         owner.join(10)
         client.join(10)
+        if drainer.ident is not None:
+            drainer.join(10)
+        server.stop()
     assert not owner.is_alive() and not client.is_alive()
-    assert responses == [{"accepted": True, "ticket_id": "T-1"}]
+    assert not drainer.is_alive() and forced[0].result["force"] is True
+    engine._release_operator_command()
+    assert len(responses) == 1
+    if cut == "before-formation":
+        assert owner_errors[0].code == responses[0].code == "draining"
+        assert engine._runtime_store.formation("E1") is None
+        assert engine._mutable_receipt("force-request") is None
+        assert resolve_object(
+            engine.repo, "refs/devlegate/recovery/force-retry/T-1/E1",
+        ) is None
+        assert git(workspace.path, "rev-parse", "HEAD").stdout.strip() == head
+        assert (workspace.path / "progress.txt").read_text() == "preserved\n"
+        assert not engine._state_write_uncertain
+        assert (engine._state["manual_retry_required"]["request_id"]
+                == "force-at-checkpoint")
+        return
+    assert not owner_errors
+    assert isinstance(responses[0], runtime.AdmissionOutcomeUnknown)
     restarted = ServiceEngine(engine.env_file)
     assert restarted._mutable_receipt("force-request")["accepted"] is True
     assert restarted.submit_retry(
-        "T-1", force=True, request_id="force-request"
-    ) == responses[0]
+        "T-1", force=True, request_id="force-request", expected=expected,
+    ) == {"accepted": True, "ticket_id": "T-1"}
 
 
 def test_force_retry_dogfood_preserves_progress_and_uses_current_ticket(

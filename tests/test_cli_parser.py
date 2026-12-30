@@ -36,7 +36,7 @@ def test_invalid_reconcile_never_contacts_service(arguments, monkeypatch):
     assert error.value.code == 2
 
 
-def test_reconcile_preserves_busy_refusal(monkeypatch, capsys):
+def test_reconcile_preserves_queue_full_refusal(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [
         "devlegate", "reconcile", "authorize-product", "T-1",
         "--execution", "execution", "--to", "a" * 40,
@@ -49,17 +49,22 @@ def test_reconcile_preserves_busy_refusal(monkeypatch, capsys):
     )
     monkeypatch.setattr(cli.RuntimeLocator, "from_env", lambda _: locator)
     calls = []
-    def busy(*args, **kwargs):
+    def queue_full(*args, **kwargs):
         calls.append((args, kwargs))
-        raise cli.IPCClientError("service busy; mutable request was not admitted")
-    monkeypatch.setattr(cli, "request", busy)
+        raise cli.IPCClientError("owner admission queue full; request was not admitted",
+                                 code="queue_full")
+    monkeypatch.setattr(cli, "request", queue_full)
     assert main() == 1
-    assert calls[0][0][1:] == ("reconcile-authorize-product", {
+    assert calls[0][0][1:] == ("reconcile-authorize-product",)
+    assert calls[0][1]["payload"] == {
         "ticket_id": "T-1", "execution_id": "execution", "to": "a" * 40,
-    })
-    assert calls[0][1] == {"mutable": True}
+    }
+    assert calls[0][1]["mutable"] is True
+    request_id = calls[0][1]["request_id"]
+    assert len(request_id) == 32
     output = capsys.readouterr().err
-    assert "service busy; mutable request was not admitted" in output
+    assert "owner admission queue full; request was not admitted" in output
+    assert f"inspect service --request-id {request_id}" in output
 
 
 def test_help_spacing_handles_long_names_and_narrow_terminal(monkeypatch):

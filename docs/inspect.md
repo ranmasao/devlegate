@@ -7,6 +7,7 @@ ID before running the corresponding command:
 devlegate inspect ticket "$TICKET_ID" --json
 devlegate inspect execution "$EXECUTION_ID" --json
 devlegate inspect workspace "$TICKET_ID" --json
+devlegate inspect service --request-id "$REQUEST_ID" --json
 devlegate status --json
 ```
 
@@ -17,7 +18,7 @@ mutation-owner scheduling and worker supervision, including retry.
 Contention, drain, shutdown and timeouts are reported as observation failures.
 Inspection does not start a service, launch a worker, or refresh the published
 status view.
-IPC `inspect` requires `object_type` and an exact `object_id`.
+Ticket/execution/workspace IPC `inspect` requires `object_type` and an exact `object_id`.
 Execution inspection supports the optional boolean `include_prompt`. Ticket
 inspection accepts boolean `exact`, selected by `--exact`, for an independent
 Git observation of original text and path history.
@@ -30,6 +31,60 @@ has `object_type`, `object_id`, `observation`, and `blockers`. Missing or ambigu
 canonical objects are errors. Unavailable independent evidence is explicitly
 `unknown` or `unproven` and has blockers; it is never inferred from matching
 names, paths, or SHAs.
+
+## Exact request lookup
+
+Ordinary mutable CLI commands print their exact request ID and a lookup command
+to stderr before sending. The command preserves and shell-quotes a selected
+nondefault `--env`. Retain that token if a response is lost:
+
+```sh
+devlegate inspect service --request-id "$REQUEST_ID"
+```
+
+This route uses `devlegate.inspect-request.v1`. Its IPC payload is
+`{"object_type": "service", "request_id": "R"}`. Request IDs contain 1..256 ASCII
+letters, digits, underscores, hyphens or dots. The response has `request_id`,
+`receipt`, `live_progress`, `samples_atomic: false`, and, for a live IPC sample,
+`instance_id`. Receipt evidence and live progress are separate observations.
+The human table and JSON/YAML preserve this distinction.
+When present, `receipt.execution_id` is the request's bound target execution;
+for retry it is the selected failed execution, not proof of a new worker attempt.
+Live progress also reports the bounded response-waiter count, a stable admission
+reason for settled errors, and the process-local canonical intent request ID.
+The latter attributes RESET transport joins; it is not RESET's native operation ID.
+
+`receipt.certainty: committed_admission` means that exact retained request has
+committed admission evidence. It does **not** prove dispatch, worker start or
+completion. Missing, malformed or unavailable receipt evidence yields `unknown`;
+pre-receipt effects may exist. Live progress can be queued, claimed, admitted,
+settled with error, not observed, or unavailable. Neither not-observed progress nor
+a different live instance proves that the original request was never admitted.
+
+The lookup remains independent of the mutation owner lock. When IPC is unavailable,
+the CLI performs a read-only selected-receipt lookup in the existing store and
+reports live progress unavailable. It never starts a service, creates state,
+enqueues, retries or dispatches a command. An ordinary retained receipt is not a
+dispatch grant after reopen. No request inventory, opaque grant, prompt or
+credential is exposed. Inspect the specific domain's evidence before deciding
+whether to authorize a fresh mutation; an ambiguous command is not safely retried
+merely because this lookup cannot find its receipt.
+
+Lifecycle and RESET acknowledgements use their own canonical domain identities,
+not ordinary mutable receipts. Their pre-send diagnostics identify the transport
+request and direct the operator to `devlegate service status` with the same
+configuration (or identify the exact selected socket). Do not interpret absence
+from ordinary request receipts as proof that a lifecycle or RESET was not admitted.
+Use the existing exact lifecycle outcome/retirement and RESET operation evidence.
+
+Mutable owner admission waits at most five monotonic seconds to claim an intent:
+eight distinct unclaimed intents and eight simultaneous response waiters per
+intent. Joining does not renew the original deadline. Queue-full and expiry
+before claim are definite refusals; a claimed command without committed evidence
+can be unknown. The mutable client allows seven seconds per response delivery;
+read-only calls retain their independent two-second budget. A lost-response
+retransmission can only join existing exact evidence, never enqueue a new intent
+in a replacement owner. None of these budgets promises operation completion.
 
 ## Ticket
 

@@ -645,7 +645,7 @@ def test_status_unpublished_diagnostics(owner, short_state_dir, monkeypatch):
     server.start()
     try:
         view = request(server.path, "status")
-        with pytest.raises(IPCClientError, match="unsupported inspection"):
+        with pytest.raises(IPCClientError, match="invalid request inspection"):
             request(server.path, "inspect", {
                 "object_type": "service", "object_id": None,
             })
@@ -2004,7 +2004,16 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
         assert diagnostics["execution"]["source"] == "owner_progress"
         assert worker_running()
         refused = service.cli("inspect", "service", "--json")
-        assert refused.returncode != 0 and "unknown command 'service'" in refused.stderr
+        assert refused.returncode != 0 and "--request-id" in refused.stderr
+        lookup = service.cli(
+            "inspect", "service", "--request-id", "missing-live-request", "--json",
+        )
+        assert lookup.returncode == 0, lookup.stderr
+        selected = json.loads(lookup.stdout)
+        assert selected["receipt"]["certainty"] == "unknown"
+        assert selected["instance_id"]
+        assert selected["live_progress"]["state"] == "not_observed"
+        assert not selected["mutation_authorized"] and not selected["samples_atomic"]
         current = inspect("ticket", "T-2")["observation"]
         assert (current["id"], current["state"]) == ("T-2", "todo")
         other = inspect("ticket", "T-1")["observation"]
@@ -2144,8 +2153,8 @@ def test_live_worker_inspection(tmp_path, short_state_dir, monkeypatch, retry):
             (("inspect", "ticket", "../T-2"), "canonical object ID"),
             (("inspect", "workspace", "missing-ticket"),
              "ticket has no unique canonical committed state"),
-            (("workspace", "prune", "--apply"), "mutable request was not admitted"),
-            (("retry", "T-2"), "mutable request was not admitted"),
+            (("workspace", "prune", "--apply"), "expired before claim"),
+            (("retry", "T-2"), "expired before claim"),
         ):
             failed = service.cli(*args)
             assert failed.returncode != 0 and message in failed.stderr, failed.stderr

@@ -37,12 +37,19 @@ def test_replaced_public_reset_ipc_and_cli_contract(owner, monkeypatch, capsys):
     assert git(owner.repo, "ls-remote", "origin").stdout == remote
     calls = []
 
-    def request(_socket, method, data, **kwargs):
-        calls.append((method, data, kwargs))
+    def request(_socket, method, payload, **kwargs):
+        calls.append((method, payload, kwargs))
         return {"accepted": True, "status": "queued", "reason": None}
 
     monkeypatch.setattr(cli, "request", request)
     monkeypatch.setattr(sys, "argv", ["devlegate", "reset", "T-1", "--json"])
     assert cli.main() == 0
-    assert calls == [("reset", {"ticket_id": "T-1"}, {"mutable": True})]
-    assert json.loads(capsys.readouterr().out)["status"] == "queued"
+    [(method, payload, options)] = calls
+    assert (method, payload) == ("reset", {"ticket_id": "T-1"})
+    assert options["mutable"] is True
+    request_id = options["request_id"]
+    assert isinstance(request_id, str) and request_id
+    output = capsys.readouterr()
+    assert json.loads(output.out)["status"] == "queued"
+    assert f"request {request_id} (reset ticket_id=T-1)" in output.err
+    assert "transport ID is not the canonical domain identity" in output.err

@@ -1,10 +1,69 @@
 # D004: bounded IPC admission and recovery decision map
 
-**2026-12-29 · Research and replacement proposal, pending architect approval.**
-No production behavior, schema, RESET destination or launch policy is changed by
-this work. The bounded common waiting queue and separate highest-priority forced
-lifecycle class are approved directions; the concrete contracts below are a
-proposal for their implementation, not a claim that they already exist.
+**2026-12-30 · Bounded replacement implemented.**
+The runtime now uses a common in-memory waiting collection and exact request
+index in owner claim, RESET worker polling, expiry, wake/sleep, stall deferral,
+shutdown and request inspection. Scheduler activity alone no longer refuses a
+queued mutation. Ordinary CLI retry selection and explicit retry submit the
+owner-published expected execution, cycle and resource generation; the owner
+checks that binding during validation and again before recording admission.
+The ordinary coordinator lock no longer covers validation, Git or receipt writes.
+The native state-write boundary still serializes admitted effects with force
+interruption writes; force closes ingress before waiting for that settlement.
+Fresh DROP disposition creation and forced-retry formation admission recheck the
+lifecycle gate at their native authority boundaries. Existing DROP intent and
+formation settlement keep their own authority. Fresh RESET observes its exact plan
+outside the writer lock, then checks lifecycle eligibility and unchanged runtime
+authority/revision at native admission. Prior-cycle reopening preparation checks
+fresh lifecycle eligibility at each independent effect boundary; an already
+committed RESET retains its original settlement/reopen authority. Cleanup stages
+its original cohort outside the writer gate and gates each freshly validated
+target, retaining the existing cohort/result and independent resource proofs.
+An uncertain native write still holds further effects and grants no supervisor
+signal permission.
+Forced contenders register independently of the short owner gate and precede
+uncommitted graceful contenders; the first serialized eligible force commits the
+canonical lifecycle identity. Committed intent is not replaced retroactively.
+Same-action force escalates that identity; opposing action refuses. RESET owner
+polling selects only RESET ahead of ordinary FIFO work. Local affected-cohort
+validation includes real CLI/Unix IPC, disposable Git/SQLite, direct/internal
+lifecycle and opt-in real systemd escalation; these are exercised cuts, not a
+guarantee that every owner operation finishes within the admission budget.
+
+Approved queue policy: **8 distinct unclaimed intents**, **8 simultaneous waiter
+attachments per intent**, and an original **5-second monotonic wait-to-claim
+deadline** that joining/retransmission never renews. The mutable client defaults
+to a seven-second response budget per delivery; read-only calls retain two
+seconds. Neither is a completion guarantee. A claimed request without committed
+evidence reports unknown when its wait ends. A single automatic retransmission
+is marked existing-evidence-only: it can join or return retained evidence, but
+cannot create a new queued intent, including in a replacement instance. Missing
+evidence remains unknown. Settled process-local results are bounded to one full
+8-by-8 attachment cohort; they are not durable authority or indefinite retention.
+RESET keeps detached transport aliases indexed through canonical settlement,
+including after the original claim deadline. Each intent retains at most eight
+distinct transport identities as well as eight simultaneous waiters; a new alias
+beyond that bound refuses, while an existing ID still joins its exact intent.
+The separate forced lifecycle ingress, per-domain authority, RESET destination,
+no-start launch grant and schema retain their existing authority policies.
+
+Implemented checks also live in `tests/test_ipc_waiting.py`,
+`tests/test_ipc_coordination_evidence.py`, `tests/test_request_inspection.py`,
+`tests/test_ipc_client.py` and `tests/test_reset_admission_gate.py`: bounded
+queue/attachment saturation, exact-ID collision,
+FIFO/RESET selection, serialized expiry/claim, listed CLI retry waiting during a
+held iteration, selected committed receipt lookup over real IPC while
+the owner lock is held, SQLite reopen, missing/malformed evidence, CLI loss of
+one or both admission response frames, and ambiguity followed by refusal.
+The RESET gate cuts hold pre-native lineage observation on both ordinary owner
+and live-worker polling routes while real IPC force stop/restart closes ingress;
+they require no new RESET intent/disposal, exact force result and native worker
+retirement. A separate postcommit cut preserves the same RESET through force,
+physical SQLite reopen and settlement. Claimed alias detachment through the
+original deadline retains collision detection and never queues a second intent.
+The lost-frame owner test freezes ordinary receipt-before-dispatch and does not
+claim that a worker was launched. The executable matrix at the end maps the
+implemented replacement's acceptance boundaries to maintained regressions.
 
 ## Rebaseline and scope
 
@@ -29,7 +88,7 @@ than refreshing every ledger row or reopening other audit defects.
 identity/observation work are justified. A generic recovery engine, durable command
 queue, new table or blanket automatic repair is not justified by this evidence.
 
-## Current producer/consumer and lifetime map
+## Research baseline producer/consumer and lifetime map (historical)
 
 All source paths below are under `src/devlegate/`; spans refer to the rebaseline.
 
@@ -48,7 +107,7 @@ All source paths below are under `src/devlegate/`; spans refer to the rebaseline
 | `reset` | `1396–1401, 2620–2628`: `ticket_reset.admit` commits exact operation or returns already-fresh; bypasses ordinary mutable receipt | `ticket_reset.py:560–573` polls the waiting slot on the worker owner thread. Can admit during scheduler/retry-owned worker. Same-ticket active intent is coalesced by domain, including after reopen; operation state drives retirement/disposition/requeue. `ticket_reset.py:552–557` is its durable admission. It is not complete when ACKed. |
 | `stop`, `restart`, graceful or forced | `ipc_server.py:170–186` → host callback `daemon.py:147–177` → `runtime.request_lifecycle:874–901`; separate lifecycle path, not ordinary slot | Canonical process-local lifecycle ID; same action coalesces, opposing accepted action refuses. Force records interruption before signal permission. Host later proves retirement and publishes exact lifecycle outcome (`daemon.py:179–279`). Restart readiness is separately completed by replacement. |
 
-The current queue is **one waiting slot**, one active ordinary command and a
+The research baseline had **one waiting slot**, one active ordinary command and a
 scheduler flag (`runtime.py:800–818`). `_submit_operator_command:1433–1554`
 rejects ordinary commands whenever `_scheduler_active`, or an incompatible
 pending/active command exists. RESET can occupy the slot during an active
@@ -98,14 +157,14 @@ There is no durable lifecycle `accepted` file: ACK is live-instance admission;
 completed/retired/handoff/failed outcomes come from the host's retirement and
 replacement paths. Owner lock release and manager/process proofs remain separate.
 
-Ordinary refusals and unknown outcomes currently share `application_error`
+At the research baseline, ordinary refusals and unknown outcomes shared `application_error`
 (`ipc_server.py:666–671`); `ipc_client.py:130–136` marks them application errors
 without an uncertainty flag. Implement distinct structured reason/outcome codes
 at this existing error boundary. Never infer retryability by matching a generic
 busy string: it covers scheduler contention, incompatible work and cancelled
 commands, and an application message can itself describe an unknown admission.
 
-## Evidence gathered in this pass
+## Historical research evidence (before replacement)
 
 All resources were disposable test Git repositories, SQLite databases and local
 Unix sockets. No installed owner or provider was contacted. Times are local
@@ -125,19 +184,20 @@ samples, not service latency guarantees or attribution of the Arch incident.
 The ordinary receipt-before-dispatch reopen regression in
 `tests/test_ipc_coordination_evidence.py` additionally freezes that cut: an
 ordinary accepted receipt, without `no_start_dispatch`, returns the same ACK
-after physical SQLite reopen without putting any command in the waiting slot.
+after physical SQLite reopen without putting any command in the waiting collection.
 It protects the distinction from the exact no-start grant. Its final validation
 result is recorded with the commands in the worker report.
 
 The 2026-12-28 report establishes two candidate displays, generic status-1 exit,
 first busy refusal, then success, with no reported restart. It does **not** prove
 quota exhaustion, scheduler branch, active-command conflict, or a stale candidate.
-The new reproduction demonstrates one sufficient current mechanism. The same
-message also occurs on cancellation and Git observation errors; source alone
+The historical reproduction demonstrated one sufficient mechanism. The same
+message also occurred on cancellation and Git observation errors; source alone
 cannot attribute the original event. TASK-245 owns failure classification.
 
-## Residual failure-mode / decision matrix
+## Historical failure-mode / decision matrix
 
+This matrix records the research baseline, not the implemented queue behavior.
 O = exercised above; S = source-established; U = exact incident cut unknown.
 Recommendations name the existing owner and required proof, not another engine.
 
@@ -166,20 +226,19 @@ original authority. Exact no-start retries retain execution and START under the
 approved native bound. An intentional new ordinary retry uses a **new request ID**
 after fresh eligibility; it does not recover the lost ACK of the old one.
 
-## Proposed smallest coherent replacement
+## Approved bounded replacement contract
 
 ### 1. Bounded waiting and exact identity
 
 Replace the single slot with a bounded in-memory waiting collection, an ID index,
 and the existing single active-owner claim. Keep the existing wake event and
 single repository mutation owner. This is not a persistent queue, a worker pool
-or a second transition algorithm. Proposed initial limits: **8 distinct waiting
-ordinary/RESET intents**, **1 second monotonic wait-to-claim deadline**, using
-the present admission timeout as the initial budget. Coalesced waiters do not
-consume another intent slot; separately cap waiter attachments (proposed 8 per
+or a second transition algorithm. Approved initial limits: **8 distinct waiting
+ordinary/RESET intents**, **5 seconds monotonic wait-to-claim deadline**.
+Coalesced waiters do not consume another intent slot; separately cap waiter attachments (8 per
 intent) to avoid unbounded handlers on one ID. Full capacity refuses immediately
 with `queue_full/not_admitted`; no eviction and no selection substitution.
-These are proposed policy constants to approve, not measured optimum values.
+These are approved policy constants, not measured optimum values.
 
 Identity: runtime state key + originating live instance + request ID + immutable
 method/payload fingerprint, including ticket and expected execution/cycle/resource
@@ -227,7 +286,7 @@ dispatch owns a worker session keeps existing ownership; later ordinary work can
 wait only until deadline. RESET can be selected by worker poll even if ordinary
 entries arrived first. A queue wake is not an interrupt of an in-progress Git
 command; safe yield points are existing return/check boundaries, not arbitrary
-exceptions into effects. No promise that every scheduler activity yields in 1 s.
+exceptions into effects. No promise that every scheduler activity yields in 5 s.
 
 ### 3. Outcome, deadline and cancellation contract
 
@@ -284,32 +343,37 @@ This preserves the working path demonstrated by the worker/Git topology tests,
 while addressing the measured ordinary-admission lock obstruction. It does not
 claim all database commits or external effects have hard subsecond completion.
 
-### 5. CLI lost-ID and actionable read-only evidence
+### 5. CLI lost-ID and actionable read-only evidence (implemented portion)
 
-Today the ID is generated inside `ipc_client.request` and lost on exit; a new CLI
-invocation is a new intent. Proposed change: CLI creates ID and emits the exact
-runtime/project, ID, selected ticket/execution and recovery command **before**
-sending (stderr for table UX; structured equivalent in machine diagnostics).
-No credentials, worker prompt, private payload or receipt aggregate is printed.
-No local command journal is needed; an operator can retain the displayed token.
+The CLI creates the request ID before submitting a mutation and emits it and
+`devlegate inspect service --request-id R` to stderr before send. Machine stdout
+keeps its existing result shape. A fresh ordinary mutation remains a new intent;
+there are no retry flags that turn mutation into recovery inspection.
 
-Proposed concrete recovery UX: `devlegate retry T --execution E --request-id R`
-is **recovery-only**, not a new intention. It uses a bounded extension to existing
-`inspect execution E` evidence for request R: committed receipt, live queued or
-claimed state, known domain progress/completion, or unknown/unavailable. It never
-enqueues a missing historical request, never dispatches an accepted historical
-receipt, and never switches executions. This option and the corresponding inspect
-selector are proposed syntax, not commands supported by the rebaseline. A plain
-`retry T` remains an intentional new request with a new ID and fresh exact binding.
+`inspect service --request-id R` performs one read-only IPC lookup. If IPC is
+unavailable, the CLI reads the existing SQLite store directly without creating
+an owner or initializing the database. `SQLiteRuntimeStore.observe_request_receipt`
+projects only the selected committed receipt's method, ticket, optional execution,
+revision and admission certainty. It does not expose the receipt map, grant token,
+cohort, prompts or credentials. The existing aggregate representation is retained;
+this is not a new receipt store or a RECEIPTS optimization.
 
-Receipt lookup must not need the ordinary queue/owner repository lock. Read the
-committed receipt via the existing store read boundary and sample live progress
-separately, naming instance and attribution; do not present them as one atomic
-snapshot. ACK/recovery display says **admitted; dispatch not proved** unless the
-specific domain's existing proof establishes more. For no-start, show the exact
-grant/launch consumption and HOLD reason; for RESET, show operation progress;
-for cleanup, show cohort/result. Expose only selected safe scalar identities,
-phase, missing proof and next read/action, not opaque storage or credentials.
+Live queued/claimed/admitted/error progress is sampled separately, attributed to
+the live instance. It reports unavailable rather than waiting behind the long
+baseline operator lock. `samples_atomic: false` is explicit. Missing, malformed
+or unavailable receipt evidence is unknown, including after reopen; an absent
+receipt cannot disprove drop/forced-retry pre-receipt effects. A committed ordinary
+receipt proves admission, not dispatch, completion or a reopen dispatch grant.
+Inspection never enqueues, replays or dispatches. Native no-start/RESET/cleanup
+proof projections remain separate unfinished work; the current lookup does not
+infer their completion from an ordinary receipt.
+
+An earlier ambiguous delivery survives a later transport failure or definite
+application refusal. A successful same-ID response can resolve the lost response;
+an owner-reported `outcome_unknown` is surfaced as uncertain without automatic
+resubmission. Diagnostics retain the ID and the read-only next action. Request IDs
+are bounded to 1..256 ASCII letters/digits/underscore/hyphen/dot and validated
+before transport/effects; CLI-generated IDs remain random hexadecimal tokens.
 
 If the ID was genuinely never retained, current `status` and `inspect execution`
 can identify known worker/domain effects but cannot uniquely recover a request
@@ -319,16 +383,16 @@ is uncertain. An intentional new retry is appropriate only after fresh eligibili
 and evidence resolve the old operation, or after a proved never-admitted refusal.
 Do not silently recover an old uncertain command across a new service instance.
 
-## Bounded implementation follow-up and removal plan
+## Implemented replacement and separate policies
 
-One bounded IPC-coordination assignment can own queue/claim/deadline/cancel/wake,
-short lock scopes, lifecycle arbitration and CLI evidence above **after approval**.
+The bounded IPC coordinator owns queue/claim/deadline/cancel/wake,
+short lock scopes, lifecycle arbitration and exact retry binding above.
 Keep persistence and domain transition algorithms with their existing owners.
 
-* **FRAME / TASK-239/213:** agree the nonblocking owner/effect safe-boundary and
-  expected-execution interface first. Reuse an integrated compatible coordinator
-  if available; do not create a parallel engine. Mirrored RESET stages remain
-  their own TASK-213 concern, not justification for keeping a slot adapter.
+* **FRAME / TASK-239/213:** the coordinator reuses native owner/effect boundaries
+  and exact expected-execution bindings; it is not a parallel engine. Mirrored
+  RESET stages remain their own TASK-213 concern. Unrelated frame paging and
+  receipt representation optimization are separate policies.
 * **RECEIPTS:** commit/ACK/read-only identity attribution and honest unknown states
   are required interfaces. Ordinary at-least-once durable dispatch is **not** a
   queue acceptance criterion. Any new ordinary continuation grant needs separate
@@ -342,28 +406,43 @@ Keep persistence and domain transition algorithms with their existing owners.
   human queue/force/lost-ID UX, without duplicating this owner-admission contract.
   The external UX-006 text must be checked by the follow-up owner when accessible.
 
-Remove `_operator_command` single-slot storage and slot-specific take/claim,
-timeout-removal, shutdown-reject and pending checks, replacing their actual
-consumers together, including `ticket_reset.poll_worker`, stall deferral and
-wait/wake checks. Remove the `_scheduler_active && method != reset` submission
-refusal and active-command blanket busy branch; keep owner-active exclusion for
-actual dispatch and replace conflict handling with precise fresh domain refusal.
-Replace the RESET slot bypass with class-aware owner-poll selection. Remove tests
-that enshrine immediate scheduler busy (including the marked defect expectation
-in the new evidence test); preserve no-effect, exact-ID, lost-ACK, claim-race and
-receipt-not-dispatch regressions. Update current slot documentation with the
-replacement. Keep lifecycle receipts, native launch grants, effect journals and
-the separate lifecycle path. No migration, journal/table or persistent queue.
+The `_operator_command` single-slot storage and slot-specific submission refusal
+are retired. The common waiting collection serves `ticket_reset.poll_worker`,
+stall deferral, shutdown and wait/wake checks together. Scheduler and active-owner
+flags exclude concurrent dispatch, rather than rejecting new waiting intents.
+RESET uses class-aware owner-poll selection. Immediate scheduler-busy defect
+expectations are replaced by bounded wait/expiry and fresh conflict regressions.
+Lifecycle receipts, native launch grants, effect journals and separate lifecycle
+ingress retain their authority. No migration, journal/table or persistent queue
+was introduced.
 
-### Executable acceptance scenarios for the follow-up
+### Executable acceptance boundaries
 
-Each row specifies a disposable setup, controlled action, expected result and
-actual proof boundary. These are **proposed** tests unless listed as observed
-above; current tests do not prove the combined future queue topology.
+The scenarios below specify disposable setups and controlled cuts. The maintained
+regressions exercising them are:
+
+* `test_ipc_coordination_evidence.py`: real listed/explicit CLI retry under an
+  Event-held scheduler, native inert worker attempt, expiry with no later effect,
+  stale/superseded binding and ordinary receipt-before-dispatch reopen.
+* `test_ipc_waiting.py`: 8 intents/8 attachments, FIFO, original deadline,
+  serialized expiry/cancel/claim, RESET transport aliases, competing lifecycle
+  commitment and existing-evidence-only retransmission to a replacement.
+* `test_cli_topology.py`: live-worker RESET-only polling, full waiting queue with
+  graceful-to-force stop/restart, canonical lifecycle, retirement/owner release,
+  replacement readiness and no old queued receipt; real systemd escalation is
+  opt-in and was available for local validation.
+* `test_ipc_owner.py`, `test_force_retry.py`, `test_daemon_cross_layer.py` and
+  `test_workspace_prune.py`: held validation, receipt/state settlement,
+  pre-receipt DROP/formation and cleanup gates, including uncertain writes that
+  grant no signal permission.
+* `test_request_inspection.py`, `test_ipc_client.py`, `test_no_start_retry.py`,
+  `test_launch_policy_evidence.py` and `test_ticket_reset.py`: lost response
+  frames, exact read-only lookup and SQLite reopen, independent observations,
+  native launch transaction cuts and retained per-domain replay boundaries.
 
 | Scenario / existing fixture to extend | Action and deterministic interleaving | Expected proof |
 | --- | --- | --- |
-| Listed retry, ordinary owner hold (`test_ipc_coordination_evidence`) | Keep real failed fixture/candidate; run real CLI/IPC selection while scheduler Event held; wait for queue-visible barrier, then release before deadline | One exact selected-execution admission/receipt and one inert worker spawn; no manual re-entry. Repeat with release after deadline: precise not-admitted and zero later spawn/receipt. Current inert dispatch assertion must be extended to real worker/native attempt. |
+| Listed retry, ordinary owner hold (`test_ipc_coordination_evidence`) | Keep real failed fixture/candidate; run real CLI/IPC selection while scheduler Event held; wait for queue-visible barrier, then release before deadline | One exact selected-execution admission/receipt and one inert worker/native attempt; no manual re-entry. Repeat with release after deadline: precise not-admitted and zero later spawn/receipt. |
 | Capacity, FIFO, identity, timeout (`test_ipc_owner`) | Hold owner, fill 8 distinct entries, join same ID, mismatch payload, exceed waiter/entry cap; race deadline against claim with two barriers | Full/mismatch precise refusal; one claim per intent, bounded waiters; same-ID does not renew deadline. Claim-before-timeout unknown, timeout-before-claim zero effect. Distinct FIFO admissions still freshly validate conflicts. |
 | Stale binding (`test_ipc_owner`, failed retry fixture) | Queue exact E; publish superseding execution/workflow before release | Expected/observed E and missing eligibility shown; no retry of successor, no duplicate execution or stale receipt. Real Git/SQLite boundaries. |
 | Worker + ordinary queued + RESET (`test_ticket_reset`, CLI topology) | Hold inert worker, enqueue ordinary command, send RESET over actual CLI/IPC | Worker-owner poll selects RESET without nested ordinary mutation; exact reset operation once; ordinary conflicts/refuses or expires with zero effect. Existing RESET destination unchanged. |
@@ -377,6 +456,7 @@ above; current tests do not prove the combined future queue topology.
 Acceptance is these bounded real-boundary regressions, removal of obsolete slot
 paths, honest observation/ACK behavior and unchanged independent domain proofs.
 There is no remaining evidence-backed need for a generic recovery redesign.
-Architect review should approve the concrete capacities, deadline/recovery UX and
-FRAME/RECEIPTS boundary before implementation; this research pass requires no
-operator-resource action or external artifact to complete.
+The assigned replacement approves the capacities, five-second deadline and
+`inspect service --request-id R` interface. Any independently necessary unsupported
+effect/frame boundary still requires a narrow architectural decision, rather than
+expanding this into a recovery engine. No operator-resource action is required.

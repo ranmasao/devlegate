@@ -10,6 +10,7 @@ import sqlite3
 import threading
 
 from devlegate.ipc_server import UnixIPCServer
+from devlegate.git import resolve_object
 
 from _daemon_support import *  # noqa: F403,F405
 from _control_support import fresh_control_fixture
@@ -729,20 +730,25 @@ def test_iteration_body_does_not_reenter_scheduler():
     assert "run_iteration(" not in source
 
 
-def test_drop_timeout_after_effect_before_receipt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cut", ["before-intent", "after-effects"])
+def test_drop_timeout_after_effect_before_receipt(tmp_path, monkeypatch, cut):
     engine, config, _control, workspace, _ = _prepare_drop_owner_command(
         tmp_path, monkeypatch
     )
-    monkeypatch.setattr(runtime, "OPERATOR_ADMISSION_TIMEOUT", 0.05)
+    if cut == "after-effects":
+        monkeypatch.setattr(runtime, "OPERATOR_ADMISSION_TIMEOUT", 0.05)
     queued = threading.Event()
     timed_out = threading.Event()
     effect_done = threading.Event()
     release = threading.Event()
     responses = []
     original_drop = engine._drop_owned
+    original_intent = engine._persist_drop_intent
 
     def wake():
-        event = engine._operator_command.admission_event
+        if not engine._operator_waiting:
+            return
+        event = engine._operator_waiting[0].admission_event
         original_wait = event.wait
 
         def wait(timeout):
@@ -759,39 +765,101 @@ def test_drop_timeout_after_effect_before_receipt(tmp_path, monkeypatch):
         effect_done.set()
         assert release.wait(10)
 
+    def persist_intent(report):
+        effect_done.set()
+        assert release.wait(10)
+        return original_intent(report)
+
     monkeypatch.setattr(engine, "wake", wake)
-    monkeypatch.setattr(engine, "_drop_owned", drop)
+    if cut == "after-effects":
+        monkeypatch.setattr(engine, "_drop_owned", drop)
+    else:
+        monkeypatch.setattr(engine, "_persist_drop_intent", persist_intent)
     request_id = "drop-final-boundary-request"
-    client = threading.Thread(target=lambda: responses.append(engine.submit_drop(
-        "T-1", "drop-final-boundary", request_id=request_id
-    )))
+    force_results = []
+    server = UnixIPCServer(engine, engine.ipc_socket_path, lifecycle=(
+        lambda intent, rid, force: engine.request_lifecycle(intent, rid, force=force)
+    ))
+    server.start()
+
+    def force_stop():
+        force_results.append(ipc_request(
+            engine.ipc_socket_path, "force-drop", "stop", {"force": True},
+        ))
+
+    drainer = threading.Thread(target=force_stop)
+    def submit():
+        try:
+            responses.append(engine.submit_drop(
+                "T-1", "drop-final-boundary", request_id=request_id,
+            ))
+        except DevlegateError as error:
+            responses.append(error)
+
+    client = threading.Thread(target=submit)
     client.start()
     assert queued.wait(5)
     command, _ = engine._claim_owner_work(True)
-    owner = threading.Thread(target=engine._admit_operator_command, args=(command,))
+    owner_errors = []
+
+    def admit():
+        try:
+            engine._admit_operator_command(command)
+        except DevlegateError as error:
+            owner_errors.append(error)
+
+    owner = threading.Thread(target=admit)
     owner.start()
     try:
         assert effect_done.wait(10)
-        assert timed_out.wait(5)
         ref = engine._drop_disposition_ref("T-1", "drop-final-boundary")
-        assert json.loads(git(engine.repo, "cat-file", "-p", ref).stdout)[
-            "disposition"
-        ] == "dropped"
-        assert not workspace.path.exists()
+        if cut == "after-effects":
+            assert timed_out.wait(5)
+            assert json.loads(git(engine.repo, "cat-file", "-p", ref).stdout)[
+                "disposition"
+            ] == "dropped"
+            assert not workspace.path.exists()
+        else:
+            assert resolve_object(engine.repo, ref) is None
+            assert workspace.path.exists()
         assert engine._mutable_receipt(request_id) is None
+        drainer.start()
+        from test_ipc_waiting import wait_for
+
+        wait_for(engine, engine._lifecycle_drain_pending)
+        assert not force_results  # Admitted DROP effects must settle first.
+        refused = ipc_request(
+            engine.ipc_socket_path, "closed-drop", "cleanup-workspaces",
+            {"apply": True, "limit": 1},
+        )
+        assert refused.error["code"] == "draining"
+        assert engine._mutable_receipt("closed-drop") is None
     finally:
         release.set()
         owner.join(10)
         client.join(10)
+        if drainer.ident is not None:
+            drainer.join(10)
+        server.stop()
     assert not owner.is_alive() and not client.is_alive()
-    assert responses == [{
-        "accepted": True, "ticket_id": "T-1", "execution_id": "drop-final-boundary"
-    }]
+    assert not drainer.is_alive()
+    assert force_results[0].result["force"] is True
+    engine._release_operator_command()
+    assert len(responses) == 1
+    if cut == "before-intent":
+        assert owner_errors[0].code == responses[0].code == "draining"
+        assert engine._mutable_receipt(request_id) is None
+        assert resolve_object(engine.repo, ref) is None
+        assert workspace.path.exists()
+        assert not engine._state_write_uncertain
+        return
+    assert not owner_errors
+    assert isinstance(responses[0], runtime.AdmissionOutcomeUnknown)
     restarted = ServiceEngine(config)
     assert restarted._mutable_receipt(request_id)["accepted"] is True
     assert restarted.submit_drop(
         "T-1", "drop-final-boundary", request_id=request_id
-    ) == responses[0]
+    ) == {"accepted": True, "ticket_id": "T-1", "execution_id": "drop-final-boundary"}
 
 
 def test_drop_process_loss_after_effect_before_receipt(tmp_path, monkeypatch):

@@ -16,7 +16,6 @@ from _ipc_support import (
     DevlegateError,
     IPCProtocolError,
     OperatorCommand,
-    RetryCandidate,
     ServiceEngine,
     UnixIPCServer,
     WorkerClaim,
@@ -44,6 +43,16 @@ import devlegate.runtime as runtime
 from devlegate.execution_result import ExecutionReportStore
 from devlegate.execution_workspace import ExecutionWorkspaceManager
 from devlegate.runtime_store import RuntimeStoreError
+
+
+def failed_engine(tmp_path, monkeypatch, short_state_dir):
+    engine, state = make_engine(tmp_path, monkeypatch, short_state_dir)
+    with monkeypatch.context() as patch:
+        patch.setattr(engine._workers, "run",
+                      lambda *a, **kw: WorkerRunResult(1, None, None, None))
+        assert run_test_iteration(engine) == 1
+        assert run_test_iteration(engine) == 0
+    return engine, state
 
 
 @contextmanager
@@ -147,10 +156,8 @@ def test_polling_retires_owned_stop_watcher(
 def test_timeout_waiting_for_owner_lock_returns_committed_admission(
     tmp_path, monkeypatch, short_state_dir, pause_at
 ):
-    engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
-    engine._interactive_retry_candidates = lambda: (
-        RetryCandidate("T-1", "Ticket", "failed", "failed"),
-    )
+    engine, _ = failed_engine(tmp_path, monkeypatch, short_state_dir)
+    expected = engine._retry_binding("T-1")
     monkeypatch.setattr(runtime, "OPERATOR_ADMISSION_TIMEOUT", 0.05)
     queued = threading.Event()
     timed_out = threading.Event()
@@ -159,13 +166,14 @@ def test_timeout_waiting_for_owner_lock_returns_committed_admission(
     result = []
 
     def wake():
-        command = engine._operator_command
+        command = engine._operator_waiting[0] if engine._operator_waiting else None
         if command is None:
             return
         original_wait = command.admission_event.wait
 
         def wait(timeout):
-            value = original_wait(timeout)
+            assert entered.wait(5)
+            value = original_wait(.05)
             if not value:
                 timed_out.set()
             return value
@@ -191,14 +199,26 @@ def test_timeout_waiting_for_owner_lock_returns_committed_admission(
 
     monkeypatch.setattr(engine, "_validate_operator_admission", validate)
     monkeypatch.setattr(engine, "_record_operator_admission", record)
-    client = threading.Thread(
-        target=lambda: result.append(engine.submit_retry("T-1", request_id="race"))
-    )
+    def submit():
+        try:
+            result.append(engine.submit_retry("T-1", request_id="race"))
+        except DevlegateError as error:
+            result.append(error)
+
+    client = threading.Thread(target=submit)
     client.start()
     assert queued.wait(2)
     command, scheduler = engine._claim_owner_work(True)
     assert command is not None and not scheduler
-    owner = threading.Thread(target=engine._admit_operator_command, args=(command,))
+    owner_errors = []
+
+    def admit():
+        try:
+            engine._admit_operator_command(command)
+        except DevlegateError as error:
+            owner_errors.append(error)
+
+    owner = threading.Thread(target=admit)
     owner.start()
     drain_started = threading.Event()
     drain_finished = threading.Event()
@@ -226,7 +246,13 @@ def test_timeout_waiting_for_owner_lock_returns_committed_admission(
         assert timed_out.wait(2)
         drainer.start()
         assert drain_started.wait(2)
-        assert not drain_finished.wait(0.1)
+        if pause_at == "validation":
+            assert drain_finished.wait(2)
+        else:
+            from test_ipc_waiting import wait_for
+
+            wait_for(engine, engine._lifecycle_drain_pending)
+            assert not drain_finished.is_set()
     finally:
         release.set()
         owner.join(5)
@@ -239,19 +265,27 @@ def test_timeout_waiting_for_owner_lock_returns_committed_admission(
     (force, elapsed), = drain_results
     assert force["request_id"] == "drain-race" and force["force"] is True
     print(f"operator {pause_at} lock: force admission {elapsed:.3f}s")
+    if pause_at == "validation":
+        assert isinstance(result[0], runtime.AdmissionOutcomeUnknown)
+        assert owner_errors[0].code == "draining"
+        assert engine._mutable_receipt("race") is None
+        return
+    assert not owner_errors
     assert result == [{"accepted": True, "ticket_id": "T-1"}]
     assert engine._mutable_receipt("race")["accepted"] is True
     restarted = ServiceEngine(engine.env_file)
-    assert restarted.submit_retry("T-1", request_id="race") == result[0]
+    assert restarted.submit_retry(
+        "T-1", request_id="race", expected=expected,
+    ) == result[0]
     with pytest.raises(DevlegateError, match="request id collision"):
-        restarted.submit_retry("T-2", request_id="race")
+        restarted.submit_retry("T-2", request_id="race", expected=expected)
 
 
 def test_unclaimed_timeout_cancels_queue(tmp_path, monkeypatch, short_state_dir):
     engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
     monkeypatch.setattr(runtime, "OPERATOR_ADMISSION_TIMEOUT", 0.01)
     with pytest.raises(DevlegateError, match="request was not admitted"):
-        engine.submit_retry("T-1", request_id="queued")
+        engine.submit_cleanup_workspaces(apply=True, limit=1, request_id="queued")
     assert engine._mutable_receipt("queued") is None
     assert engine._claim_owner_work(True) == (None, True)
     engine._release_scheduler_iteration()
@@ -268,7 +302,7 @@ def test_claimed_timeout_before_owner_admission_is_unknown(
 
     def submit():
         try:
-            engine.submit_retry("T-1", request_id="claimed")
+            engine.submit_cleanup_workspaces(apply=True, limit=1, request_id="claimed")
         except DevlegateError as error:
             errors.append(str(error))
 
@@ -279,7 +313,9 @@ def test_claimed_timeout_before_owner_admission_is_unknown(
     client.join(2)
     assert not client.is_alive()
     assert errors == [
-        "service admission outcome is unknown; retry with the same request id"
+        "service admission outcome is unknown; inspect with "
+        "`devlegate inspect service --request-id claimed` "
+        "before submitting another mutation"
     ]
     assert not command.cancelled.is_set()
     assert engine._mutable_receipt("claimed") is None
@@ -787,51 +823,6 @@ def test_published_reads_do_not_observe_repository_during_owner_iteration(
         authority.close()
     assert not owner.is_alive()
 
-def test_mutation_after_owner_commits_iteration_is_definitely_busy(
-    tmp_path, monkeypatch, short_state_dir
-):
-    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    engine.ensure_hosted_views()
-    started = threading.Event()
-    release = threading.Event()
-    stop_event = threading.Event()
-
-    def run_iteration(_intent=None):
-        started.set()
-        assert release.wait(3)
-        return 0
-
-    monkeypatch.setattr(engine, "run_iteration", run_iteration)
-    authority = engine._lock()
-    server = UnixIPCServer(engine, engine.ipc_socket_path)
-    server.start()
-    owner = threading.Thread(
-        target=engine.serve,
-        args=(stop_event,),
-        kwargs={"lock_handle": authority},
-    )
-    owner.start()
-    try:
-        assert started.wait(2)
-        response = request(
-            engine.ipc_socket_path,
-            "busy-retry",
-            "retry",
-            {"ticket_id": "T-1"},
-        )
-        assert not response.ok
-        assert response.error["message"] == (
-            "service busy; mutable request was not admitted"
-        )
-    finally:
-        release.set()
-        stop_event.set()
-        engine.wake()
-        owner.join(timeout=3)
-        server.stop()
-        authority.close()
-    assert not owner.is_alive()
-
 def test_shutdown_unblocks_partial_client(tmp_path, monkeypatch, short_state_dir):
     engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
     server = UnixIPCServer(engine, engine.ipc_socket_path)
@@ -849,10 +840,7 @@ def test_shutdown_unblocks_partial_client(tmp_path, monkeypatch, short_state_dir
 def test_retry_submission_runs_on_service_owner_thread(
     tmp_path, monkeypatch, short_state_dir
 ):
-    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    engine._interactive_retry_candidates = lambda: (
-        RetryCandidate("T-1", "Ticket", "failed", "failed"),
-    )
+    engine, _state = failed_engine(tmp_path, monkeypatch, short_state_dir)
     submitted_thread = []
     executed_thread = []
     executed = threading.Event()
@@ -904,10 +892,7 @@ def test_retry_submission_runs_on_service_owner_thread(
 def test_read_only_ipc_remains_available_while_owner_retry_is_active(
     tmp_path, monkeypatch, short_state_dir
 ):
-    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    engine._interactive_retry_candidates = lambda: (
-        RetryCandidate("T-1", "Ticket", "failed", "failed"),
-    )
+    engine, _state = failed_engine(tmp_path, monkeypatch, short_state_dir)
     started = threading.Event()
     release = threading.Event()
     stop_event = threading.Event()
@@ -971,10 +956,7 @@ def test_read_only_ipc_remains_available_while_owner_retry_is_active(
 def test_shutdown_rejects_operator_command_waiting_for_owner_admission(
     tmp_path, monkeypatch, short_state_dir
 ):
-    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    engine._interactive_retry_candidates = lambda: (
-        RetryCandidate("T-1", "Ticket", "failed", "failed"),
-    )
+    engine, _state = failed_engine(tmp_path, monkeypatch, short_state_dir)
     admission_started = threading.Event()
     release_admission = threading.Event()
     stop_event = threading.Event()
@@ -1018,7 +1000,9 @@ def test_shutdown_rejects_operator_command_waiting_for_owner_admission(
         client.join(timeout=3)
         assert not client.is_alive()
         response = result["response"]
-        assert response.ok
+        assert not response.ok
+        assert response.error["code"] == "draining"
+        assert engine._mutable_receipt("shutdown-race") is None
     finally:
         release_admission.set()
         stop_event.set()
@@ -1031,10 +1015,8 @@ def test_shutdown_rejects_operator_command_waiting_for_owner_admission(
 def test_retry_request_receipt_coalesces_duplicates_and_survives_restart(
     tmp_path, monkeypatch, short_state_dir
 ):
-    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    engine._interactive_retry_candidates = lambda: (
-        RetryCandidate("T-1", "Ticket", "failed", "failed"),
-    )
+    engine, _state = failed_engine(tmp_path, monkeypatch, short_state_dir)
+    expected = engine._retry_binding("T-1")
     started = threading.Event()
     release = threading.Event()
     executions = []
@@ -1042,7 +1024,7 @@ def test_retry_request_receipt_coalesces_duplicates_and_survives_restart(
     def execute(ticket_id, _stop_event=None):
         executions.append(ticket_id)
         started.set()
-        release.wait(2)
+        assert release.wait(5)
         return 0
 
     monkeypatch.setattr(engine, "run_iteration", lambda _intent=None: 0)
@@ -1074,23 +1056,28 @@ def test_retry_request_receipt_coalesces_duplicates_and_survives_restart(
         )
         assert duplicate.ok
         assert duplicate.result == first.result
-        different_id = request(
-            engine.ipc_socket_path,
-            "request-y",
-            "retry",
-            {"ticket_id": "T-1"},
-        )
-        assert not different_id.ok
-        assert "service busy" in different_id.error["message"]
+        different = []
+        different_client = threading.Thread(target=lambda: different.append(request(
+            engine.ipc_socket_path, "request-y", "retry", {"ticket_id": "T-1"},
+        )))
+        different_client.start()
+        from test_ipc_waiting import wait_for
+
+        wait_for(engine, lambda: len(engine._operator_waiting) == 1)
         collision = request(
             engine.ipc_socket_path,
             "request-x",
             "retry",
-            {"ticket_id": "T-2"},
+            {"ticket_id": "T-2", **expected},
         )
         assert not collision.ok
         assert "request id collision" in collision.error["message"]
         assert executions == ["T-1"]
+        release.set()
+        different_client.join(3)
+        assert not different_client.is_alive()
+        assert different[0].ok
+        assert executions == ["T-1", "T-1"]
     finally:
         release.set()
         stop_event.set()
@@ -1101,7 +1088,7 @@ def test_retry_request_receipt_coalesces_duplicates_and_survives_restart(
     assert not owner.is_alive()
 
     restarted = ServiceEngine(engine.env_file)
-    replay = restarted.submit_retry("T-1", request_id="request-x")
+    replay = restarted.submit_retry("T-1", request_id="request-x", expected=expected)
     assert replay == {"accepted": True, "ticket_id": "T-1"}
     assert not restarted._operator_command_pending()
 
@@ -1187,7 +1174,16 @@ def test_failed_retry_candidate_is_admitted_and_recovered_end_to_end(
 
 @pytest.mark.parametrize(
     "payload",
-    [{}, {"ticket_id": ""}, {"ticket_id": None}, {"ticket_id": "T-1", "extra": 1}],
+    [
+        {}, {"ticket_id": ""}, {"ticket_id": None}, {"ticket_id": "T-1", "extra": 1},
+        {"ticket_id": "T-1", "expected_execution": "E1"},
+        {"ticket_id": "T-1", "expected_execution": "bad/execution",
+         "expected_cycle": "C1", "expected_generation": "a" * 64},
+        {"ticket_id": "T-1", "expected_execution": "E1",
+         "expected_cycle": "", "expected_generation": "a" * 64},
+        {"ticket_id": "T-1", "expected_execution": "E1",
+         "expected_cycle": "C1", "expected_generation": "unknown"},
+    ],
 )
 def test_retry_mutation_payload_is_strict(payload):
     class FakeEngine:

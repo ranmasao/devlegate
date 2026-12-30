@@ -8,6 +8,7 @@ import dataclasses
 import json
 import os
 import select
+import shlex
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,7 @@ from devlegate.ipc_client import (
     decode_retry_candidates,
     request,
 )
+from devlegate.ipc_protocol import IPCProtocolError, validate_request_id
 from devlegate.launcher import LaunchCommand, product_launcher
 from devlegate.lifecycle_receipt import read as read_lifecycle_receipt
 from devlegate.log_reader import (
@@ -250,6 +252,41 @@ def _interactive_terminal() -> bool:
         return False
 
 
+def _mutation_request(
+    socket_path: Path, method: str, payload: dict[str, object], *,
+    request_id: str | None = None,
+    env_file: Path | None = None,
+) -> dict[str, object]:
+    """Publish the recoverable identity before transport can accept the intent."""
+    request_id = uuid.uuid4().hex if request_id is None else request_id
+    try:
+        validate_request_id(request_id)
+    except IPCProtocolError as error:
+        raise IPCClientError(str(error), code=error.code) from error
+    context = " ".join(
+        f"{key}={value}" for key in ("ticket_id", "execution_id")
+        if isinstance(value := payload.get(key), str)
+        and len(value) <= 256 and value.isascii()
+        and all(char.isalnum() or char in "_-." for char in value)
+    )
+    selection = (["--env", str(env_file.absolute())] if env_file else [])
+    route = (["service", "status"] if method in {"stop", "restart", "reset"}
+             else ["inspect", "service", "--request-id", request_id])
+    recovery = shlex.join(["devlegate", *selection, *route])
+    print(
+        f"request {request_id} ({method}{' ' + context if context else ''}); "
+        f"inspect: {recovery}"
+        + (f"; selected socket: {shlex.quote(str(socket_path))}"
+           if env_file is None else "")
+        + ("; transport ID is not the canonical domain identity"
+           if method in {"stop", "restart", "reset"} else ""),
+        file=sys.stderr,
+    )
+    return request(
+        socket_path, method, payload=payload, mutable=True, request_id=request_id,
+    )
+
+
 def _select_candidate(
     candidates: tuple[dict[str, str], ...], heading: str, invalid_message: str
 ) -> dict[str, str] | None:
@@ -299,29 +336,38 @@ def _retry_daemon(
             raise DevlegateError(
                 "service is not running for this checkout; run `devlegate start`"
             )
-        if ticket_id is None:
+        if not force:
             candidates = decode_retry_candidates(
-                request(locator.socket_path, "retry-candidates")
+                request(locator.socket_path, "retry-candidates",
+                        payload={"ticket_id": ticket_id} if ticket_id else {})
             )
             if not candidates:
                 raise DevlegateError(
                     "no current executions are retryable or recoverable"
                 )
-            selected = _select_candidate(
+            selected = (_select_candidate(
                 candidates, "Retry candidates", "invalid retry selection"
-            )
+            ) if ticket_id is None else next(
+                (c for c in candidates if c["id"] == ticket_id), None,
+            ))
             if selected is None:
-                return 0
+                if ticket_id is None:
+                    return 0
+                raise DevlegateError(f"ticket {ticket_id} is not currently retryable")
             ticket_id = selected["id"]
-        result = request(
+        result = _mutation_request(
             locator.socket_path,
             "retry",
             (
                 {"ticket_id": ticket_id, "force": force}
                 if force
-                else {"ticket_id": ticket_id}
+                else {"ticket_id": ticket_id, **{
+                    key: selected[key] for key in (
+                        "expected_execution", "expected_cycle", "expected_generation",
+                    )
+                }}
             ),
-            mutable=True,
+            env_file=env_file,
         )
         decode_retry_ack(result, ticket_id)
     except IPCClientError as error:
@@ -351,12 +397,13 @@ def _workspace_daemon(env_file: Path, args) -> int:
             {"apply": apply, "limit": args.limit}
             if args.workspace_command == "prune" else {}
         )
-        result = request(
+        result = (_mutation_request if apply else request)(
             locator.socket_path,
             ("cleanup-workspaces" if args.workspace_command == "prune"
              else "workspace-ls"),
-            payload, mutable=apply,
+            payload,
             request_id=getattr(args, "request_id", None),
+            **({"env_file": env_file} if apply else {}),
         )
     except (RuntimeLocatorError, IPCClientError) as error:
         raise DevlegateError(str(error)) from error
@@ -704,6 +751,40 @@ def _render_workspace_inspection(result: dict) -> str:
     return "\n".join(lines)
 
 
+def _render_request_inspection(result: dict) -> str:
+    receipt = result["receipt"]
+    progress = result["live_progress"]
+    width = max(32, shutil.get_terminal_size(fallback=(80, 24)).columns)
+    rows = [
+        ("Request ID", result["request_id"]),
+        ("Receipt", receipt["certainty"]),
+        ("Reason", receipt["reason"]),
+        ("Method", receipt.get("method", "unknown")),
+        ("Ticket", receipt.get("ticket_id", "unknown")),
+        ("Target execution", receipt.get("execution_id", "unknown")),
+        ("Live instance", result.get("instance_id", "unavailable")),
+        ("Live progress (separate)", progress["state"]),
+        ("Dispatch / completion", "not established by an admission receipt"),
+    ]
+    canonical = progress.get("canonical_request_id")
+    if canonical and canonical != result["request_id"]:
+        rows.insert(-1, ("Live intent request", canonical))
+    if progress.get("reason"):
+        rows.insert(-1, ("Live admission reason", progress["reason"]))
+    if "waiters" in progress:
+        rows.insert(-1, ("Live response waiters", progress["waiters"]))
+    # Full identifiers remain in machine output and pre-send diagnostics. Break
+    # long display tokens across lines, without truncating them or widening the
+    # finite human table beyond its terminal budget.
+    rows = [(label, textwrap.fill(
+        _display(value), width=(width - 7) // 2, break_long_words=True,
+        break_on_hyphens=False,
+    )) for label, value in rows]
+    return render_grid("Request observation", ("Field", "Observation"), rows,
+                       policies=(ColumnPolicy(wrap=True), ColumnPolicy(wrap=True)),
+                       width=width)
+
+
 def _inspect_daemon(env_file: Path, args) -> int:
     try:
         locator = RuntimeLocator.from_env(env_file)
@@ -715,7 +796,27 @@ def _inspect_daemon(env_file: Path, args) -> int:
             payload["include_prompt"] = True
         if getattr(args, "exact", False):
             payload["exact"] = True
-        result = request(locator.socket_path, "inspect", payload)
+        if args.object_type == "service":
+            payload = {"object_type": "service", "request_id": args.request_id}
+            try:
+                validate_request_id(args.request_id)
+            except IPCProtocolError as error:
+                raise DevlegateError(str(error)) from error
+        try:
+            result = request(locator.socket_path, "inspect", payload)
+        except IPCClientError as error:
+            if args.object_type != "service" or error.application:
+                raise
+            result = {
+                "schema": "devlegate.inspect-request.v1", "object_type": "service",
+                "request_id": args.request_id,
+                "receipt": SQLiteRuntimeStore(
+                    locator.state_dir, locator.state_key,
+                ).observe_request_receipt(args.request_id),
+                "live_progress": {"state": "unavailable"},
+                "samples_atomic": False, "informational": True,
+                "mutation_authorized": False,
+            }
     except (RuntimeLocatorError, IPCClientError) as error:
         raise DevlegateError(str(error)) from error
     if args.output_format != "table":
@@ -729,6 +830,8 @@ def _inspect_daemon(env_file: Path, args) -> int:
     elif (args.object_type == "workspace"
           and isinstance(result.get("observation"), dict)):
         text = _render_workspace_inspection(result)
+    elif args.object_type == "service":
+        text = _render_request_inspection(result)
     else:
         rows = [(key, json.dumps(value, sort_keys=True))
                 for key, value in result.items()]
@@ -740,8 +843,9 @@ def _inspect_daemon(env_file: Path, args) -> int:
 def _reset_daemon(env_file: Path, args) -> int:
     try:
         locator = RuntimeLocator.from_env(env_file)
-        result = request(
-            locator.socket_path, "reset", {"ticket_id": args.ticket_id}, mutable=True,
+        result = _mutation_request(
+            locator.socket_path, "reset", {"ticket_id": args.ticket_id},
+            env_file=env_file,
         )
     except (RuntimeLocatorError, IPCClientError) as error:
         raise DevlegateError(str(error)) from error
@@ -795,11 +899,11 @@ def _drop_daemon(env_file: Path, ticket_id: str | None, output_format: str) -> i
                 raise DevlegateError(f"ticket {ticket_id} is not currently droppable")
         ticket_id = selected["id"]
         execution_id = selected["execution_id"]
-        result = request(
+        result = _mutation_request(
             locator.socket_path,
             "drop",
             {"ticket_id": ticket_id, "execution_id": execution_id},
-            mutable=True,
+            env_file=env_file,
         )
         decode_drop_ack(result, ticket_id, execution_id)
     except IPCClientError as error:
@@ -819,10 +923,10 @@ def _abandonment_recover_daemon(env_file, ticket_id, execution_id, observed_head
         locator = RuntimeLocator.from_env(env_file)
         if not locator.daemon_authority_present():
             raise DevlegateError("start the service before abandonment recovery")
-        result = request(locator.socket_path, "abandonment-recover", {
+        result = _mutation_request(locator.socket_path, "abandonment-recover", {
             "ticket_id": ticket_id, "execution_id": execution_id,
             "observed_head": observed_head, "terminate": terminate,
-        }, mutable=True)
+        }, env_file=env_file)
     except (RuntimeLocatorError, IPCClientError) as error:
         raise DevlegateError(str(error)) from error
     expected = {"accepted": True, "ticket_id": ticket_id,
@@ -857,9 +961,10 @@ def _reconciliation_decision(
         else:
             identity.update(execution_id=args.execution, to=args.to)
             payload = identity
-        result = request(
+        result = _mutation_request(
             locator.socket_path, f"reconcile-{args.reconcile_command}",
-            payload, mutable=True,
+            payload,
+            env_file=env_file,
         )
         if (result.get("accepted") is not True
                 or result != {"accepted": True, **identity}):
@@ -887,11 +992,11 @@ def _reconcile_control(
             raise DevlegateError(
                 "service is not running for this checkout; run `devlegate start`"
             )
-        result = request(
+        result = _mutation_request(
             locator.socket_path,
             "reconcile-control",
             {"from": from_head, "to": to_head},
-            mutable=True,
+            env_file=env_file,
         )
         decode_reconcile_control_ack(result, from_head, to_head)
     except RuntimeLocatorError as error:
@@ -1458,11 +1563,10 @@ def _request_lifecycle(
     if force:
         payload["force"] = True
     try:
-        return request(
+        return _mutation_request(
             locator.socket_path,
             action,
-            payload=payload or None,
-            mutable=True,
+            payload=payload,
             request_id=uuid.uuid4().hex,
         )
     except IPCClientError as error:
@@ -3514,6 +3618,11 @@ def build_parser() -> argparse.ArgumentParser:
                 help="independently observe exact text and path history",
             )
         add_output_arguments(object_parser)
+    service_inspect = inspect_commands.add_parser(
+        "service", help="observe an exact request without submitting it again",
+    )
+    service_inspect.add_argument("--request-id", required=True)
+    add_output_arguments(service_inspect)
     abandonment_recover = commands.add_parser(
         "abandonment-recover",
         help="resolve an exact uncertain abandonment analyst or publication",

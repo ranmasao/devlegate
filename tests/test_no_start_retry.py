@@ -378,9 +378,10 @@ def test_real_retry_ipc_receipt_before_dispatch_duplicates_and_distinct_requests
         assert "worker did not start" in text
         assert "devlegate retry <ticket-id>" in text
         candidates = request(owner.ipc_socket_path, "candidates", "retry-candidates")
+        expected = owner._retry_binding("T-1")
         assert candidates.result["candidates"] == [
             {"id": "T-1", "title": owner._ticket_store().by_id["T-1"].title,
-             "reason": NO_START_HOLD, "kind": "no-start"},
+             "reason": NO_START_HOLD, "kind": "no-start", **expected},
         ]
         with ThreadPoolExecutor(max_workers=2) as clients:
             pending = clients.submit(
@@ -402,12 +403,21 @@ def test_real_retry_ipc_receipt_before_dispatch_duplicates_and_distinct_requests
                 owner.ipc_socket_path, "ipc-intention", "retry", {"ticket_id": "T-2"},
             )
             assert conflicting.error is not None
-            competing = request(
-                owner.ipc_socket_path, "different-intention", "retry",
-                {"ticket_id": "T-1"},
-            )
-            assert competing.error is not None
             owner._release_operator_command()
+            queued.clear()
+            competing = clients.submit(
+                request, owner.ipc_socket_path, "different-intention", "retry",
+                {"ticket_id": "T-1", **expected},
+            )
+            assert queued.wait(3)
+            command, scheduler = owner._claim_owner_work(True)
+            assert command is not None and not scheduler
+            with owner._lock(), pytest.raises(
+                DevlegateError, match="not currently retryable",
+            ):
+                owner._admit_operator_command(command)
+            owner._release_operator_command()
+            assert competing.result(3).error is not None
             # The persisted active grant still refuses a new ID without a command.
             with owner._lock(), pytest.raises(
                 DevlegateError, match="not currently retryable",
@@ -417,7 +427,9 @@ def test_real_retry_ipc_receipt_before_dispatch_duplicates_and_distinct_requests
         server.stop()
         owner.end_hosted_owner()
     restored = held.reopen()
-    assert restored.submit_retry("T-1", request_id="ipc-intention") == response.result
+    assert restored.submit_retry(
+        "T-1", request_id="ipc-intention", expected=expected,
+    ) == response.result
     with pytest.raises(DevlegateError, match="two proved launch rejections"):
         run_test_iteration(restored)
     assert len(held.launches) == 3

@@ -855,6 +855,8 @@ class RuntimeStore(Protocol):
 
     def observe(self) -> tuple[object, str]: ...
 
+    def observe_request_receipt(self, request_id: str) -> dict[str, object]: ...
+
     def observe_operation(self) -> OperationalObservation: ...
 
     def observe_published_status(
@@ -942,6 +944,68 @@ class SQLiteRuntimeStore:
     @property
     def path(self) -> Path:
         return self._path
+
+    def observe_request_receipt(self, request_id: str) -> dict[str, object]:
+        """Project only selected committed evidence; absence confers no permission.
+
+        The retained coordinator document remains its existing representation.
+        This read neither initializes it nor exposes its opaque receipt inventory.
+        """
+        unknown = {"certainty": "unknown", "reason": "receipt unavailable"}
+        connection = None
+        try:
+            connection = self._connect(read_only=True)
+            connection.execute("PRAGMA busy_timeout = 100")
+            self._validate_schema(connection)
+            row = connection.execute(
+                "SELECT payload, revision FROM runtime_state WHERE id = 1",
+            ).fetchone()
+            if row is None:
+                return {**unknown, "reason": "no committed state observed"}
+            state = json.loads(row[0])
+            receipts = state.get("mutable_receipts", {})
+            if not isinstance(receipts, dict):
+                return {**unknown, "reason": "receipt evidence is malformed"}
+            receipt = receipts.get(request_id)
+            if receipt is None:
+                return {**unknown, "reason": (
+                    "no matching committed receipt; effects remain unknown"
+                )}
+            if (not isinstance(receipt, dict) or receipt.get("accepted") is not True
+                    or any(not isinstance(receipt.get(key), str)
+                           or not receipt[key] or len(receipt[key]) > 256
+                           for key in ("method", "fingerprint", "ticket_id"))
+                    or ("execution_id" in receipt and (
+                        not isinstance(receipt["execution_id"], str)
+                        or not receipt["execution_id"]
+                        or len(receipt["execution_id"]) > 256))):
+                return {**unknown, "reason": "matching receipt is malformed"}
+            if (receipt["method"] not in {
+                "retry", "drop", "abandonment-recover", "reconcile-control",
+                "reconcile-resolve", "reconcile-authorize-product",
+                "cleanup-workspaces", "recover", "clean-apply",
+            } or len(receipt["fingerprint"]) != 64
+                    or any(char not in "0123456789abcdef"
+                           for char in receipt["fingerprint"])
+                    or any(not value.isascii() or not all(
+                        char.isalnum() or char in "_-." for char in value
+                    ) for key in ("ticket_id", "execution_id")
+                        if isinstance(value := receipt.get(key), str))):
+                return {**unknown, "reason": "matching receipt is malformed"}
+            return {
+                "certainty": "committed_admission",
+                "reason": ("exact matching admission receipt; "
+                           "dispatch and completion not proved"),
+                "revision": str(row[1]),
+                **{key: receipt[key] for key in ("method", "ticket_id", "execution_id")
+                   if key in receipt},
+            }
+        except (OSError, sqlite3.Error, RuntimeStoreError, ValueError, TypeError,
+                AttributeError):
+            return unknown
+        finally:
+            if connection is not None:
+                connection.close()
 
     def _connect(self, *, read_only: bool) -> sqlite3.Connection:
         try:

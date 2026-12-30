@@ -6,12 +6,13 @@ import threading
 
 import pytest
 
-from devlegate.cli import _execution_projection, _render_status_text
+from devlegate.cli import _execution_projection, _mutation_request, _render_status_text
 from devlegate.ipc_client import (
     IPCClientError,
     request,
 )
 from devlegate.ipc_protocol import (
+    MAX_PAYLOAD_BYTES,
     encode_error_response,
     encode_success_response,
     parse_request,
@@ -152,6 +153,84 @@ def test_mutable_ambiguous_delivery_replays_same_request_identity(tmp_path):
     assert received[0].request_id == received[1].request_id
     assert received[0].method == received[1].method == "retry"
     assert received[0].payload == received[1].payload == {"ticket_id": "T-1"}
+
+
+@pytest.mark.parametrize("later", ["draining", "request_id_collision", None])
+def test_later_refusal_or_loss_cannot_erase_ambiguous_delivery(tmp_path, later):
+    path = tmp_path / "lost.sock"
+    received = []
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        listener.listen(2)
+        listener.settimeout(3)
+
+        def serve():
+            for attempt in range(2):
+                connection, _ = listener.accept()
+                with connection, connection.makefile("rwb") as stream:
+                    message = parse_request(receive_frame(stream))
+                    received.append(message)
+                    if attempt and later:
+                        send_frame(stream, encode_error_response(
+                            message.request_id, later, "this delivery was refused",
+                        ))
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        try:
+            with pytest.raises(IPCClientError) as raised:
+                request(path, "retry", {"ticket_id": "T-1"},
+                        mutable=True, request_id="recover-me")
+            assert raised.value.uncertain
+            assert raised.value.code == "outcome_unknown"
+            assert raised.value.request_id == "recover-me"
+            assert "inspect service --request-id recover-me" in str(raised.value)
+        finally:
+            thread.join(4)
+        assert not thread.is_alive()
+    assert len(received) == 2
+    assert received[0].request_id == received[1].request_id
+    assert received[0].payload == received[1].payload
+    assert received[0].method == received[1].method
+    assert not received[0].retransmission and received[1].retransmission
+
+
+def test_owner_unknown_is_not_automatically_resubmitted(tmp_path):
+    path = tmp_path / "unknown.sock"
+    thread = serve_once(path, lambda message: encode_error_response(
+        message.request_id, "outcome_unknown", "owner effect is uncertain",
+    ))
+    with pytest.raises(IPCClientError) as raised:
+        request(path, "retry", {"ticket_id": "T-1"}, mutable=True,
+                request_id="owner-unknown")
+    thread.join(2)
+    assert raised.value.uncertain and raised.value.application
+    assert raised.value.request_id == "owner-unknown"
+
+
+@pytest.mark.parametrize("identity", ["", "bad id", "x\n", "x" * 257])
+@pytest.mark.parametrize("client", [request, _mutation_request])
+def test_invalid_recoverable_identity_refuses_before_transport(
+    tmp_path, monkeypatch, identity, client,
+):
+    monkeypatch.setattr(socket, "socket", lambda *_a, **_kw: pytest.fail("connected"))
+    with pytest.raises(IPCClientError) as raised:
+        client(tmp_path / "absent.sock", "retry", {}, request_id=identity)
+    assert raised.value.code == "invalid_request"
+    assert not raised.value.uncertain
+
+
+@pytest.mark.parametrize("invalid", ["oversized", "unencodable"])
+def test_invalid_mutation_frame_never_opens_transport(tmp_path, monkeypatch, invalid):
+    monkeypatch.setattr(socket, "socket", lambda *_a, **_kw: pytest.fail("connected"))
+    value = "x" * MAX_PAYLOAD_BYTES if invalid == "oversized" else object()
+    with pytest.raises(IPCClientError) as raised:
+        request(tmp_path / "unused.sock", "retry", {"value": value},
+                mutable=True, request_id="pre-effect-frame")
+    assert not raised.value.uncertain
+    assert raised.value.code == (
+        "oversized_frame" if invalid == "oversized" else "invalid_request"
+    )
 
 
 def representative_observation(branch="main"):

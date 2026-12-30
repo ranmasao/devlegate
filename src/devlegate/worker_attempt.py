@@ -168,6 +168,15 @@ def no_start_eligibility(connection, state) -> NoStartEligibility:
         {"method": "retry", "payload": {"ticket_id": subject[1]}},
         sort_keys=True, separators=(",", ":"),
     ).encode()).hexdigest() if subject is not None else None)
+    # Hosted retry binds its published subject before waiting. Direct owner
+    # retry has no waiting interval; both consume this same exact native grant.
+    bound_fingerprint = (hashlib.sha256(json.dumps({
+        "method": "retry", "payload": {
+            "ticket_id": subject[1], "expected_execution": execution,
+            "expected_cycle": subject[0], "expected_generation": worker.generation,
+        },
+    }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if subject is not None else None)
     for receipt in state.get("mutable_receipts", {}).values():
         value = receipt.get("no_start_dispatch")
         if value is None:
@@ -175,7 +184,7 @@ def no_start_eligibility(connection, state) -> NoStartEligibility:
         grant = NoStartDispatch.restore(value)
         if (subject is not None and receipt.get("method") == "retry"
                 and receipt.get("accepted") is True
-                and receipt.get("fingerprint") == fingerprint
+                and receipt.get("fingerprint") in {fingerprint, bound_fingerprint}
                 and receipt.get("ticket_id") == subject[1]
                 and receipt.get("execution_id") == execution
                 and (grant.execution_id, grant.cycle_id, grant.generation,

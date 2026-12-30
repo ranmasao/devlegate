@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import socket
 import stat
 import struct
@@ -24,9 +25,11 @@ from devlegate.ipc_protocol import (
     IPCRequest,
     encode_error_response,
     encode_success_response,
+    mutation_retransmission,
     parse_request,
     receive_frame,
     send_frame,
+    validate_request_id,
 )
 from devlegate.platform_support import hosted_runtime_supported
 from devlegate.runtime import DevlegateError
@@ -91,7 +94,26 @@ def dispatch_read_only(engine: object, request: IPCRequest) -> dict[str, object]
         result["service"] = _service_identity(engine)
         return result
     if request.method == "retry-candidates":
-        return {"candidates": list(engine.published_retry_candidates_view())}
+        if set(request.payload) - {"ticket_id"}:
+            raise IPCProtocolError(
+                "invalid_request", "invalid retry observation fields",
+            )
+        ticket = request.payload.get("ticket_id")
+        if "ticket_id" in request.payload and (
+            not isinstance(ticket, str) or not ticket
+        ):
+            raise IPCProtocolError("invalid_request", "retry ticket_id must be text")
+        try:
+            candidates = engine.published_retry_candidates_view()
+        except DevlegateError:
+            if ticket is None:
+                raise
+            candidates = ()
+        if ticket is not None:
+            candidates = tuple(c for c in candidates if c["id"] == ticket)
+            if not candidates:
+                candidates = engine.published_retry_target_view(ticket)
+        return {"candidates": list(candidates)}
     if request.method == "drop-candidates":
         return {"candidates": list(engine.published_drop_candidates_view())}
     if request.method == "workspace-ls":
@@ -112,6 +134,16 @@ def dispatch_read_only(engine: object, request: IPCRequest) -> dict[str, object]
     if request.method == "inspect":
         from devlegate.inspection import validate_identity
 
+        if request.payload.get("object_type") == "service":
+            request_id = request.payload.get("request_id")
+            if set(request.payload) != {"object_type", "request_id"}:
+                raise IPCProtocolError(
+                    "invalid_request", "invalid request inspection lookup identity",
+                )
+            validate_request_id(request_id)
+            result = engine.inspect_request(request_id)
+            result["instance_id"] = _INSTANCE_ID
+            return result
         if set(request.payload) not in (
             {"object_type", "object_id"},
             {"object_type", "object_id", "include_prompt"},
@@ -191,9 +223,11 @@ def dispatch_mutation(
             **lifecycle_result,
         }
     if request.method == "retry":
-        if not set(request.payload).issubset({"ticket_id", "force"}) or (
-            "ticket_id" not in request.payload
-        ):
+        expected_fields = {
+            "expected_execution", "expected_cycle", "expected_generation",
+        }
+        if (set(request.payload) - {"ticket_id", "force", *expected_fields}
+                or "ticket_id" not in request.payload):
             raise IPCProtocolError(
                 "invalid_request", "retry payload fields are invalid"
             )
@@ -205,11 +239,29 @@ def dispatch_mutation(
         force = request.payload.get("force", False)
         if not isinstance(force, bool):
             raise IPCProtocolError("invalid_request", "retry force must be boolean")
+        expected = {key: request.payload[key] for key in expected_fields
+                    if key in request.payload}
+        if expected and (set(expected) != expected_fields or not all(
+            isinstance(value, str) and value for value in expected.values()
+        )):
+            raise IPCProtocolError(
+                "invalid_request", "retry requires exact expected binding",
+            )
+        if expected:
+            validate_request_id(expected["expected_execution"])
+            validate_request_id(expected["expected_cycle"])
+            if re.fullmatch(r"[0-9a-f]{64}", expected["expected_generation"]) is None:
+                raise IPCProtocolError(
+                    "invalid_request",
+                    "retry expected_generation must be a SHA-256 identity",
+                )
         if force:
             return engine.submit_retry(
-                ticket_id, force=True, request_id=request.request_id
+                ticket_id, force=True, request_id=request.request_id,
+                **({"expected": expected} if expected else {}),
             )
-        return engine.submit_retry(ticket_id, request_id=request.request_id)
+        return engine.submit_retry(ticket_id, request_id=request.request_id,
+                                   **({"expected": expected} if expected else {}))
     if request.method == "drop":
         if set(request.payload) != {"ticket_id", "execution_id"}:
             raise IPCProtocolError(
@@ -300,12 +352,16 @@ def dispatch_request(
     if (request.method == "cleanup-workspaces"
             and request.payload.get("apply", False) is False):
         return dispatch_read_only(engine, request)
+    token = mutation_retransmission.set(request.retransmission)
     try:
-        return dispatch_mutation(engine, request, lifecycle=lifecycle)
-    except IPCProtocolError as error:
-        if error.code != "unknown_method":
-            raise
-        return dispatch_read_only(engine, request)
+        try:
+            return dispatch_mutation(engine, request, lifecycle=lifecycle)
+        except IPCProtocolError as error:
+            if error.code != "unknown_method":
+                raise
+            return dispatch_read_only(engine, request)
+    finally:
+        mutation_retransmission.reset(token)
 
 
 class UnixIPCServer:
@@ -666,7 +722,7 @@ class UnixIPCServer:
                 except (DevlegateError, OSError) as error:
                     response = encode_error_response(
                         request.request_id if request is not None else "",
-                        "application_error",
+                        getattr(error, "code", "application_error"),
                         str(error),
                     )
                     fatal = True
