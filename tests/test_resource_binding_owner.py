@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Admission and effect receipts under the real serialized service owner."""
 
+import dataclasses
 import json
 import shutil
 import sqlite3
@@ -62,7 +63,9 @@ def test_real_fast_exit_before_identity_capture_keeps_started_attempt(
     )
     script.chmod(0o700)
     owner = Devlegate(config)
-    owner._workers.opencode_bin = str(script)
+    owner._workers.adapter = dataclasses.replace(
+        owner._workers.adapter, opencode_bin=str(script),
+    )
 
     def capture_after_exit(process, execution_id, containment_id):
         # Delay only the observation, not its result: reap the real child before

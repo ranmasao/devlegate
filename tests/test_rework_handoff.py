@@ -4,6 +4,7 @@
 """Reviewed origin and interrupted worker generations are distinct lineages."""
 
 import copy
+import dataclasses
 import json
 import multiprocessing
 import os
@@ -1355,7 +1356,9 @@ def test_closed_admission_keeps_advanced_installation_and_exact_real_retry(
     )
     worker.chmod(0o700)
     restarted = Devlegate(config)
-    restarted._workers.opencode_bin = str(worker)
+    restarted._workers.adapter = dataclasses.replace(
+        restarted._workers.adapter, opencode_bin=str(worker),
+    )
     assert run_test_iteration(restarted) == 0
     final = restarted._execution_generation_binding().worker_attempt()
     assert final.execution_id == first.execution_id

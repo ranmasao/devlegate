@@ -9,25 +9,20 @@ import io
 import json
 import os
 import select
-import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import termios
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import contextmanager
-from importlib.resources import files
 from pathlib import Path
 
-from devlegate.blackboard_channel import BlackboardChannel, blackboard_tool
-from devlegate.change_channel import RevisionChannel, comparison_tool, revisions_tool
+from devlegate.change_channel import RevisionChannel
 from devlegate.evidence_channel import EvidenceSocket
 from devlegate.evidence_worker import (
     EvidenceWorkspace,
-    evidence_tool,
     validate_analysis_claim,
 )
 from devlegate.execution_containment import (
@@ -37,6 +32,11 @@ from devlegate.execution_containment import (
     default_containment_provider,
 )
 from devlegate.execution_workspace import ExecutionWorkspace
+from devlegate.opencode_adapter import (
+    OpenCodeAdapter,
+    PreparedBlackboard,
+    PreparedLaunch,
+)
 from devlegate.operational_log import ExecutionLog, open_execution_log, service_log
 from devlegate.worker_activity import WorkerActivity
 from devlegate.worker_egress import (
@@ -52,24 +52,6 @@ class WorkerSupervisionError(Exception):
 
 class WorkerAdmissionClosed(WorkerSupervisionError):
     """A worker launch was rejected because the supervisor is draining."""
-
-
-@dataclasses.dataclass(frozen=True)
-class PreparedBlackboard:
-    channel: BlackboardChannel
-    config_dir: Path
-
-    @classmethod
-    def install(
-        cls, channel: BlackboardChannel, config_dir: Path,
-    ) -> "PreparedBlackboard":
-        """Stage the optional tool before committing the effective prompt."""
-        tools = config_dir / "tools"
-        tools.mkdir(mode=0o700, parents=True)
-        (tools / "devlegate_blackboard.ts").write_text(
-            blackboard_tool(channel.path, channel.token), encoding="utf-8",
-        )
-        return cls(channel, config_dir)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -315,45 +297,6 @@ def _wait_process(process, timeout: float | None = None):
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(process, timeout)
             time.sleep(min(WORKER_WAIT_INTERVAL, deadline - time.monotonic()))
-
-
-_HOST_CONTROL_ENVIRONMENT = frozenset(
-    {
-        "NOTIFY_SOCKET",
-        "WATCHDOG_PID",
-        "WATCHDOG_USEC",
-        "DEVLEGATE_HOST_MODE",
-        "DEVLEGATE_REQUIRE_NOTIFY",
-        "DEVLEGATE_STARTUP_FD",
-        "DEVLEGATE_RESTART_AUTHORITY_FD",
-        "DEVLEGATE_RESTART_AUTHORITY_KEY",
-        "DEVLEGATE_RESTART_REQUEST",
-        "DEVLEGATE_RESTART_INSTANCE",
-        # Do not let a worker inherit the outer standalone launch identity.
-        # Nested service restarts must resolve the worker's own checkpoint.
-        "PEX",
-        "SCIE",
-        "SCIE_ARGV0",
-        "__PEX_ENTRY_POINT__",
-        "_PEX_CACHE_ACCESS_LOCK",
-    }
-)
-
-
-def worker_environment(
-    environment: Mapping[str, str] | None = None,
-) -> dict[str, str]:
-    """Copy the environment without service-owned process authority."""
-    worker_env = dict(os.environ if environment is None else environment)
-    for name in tuple(worker_env):
-        if (
-            name in _HOST_CONTROL_ENVIRONMENT
-            or name.startswith(("PEX_", "SCIE_"))
-            or name.startswith("__PEX")
-            or name.startswith("_PEX_")
-        ):
-            worker_env.pop(name, None)
-    return worker_env
 
 
 MAX_STDOUT_EVENT_BYTES = 1024 * 1024  # raw JSONL framing limit
@@ -852,18 +795,14 @@ class WorkerSupervisor:
 
     def __init__(
         self,
-        opencode_bin: str,
-        model: str,
-        agent: str,
+        adapter: OpenCodeAdapter,
         *,
         state_dir: Path | None = None,
         state_key: str | None = None,
         show_worker_output: bool = True,
         containment_provider: ContainmentProvider | None = None,
     ) -> None:
-        self.opencode_bin = opencode_bin
-        self.opencode_model = model
-        self.opencode_agent = agent
+        self.adapter = adapter
         self.state_dir = state_dir
         self.state_key = state_key
         self.show_worker_output = show_worker_output
@@ -1010,38 +949,22 @@ class WorkerSupervisor:
         if not isinstance(prompt, str):
             raise TypeError("worker prompt must be text")
         execution_path = workspace.path.resolve()
-        command = [
-            self.opencode_bin,
-            "run",
-            "--dir",
-            str(execution_path),
-            "--format",
-            "json",
-            "--model",
-            self.opencode_model,
-        ]
-        if self.opencode_agent:
-            command.extend(("--agent", self.opencode_agent))
         parser = WorkerEgressParser()
-        config_dir = (blackboard.config_dir if blackboard is not None else
-                      Path(tempfile.mkdtemp(prefix="devlegate-opencode-")))
-        try:
-            return self._run_with_config(
+        with self.adapter.prepare(
+            execution_path, evidence=evidence, revisions=revisions,
+            blackboard=blackboard,
+        ) as prepared:
+            return self._run_prepared(
                 workspace, prompt, execution_id=execution_id, launch_id=launch_id,
                 stop_request=stop_request, identity_handler=identity_handler,
                 interruption_handler=interruption_handler,
                 prompt_delivered_handler=prompt_delivered_handler,
                 evidence=evidence, owner_poll=owner_poll, revisions=revisions,
                 blackboard=blackboard, activity=activity, stall_poll=stall_poll,
-                execution_path=execution_path, command=command, parser=parser,
-                config_dir=config_dir,
+                execution_path=execution_path, prepared=prepared, parser=parser,
             )
-        finally:
-            # A prepared blackboard's config belongs to its outer resource owner.
-            if blackboard is None:
-                shutil.rmtree(config_dir, ignore_errors=True)
 
-    def _run_with_config(
+    def _run_prepared(
         self,
         workspace: ExecutionWorkspace | EvidenceWorkspace,
         prompt: str,
@@ -1059,117 +982,10 @@ class WorkerSupervisor:
         activity: WorkerActivity | None,
         stall_poll: StallPoll | None,
         execution_path: Path,
-        command: list[str],
+        prepared: PreparedLaunch,
         parser: WorkerEgressParser,
-        config_dir: Path,
     ) -> WorkerRunResult:
-        """Set up and supervise a launch within the caller's config ownership."""
-        tool_dir = config_dir / "tools"
-        tool_dir.mkdir(exist_ok=blackboard is not None)
-        plugin_dir = config_dir / "plugins"
-        plugin_dir.mkdir()
-        (plugin_dir / "diagnostics.js").write_bytes(
-            files("devlegate").joinpath("diagnostics_plugin.mjs").read_bytes()
-        )
-        (tool_dir / "devlegate_report.ts").write_text(
-            """import { tool } from "@opencode-ai/plugin"
-
-export default tool({
-  description: "Report the worker's semantic claim to Devlegate. " +
-    "summary must be a concise human-readable description of implemented " +
-    "changes, normally one to three short sentences; do not include test " +
-    "counts, validation status, remaining work, questions, execution IDs, " +
-    "or provenance. Put concrete unfinished work in remaining and required " +
-    "external questions or decisions in questions. Call exactly once; before " +
-    "submitting, ensure the structured claim is complete enough for independent " +
-    "review. report carries required substantive deliverables not otherwise " +
-    "published through the authorized protocol: research findings, reproducible " +
-    "evidence, commands and actual validation results, limitations and unknowns. " +
-    "A conversational final response, unpublished transcript or promised later " +
-    "report is not a substitute. A simple claim needing no additional detail may " +
-    "omit report; do not repeat product files, invent evidence or disclose secrets.",
-  args: {
-    outcome: tool.schema.enum(["completed", "incomplete", "blocked"]),
-    summary: tool.schema.string(),
-    remaining: tool.schema.array(tool.schema.string()),
-    questions: tool.schema.array(tool.schema.string()),
-    report: tool.schema.string().nullable().optional().describe(
-      "Required durable deliverable and evidence for independent review."
-    ),
-  },
-  async execute(args) {
-    // Advisory feedback only: the Python event parser remains authoritative.
-    const fields = ["outcome", "summary", "remaining", "questions", "report"]
-    let error
-    if (args === null || typeof args !== "object" || Array.isArray(args) ||
-        Object.keys(args).some(key => !fields.includes(key)) ||
-        fields.slice(0, 4).some(key => !Object.hasOwn(args, key))) {
-      error = "arguments must have exact fields: outcome, summary, remaining, " +
-        "questions, and optional report"
-    } else if (!["completed", "incomplete", "blocked"].includes(args.outcome)) {
-      error = "outcome must be completed, incomplete, or blocked"
-    } else if (typeof args.summary !== "string") {
-      error = "summary must be a string"
-    } else {
-      for (const field of ["remaining", "questions"]) {
-        if (!Array.isArray(args[field]) ||
-            !args[field].every(item => typeof item === "string")) {
-          error = field + " must be list[string] (a JSON array of strings; use [] " +
-            "when empty, not a string or null)"
-          break
-        }
-      }
-      if (!error && args.report !== undefined && args.report !== null &&
-          typeof args.report !== "string") {
-        error = "report must be a string or null, or omitted"
-      }
-    }
-    if (error) {
-      return "devlegate_report local validation failed: " + error +
-        ". This response does not establish authoritative Devlegate acceptance " +
-        "or permission to resubmit."
-    }
-    return "devlegate_report submitted; local argument validation passed. " +
-      "Authoritative Devlegate acceptance is determined from the worker event " +
-      "stream after the worker finishes, not by this tool response."
-  },
-})
-"""
-        )
-        if evidence is not None:
-            assert isinstance(workspace, EvidenceWorkspace)
-            (tool_dir / "devlegate_evidence_read.ts").write_text(
-                evidence_tool(evidence.path, workspace.manifest_id)
-            )
-        if revisions is not None:
-            (tool_dir / "revisions.ts").write_text(
-                revisions_tool(revisions.path, revisions.token)
-            )
-            for operation in ("changes", "diff", "check"):
-                (tool_dir / f"{operation}.ts").write_text(
-                    comparison_tool(revisions.path, revisions.token, operation)
-                )
-        config = {
-            "$schema": "https://opencode.ai/config.json",
-            "permission": {
-                "external_directory": {
-                    "*": "deny",
-                    f"{execution_path}/**": "allow",
-                }
-            },
-        }
-        environment = worker_environment()
-        if evidence is not None:
-            # Do not hand owner Git/IPC configuration to the analysis worker.
-            # This is environment hygiene under the trusted-worker model, not
-            # a claim that shell access as the same UID is kernel-confined.
-            environment = {
-                key: value for key, value in environment.items()
-                if not key.startswith(("GIT_", "SSH_", "DEVLEGATE_"))
-            }
-        environment["PWD"] = str(execution_path)
-        environment["OPENCODE_CONFIG_DIR"] = str(config_dir)
-        environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(config, sort_keys=True)
+        """Supervise a prepared launch within the adapter's resource lifetime."""
         with self._lock:
             if self._draining:
                 raise WorkerAdmissionClosed("worker admission is closed")
@@ -1224,10 +1040,10 @@ export default tool({
                 )
             containment = self.containment_provider.create(launch_id or execution_id)
             opencode_result = _run_opencode(
-                command,
+                prepared.command,
                 prompt,
                 cwd=execution_path,
-                env=environment,
+                env=prepared.environment,
                 event_handler=parser.consume,
                 stop_request=stop_request,
                 execution_id=execution_id,

@@ -2199,7 +2199,9 @@ def test_zero_delta_retry_reuses_admitted_id_after_worker_launch_crash(
         "tool='devlegate_report', state=dict(status='completed', input=claim)))))\n"
     )
     worker.chmod(0o755)
-    replay._workers.opencode_bin = str(worker)
+    replay._workers.adapter = dataclasses.replace(
+        replay._workers.adapter, opencode_bin=str(worker),
+    )
     replay._workers.containment_provider = DurableDeterministicContainmentProvider(
         tmp_path / "containment",
     )

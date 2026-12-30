@@ -11,12 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from devlegate import worker_supervisor
+from devlegate import opencode_adapter, worker_supervisor
 from devlegate.evidence_worker import EvidenceWorkspace
 from devlegate.execution_workspace import ExecutionWorkspace
+from devlegate.opencode_adapter import OpenCodeAdapter, PreparedBlackboard
 from devlegate.worker_egress import OpenCodeRunResult
 from devlegate.worker_supervisor import (
-    PreparedBlackboard,
     WorkerAdmissionClosed,
     WorkerSupervisionError,
     WorkerSupervisor,
@@ -47,8 +47,8 @@ def config_lifetime(tmp_path, monkeypatch, borrowed):
         cleanups.append(path)
         return rmtree(path, **kwargs)
 
-    monkeypatch.setattr(worker_supervisor.tempfile, "mkdtemp", allocate)
-    monkeypatch.setattr(worker_supervisor.shutil, "rmtree", cleanup)
+    monkeypatch.setattr(opencode_adapter.tempfile, "mkdtemp", allocate)
+    monkeypatch.setattr(opencode_adapter.shutil, "rmtree", cleanup)
 
     def verify():
         assert marker.read_text() == "retain"
@@ -74,6 +74,8 @@ def config_lifetime(tmp_path, monkeypatch, borrowed):
         ("mkdir", "tools"),
         ("mkdir", "plugins"),
         ("read_bytes", "diagnostics_plugin.mjs"),
+        ("read_text", "report.ts"),
+        ("read_text", "change_client.ts"),
         ("write_bytes", "diagnostics.js"),
         ("write_text", "devlegate_report.ts"),
         ("write_text", "revisions.ts"),
@@ -102,14 +104,14 @@ def test_setup_failure_preserves_exception_and_config_owner(
         def fail(*args, **kwargs):
             raise error
 
-        target = worker_supervisor.json if operation == "dumps" else worker_supervisor
+        target = opencode_adapter.json if operation == "dumps" else opencode_adapter
         monkeypatch.setattr(target, operation, fail)
 
     monkeypatch.setattr(
         worker_supervisor, "_run_opencode",
         lambda *args, **kwargs: pytest.fail("setup failure must not invoke worker"),
     )
-    supervisor = WorkerSupervisor("unused", "model", "")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("unused", "model", ""))
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     revisions = SimpleNamespace(path=tmp_path / "revisions.sock", token="token")
     with pytest.raises(exception_type) as caught:
@@ -153,7 +155,7 @@ def test_evidence_tool_write_failure_cleans_dedicated_config(
         worker_supervisor, "_run_opencode",
         lambda *args, **kwargs: pytest.fail("setup failure must not invoke worker"),
     )
-    supervisor = WorkerSupervisor("unused", "model", "")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("unused", "model", ""))
     with pytest.raises(OSError) as caught:
         supervisor.run(workspace, "prompt", execution_id="evidence", evidence=evidence)
     assert caught.value is error
@@ -173,7 +175,7 @@ def test_post_admission_setup_failure_keeps_result_and_cleanup_semantics(
         raise error
 
     supervisor = WorkerSupervisor(
-        "unused", "model", "", state_dir=tmp_path, state_key="state",
+        OpenCodeAdapter("unused", "model", ""), state_dir=tmp_path, state_key="state",
     )
     if failure == "log":
         monkeypatch.setattr(worker_supervisor, "open_execution_log", fail)
@@ -202,7 +204,7 @@ def test_post_admission_setup_failure_keeps_result_and_cleanup_semantics(
 def test_admission_and_worker_exit_close_only_dedicated_config(
     tmp_path, monkeypatch, config_lifetime, exit_kind,
 ):
-    supervisor = WorkerSupervisor("unused", "model", "")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("unused", "model", ""))
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     calls = []
     error = KeyboardInterrupt() if exit_kind == "cancel" else OSError("worker failure")

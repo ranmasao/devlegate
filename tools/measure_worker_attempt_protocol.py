@@ -12,6 +12,7 @@ Python counters exclude SQLite/Git/kernel internal syscalls and child processes.
 """
 
 import argparse
+import dataclasses
 import json
 import os
 import sqlite3
@@ -146,7 +147,9 @@ def main():
 
             def startup():
                 owner = Devlegate(config)
-                owner._workers.opencode_bin = str(script)
+                owner._workers.adapter = dataclasses.replace(
+                    owner._workers.adapter, opencode_bin=str(script),
+                )
                 owner._workers.containment_provider = LinuxCgroupContainmentProvider()
                 holder[:] = [owner]
                 if not owner._runtime_store.path.exists():

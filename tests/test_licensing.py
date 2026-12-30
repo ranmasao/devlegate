@@ -20,6 +20,7 @@ import pytest
 
 from devlegate import __version__
 from tools import build_distribution as DISTRIBUTION
+from tools import build_standalone as STANDALONE
 
 ROOT = Path(__file__).parents[1]
 DEFAULT_TEMPLATE_FILES = {
@@ -272,6 +273,13 @@ def test_built_wheel_and_sdist_carry_complete_license_boundaries(tmp_path) -> No
     installed = tmp_path / "coverage-equivalent" / "installed"
     with zipfile.ZipFile(wheel) as archive:
         names = set(archive.namelist())
+        resources = {
+            path.relative_to(ROOT / "src").as_posix(): path.read_bytes()
+            for path in (ROOT / "src/devlegate/opencode_tools").glob("*.ts")
+        }
+        assert resources
+        for name, payload in resources.items():
+            assert archive.read(name) == payload
         dist_info = next(name for name in names if name.endswith(".dist-info/METADATA"))
         metadata = Parser().parsestr(archive.read(dist_info).decode("utf-8"))
         assert metadata["Version"] == __version__
@@ -331,6 +339,9 @@ def test_built_wheel_and_sdist_carry_complete_license_boundaries(tmp_path) -> No
             f"{root}/src/devlegate/default_templates/prompts/core_contract.txt",
         }
         assert expected <= names
+        for name, payload in resources.items():
+            member = archive.extractfile(f"{root}/src/{name}")
+            assert member is not None and member.read() == payload
         assert {
             member.name.removeprefix(f"{root}/src/devlegate/")
             for member in archive.getmembers()
@@ -347,8 +358,7 @@ def test_built_wheel_and_sdist_carry_complete_license_boundaries(tmp_path) -> No
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from devlegate.blackboard_channel import blackboard_tool
-from devlegate.change_channel import comparison_tool, revisions_tool
+from devlegate.opencode_adapter import blackboard_tool, comparison_tool, revisions_tool
 from devlegate.worker_prompt import (
     WorkDirective, WorkerPromptInput, build_worker_prompt,
 )
@@ -364,10 +374,103 @@ assert 'optional ticket-local history' in prompt
         cwd=tmp_path, check=True, capture_output=True,
     )
 
+    # Exercise Traversable resources both after wheel extraction and via zipimport.
+    # Neither interpreter may fall back to the source checkout's package.
+    probe = ROOT / "tools/probe_opencode_preparation.py"
+    for package_path in (installed, wheel):
+        subprocess.run(
+            [sys.executable, "-I", "-c", "import runpy, sys; "
+             "sys.path.insert(0, sys.argv[1]); "
+             "runpy.run_path(sys.argv[2], run_name='__main__')",
+             str(package_path), str(probe)],
+            cwd=tmp_path, check=True, capture_output=True,
+        )
+
 
 def _distribution_source() -> DISTRIBUTION.Source:
     # These boundary tests validate archive contents, not repository history.
     return DISTRIBUTION.Source(ROOT, "0" * 40, __version__, sys.executable)
+
+
+def test_real_isolated_install_preparation_proof(tmp_path, monkeypatch) -> None:
+    wheel, sdist = _build_distribution_artifacts(tmp_path)
+    hostile = tmp_path / "hostile"
+    (hostile / "devlegate").mkdir(parents=True)
+    (hostile / "devlegate/__init__.py").write_text(
+        "raise AssertionError('ambient package imported')\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(hostile))
+    monkeypatch.setenv("PYTHONHOME", str(hostile))
+    monkeypatch.setenv("VIRTUAL_ENV", str(hostile))
+    monkeypatch.setenv("PEX_PATH", str(hostile))
+    evidence = io.StringIO()
+    monkeypatch.setattr(DISTRIBUTION, "_ACTIVE_EVIDENCE", evidence)
+    for kind, path in (("wheel", wheel), ("sdist", sdist)):
+        work = tmp_path / kind
+        work.mkdir()
+        DISTRIBUTION.prove_python_install(
+            DISTRIBUTION.Artifact(path, kind), _distribution_source(), work,
+        )
+        # Inspect the exact proof interpreter independently of the source tree.
+        result = subprocess.run(
+            [str(work / f"proof-{kind}/bin/python"), "-I", "-c",
+             "import devlegate, sys; from pathlib import Path; "
+             "assert Path(devlegate.__file__).is_relative_to(sys.prefix); "
+             "print(devlegate.__file__)"],
+            cwd=hostile, check=True, capture_output=True, text=True,
+        )
+        assert str(work / f"proof-{kind}") in result.stdout
+    assert evidence.getvalue().count(
+        "installed OpenCode preparation and resource materialization passed"
+    ) == 2
+
+    # A CLI that still starts is insufficient: missing packaged tools must fail
+    # through the real installed preparation probe and retain its diagnostics.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    broken_wheel = broken / wheel.name
+    with zipfile.ZipFile(wheel) as source, zipfile.ZipFile(broken_wheel, "w") as target:
+        for info in source.infolist():
+            if info.filename != "devlegate/opencode_tools/report.ts":
+                target.writestr(info, source.read(info.filename))
+    with pytest.raises(DISTRIBUTION.DistributionError, match="report.ts"):
+        DISTRIBUTION.prove_python_install(
+            DISTRIBUTION.Artifact(broken_wheel, "wheel"),
+            _distribution_source(), broken,
+        )
+    assert "FileNotFoundError" in evidence.getvalue()
+
+
+def test_built_standalone_materializes_opencode_resources(tmp_path) -> None:
+    wheel, _sdist = _build_distribution_artifacts(tmp_path)
+    tools = tmp_path / "tools"
+    _pex_wheel, pex_runtime, _tool_wheels, assets_url = (
+        STANDALONE.download_packaging_tools(sys.executable, tools)
+    )
+    artifact = tmp_path / "devlegate.scie"
+    STANDALONE.build_scie(
+        wheel, wheel.parent, tools, pex_runtime, sys.executable, artifact,
+        tools / STANDALONE.SCIENCE_ASSET, assets_url, tmp_path / "build", "0",
+    )
+    proof = tmp_path / "standalone-proof"
+    proof.mkdir()
+    environment = STANDALONE.artifact_environment(
+        proof, Path(shutil.which("git")), Path(shutil.which("true")),
+    )
+    environment["PEX_INTERPRETER"] = "1"
+    result = STANDALONE.run(
+        [str(artifact), "-c", "import devlegate; print(devlegate.__file__)"],
+        cwd=proof, env=environment,
+    )
+    installed = Path(result.stdout.strip())
+    assert installed.is_relative_to(proof)
+    assert "installed_wheels" in installed.parts
+    assert wheel.name in installed.parts
+    result = STANDALONE.run(
+        [str(artifact), str(ROOT / "tools/probe_opencode_preparation.py")],
+        cwd=proof, env=environment,
+    )
+    assert "installed OpenCode preparation" in result.stdout
 
 
 def test_wheel_validator_rejects_injected_repository_integration(tmp_path) -> None:

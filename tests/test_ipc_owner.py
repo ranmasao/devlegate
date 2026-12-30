@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Real owner-thread handoff, mutation admission, and receipt semantics."""
 
+import dataclasses
 import multiprocessing
 import os
 import shlex
@@ -603,7 +604,9 @@ def test_force_during_git_publication_preserves_unknown_effect_for_exact_replay(
         "tool='devlegate_report', state=dict(status='completed', input=claim)))))\n"
     )
     worker.chmod(0o755)
-    monkeypatch.setattr(engine._workers, "opencode_bin", str(worker))
+    monkeypatch.setattr(engine._workers, "adapter", dataclasses.replace(
+        engine._workers.adapter, opencode_bin=str(worker),
+    ))
     run_git = engine._git_runtime
 
     def lose_observation(repo, *args, **kwargs):
@@ -729,7 +732,9 @@ def test_stop_preserves_worker_wal_when_leader_exits_without_containment_proof(
     worker = tmp_path / "short-worker"
     worker.write_text("#!/bin/sh\nsleep .3\nexit 1\n")
     worker.chmod(0o755)
-    monkeypatch.setattr(engine._workers, "opencode_bin", str(worker))
+    monkeypatch.setattr(engine._workers, "adapter", dataclasses.replace(
+        engine._workers.adapter, opencode_bin=str(worker),
+    ))
     with pytest.raises(DevlegateError, match="retirement is unproven"):
         daemon.run_service(engine)
     assert response[0].result["request_id"] == "contained-stop"

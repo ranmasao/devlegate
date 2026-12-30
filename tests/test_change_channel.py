@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from devlegate.change_channel import RevisionChannel, comparison_tool, revisions_tool
+from devlegate.change_channel import RevisionChannel
 from devlegate.change_explorer import serialize
 from devlegate.change_revisions import (
     RevisionNamespace,
@@ -20,6 +20,7 @@ from devlegate.change_revisions import (
     published_checkpoint_history,
 )
 from devlegate.execution_workspace import ExecutionWorkspace
+from devlegate.opencode_adapter import OpenCodeAdapter, comparison_tool, revisions_tool
 from devlegate.worker_egress import OpenCodeRunResult
 from devlegate.worker_supervisor import WorkerSupervisor
 
@@ -90,7 +91,7 @@ def test_supervisor_materializes_and_polls_revision_tool(tmp_path, monkeypatch):
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "base", "base", False)
     with RevisionChannel(tmp_path / "socket", RevisionNamespace("base", ()),
                          lambda _pid: True) as channel:
-        WorkerSupervisor("opencode", "model", "").run(
+        WorkerSupervisor(OpenCodeAdapter("opencode", "model", "")).run(
             workspace, "prompt", execution_id="execution", revisions=channel,
         )
 

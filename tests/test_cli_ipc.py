@@ -1347,7 +1347,9 @@ def test_real_service_receipt_restart_is_not_a_persistent_command_queue(
     engine._workers.containment_provider = DurableDeterministicContainmentProvider(
         service.registry_home / "containment",
     )
-    engine._workers.opencode_bin = "false"
+    engine._workers.adapter = dataclasses.replace(
+        engine._workers.adapter, opencode_bin="false",
+    )
     assert run_test_iteration(engine) == 1
     service.start()
     service.wait_ready()
@@ -1392,7 +1394,9 @@ def test_real_service_process_executes_retry_from_real_cli(git_fixture, monkeypa
     engine._workers.containment_provider = DurableDeterministicContainmentProvider(
         service.registry_home / "containment",
     )
-    engine._workers.opencode_bin = "false"
+    engine._workers.adapter = dataclasses.replace(
+        engine._workers.adapter, opencode_bin="false",
+    )
     assert run_test_iteration(engine) == 1
 
     with service:

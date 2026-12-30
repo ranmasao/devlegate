@@ -13,6 +13,7 @@ import pytest
 from _worker_support import transport_only
 
 from devlegate.execution_workspace import ExecutionWorkspace
+from devlegate.opencode_adapter import OpenCodeAdapter
 from devlegate.worker_egress import (
     OpenCodeRunResult,
     WorkerClaim,
@@ -73,7 +74,9 @@ def test_worker_boundary_uses_only_workspace_path_and_prompt(tmp_path, monkeypat
         event_handler(json.loads(report().decode()))
         return OpenCodeRunResult(0)
 
-    supervisor = WorkerSupervisor("opencode", "provider/model", "build")
+    supervisor = WorkerSupervisor(
+        OpenCodeAdapter("opencode", "provider/model", "build"),
+    )
     monkeypatch.setattr("devlegate.worker_supervisor._run_opencode", fake_run)
     workspace = ExecutionWorkspace(
         "internal-id", "internal-branch", tmp_path, "head", "base", False
@@ -150,7 +153,7 @@ def test_worker_config_is_ephemeral_reserved_and_does_not_mutate_environment(
         return FakeProcess(report())
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    supervisor = WorkerSupervisor("opencode", "provider/model", "")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "provider/model", ""))
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
 
     result = supervisor.run(
@@ -179,7 +182,7 @@ def test_worker_config_permission_is_bound_to_exact_workspace(tmp_path, monkeypa
         return FakeProcess(report())
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    supervisor = WorkerSupervisor("opencode", "provider/model", "")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "provider/model", ""))
     workspace = ExecutionWorkspace(
         "T-1", "branch", tmp_path / "ticket", "head", "base", False
     )
@@ -241,7 +244,7 @@ def test_worker_result_requires_report_and_keeps_exit_status_distinct(
         "Popen",
         lambda *args, **kwargs: FakeProcess(b"", returncode=returncode),
     )
-    supervisor = WorkerSupervisor("opencode", "provider/model", "")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "provider/model", ""))
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
 
     result = supervisor.run(

@@ -999,6 +999,12 @@ def prove(args: argparse.Namespace) -> int:
             [str(executable), "-c", launcher_probe_script, str(launcher_probe)],
             env={**environment, "PEX_INTERPRETER": "1"},
         )
+        run(
+            [str(executable), str(Path(__file__).with_name(
+                "probe_opencode_preparation.py",
+            ))],
+            env={**environment, "PEX_INTERPRETER": "1"},
+        )
         pex_info = run(
             [str(executable), "info"],
             env={**environment, "PEX_TOOLS": "1"},

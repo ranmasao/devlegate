@@ -25,6 +25,7 @@ from devlegate.evidence_worker import (
     analysis_prompt,
     validate_analysis_claim,
 )
+from devlegate.opencode_adapter import OpenCodeAdapter
 from devlegate.worker_egress import WorkerClaim
 from devlegate.worker_supervisor import WorkerSupervisor
 
@@ -188,7 +189,9 @@ print(json.dumps({'type': 'tool_use', 'part': {
     'report': report}}}}))
 ''')
     worker.chmod(0o700)
-    supervisor = WorkerSupervisor(str(worker), "test", "", show_worker_output=True)
+    supervisor = WorkerSupervisor(
+        OpenCodeAdapter(str(worker), "test", ""), show_worker_output=True,
+    )
     identities = []
     with EvidenceSocket(evidence, workspace.path / "read.sock") as channel:
         result = supervisor.run(
@@ -217,7 +220,9 @@ def test_evidence_deadline_cancels_supervised_worker_and_retires_group(
         f"#!{sys.executable}\nimport sys, time\nsys.stdin.read()\ntime.sleep(60)\n"
     )
     worker.chmod(0o700)
-    supervisor = WorkerSupervisor(str(worker), "test", "", show_worker_output=False)
+    supervisor = WorkerSupervisor(
+        OpenCodeAdapter(str(worker), "test", ""), show_worker_output=False,
+    )
     identities = []
     with EvidenceSocket(
         evidence, workspace.path / "read.sock", session_seconds=0.2,

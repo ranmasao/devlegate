@@ -7,6 +7,7 @@ import json
 import subprocess
 
 from devlegate.execution_workspace import ExecutionWorkspace
+from devlegate.opencode_adapter import OpenCodeAdapter
 from devlegate.worker_supervisor import (
     WorkerSupervisor,
     _run_opencode,
@@ -77,7 +78,7 @@ def run_typed_worker(monkeypatch, tmp_path, stdout=b"", returncode=0):
         "Popen",
         lambda *args, **kwargs: FakeProcess(stdout, returncode=returncode),
     )
-    supervisor = WorkerSupervisor("opencode", "provider/model", "")
+    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "provider/model", ""))
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
     return supervisor.run(
         execution_id="execution-1", workspace=workspace, prompt="prompt"

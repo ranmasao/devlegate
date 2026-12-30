@@ -325,9 +325,12 @@ class TreeComponent:
         return tuple(results)
 
 
-def run(command: list[str], *, cwd: Path | None = None) -> str:
+def run(
+    command: list[str], *, cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
     result = subprocess.run(
-        command, cwd=cwd, text=True, capture_output=True, check=False
+        command, cwd=cwd, env=env, text=True, capture_output=True, check=False
     )
     if _ACTIVE_EVIDENCE is not None:
         _ACTIVE_EVIDENCE.write(
@@ -499,7 +502,7 @@ def prove_python_install(artifact: Artifact, source: Source, work: Path) -> None
         if key not in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PEX_PATH"}
     }
     venv = work / f"proof-{artifact.kind}"
-    run([source.python, "-m", "venv", str(venv)])
+    run([source.python, "-m", "venv", str(venv)], cwd=work, env=environment)
     proof_python = venv / "bin" / "python"
     run(
         [
@@ -510,7 +513,7 @@ def prove_python_install(artifact: Artifact, source: Source, work: Path) -> None
             "--disable-pip-version-check",
             "--no-deps",
             str(artifact.path),
-        ]
+        ], cwd=work, env=environment,
     )
     result = subprocess.run(
         [str(venv / "bin" / "devlegate"), "version"],
@@ -525,6 +528,11 @@ def prove_python_install(artifact: Artifact, source: Source, work: Path) -> None
             f"{artifact.kind} isolated install proof failed:\n"
             f"{result.stdout}\n{result.stderr}"
         )
+    run(
+        [str(proof_python), "-I", str(Path(__file__).with_name(
+            "probe_opencode_preparation.py",
+        ))], cwd=work, env=environment,
+    )
 
 
 def build_python_artifact(
