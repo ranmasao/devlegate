@@ -20,6 +20,21 @@ research results and reproducibility, not one-off tools or tests without an
 ongoing purpose. Label historical documentation as such. Judge retention by
 purpose and behavior, not blanket deletion or mechanical code/test quotas.
 
+For every affected mechanism, assess existing tests for keep/replace/consolidate/
+delete first. Use the relevant `tests/TEST_PLACEMENT.md` domains and
+`tests/TEST_BOUNDARIES.md` proof sections to choose the narrowest sufficient layer;
+reuse independent proof rather than append by default. Cover common semantics
+once, with representative enforcement at independent real boundaries, not full
+Cartesian matrices per entry point. Justify each new case, axis and environment
+skip by a distinct observable guarantee. A regression must name its invariant and
+what the nearest witness misses; prefer extending that witness. Count effects and
+observable facts, not private calls or copied algorithms; assert specific refusals
+and causal readiness, not sleeps or callback-only success. For semantic merges,
+demonstrate the surviving oracle detects the omitted guard/effect in a disposable
+copy or equivalent negative control. Report affected before/after collection,
+removals/replacements and distinct evidence for material suite changes. No numeric
+cap, mandatory test-ID schema, blanket deletion or arbitrary coverage quota.
+
 During editing, run targeted pytest node IDs or narrowly scoped files by behavior
 and proof boundary (real IPC, process identity, Git/SQLite effects and recovery
 where applicable). Avoid `./dev check`, unrestricted pytest and repeated full

@@ -31,9 +31,6 @@ class OwnerLost(BaseException):
 def test_first_launch_stage_drain_reopens_and_runs_inert_worker_once(
     tmp_path, monkeypatch,
 ):
-    capability = probe_containment()
-    if not capability.usable:
-        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
     repo, config, _state = control_fixture(tmp_path)
     assert invoke(repo, "control", "init", config=config).returncode == 0
     marker = tmp_path / "invocations"

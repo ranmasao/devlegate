@@ -239,6 +239,57 @@ processes are required for that claim.
 
 ## Required Proof
 
+### Capability-dependent proof
+
+Hosted coverage uses `-rs`: skipped cases and reasons remain visible even when
+tests fail, with pytest's existing exit status. Collection alone is not evidence
+that a conditional skip occurred. Use focused `./dev test -q -rs NODE_OR_FILE`
+runs to establish current dispositions; do not infer hosted reason counts from
+static gates or rerun the whole suite solely for an inventory.
+
+The following are the current conditional families. Names below are pytest
+function names with the common `test_` prefix omitted. Kernel rows require Linux
+cgroup v2 with writable delegation and recursive kill support; the skip reason is
+`real delegated cgroup unavailable` (usually followed by the probe status).
+They exercise the Linux provider explicitly, independently of the suite's durable
+deterministic provider. A deterministic green run does not prove those boundaries.
+
+| File / conditional family | Required observable guarantee |
+| --- | --- |
+| `test_no_start_retry.py`: `exhausted_hold_observes_real_control_and_current_workflow`, `retry_receipt_and_native_consumption_reopen_cuts`, `real_retry_ipc_receipt_before_dispatch_duplicates_and_distinct_requests`, `consumed_manual_grant_does_not_survive_closed_or_cancellation`, `accepted_no_start_grant_waits_for_lifecycle_drain`, `retry_native_transaction_validates_exact_grant_and_revision`, `native_admission_boundary_reopens_without_stranding_or_duplicate_spawn` | Real rejected spawns, two-rejection bound, exact native retry grants, real owner IPC, Git/WIP and SQLite rollback/reopen; no synthetic report/checkpoint |
+| `test_launch_policy_evidence.py`: `definitive_rejection_owner_and_reopen_cuts`, `rejected_launch_continues_same_dirty_execution_to_real_worker` | Kernel spawn rejection/retirement settles before retry; retained dirty execution, notes and real worker result survive reopen. `first_launch_stage_drain_reopens_and_runs_inert_worker_once` is ordinary deterministic semantic proof, without a kernel gate |
+| `test_ticket_reset.py`: `reset_launch_failure_retries_pending_fresh_admission`, `queued_reset_no_start_uses_owner_bound` | Real rejected spawn preserves the exact reset operation/admission and enforces the owner launch limit across SQLite reopen |
+| `test_worker_attempt_store.py`: `real_spawn_failure_is_retired_before_distinct_same_execution_retry`, `real_contained_process_and_native_identity_result_acknowledgement_cuts` | Real process birth, cgroup retirement and native identity/result acknowledgement, independently of relational component tests |
+| `test_worker_retirement.py`: Linux rows of `known_report_survives_retirement_hold_scheduler_and_owner_reopen`, `known_return_replaced_empty_boundary_holds_before_any_effect`, `reset_discards_known_fast_return_only_after_exact_retirement` | Exact kernel boundary identity, retirement holds and report/reset preservation across real Git/SQLite/reopen. Deterministic/directory rows retain ordinary semantic proof |
+| `test_execution_containment.py`: `real_empty_nested_cgroups_require_destruction_not_only_population`, `real_empty_boundary_busy_retry_is_bounded_and_not_absence` | Actual nested cgroup destruction and bounded busy retry; empty population alone is not absence |
+| `test_worker_supervisor.py`: `real_rejected_spawn_requires_exact_empty_containment_before_retry`, `real_retirement_binds_launch_key_and_captured_process_birth`, `real_rejected_spawn_does_not_retire_populated_boundary`, `real_joiner_exec_failure_is_started_fast_return_not_rejected_spawn` | Kernel rejection versus started exec failure, exact birth/launch identity, populated-boundary refusal |
+| `test_force_retry.py`: `force_retry_holds_unstamped_empty_linux_boundary_until_actual_retirement` | Empty unstamped Linux boundary cannot authorize retry before actual retirement |
+
+Run each kernel file serially inside its **own** disposable delegated scope, e.g.
+`systemd-run --user --scope -p Delegate=yes ./dev test -q -rs tests/test_no_start_retry.py`
+from the checkout. Repeat for the other kernel files above; do not share one scope
+between concurrent pytest processes/workers: fixed probe names can collide.
+The provider also supports `DEVLEGATE_CGROUP_ROOT` for an already provisioned,
+writable delegated root. Confirm these rows **pass**, rather than merely getting
+a successful exit with skips. Ordinary hosted runners may lack this capability;
+a separately provisioned capability lane is the bounded follow-up, not evidence
+supplied by default CI.
+
+| Other conditional node/family | Condition/reason and supported validation route |
+| --- | --- |
+| `test_cli_topology.py::test_real_systemd_lifecycle_escalation[stop/restart]` | Opt-in `DEVLEGATE_TEST_REAL_SYSTEMD=1 ./dev test -q -rs tests/test_cli_topology.py::test_real_systemd_lifecycle_escalation`; requires a user manager and writable delegation. Proves real transient-unit escalation, canonical outcomes and cgroup release; manager doubles do not substitute |
+| `test_worker_protocol.py::test_opencode_consumes_inline_worker_config` | `opencode` on PATH, otherwise `opencode is not installed`; run that node to verify real `debug config` consumption without model requests |
+| `test_diagnostics_plugin.py::test_live_opencode_loads_hook` | `DEVLEGATE_LIVE_OPENCODE=1 ./dev test -q -rs tests/test_diagnostics_plugin.py::test_live_opencode_loads_hook`, with OpenCode installed. Uses local HTTP model/diagnostic fixtures, no external model; proves actual plugin loading and JSONL truncation. Hook component tests do not prove OpenCode loading |
+| `test_git.py::test_git_porcelain_locale_smoke` | Installed `C`/`C.UTF-8` locale (including libc's `C.utf8` spelling), otherwise names the unavailable locale; run that family on a host supplying it for real porcelain output |
+| `test_control_bootstrap_compat.py::test_real_bootstrap_lifecycle[orphan]` | Git supporting native `worktree --orphan`, otherwise `installed Git lacks native worktree --orphan`; run the family with current Git for real bootstrap lifecycle. Other parameter rows remain applicable |
+| `test_resource_binding_owner.py::test_owner_workspace_and_git_common_directory_on_independent_storage` | A writable distinct `/dev/shm` filesystem; reason states missing distinct storage or the allocation error. Run that node to prove custody across independent storage, not merely two paths on one device |
+| POSIX guards in `test_control_recovery.py` (`startup_reconciles_absent_worker_as_process_loss`, `check_does_not_treat_orphan_worker_as_runtime_owner`), `test_daemon_recovery.py::test_sigkill_parent_and_retry_refuses_duplicate_worker`, and process-group families in `test_worker_process.py` | Run those families on POSIX/Linux; process identity/groups require the real OS. Seven guarded worker families cover isolated descendants, natural exit, persistence failure, stubborn groups and uncontained setsid descendants |
+| `test_daemon_recovery.py::test_natural_leader_exit_with_live_descendant_blocks_post_worker` | Linux `os.pidfd_open`, otherwise `requires Linux pidfds`; run the node on Linux for real leader/descendant identity and post-worker refusal |
+
+Unavailable opt-in/capability rows are explicit missing boundary proof, not
+ordinary semantic success. Keep their routes and reasons aligned with the actual
+test gates; do not suppress them or replace them with unconditional skips.
+
 ### Unique Boundaries
 
 - All `test_real_service_*` tests covering SIGKILL, restart, real socket

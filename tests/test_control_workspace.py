@@ -1048,7 +1048,6 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
             original_retire(*args, **kwargs)
             raise RuntimeError("crash after worktree retirement")
 
-        monkeypatch.setattr(ExecutionWorkspaceManager, "retire", crash_after_worktree)
     else:
         original_delete = runtime_module.delete_branch_if_unoccupied
 
@@ -1056,11 +1055,15 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
             original_delete(*args, **kwargs)
             raise RuntimeError("crash after local ref retirement")
 
-        monkeypatch.setattr(
-            runtime_module, "delete_branch_if_unoccupied", crash_after_local
-        )
-    with pytest.raises(RuntimeError, match="crash after"):
-        engine.cleanup_workspaces(apply=True, limit=1)
+    with monkeypatch.context() as fault:
+        if boundary == "worktree":
+            fault.setattr(ExecutionWorkspaceManager, "retire", crash_after_worktree)
+        else:
+            fault.setattr(
+                runtime_module, "delete_branch_if_unoccupied", crash_after_local,
+            )
+        with pytest.raises(RuntimeError, match="crash after"):
+            engine.cleanup_workspaces(apply=True, limit=1)
 
     assert workspace.path.exists() is resources["worktree"]
     assert (
@@ -1073,9 +1076,13 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
         is resources["remote"]
     )
 
-    monkeypatch.undo()
     restarted = Devlegate(config)
     restarted.cleanup_workspaces(apply=True, limit=1)
+
+    # Fault removal must preserve suite containment across the real owner reopen;
+    # the resource assertions alone also pass on a delegated host after undo().
+    assert (restarted._workers.containment_provider.root
+            == engine._workers.containment_provider.root)
 
     assert not workspace.path.exists()
     assert resolve_commit(working, f"refs/heads/{workspace.branch}") is None
@@ -1210,19 +1217,21 @@ def test_retirement_restart_restores_occupied_ref_after_delete_crash(
             runner=crash_runner,
         )
 
-    monkeypatch.setattr(
-        runtime_module,
-        "delete_branch_if_unoccupied",
-        crash_between_delete_and_occupancy_check,
-    )
-    with pytest.raises(RuntimeError, match="crash after local ref delete"):
-        engine._retire_execution_refs(branch, head)
+    with monkeypatch.context() as fault:
+        fault.setattr(
+            runtime_module,
+            "delete_branch_if_unoccupied",
+            crash_between_delete_and_occupancy_check,
+        )
+        with pytest.raises(RuntimeError, match="crash after local ref delete"):
+            engine._retire_execution_refs(branch, head)
     assert resolve_commit(working, f"refs/heads/{branch}") is None
 
-    monkeypatch.undo()
     restarted = Devlegate(config)
     with pytest.raises(WorkflowBlockedError, match="attached to worktree"):
         restarted._retire_execution_refs(branch, head)
+    assert (restarted._workers.containment_provider.root
+            == engine._workers.containment_provider.root)
     assert resolve_commit(working, f"refs/heads/{branch}") == head
 
 
@@ -1255,10 +1264,10 @@ def test_workspace_cleanup_restart_rejects_changed_ref_after_interruption(
         original_retire(*args, **kwargs)
         raise RuntimeError("crash after worktree retirement")
 
-    monkeypatch.setattr(ExecutionWorkspaceManager, "retire", crash_after_worktree)
-    with pytest.raises(RuntimeError, match="crash after worktree"):
-        engine.cleanup_workspaces(apply=True, limit=1)
-    monkeypatch.undo()
+    with monkeypatch.context() as fault:
+        fault.setattr(ExecutionWorkspaceManager, "retire", crash_after_worktree)
+        with pytest.raises(RuntimeError, match="crash after worktree"):
+            engine.cleanup_workspaces(apply=True, limit=1)
 
     git(working, "checkout", "-b", "external-change", checkpoint)
     (working / "external.txt").write_text("not published\n")
@@ -1280,6 +1289,8 @@ def test_workspace_cleanup_restart_rejects_changed_ref_after_interruption(
 
     restarted = Devlegate(config)
     result = restarted.cleanup_workspaces(apply=True, limit=1)
+    assert (restarted._workers.containment_provider.root
+            == engine._workers.containment_provider.root)
 
     assert result["decisions"][0]["status"] == "blocked"
     assert result["decisions"][0]["reason"] == (

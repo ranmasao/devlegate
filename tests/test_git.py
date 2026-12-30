@@ -628,7 +628,11 @@ def test_git_porcelain_locale_smoke(tmp_path, locale_name):
     available = subprocess.run(
         ["locale", "-a"], text=True, capture_output=True, check=True
     ).stdout.splitlines()
-    if locale_name.lower() not in {name.lower() for name in available}:
+    # libc commonly advertises C.UTF-8 as C.utf8; use the installed spelling.
+    installed = next((name for name in available
+                      if name.lower().replace("-", "")
+                      == locale_name.lower().replace("-", "")), None)
+    if installed is None:
         pytest.skip(f"{locale_name} is not installed")
     subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
     (tmp_path / "tracked").write_text("data\n")
@@ -637,6 +641,6 @@ def test_git_porcelain_locale_smoke(tmp_path, locale_name):
         text=True,
         capture_output=True,
         check=True,
-        env={**os.environ, "LC_ALL": locale_name},
+        env={**os.environ, "LC_ALL": installed},
     )
     assert result.stdout == "?? tracked\n"

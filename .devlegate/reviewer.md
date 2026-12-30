@@ -19,3 +19,18 @@ Check transitional TODOs for technical removal conditions and remove them when
 satisfied. One-off research evidence and reproducibility need not become permanent
 tools or regressions without a continuing purpose; historical text is not current
 guidance. Preserve useful WIP and evidence, not provisional implementation choices.
+
+For each affected mechanism, check the keep/replace/consolidate/delete assessment
+against relevant `tests/TEST_PLACEMENT.md` and `tests/TEST_BOUNDARIES.md` sections.
+Require the narrowest sufficient semantic/proof layer, reuse of existing independent
+proof and common semantics covered once with representative independent real-boundary
+enforcement, not Cartesian matrices per entry point. Check affected before/after
+collection, removal/replacement rationale and distinct evidence for material suite
+changes. Reject unjustified duplicated/obsolete tests and hidden missing proof.
+Every new case, axis or environment skip needs a distinct observable guarantee;
+each regression must name its invariant and the nearest witness's missing proof,
+preferring extension. Require observable effects/facts, specific refusal and causal
+readiness rather than private call counts, copied algorithms, sleeps or callback-only
+assertions. For semantic merges, verify a disposable-copy mutation or equivalent
+negative control shows the surviving oracle detects the omitted guard/effect.
+Apply no numeric cap, mandatory test-ID schema, blanket deletion or coverage quota.

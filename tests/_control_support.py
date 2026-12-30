@@ -416,6 +416,8 @@ def control_fixture(tmp_path):
     (world["working"] / ".git" / "info" / "exclude").open("a").write(
         "\n.env\n.registry-config/\n"
     )
+    # Keep this selection through owner reopen; conftest's autouse
+    # isolated_registry_config owns restoration at the end of the test.
     os.environ["XDG_CONFIG_HOME"] = str(world["working"] / ".registry-config")
     write_installation(
         Path(os.environ["XDG_CONFIG_HOME"]) / "devlegate" / "installation.json",

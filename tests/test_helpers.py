@@ -59,15 +59,17 @@ def test_command_routing_and_venv_precedence(tmp_path):
     binary.chmod(0o755)
     env = {key: value for key, value in os.environ.items() if key != "PYTHON_BIN"}
     for args in (("test", "-q"), ("test-parallel", "-q"), ("lint", "--quiet"),
-                 ("check",), ("coverage", "-q")):
+                 ("check",), ("coverage", "-q", "-rs")):
         result = invoke(project, *args, env=env)
         assert result.returncode == 0, result.stderr
     result = invoke(project, "test", "fail", env=env)
     assert result.returncode == 7
+    result = invoke(project, "coverage", "-rs", "fail", env=env)
+    assert result.returncode == 7
     calls = log.read_text()
     assert "-m pytest -n 4 --dist=worksteal -q" in calls
     assert "-m ruff check src tests tools --quiet" in calls
-    assert "-m coverage run -m pytest -q" in calls
+    assert "-m coverage run -m pytest -q -rs" in calls
     assert "-m coverage json" in calls
     env["PYTHON_BIN"] = str(tmp_path / "missing")
     assert invoke(project, "test", env=env).returncode != 0

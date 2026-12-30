@@ -138,7 +138,11 @@ def test_single_file_and_malformed(tool):
 # The genuine high-volume LSP-to-JSONL acceptance check is deliberately excluded
 # from GitHub Actions: external OpenCode and LSP orchestration require substantial
 # setup and runtime, so it is performed locally. The hook unit tests run in CI.
-@pytest.mark.skipif(not os.environ.get("DEVLEGATE_LIVE_OPENCODE"), reason="opt-in")
+@pytest.mark.skipif(
+    not os.environ.get("DEVLEGATE_LIVE_OPENCODE"),
+    reason=("requires DEVLEGATE_LIVE_OPENCODE=1 and installed OpenCode "
+            "(local HTTP fixture)"),
+)
 def test_live_opencode_loads_hook(tmp_path):
     config_dir = tmp_path / "worker-config"
     plugins = config_dir / "plugins"

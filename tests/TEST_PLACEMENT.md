@@ -25,6 +25,17 @@ process, transport, or recovery boundary is part of the claim.
 - Project registration and address resolution: `test_project_registry.py`
 - Project rename/remove/list and systemd lifecycle: `test_project_lifecycle.py`
 - Host signal/install policy: `test_daemon_host.py`, `test_host_installation.py`, `test_systemd_supervisor.py`
+- Native launch/retry admission and retained no-start authority:
+  `test_worker_attempt_store.py`, `test_launch_policy_evidence.py`, `test_no_start_retry.py`
+- Exact worker retirement and reset consumption: `test_worker_retirement.py`,
+  `test_ticket_reset.py`, `test_force_retry.py`; kernel provider mechanics:
+  `test_execution_containment.py`, `test_worker_supervisor.py`
+- Reviewed continuation and installation effects: `test_rework_handoff.py`;
+  `test_reviewed_route_effect_measurement` retains same-base and advanced-base
+  observations, including historical net-zero effects. Attribute/dependency
+  installation and conflict-resolution rows apply only to advanced bases;
+  same-base resolution duplicated the ordinary changed-workspace witness.
+  Run with `-s` for reproducible Git/SQLite/effect measurements.
 - Distribution and licensing: `test_distribution_graph.py`, `test_deb_package.py`, `test_licensing.py`
 
 ## Remaining Maintained Domains
@@ -49,6 +60,11 @@ retain only their cohesive boundary tests. There are no collection facades or
 hidden `_test_*` inventories.
 Cross-layer modules retain tests whose proof role does not fit an artificial
 narrow bucket.
+
+Shared autouse registry/containment isolation belongs in `conftest.py`. Helpers
+may select a disposable registry home within that scope; teardown restores the
+incoming environment. Fault injection uses `monkeypatch.context()` so ending a
+fault does not undo those shared fixtures before owner reopen.
 
 ## Focused Commands
 

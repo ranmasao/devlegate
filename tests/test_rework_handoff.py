@@ -986,11 +986,18 @@ def test_scratch_real_owner_exit_reopens_exact_cleanup(
     assert run_test_iteration(again) == 0
 
 
-@pytest.mark.parametrize("changed", [
-    False, True, "net-zero", "resolved", "attributes",
-    "dependency", "removed-dependency", "added-dependency", "renamed-dependency",
+@pytest.mark.parametrize(("advanced", "changed"), [
+    pytest.param(advanced, changed, id=f"{base}-{changed}")
+    for advanced, base, changes in [
+        # Without product movement, "resolved" is the same edit as True;
+        # material installation and conflict resolution need an advanced base.
+        (False, "same-base", [False, True, "net-zero"]),
+        (True, "advanced-base", [False, True, "net-zero", "resolved", "attributes",
+                                "dependency", "removed-dependency",
+                                "added-dependency", "renamed-dependency"]),
+    ]
+    for changed in changes
 ])
-@pytest.mark.parametrize("advanced", [False, True], ids=["same-base", "advanced-base"])
 def test_reviewed_route_effect_measurement(
     multi_commit_rework, monkeypatch, changed, advanced,
 ):
@@ -998,9 +1005,6 @@ def test_reviewed_route_effect_measurement(
     from devlegate import runtime, runtime_store
     from devlegate.runtime_store import SQLiteRuntimeStore
 
-    if changed in {"attributes", "dependency", "removed-dependency",
-                   "added-dependency", "renamed-dependency"} and not advanced:
-        pytest.skip("material installation measurement requires an advanced base")
     owner, _config, report = multi_commit_rework
     original_binding = owner._execution_generation_binding()
     if advanced:

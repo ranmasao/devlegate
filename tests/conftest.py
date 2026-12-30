@@ -11,6 +11,12 @@ from _ipc_support import running_server
 
 
 @pytest.fixture(autouse=True)
+def isolated_registry_config(monkeypatch, tmp_path):
+    """Restore registry configuration even when shared helpers select a home."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "registry-config"))
+
+
+@pytest.fixture(autouse=True)
 def deterministic_execution_containment(monkeypatch, tmp_path):
     """Keep semantic tests independent of host cgroup delegation."""
     monkeypatch.setenv("DEVLEGATE_TEST_CONTAINMENT_ROOT", str(tmp_path / "containment"))
