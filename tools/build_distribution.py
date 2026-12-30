@@ -1589,6 +1589,10 @@ def parser() -> argparse.ArgumentParser:
                 help="report every registered project's read-only preflight and exit",
             )
             child.add_argument(
+                "--json", action="store_true",
+                help="emit complete structured fleet diagnostics (requires --plan)",
+            )
+            child.add_argument(
                 "--leave-offline", action="append", default=[], metavar="ALIAS",
                 help="request an incompatible alias remain offline "
                 "(requires matched proof)",

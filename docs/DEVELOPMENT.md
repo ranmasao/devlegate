@@ -1256,9 +1256,18 @@ Inspect the fleet first, using the helper in the **exact target checkout**:
 ```sh
 ./dev package native-install --plan
 ./dev package native-install --plan --leave-offline dormant-project
+./dev package native-install --plan --json > fleet-plan.json
 ```
 
-Plan mode prints one JSON diagnostic per registration, followed by every blocker,
+Ordinary installation and plan mode print a comparative human-readable fleet
+summary (alias, disk/target schema compatibility, owner/manager, disposition),
+with full paths, reader/phase, manager evidence and next actions in attributed
+details. Narrow terminals use labeled rows; redirected output is also readable.
+No safety-critical identity is truncated. Blockers are listed together.
+Explicit `--plan --json` instead emits one JSON object with complete `projects`
+and `blockers` arrays, without human text. `--json` without `--plan` is refused
+before effects. Restart-inventory JSONL records are unchanged.
+Plan mode reports every registration and blocker,
 and exits nonzero when admission is refused. It does not build, install, stop,
 start, initialize runtime state, create registry/runtime locks, or repair state.
 It also works with a dirty checkout and without the build toolchain or `sudo`.

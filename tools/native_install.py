@@ -31,6 +31,14 @@ from devlegate.cli import (
 from devlegate.ipc_client import IPCClientError, request
 from devlegate.launcher import LaunchCommand
 from devlegate.lifecycle_receipt import read as read_receipt
+from devlegate.output import (
+    ColumnPolicy,
+    _cell_width,
+    _display,
+    _wrap,
+    render_grid,
+    render_machine,
+)
 from devlegate.project_registry import (
     ProjectRegistry,
     ProjectRegistryError,
@@ -666,6 +674,8 @@ def observe(target: ProjectTarget, executable: Path) -> Service:
 
 @dataclass(frozen=True)
 class ProjectPlan:
+    # Evidence/serialization model, also retained in restart-inventory.jsonl.
+    # Diagnostic changes must update the human projection and output-route tests.
     alias: str
     repository: str | None
     database: str | None
@@ -689,13 +699,89 @@ class FleetPlan:
     def services(self) -> dict[str, Service]:
         return {p.alias: p.service for p in self.projects if p.service is not None}
 
-    def display(self) -> None:
+    def display(self, *, structured: bool = False) -> None:
+        # Presentation only: never re-observe authority or feed text to admission.
+        # Keep machine facts and the journal contract independent of this layout.
+        # Exact detail tokens must not widen grids; keep them on attributed lines.
+        # Update realistic-width and CLI-route regressions with diagnostic changes.
+        if structured:
+            print(render_machine({
+                "projects": [
+                    {k: v for k, v in asdict(p).items() if k != "service"}
+                    for p in self.projects
+                ],
+                "blockers": self.blockers,
+            }, "json"))
+            return
+        width = shutil.get_terminal_size(fallback=(100, 24)).columns
+
+        def detail(label, value):
+            prefix = f"  {label}: "
+            lines = _wrap(_display(value), max(1, width - _cell_width(prefix)), True)
+            for index, line in enumerate(lines):
+                print((prefix if index == 0 else " " * len(prefix)) + line)
+
+        rows = []
         for project in self.projects:
-            value = asdict(project)
-            value.pop("service")
-            print(json.dumps(value, sort_keys=True))
-        for blocker in self.blockers:
-            print(f"Blocker: {blocker}")
+            state = project.compatibility
+            schema = (
+                f"{state.observed if state.observed is not None else 'unknown'}"
+                f" / {state.required if state.required is not None else 'unknown'}"
+                f"\n{state.state.replace('-', ' ')}"
+            )
+            owner = project.service.mode if project.service else project.authority
+            manager = (
+                "managed" if project.service and project.service.unit else
+                "no unit" if project.service else "unproven manager"
+            )
+            rows.append([
+                f"@{project.alias}", schema, f"{owner}\n{manager}",
+                project.disposition.replace('-', ' '),
+            ])
+        headers = ["Alias", "Schema: disk / target", "Owner / manager", "Disposition"]
+        if width >= 80:
+            print(render_grid(
+                "Native-install fleet preflight", headers, rows,
+                policies=[ColumnPolicy(wrap=True)] * 4, width=width,
+            ))
+        else:
+            print("Native-install fleet preflight")
+            for row in rows:
+                print(render_grid(
+                    row[0], ("Field", "Observation"), zip(headers[1:], row[1:]),
+                    policies=[ColumnPolicy(), ColumnPolicy(wrap=True)], width=width,
+                ))
+        if not rows:
+            print("No registered projects.")
+        for project in self.projects:
+            details = [
+                ("Repository", project.repository), ("Database", project.database),
+                ("Reader", project.reader), ("Phase", project.phase),
+                ("Authority", project.authority),
+            ]
+            # The existing manager evidence string is a stored contract. Expand
+            # its known candidate envelope only here; never dump its nested JSON.
+            prefix = "unmatched candidate (not authority): "
+            if project.manager.startswith(prefix):
+                details.append(("Manager", "unmatched candidate (not authority)"))
+                evidence = json.loads(project.manager[len(prefix):])
+                details.extend(
+                    (f"Manager {key}", value) for key, value in evidence.items()
+                )
+            else:
+                details.append(("Manager", project.manager))
+            if project.compatibility.detail:
+                details.append(("Schema evidence", project.compatibility.detail))
+            details.append(("Next action", project.next_action))
+            print(_display(f"@{project.alias} details"))
+            for key, value in details:
+                detail(key, value)
+        if self.blockers:
+            print(f"BLOCKED: {len(self.blockers)} preflight blocker(s)")
+            for index, blocker in enumerate(self.blockers, 1):
+                detail(f"Blocker {index}", blocker)
+        else:
+            print("Preflight admitted.")
 
     def require_admitted(self) -> None:
         if self.blockers:
@@ -1183,6 +1269,8 @@ def _installer(kind: str, artifact: Path) -> list[str]:
 
 
 def native_install(args, *, preflight, build) -> int:
+    if args.json and not args.plan:
+        raise UpdateError("--json requires --plan; installer output is human-readable")
     if args.ticket is not None:
         raise UpdateError("native-install does not accept --ticket")
     if os.getuid() == 0 or os.geteuid() != os.getuid():
@@ -1197,7 +1285,7 @@ def native_install(args, *, preflight, build) -> int:
     before = installed()
     executable = before.executable
     fleet = fleet_preflight(executable, args.leave_offline)
-    fleet.display()
+    fleet.display(structured=args.json)
     if args.plan:
         return int(bool(fleet.blockers))
     fleet.require_admitted()

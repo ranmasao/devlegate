@@ -7,6 +7,7 @@
 import fcntl
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -23,6 +24,35 @@ from devlegate.project_registry import ProjectRegistry
 from devlegate.runtime_store import SQLiteRuntimeStore
 from tools import build_distribution as graph
 from tools import native_install as update
+
+MANAGER_HASH = "ab" * 32
+INSTALLED_READER = (
+    Path("/home/operator/.local/lib/devlegate") / MANAGER_HASH / "devlegate"
+)
+MANAGER_EVIDENCE = 'unmatched candidate (not authority): ' + json.dumps({
+    "LoadState": "not-found", "Job": "123",
+    "FragmentPath": "/full/foreign/unit.service", "sha256": MANAGER_HASH,
+})
+
+
+def assert_bounded_human_output(output, width):
+    # Grids and ordinary prose must fit. Only a single exact token on an
+    # attributed evidence line may overflow, never padded cells or borders.
+    indentation = None
+    for line in output.splitlines():
+        label = re.match(r"^  [A-Za-z][A-Za-z 0-9_]*: ", line)
+        if label:
+            indentation = " " * label.end()
+            value = line[label.end():]
+        elif indentation and line.startswith(indentation):
+            value = line[len(indentation):]
+        else:
+            indentation = None
+            value = None
+        if len(line) > width:
+            assert value and len(value.split()) == 1, line
+        if line.startswith(("│", "┌", "├", "└")):
+            assert len(line) <= width, line
 
 
 def database_path(target):
@@ -41,7 +71,7 @@ def fleet(tmp_path, monkeypatch):
         repo.mkdir()
         git(repo, "init", "-b", "main")
         (repo / ".env").write_text(
-            f"STATE_DIR={tmp_path / 'state'}\nSECRET=do-not-print\n",
+            f"STATE_DIR={tmp_path / '.local/state/devlegate'}\nSECRET=do-not-print\n",
         )
         target = registry.register(alias, repo / ".env")
         if initialize:
@@ -58,6 +88,57 @@ def files_beneath(root):
         str(path.relative_to(root)): (path.read_bytes(), path.stat().st_mtime_ns)
         for path in root.rglob("*") if path.is_file()
     }
+
+
+@pytest.mark.parametrize("options", [[], ["--plan"], ["--plan", "--json"]])
+def test_dev_helper_fleet_output_routes_are_read_only(fleet, options):
+    fleet.add("prepared-one")
+    fleet.add("prepared-two")
+    old = fleet.add("old")
+    with sqlite3.connect(database_path(old)) as db:
+        db.execute("PRAGMA user_version=20")
+    db.close()
+    checkout = Path(__file__).parents[1]
+    # The real shell helper and argument parser run in a separate process.
+    # Replace host discovery only: no installed package or user service is used.
+    shim = fleet.root / "shim"
+    shim.mkdir()
+    (shim / "sitecustomize.py").write_text(
+        "from pathlib import Path\n"
+        "from types import SimpleNamespace\n"
+        "import native_install as u\n"
+        "u.os.getuid = u.os.geteuid = lambda: 1234\n"
+        "u.installed = lambda: SimpleNamespace(\n"
+        f"    executable=Path({str(INSTALLED_READER)!r}))\n"
+        "u.observe = lambda target, _: u.Service(target, None)\n"
+        f"u.manager_candidate = lambda *_: {MANAGER_EVIDENCE!r}\n",
+    )
+    before = files_beneath(fleet.root)
+    result = subprocess.run([
+        str(checkout / "dev"), "package", "native-install", *options,
+    ], cwd=checkout, env={
+        **os.environ, "PYTHON_BIN": sys.executable,
+        "PYTHONPATH": os.pathsep.join(map(str, (
+            shim, checkout / "src", checkout / "tools",
+        ))),
+        "PYTHONDONTWRITEBYTECODE": "1", "COLUMNS": "80",
+    }, capture_output=True, text=True, check=False)
+    assert result.returncode == 1, result.stderr
+    if "--json" in options:
+        value = json.loads(result.stdout)
+        assert len(value["projects"]) == 3
+        assert len(value["blockers"]) == 1
+    else:
+        assert "Native-install fleet preflight" in result.stdout
+        assert "@prepared-one" in result.stdout and "@prepared-two" in result.stdout
+        assert "BLOCKED:" in result.stdout
+        assert "20 / 23" in result.stdout
+        assert str(database_path(old)) in result.stdout
+        assert MANAGER_HASH in result.stdout
+        assert str(INSTALLED_READER) in result.stdout
+        assert '{"' not in result.stdout
+        assert_bounded_human_output(result.stdout, 80)
+    assert files_beneath(fleet.root) == before
 
 
 @pytest.mark.parametrize("state", [
@@ -202,10 +283,15 @@ def test_health_race_never_creates_lock_or_runtime_directory(
         assert lock.read_bytes() == b""
 
 
+@pytest.mark.parametrize(("options", "width"), [
+    ([], 100), (["--plan"], 45), (["--plan"], 100), (["--plan", "--json"], 100),
+])
 def test_complete_plan_aggregates_without_initialization_or_service_effects(
-    fleet, monkeypatch, capsys,
+    fleet, monkeypatch, capsys, options, width,
 ):
     compatible = fleet.add("compatible")
+    fleet.add("prepared-second")
+    active = fleet.add("active")
     old = fleet.add("old")
     absent = fleet.add("absent", initialize=False)
     partial = fleet.add("partial", initialize=False)
@@ -215,49 +301,87 @@ def test_complete_plan_aggregates_without_initialization_or_service_effects(
     old_path = database_path(old)
     with sqlite3.connect(old_path) as db:
         db.execute("PRAGMA user_version=20")
+    db.close()
     partial_path = database_path(partial)
     with sqlite3.connect(partial_path) as db:
         db.execute("PRAGMA user_version=23")
+    db.close()
     corrupt_path = database_path(corrupt)
     corrupt_path.write_bytes(b"not a SQLite database")
     # A missing registry lock is also not created by planning.
     fleet.registry.lock_path.unlink()
     monkeypatch.setattr(
-        update, "observe", lambda target, _: update.Service(target, None),
+        update, "observe", lambda target, _: update.Service(
+            target, None, update.ProcessHost(
+                update.ProcessIdentity(os.getpid(), "fixture", os.getuid()),
+                "internal", str(target.env_file),
+            ) if target == active else None,
+        ),
     )
     monkeypatch.setattr(
-        update, "manager_candidate", lambda *_: "unmatched manager candidate",
+        update, "manager_candidate", lambda *_: MANAGER_EVIDENCE,
     )
     monkeypatch.setattr(
         update, "installed",
-        lambda: SimpleNamespace(executable=Path("/installed/devlegate")),
+        lambda: SimpleNamespace(executable=INSTALLED_READER),
     )
     monkeypatch.setattr(update.os, "getuid", lambda: 1234)
     monkeypatch.setattr(update.os, "geteuid", lambda: 1234)
+    monkeypatch.setattr(
+        update.shutil, "get_terminal_size",
+        lambda **_: os.terminal_size((width, 24)),
+    )
     before = files_beneath(fleet.root)
-    args = graph.parser().parse_args([
-        "native-install", "--plan", "--leave-offline", "old",
+    monkeypatch.setattr(sys, "argv", [
+        "./dev package", "native-install", *options, "--leave-offline", "old",
     ])
 
     def forbidden(*_args, **_kwargs):
         pytest.fail("plan invoked build or source/build preflight")
 
-    assert update.native_install(args, preflight=forbidden, build=forbidden) == 1
+    monkeypatch.setattr(graph, "preflight", forbidden)
+    monkeypatch.setattr(graph, "package", forbidden)
+    assert graph.main() == 1
     output = capsys.readouterr().out
-    rows = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
-    assert len(rows) == 6
+    if "--json" not in options:
+        plain = " ".join(output.replace("│", " ").split())
+        assert "Native-install fleet preflight" in output
+        assert "Schema: disk / target" in output
+        assert "BLOCKED:" in output
+        assert "@prepared-second" in output and "@active" in output
+        assert "stop and restore" in plain
+        assert "unmatched candidate (not authority)" in plain
+        assert "Manager Job" in output and "/full/foreign/unit.service" in output
+        assert str(old_path) in output and str(old.repo) in output
+        assert len(old.locator.state_key) == 64
+        assert MANAGER_HASH in output and str(INSTALLED_READER) in output
+        assert_bounded_human_output(output, width)
+        assert "matched-reader retirement admission" in plain
+        assert "acknowledgement is not evidence" in plain
+        assert '{"' not in output and "{'" not in output
+        assert "do-not-print" not in output
+        assert files_beneath(fleet.root) == before
+        return
+    value = json.loads(output)
+    assert len(value["blockers"]) == 5
+    rows = value["projects"]
+    assert len(rows) == 8
     by_alias = {row["alias"]: row for row in rows}
     states = {alias: row["compatibility"]["state"] for alias, row in by_alias.items()}
     assert states == {
         "compatible": "target-compatible", "old": "incompatible", "absent": "absent",
         "partial": "partially-initialized", "corrupt": "corrupt",
         "missing": "unprovable",
+        "prepared-second": "target-compatible", "active": "target-compatible",
     }
     assert by_alias["compatible"]["disposition"] == "remain-stopped"
     assert by_alias["old"]["compatibility"]["observed"] == 20
     assert by_alias["old"]["compatibility"]["required"] == 23
     assert by_alias["old"]["database"] == str(old_path)
     assert by_alias["old"]["repository"] == str(old.repo)
+    assert by_alias["old"]["manager"] == MANAGER_EVIDENCE
+    assert str(INSTALLED_READER) in by_alias["old"]["next_action"]
+    assert str(INSTALLED_READER) in value["blockers"][3]
     assert by_alias["old"]["phase"] == "matched-reader retirement admission"
     assert "no matched operational reader" in by_alias["old"]["reader"]
     assert "acknowledgement is not evidence" in output
@@ -318,7 +442,7 @@ def test_incompatible_owner_and_unprovable_access_are_not_acknowledgeable(
 def test_invalid_or_unreadable_state_never_becomes_compatible(fleet, monkeypatch, kind):
     target = fleet.add("project", initialize=False)
     path = database_path(target)
-    path.parent.mkdir(exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     if kind == "empty":
         path.touch()
         expected = "partially-initialized"
@@ -448,13 +572,13 @@ def test_source_and_installed_same_version_schema_boundary_preserves_fleet(
         wal_owner.commit()
         # Planning cannot create the original WAL index if it was absent.
         # The live connection retains it here; exact bytes/mtime are preserved.
-        before = files_beneath(fleet.root / "state")
+        before = files_beneath(offline.locator.state_dir)
         git_before = files_beneath(offline.repo)
         registry_before = files_beneath(fleet.root / "config")
         script = (
             "from pathlib import Path; from tools import native_install as u; "
             "p=u.fleet_preflight(Path('/installed/devlegate'), ['offline']); "
-            "p.display(); "
+            "p.display(structured=True); "
             "raise SystemExit(bool(p.blockers))"
         )
         checkout = Path(__file__).parents[1]
@@ -463,8 +587,7 @@ def test_source_and_installed_same_version_schema_boundary_preserves_fleet(
         ], cwd=checkout, env={**os.environ, "PYTHONPATH": str(checkout / "src")},
             text=True, capture_output=True, check=False)
         assert observed.returncode == 1, observed.stderr
-        rows = [json.loads(line) for line in observed.stdout.splitlines()
-                if line.startswith("{")]
+        rows = json.loads(observed.stdout)["projects"]
         assert {p["alias"]: p["compatibility"]["state"] for p in rows} == {
             "prepared": "target-compatible", "offline": "incompatible",
             "absent": "absent",
@@ -477,7 +600,7 @@ def test_source_and_installed_same_version_schema_boundary_preserves_fleet(
         assert (
             "installed CLI has no supported read-only comprehensive" in observed.stdout
         )
-        assert files_beneath(fleet.root / "state") == before
+        assert files_beneath(offline.locator.state_dir) == before
         assert files_beneath(offline.repo) == git_before
         assert files_beneath(fleet.root / "config") == registry_before
         assert not database_path(absent).exists()

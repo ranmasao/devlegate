@@ -309,6 +309,43 @@ def journal(host):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+def test_human_install_route_preserves_plan_and_restart_inventory(
+    host, capsys,
+):
+    write_payload(host.root, "deb", b"old payload")
+    host.add("prepared-one")
+    host.add("prepared-two")
+    host.add("running", "internal")
+    host.stopped.add("running")
+    plan = update.fleet_preflight(host.root / update.LAYOUT.executable)
+    plan.display(structured=True)
+    expected = json.loads(capsys.readouterr().out)
+    # Keep the host fixture's disposable builder and installer via its normal
+    # invoke route; exercise the real parser and complete installer effects.
+    assert host.invoke() == 0
+    output = capsys.readouterr().out
+    assert "Native-install fleet preflight" in output
+    assert all(f"@{alias}" in output for alias in host.projects)
+    assert "Preflight admitted." in output
+    assert '"compatibility"' not in output and "{'" not in output
+    records = journal(host)
+    assert records[0]["projects"] == expected["projects"]
+    assert [event for event in host.events if event[0] == "restart"] == [
+        ("restart", "running", "internal"),
+    ]
+
+
+def test_json_without_plan_refuses_before_inventory(host, monkeypatch):
+    def forbidden(*_args):
+        pytest.fail("format error reached operational observations")
+
+    monkeypatch.setattr(update, "installed", forbidden)
+    with pytest.raises(update.UpdateError, match="--json requires --plan"):
+        host.invoke(extra=["--json"])
+    assert host.events == []
+    assert not host.output.exists()
+
+
 @pytest.mark.parametrize("kind", ["deb", "arch"])
 @pytest.mark.parametrize("blocked", [False, True])
 def test_same_version_reinstall_uses_database_owner_and_exact_artifact(
@@ -452,6 +489,7 @@ def test_install_exit_zero_cannot_substitute_for_payload_verification(host):
 def test_native_cross_schema_opt_in_refuses_before_other_owner_stop(
     host, monkeypatch, capsys, old_running,
 ):
+    monkeypatch.setenv("COLUMNS", "45")
     write_payload(host.root, "deb", b"old payload")
     host.add("prepared", "internal")
     old = host.add("old", "internal" if old_running else None)
@@ -479,8 +517,12 @@ def test_native_cross_schema_opt_in_refuses_before_other_owner_stop(
     assert old_path.read_bytes() == before
     assert not absent_path.exists()
     output = capsys.readouterr().out
-    assert all(f'"alias": "{alias}"' in output for alias in host.projects)
-    assert "absent database is not retirement proof" in output
+    assert all(f"@{alias}" in output for alias in host.projects)
+    # Blocker prose may wrap; retain its complete diagnostic and attribution.
+    assert (
+        "@absent [uninitialized retirement admission]: "
+        "absent database is not retirement proof;"
+    ) in " ".join(output.split())
     assert not host.output.exists()
 
 
