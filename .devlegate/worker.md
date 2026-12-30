@@ -1,6 +1,12 @@
 Use Python 3.12+ with the standard library and existing dependencies. Follow
 `docs/DEVELOPMENT.md`; do not add speculative migration or compatibility paths.
 
+For suitable navigation, prefer bounded `outline`, `find_symbol` or `references`
+queries via `python3 tools/source_query.py` before broad source reads (see
+`docs/source-query-experiment.md`). Lexical results are leads, not semantic proof.
+Use read/grep/glob for comments, exact implementation, unsupported scopes or
+unavailable tools.
+
 When replacing mechanisms, trace actual production producers, consumers and
 reachable paths, not just references or test usage. Test-only consumers and
 fixtures manufacturing obsolete contracts do not justify retaining production

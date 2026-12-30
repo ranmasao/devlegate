@@ -193,6 +193,12 @@ def test_project_practices_and_acceptance_gate_are_routed_only_to_their_roles(
         "fixtures manufacturing obsolete contracts", "removal or replacement condition",
         "one-off tools or tests without an\nongoing purpose", "./dev lint",
         "cumulative whitespace/conflict-marker check", "Python 3.12+",
+        "prefer bounded `outline`, `find_symbol` or `references`",
+        "python3 tools/source_query.py", "before broad source reads",
+        "docs/source-query-experiment.md",
+        "Lexical results are leads, not semantic proof",
+        "read/grep/glob for comments, exact implementation, unsupported scopes or\n"
+        "unavailable tools",
     ):
         assert practice in devlegate
         assert practice not in unrelated
