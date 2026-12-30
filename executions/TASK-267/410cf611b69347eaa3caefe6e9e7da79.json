@@ -1,0 +1,32 @@
+{
+  "code_base_head": "52b84698cf7af360b70e56e3d6c76f270064a1c6",
+  "conclusion": "completed",
+  "control_head": "4904ab1cb2b32f4aaab920271fe29c534525648f",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-267/09bc4d90829c6223123a788942ee6798420ed507d0a878944c00b85689cef338",
+  "execution_id": "410cf611b69347eaa3caefe6e9e7da79",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-267/09bc4d90829c6223123a788942ee6798420ed507d0a878944c00b85689cef338",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-267/410cf611b69347eaa3caefe6e9e7da79",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-267/410cf611b69347eaa3caefe6e9e7da79.md",
+  "report_sha256": "0abcb397089641c0bd50990cbb524439f66cf55f8afd70182f527031fb3b5996",
+  "resource_generation": "09bc4d90829c6223123a788942ee6798420ed507d0a878944c00b85689cef338",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-267",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Rework changes are limited to tests/test_native_install.py and tests/test_native_install_preflight.py. The cross-schema refusal oracle now requires '@absent [uninitialized retirement admission]: absent database is not retirement proof;' after whitespace normalization, with COLUMNS=45 set inside the existing parameterized test. Existing refusal, no-service-effect, preserved database bytes, absent-database noncreation and output-directory noncreation assertions remain intact. Searched native-install output assertions for analogous wrapping assumptions and changed the table phrase 'stop and restore' to use the existing border/whitespace-normalized projection. Production rendering and operational behavior were not edited.\n\nValidation (Python 3.14.10):\n- COLUMNS=45 ./dev test tests/test_native_install.py::test_native_cross_schema_opt_in_refuses_before_other_owner_stop tests/test_native_install_preflight.py::test_complete_plan_aggregates_without_initialization_or_service_effects tests/test_native_install_preflight.py::test_dev_helper_fleet_output_routes_are_read_only \u2014 9 passed in 16.89s. Includes both old_running variants, existing 45/100-column rendering cases and redirected subprocess helper routes at 80 columns.\n- COLUMNS=45 ./dev test tests/test_native_install.py tests/test_native_install_preflight.py tests/test_distribution_graph.py tests/test_project_registry.py tests/test_systemd_supervisor.py \u2014 185 passed in 78.63s. Covers the retained installer, cross-schema/SQLite evidence, package orchestration, registry and manager regressions.\n- ./dev lint \u2014 All checks passed across src, tests and tools.\n- Change Explorer check(BASE, WORKTREE) \u2014 clean, complete=true, has_more=false, no diagnostics; covers retained cumulative assignment changes and final edits.\n\nThe retained cross-schema fixture uses an isolated installed reader with an equivalent incompatible schema boundary; this rework does not add historical package artifacts or a new old-reader proof. Hosted exact-checkpoint CI remains independent acceptance evidence and was not claimed as run here.",
+    "summary": "Corrected native-install output assertions to tolerate intentional wrapping while requiring the absent project's attributed retirement diagnostic. Pinned both existing cross-schema refusal variants to a 45-column budget and reused normalized table text for the stop-and-restore assertion."
+  },
+  "workspace_head": "2256db57d1aff8a30a31577b1514993c8412772f"
+}
