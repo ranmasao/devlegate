@@ -1,0 +1,32 @@
+{
+  "code_base_head": "11ccd6498c366d3363d4cdf131ba3c7d111d1124",
+  "conclusion": "completed",
+  "control_head": "0534bd39f08a861860d896827881daae8d176e75",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-246/68ea9606293b04c4508674bb7eebe493a7cd77b2ee48d21f8438b605be2df9a3",
+  "execution_id": "ca8fa86252574e65b9038af00920d157",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-246/68ea9606293b04c4508674bb7eebe493a7cd77b2ee48d21f8438b605be2df9a3",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-246/ca8fa86252574e65b9038af00920d157",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-246/ca8fa86252574e65b9038af00920d157.md",
+  "report_sha256": "a452a78e6ebb1f575004e3313f0faae78209da85b6028dec285f3fdb1966497a",
+  "resource_generation": "68ea9606293b04c4508674bb7eebe493a7cd77b2ee48d21f8438b605be2df9a3",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-246",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implementation: provider_observation.py contains the sole provider interpretation function; OpenCodeDecoder.finish attaches its typed output to HarnessObservation. WorkerSupervisor passes the existing adapter's configured model without interpreting provider semantics. WorkerClaim and report validation are unchanged. Reset hints preserve explicit field sources and Unix-seconds/relative-seconds units, including relative zero. Configured model is distinct from observed model, serving provider, account and allowance scope, which remain unknown. No persistence, dependencies, provider requests, credentials, lifecycle effects or scheduling policy were added.\n\nProducer/consumer audit: the existing decoder extracts the bounded CLI APIError fields; settled nonzero exit with valid transport establishes terminal attribution. Its result flows through OpenCodeRunResult into WorkerRunResult. No overlapping production provider classifier existed to retire. Current CLI envelopes supply no observed serving/model/account identity and no existing usage telemetry was modified. docs/provider-observations.md records the supported rules, evidence provenance and limitations.\n\nEvidence: existing sanitized TASK-281/OpenCode structured OpenAI usage_limit_reached shape and existing captured local ECONNRESET shape are exercised. HTTP/auth/hard-quota variants are synthetic rule tests, not claimed real provider captures. No supported structured OpenCode-hosted free-allowance capture is available: the hosted route explicitly returns unknown for copied allowance evidence; model names and silence never prove exhaustion. Both configured routes exercise generic throttles, transient communication/outage and permanent/auth refusals. Two OpenAI model IDs use identical route rules. Source/session/last-event conflicts, nonterminal continuation, unavailable/malformed body hints, zero resets and unsupported routes are covered.\n\nTest assessment: retained all existing strict claim, JSONL attribution, malformed-body, process and logging witnesses. Extended existing attribution and worker protocol witnesses for normalization and configured-model handoff; added one component witness for provider rules and independent identity refusals. No tests removed or semantic merges performed. Before collection command: ./dev test --collect-only -q tests/test_worker_egress.py tests/test_worker_protocol.py tests/test_diagnostics_plugin.py => 56 tests. After adding one witness, the same three files executed as 52 passed, 5 skipped (57 cases). Final focused command: ./dev test -q tests/test_worker_egress.py tests/test_worker_protocol.py tests/test_diagnostics_plugin.py tests/test_worker_process.py tests/test_worker_logging.py => 78 passed, 5 skipped in 25.77s. Skips are the five pre-existing DEVLEGATE_LIVE_OPENCODE opt-in local HTTP/hook cases; no skip was introduced. These local runs do not claim installed live-provider or hosted CI proof.\n\nFinal ./dev lint => All checks passed across src/tests/tools. Initial lint found five line-length violations; all were corrected before the final test/lint run. Final functions.check(BASE, WORKTREE) => status clean, complete true, has_more false, no diagnostics; covers all seven cumulative changed/new files. Independent hosted CI remains the separately owned integration acceptance gate and was not invoked or claimed by this worker.",
+    "summary": "Added a single typed provider-normalization seam and connected configured worker routes and terminal adapter observations to it. Explicit OpenAI allowance/reset evidence is distinguished from throttling, transient errors, permanent refusals and unknown/nonterminal evidence, with unsupported hosted allowance evidence documented."
+  },
+  "workspace_head": "452b71508a190d9bfaeb7f5e8a1ece4637fd06e0"
+}
