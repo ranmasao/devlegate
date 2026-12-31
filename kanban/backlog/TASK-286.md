@@ -21,3 +21,7 @@ After the approved finite budget, no unattended relaunch until an authorized saf
 
 ## Required regressions
 Deterministic inert repeated stall and progress, restart before/after threshold, exact manual continuation, unknown/mismatched session, forced lifecycle/RESET and uncertain retirement; existing watchdog and known provider quota behaviors unaffected. Focused checks, lint, cumulative check, independent hosted CI.
+
+
+## A12 amendment — 2026-12-31
+A12's no-network OpenCode 1.19.5 loopback test returned Retry-After: 3600 with no JSONL or exit during 25s of observation; no real hosted long-header sample is known. TASK-245 is terminal-event-only and intentionally does not solve this in-process silent wait. Distinguish waiting from proved terminal quota where supported; absent evidence stays unknown, never synthesize allowance or a reset deadline. Bound blind relaunches through the existing watchdog/recovery path; re-use exact session only with TASK-285's authority and preserve report/owner/retirement boundaries. No new scheduler. Remains backlog pending policy and evidence.

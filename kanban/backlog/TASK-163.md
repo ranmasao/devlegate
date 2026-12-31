@@ -3,6 +3,12 @@
 "title": "Future Git read-path optimization and native local object reader architecture"
 ---
 
+## G00 disposition — 2026-12-31 (latest, supersedes implementation-oriented research text below)
+
+G00 independent measurements at product 452b71508a190d9bfaeb7f5e8a1ece4637fd06e0 / control b0be2558c2f670bd7845d455a82142dcf2821113 do not justify direct Git reading or a persistent owner Git subprocess. Local-remote execution/acceptance: 292/313 Git launches, ~1.1s each; real history 356/327, ~2.33/1.94s. No ticket-history or repository-size launch growth. Network round trips 16/22, 0.8–1.1s per separate measured GitHub observation, projected ~14/20s (not production measurements). After G00 P3 counterfactual, direct read upper bound ~0.36–0.86s per acceptance; cannot eliminate network/worktree/config/writes; real Git handles repacks, alternate storage and negative ref semantics. **No-go, keep deferred backlog as decision record; do not schedule reader research/implementation now.** P1/P3 are separate bounded work, not prerequisites for a native reader.
+
+Revisit only if real interactive read p95 >1s with object reads >= half cost after batching, supported platform spawn >=20ms with demonstrated impact (try P3/P4 first), or history-dependent launch growth recurs. If justified, start with bounded one-shot Git batch for exact immutable display objects; not owner effect/negative authority or network client. Historical research questions below are retained, not authorization.
+
 ## Current scope — 2026-12-27 (A00–A11 reconciliation)
 
 Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A00 effect index and A04 route traces are starting points; TASK-165 owns native measured counts and competent manual comparison. Defer native parser/alternate reader unless real cost justifies it; Code Explorer is source navigation, not a replacement Git object store. No repeat of already retired Git discovery.
