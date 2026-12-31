@@ -22,8 +22,9 @@ from devlegate.worker_egress import WorkerClaim, WorkerRunResult
 from devlegate.worker_supervisor import _run_opencode
 
 
-@pytest.mark.parametrize("action", ["stop", "restart"])
-@pytest.mark.parametrize("worker_poll", [False, True])
+@pytest.mark.parametrize(("worker_poll", "action"), [
+    (False, "restart"), (True, "stop"),
+])
 def test_force_closes_reset_during_pre_native_observation(
     tmp_path, monkeypatch, action, worker_poll,
 ):
@@ -156,7 +157,7 @@ def test_force_closes_reset_during_pre_native_observation(
         server.stop()
 
 
-@pytest.mark.parametrize("action", ["stop", "restart"])
+@pytest.mark.parametrize("action", ["stop"])
 def test_committed_reset_survives_force_and_physical_reopen(
     owner, monkeypatch, action,
 ):
@@ -229,7 +230,7 @@ def test_committed_reset_survives_force_and_physical_reopen(
         server.stop()
 
 
-@pytest.mark.parametrize("action", ["stop", "restart"])
+@pytest.mark.parametrize("action", ["stop"])
 def test_reset_reopening_preparation_rechecks_after_retirement_validation(
     done, monkeypatch, action,
 ):

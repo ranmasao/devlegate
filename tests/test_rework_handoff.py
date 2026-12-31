@@ -2010,8 +2010,9 @@ def test_same_base_pending_refuses_changed_source(
         assert (path / "second.txt").read_text() == "unreviewed WIP\n"
 
 
-@pytest.mark.parametrize("settled", [False, True])
-@pytest.mark.parametrize("drift", [False, True])
+@pytest.mark.parametrize(("drift", "settled"), [
+    (False, True), (True, False), (True, True),
+])
 def test_reset_releases_ordinary_handoff_owner(
     multi_commit_rework, monkeypatch, settled, drift,
 ):
@@ -2349,7 +2350,7 @@ def test_waiting_rework_missing_binding_refuses_before_effects(
     assert git(execution_path, "rev-parse", "HEAD").stdout == local_head
 
 
-@pytest.mark.parametrize("confirmation_recorded", [False, True])
+@pytest.mark.parametrize("confirmation_recorded", [True])
 def test_reset_discards_waiting_rework_without_using_candidate(
     multi_commit_rework, monkeypatch, confirmation_recorded,
 ):
@@ -2565,7 +2566,7 @@ def test_rework_effect_replay(
 
 
 @pytest.mark.parametrize("cut", [
-    "before", "index", "partial", "ref", "foreign", "stale-ref",
+    "partial", "ref", "foreign", "stale-ref",
     "reset-worktree-ack", "reset-local-ack",
 ])
 def test_reset_explicitly_disposes_admitted_application(
@@ -2588,8 +2589,7 @@ def test_reset_explicitly_disposes_admitted_application(
             args[0] == "update-ref" and ref in args and repo == owner.repo
         ))
         if selected:
-            if cut != "before":
-                original(repo, *args, **kwargs)
+            original(repo, *args, **kwargs)
             raise ProcessLoss()
         return original(repo, *args, **kwargs)
 

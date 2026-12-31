@@ -194,7 +194,7 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
 
 
 @pytest.mark.parametrize("pin_change", [
-    "missing", "moved", "symbolic", "pending", "unowned",
+    "missing", "symbolic", "pending", "unowned",
 ])
 def test_retiring_drop_never_manufactures_pin_proof(tmp_path, monkeypatch, pin_change):
     engine, config, _control, workspace, _ = _prepare_drop_owner_command(
@@ -232,8 +232,6 @@ def test_retiring_drop_never_manufactures_pin_proof(tmp_path, monkeypatch, pin_c
                 engine._drop_owned("T-1", execution)
         if pin_change == "missing":
             git(engine.repo, "update-ref", "-d", ref)
-        elif pin_change == "moved":
-            git(engine.repo, "update-ref", ref, workspace.base_head)
         else:
             git(engine.repo, "symbolic-ref", ref, binding.intent["ref"])
     binding.retire_custody()

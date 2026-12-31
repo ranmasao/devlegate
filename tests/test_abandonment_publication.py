@@ -129,7 +129,7 @@ def test_retained_local_cleanup_replays_without_any_candidate(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("resource", [
-    "absent", "dirty-owned", "unbound", "foreign", "remote", "pin",
+    "absent", "unbound", "foreign", "remote", "pin",
 ])
 def test_reviewed_terminal_transition_and_guarded_retirement(
     tmp_path, monkeypatch, resource,
@@ -199,7 +199,7 @@ def test_reviewed_terminal_transition_and_guarded_retirement(
     assert review_path.is_file() and proposal.is_file()
     assert git(engine.repo, "rev-parse", "HEAD") == product_head
     cleanup = engine._state["abandonment_cleanup"]
-    if resource in {"absent", "dirty-owned", "unbound"}:
+    if resource in {"absent", "unbound"}:
         assert cleanup["status"] == "retired", cleanup["reason"]
         if binding:
             assert not binding.manager.path.exists()

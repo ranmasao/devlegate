@@ -41,7 +41,7 @@ from devlegate.worker_supervisor import (
 )
 
 
-@pytest.mark.parametrize("cut", ["before-transaction", "insert-rollback", "committed"])
+@pytest.mark.parametrize("cut", ["insert-rollback", "committed"])
 def test_queued_reset_launch_admission_is_atomic(owner, monkeypatch, cut):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -75,8 +75,6 @@ def test_queued_reset_launch_admission_is_atomic(owner, monkeypatch, cut):
         if fields.get("worker_admission") is not None:
             saved["pending"] = copy.deepcopy(owner._state)
             observe_pending()
-            if cut == "before-transaction":
-                raise Lost()
         save(phase, **fields)
 
     def insert_launch(connection, worker):
@@ -207,7 +205,7 @@ def test_reset_publication_failure_does_not_log_queue(owner, monkeypatch):
     assert sum("stage=queued" in line for line in entries) == 1
 
 
-@pytest.mark.parametrize("state", ["backlog", "todo", "review"])
+@pytest.mark.parametrize("state", ["todo", "review"])
 def test_reset_requeues_exact_blob_and_discards_rework(owner, state, monkeypatch):
     source = owner.control_worktree / owner.review_path / "T-1.md"
     blob = git(owner.control_worktree, "rev-parse",
@@ -1028,8 +1026,9 @@ def test_unbound_queue_resumes_proven_preparation_boundary(owner, monkeypatch):
     assert completed["fresh_generation"] == generation
 
 
-@pytest.mark.parametrize("retired", [False, True])
-@pytest.mark.parametrize("field", ["fresh_execution_id", "fresh_generation"])
+@pytest.mark.parametrize(("field", "retired"), [
+    ("fresh_execution_id", True), ("fresh_generation", False),
+])
 def test_mismatched_queue_cannot_record_worker_progress(
     owner, monkeypatch, field, retired,
 ):

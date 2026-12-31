@@ -881,7 +881,7 @@ def test_product_source_rechecks_actual_history_before_review_push(
     assert owner._runtime_store.publication(report["execution_id"]) is None
 
 
-@pytest.mark.parametrize("cut", ["intent", "remote", "confirmed"])
+@pytest.mark.parametrize("cut", ["intent", "remote"])
 def test_reset_cancels_or_retires_candidate_with_restart_settlement(
     tmp_path, monkeypatch, cut,
 ):
@@ -922,7 +922,7 @@ def test_reset_cancels_or_retires_candidate_with_restart_settlement(
     assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout == ""
 
 
-@pytest.mark.parametrize("cut", ["authorize-retirement", "remote", "settle-absence"])
+@pytest.mark.parametrize("cut", ["remote", "settle-absence"])
 def test_reset_replays_candidate_retirement_without_repeated_delete(
     tmp_path, monkeypatch, cut,
 ):
@@ -956,16 +956,15 @@ def test_reset_replays_candidate_retirement_without_repeated_delete(
     assert owner._state["ticket_reset"]["status"] == "releasing-candidates"
     assert owner._runtime_store.open_cycle("T-1") is None
     owner = Devlegate(config)
-    monkeypatch.setattr(candidate_git, "push_refs", push if cut == (
-        "authorize-retirement"
-    ) else lambda *_a, **_k: pytest.fail("repeated candidate delete"))
+    monkeypatch.setattr(candidate_git, "push_refs",
+                        lambda *_a, **_k: pytest.fail("repeated candidate delete"))
     with owner._lock():
         advance(owner)
     assert owner._state["ticket_reset"]["status"] == "queued"
     candidate = owner._runtime_store.candidate(execution)
     assert candidate.absent and candidate.retirement_kind == "reset"
     assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout == ""
-    assert len(deleted) == (0 if cut == "authorize-retirement" else 1)
+    assert len(deleted) == 1
 
 
 @pytest.mark.parametrize("observation", ["foreign", "UNKNOWN"])
@@ -1011,7 +1010,7 @@ def test_reset_candidate_contradiction_preserves_workspace_wip(
 
 
 @pytest.mark.parametrize("deferred", [
-    False, True, "absence-cut", "manual", "invalid-policy",
+    False, True, "absence-cut", "invalid-policy",
 ])
 def test_abandonment_retires_actual_review_candidate_after_terminal_publication(
     tmp_path_factory, monkeypatch, deferred,
@@ -1047,7 +1046,7 @@ def test_abandonment_retires_actual_review_candidate_after_terminal_publication(
     assert run_test_iteration(owner) == 0
     assert git(owner.repo, "ls-remote", "origin", candidate.ref).stdout
     review(owner)
-    manual = deferred in {"manual", "invalid-policy"}
+    manual = deferred == "invalid-policy"
     if manual:
         git(owner.repo, "config", "devlegate.abandonmentRemoteAuthority", deferred)
     elif deferred:

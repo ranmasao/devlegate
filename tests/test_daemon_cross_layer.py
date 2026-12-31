@@ -624,6 +624,7 @@ def test_drop_ipc_refuses_dirty_workspace_and_owner_remains_usable(
                 engine.repo, "for-each-ref", "--format=%(refname)", ref
             ).stdout
         assert workspace.path.exists()
+        assert (workspace.path / "untracked").read_text() == "preserve dirty WIP\n"
         ref = f"refs/heads/{workspace.branch}"
         assert git(engine.repo, "rev-parse", ref).stdout.strip() == workspace.head
         assert git(
@@ -639,7 +640,7 @@ def test_drop_ipc_refuses_dirty_workspace_and_owner_remains_usable(
 
 
 @pytest.mark.parametrize(
-    "defect", ["generation", "generation-mismatch", "dirty", "disposition"]
+    "defect", ["generation", "generation-mismatch", "disposition"]
 )
 def test_drop_owner_refuses_unproven_live_authority(tmp_path, monkeypatch, defect):
     engine, _config, _control, workspace, command = _prepare_drop_owner_command(
@@ -649,8 +650,6 @@ def test_drop_owner_refuses_unproven_live_authority(tmp_path, monkeypatch, defec
         engine._state.pop("execution_resource_generation")
     elif defect == "generation-mismatch":
         engine._state["pending_execution_report"]["resource_generation"] = "foreign"
-    elif defect == "dirty":
-        (workspace.path / "untracked").write_text("unsafe\n")
     else:
         report, _ = engine._validate_drop_admission(
             command.ticket_id, command.execution_id

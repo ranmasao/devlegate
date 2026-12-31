@@ -241,7 +241,8 @@ def test_remote_observation_and_absence_lease_are_independent(
         return runner(repo, *args, **kwargs)
 
     monkeypatch.setattr(binding.manager, "_runner", observe)
-    with pytest.raises((EvidenceError, GitObservationError, OSError)):
+    with pytest.raises((EvidenceError, GitObservationError, OSError),
+                       match="published pin changed" if change == "missing" else None):
         publish_pin(binding, pin["ref"], pin["head"])
     assert len(pushes) == (1 if change == "lease" else 0)
     if pushes:
