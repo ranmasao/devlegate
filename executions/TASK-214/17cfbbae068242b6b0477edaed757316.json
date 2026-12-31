@@ -1,0 +1,32 @@
+{
+  "code_base_head": "452b71508a190d9bfaeb7f5e8a1ece4637fd06e0",
+  "conclusion": "completed",
+  "control_head": "1d493d4a1b1e8600aa45e87e1ec8a534a2cad2bf",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-214/54c84fe80f6f8714f30ee64ce0586c00119c45debcd6e4ede191048fef39ac0d",
+  "execution_id": "17cfbbae068242b6b0477edaed757316",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-214/54c84fe80f6f8714f30ee64ce0586c00119c45debcd6e4ede191048fef39ac0d",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-214/17cfbbae068242b6b0477edaed757316",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-214/17cfbbae068242b6b0477edaed757316.md",
+  "report_sha256": "e858a89148e376075ddd4c8f7eea478b12b7a5dc137d5b02587975fcfd02732f",
+  "resource_generation": "54c84fe80f6f8714f30ee64ce0586c00119c45debcd6e4ede191048fef39ac0d",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-214",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implementation: Removed persistence-order parent inference and NULL-message start/finish matching. Step/tool facts carry only allowlisted exact step context derived from ordered decoder identities; missing/conflicting messages remain unassociated, distinct finishes cannot reuse completed starts, and tools whose parents were lost retain their logical facts with NULL parent. A process-wide nonblocking semaphore bounds outstanding writers across supervisors/launches at four, with existing per-attempt queue/batch bounds. Capacity refusal emits project/ticket/execution/launch/generation attribution without payloads or fabricated database rows. Writer exit releases capacity; normal finish wakes idle writers without joining. Documented bounds, attribution and loss semantics in docs/worker-telemetry.md and updated test boundary guidance.\n\nRegression assessment: Retained all eight existing telemetry cases (seven functions, including two SQLite-failure parameter cases). Extended the existing stalled-writer/burst witness rather than adding a second contention matrix: seven actual admitted launches before release, four live collectors maximum, three observation-only refusals, preserved output/egress, recovery admission after release, and drain refusal. Added one distinct actual-JSONL/reopened-SQLite witness for deliberately dropped step-start, missing/conflicting message identities, distinct finish identity, exact usage/tool totals, NULL associations, foreign-key integrity and absent raw secrets. Telemetry cases are now nine; no cases removed or consolidated. Four existing logging-order tests now scope their service observations to execution lifecycle messages, preserving their ordering/refusal assertions while excluding independent advisory telemetry diagnostics. The final focused set collected/passed 94 cases.\n\nNegative controls, restored before final validation: (1) Temporarily replacing exact tool-parent lookup with latest persisted step lookup made `./dev test -q tests/test_worker_telemetry.py::test_real_jsonl_lost_start_never_splices_surviving_step` fail: call:second incorrectly linked to first, and unknown/conflicting calls also acquired false parents. (2) Temporarily relaxing semaphore admission to 1000 while retaining the documented four-collector limit made `./dev test -q tests/test_worker_telemetry.py::test_bounded_burst_cannot_delay_worker_egress_or_drain` fail at the fifth launch's required capacity-refusal evidence. Both mutations were reverted.\n\nFinal validation: `./dev test -q tests/test_worker_telemetry.py tests/test_worker_protocol.py tests/test_worker_process.py tests/test_worker_supervisor.py tests/test_worker_logging.py tests/test_worker_egress.py` \u2014 94 passed in 28.81s. `./dev lint` \u2014 All checks passed across src/tests/tools. Change Explorer `check(BASE, WORKTREE)` \u2014 clean, complete=true, has_more=false, no diagnostics. Earlier focused validation exposed a logging test's overly broad service-message assertion and lint line lengths; both were corrected before these final successful checks.\n\nInexpensive inert measurement from the final focused run: 550 events; decode 14.626 ms; decode plus enqueue 18.180 ms; through SQLite completion 605.722 ms. These are host-dependent observations without performance thresholds or provider calls. Existing process-loss, cancellation, overlapping tool timing, cache categories, repeated logical events, distinct launches/models, SQLite busy/write failure and scoped read/reopen proofs remain passing. No actual reboot or external provider was used. Hosted exact-checkpoint acceptance remains orchestration-owned and is not claimed by this worker.",
+    "summary": "Corrected telemetry step attribution using bounded decoder identity context independent of queue and storage success, preserving unknown associations after loss. Added process-wide admission for at most four outstanding collectors, attributed capacity-loss diagnostics, immediate idle-writer wakeup, and regression/documentation updates."
+  },
+  "workspace_head": "180ce83efae46388929f374bff02b22b4fb0174b"
+}
