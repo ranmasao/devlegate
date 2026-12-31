@@ -1,0 +1,32 @@
+{
+  "code_base_head": "031fc9641822da88d5f3634df05fb39c34f9695c",
+  "conclusion": "completed",
+  "control_head": "6640db241c168dd542aebe71eaae286599750dbe",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-284/19b8aadd94f97afcef67ef3378b4d7ccf1cbcd862b92f5d3be0252be02ec94db",
+  "execution_id": "91628b2f4bce4b7d8683758012ac35eb",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-284/19b8aadd94f97afcef67ef3378b4d7ccf1cbcd862b92f5d3be0252be02ec94db",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-284/91628b2f4bce4b7d8683758012ac35eb",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-284/91628b2f4bce4b7d8683758012ac35eb.md",
+  "report_sha256": "bcfb5970aa457f488e74bea5c2cf6ca03f5a4757a28de1d9c976ffdd670c2031",
+  "resource_generation": "19b8aadd94f97afcef67ef3378b4d7ccf1cbcd862b92f5d3be0252be02ec94db",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-284",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Rework deliverables: src/devlegate/opencode_adapter.py uses the existing duplicate-field rejection hook for embedded responseBody JSON, rejects nonstandard JSON constants, guards UTF-8 sizing and parsing together, and checks decoded strings for UTF-8 encodability before admitting any body-derived hints. Invalid optional bodies leave response error type/window/reset fields unknown without discarding independently valid CLI identity, terminal provenance, status, retryability or retry headers. Outer JSONL also rejects nonstandard constants with the existing bounded protocol diagnostic. No raw body is logged.\n\nProof placement: extended test_attributed_cli_error_and_continuation_observations in tests/test_worker_egress.py rather than adding a second matrix. It replays the exact duplicate-key reproduction and lone-surrogate reproduction through a real inert JSONL worker, plus nested duplicate fields, NaN/Infinity/-Infinity, malformed syntax, an escaped surrogate in an otherwise unused field, a UTF-8-byte-oversized body and excessive nesting. Assertions preserve terminal attribution/status/retry/header evidence and require all body hints unknown. A malformed-body error followed by continuation and exactly one valid report preserves successful transport and semantic egress. Existing valid 429, network, recovered-retry and valid subsequent report assertions remain. Extended the existing malformed-outer-frame parametrization with a nonstandard constant. No tests removed, replaced or consolidated: focused collection was 81 cases before rework and is 82 afterward (one outer-frame parameter added; optional-body cases extend the existing witness). Retained metadata-hook tests include the old unfiltered >1 MiB framing failure negative control and filtered event/report/normal-exit success.\n\nValidation executed:\n- ./dev test --collect-only -q tests/test_worker_egress.py tests/test_worker_process.py tests/test_worker_logging.py tests/test_worker_protocol.py tests/test_diagnostics_plugin.py \u2014 81 collected before edits.\n- ./dev test -q tests/test_worker_egress.py::test_attributed_cli_error_and_continuation_observations tests/test_worker_egress.py::test_malformed_worker_events_fail_closed \u2014 6 passed.\n- ./dev test -q -rs tests/test_worker_egress.py tests/test_worker_process.py tests/test_worker_logging.py tests/test_worker_protocol.py tests/test_diagnostics_plugin.py \u2014 77 passed, 5 opt-in live cases skipped, 46.44 s.\n- DEVLEGATE_LIVE_OPENCODE=1 ./dev test -q -rs tests/test_diagnostics_plugin.py::test_live_opencode_loads_hook \u2014 all 5 live cases passed, 154.21 s; includes success, retry, terminal 429, large_patch and connectivity. Local inert HTTP/TCP fixtures only; no external provider calls.\n- opencode --version \u2014 1.19.6.\n- ./dev lint \u2014 All checks passed across src, tests and tools.\n- Change Explorer check(BASE, WORKTREE) \u2014 clean, complete=true, has_more=false, no diagnostics; covers retained cumulative assignment edits and rework.\n\nSupported seam limitations remain documented in docs/opencode-event-evidence.md: CLI retry-status events are unavailable, missing message/part/call identity stays unknown, and terminal observation depends on independently valid CLI/process/transport evidence. No scheduling, provider policy, storage, session resume, supervision lifecycle or report-authority changes were introduced by this correction. Hosted exact-checkpoint CI is orchestration-owned and is not claimed here.",
+    "summary": "Hardened the OpenCode decoder\u2019s optional provider-body parsing against duplicate fields, nonstandard constants, invalid Unicode, malformed JSON and oversized bodies while preserving valid outer error observations. Extended existing real JSONL regressions and documented the strict optional-body boundary."
+  },
+  "workspace_head": "11ccd6498c366d3363d4cdf131ba3c7d111d1124"
+}
