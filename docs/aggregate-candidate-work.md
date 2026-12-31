@@ -62,19 +62,12 @@ selection, rather than issuing another identical query in that uninterrupted
 path. Fresh external workspace/endpoint observations and CAS remain. This is not
 a generic proof cache or connection/persistence rewrite.
 
-## Ordinary route measurements
+## Historical ordinary route measurements
 
-Fresh baseline was captured before edits with the existing schema-16 fixture:
-
-```sh
-./dev test tests/test_rework_handoff.py::test_reviewed_route_effect_measurement -q -s --tb=short
-```
-
-The current sample uses the same instrumentation and fixture shape:
-
-```sh
-./dev test tests/test_rework_handoff.py::test_reviewed_route_effect_measurement -q -s --tb=short
-```
+These are the schema-16 baseline and formation-cut samples from the former
+unchanged/changed-H rows. Those measurement rows were retired by P1-C2; the
+tables below retain their original meaning, including columns called “current”
+at that historical cut. They are not current reproduction instructions.
 
 The fixture supplies worker results at the supervisor seam; Git, SQLite,
 publication and lifecycle effects are real. Instrumentation counts actual owner
@@ -116,7 +109,7 @@ cycle-qualified refs as `<work-ref>`/`<candidate-ref>`:
   retain their execution trailer. Unchanged invokes no product commit/push.
 - Local reads include source/control exact objects and history, current topology,
   branch/status/endpoint observations, base/start/result tree identities and the
-  actual result's `rev-list --parents -n 1 HEAD`. The reproducible fixture prints
+  actual result's `rev-list --parents -n 1 HEAD`. The historical fixture printed
   every argument/count pair grouped by effect and repeated predicate boundary.
 - Neither ordinary case adds/removes a worktree, checks out/resets, updates a
   submodule, creates transfer metadata or creates independent pins. New metadata
@@ -242,6 +235,18 @@ drift and advanced report-only reconciliation; consecutive identical states
 coalesce, and a genuine return to A retains its historical position.
 
 ## Net-zero observations
+
+The surviving measurement routes can be run with:
+
+```sh
+./dev test -q -s \
+  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[same-base-net-zero]' \
+  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-net-zero]'
+```
+
+The figures below remain historical formation-cut samples, not promised current
+counts or timings. Functional formation, held hooks and replay are independently
+covered by `tests/test_aggregate_formation.py`.
 
 The same measurement fixture additionally deletes staged `first.txt` and
 unstaged `second.txt`, returning the aggregate to A. Those worker-side Git calls

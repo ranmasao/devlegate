@@ -68,11 +68,7 @@ def multi_commit_rework(tmp_path, monkeypatch, request):
     if getattr(request, "param", None) == "canonical":
         git(repo, "remote", "rename", "origin", "canonical")
         config.write_text(config.read_text() + "REMOTE_NAME=canonical\n")
-    parameters = getattr(getattr(request.node, "callspec", None), "params", {})
-    changed = parameters.get("changed")
-    if getattr(request, "param", None) == "dependency" or changed in {
-        "dependency", "removed-dependency", "added-dependency", "renamed-dependency",
-    }:
+    if getattr(request, "param", None) == "dependency":
         monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
         dependency = tmp_path / "dependency"
         dependency.mkdir()
@@ -317,10 +313,9 @@ def test_advanced_install_uses_admitted_remote_for_relative_dependencies(
 
 @pytest.mark.parametrize("multi_commit_rework", ["dependency"], indirect=True)
 @pytest.mark.parametrize("cut", [
-    "outer-index", "nested-index", "nested-ref", None,
     "nested-index-exit", "nested-ref-exit", "overlap-reset-exit",
     "remove-outer-index", "removal-exit", "removal-reset-exit",
-    "missing-root-exit", "foreign-root-exit",
+    "missing-root-exit",
 ])
 def test_changed_dependency_advanced_rework_replays_exact_attempt(
     multi_commit_rework, monkeypatch, short_state_dir, cut,
@@ -360,7 +355,7 @@ def test_changed_dependency_advanced_rework_replays_exact_attempt(
     fired = False
     effects = []
     native_cut = "nested-index" if cut in {
-        "overlap-reset-exit", "missing-root-exit", "foreign-root-exit",
+        "overlap-reset-exit", "missing-root-exit",
     } else (
         cut.removesuffix("-exit") if cut else None
     )
@@ -445,28 +440,12 @@ def test_changed_dependency_advanced_rework_replays_exact_attempt(
         assert [(d.path, d.before, d.after) for d in admitted.dependencies] == [
             ("dependency", old, new),
         ]
-        if cut in {"missing-root-exit", "foreign-root-exit"}:
+        if cut == "missing-root-exit":
             root = f"refs/devlegate/dependencies/{old}"
             assert git(owner.repo, "rev-parse", root).stdout.strip() == old
-            if cut == "missing-root-exit":
-                git(owner.repo, "update-ref", "-d", root, old)
-            else:
-                git(owner.repo, "update-ref", root, target, old)
+            git(owner.repo, "update-ref", "-d", root, old)
         owner = Devlegate(config)
         monkeypatch.setattr(owner._workers, "run", work)
-        if cut == "foreign-root-exit":
-            index = (admin / "index").read_bytes()
-            with pytest.raises(WorkspacePreparationBlockedError,
-                               match="dependency root differs"):
-                run_test_iteration(owner)
-            assert not launches
-            assert (admin / "index").read_bytes() == index
-            assert (environment_owner / "environment/config").read_bytes() == (
-                b"independent nested bytes\x00"
-            )
-            assert git(owner.repo, "rev-parse", root).stdout.strip() == target
-            assert (owner.repo / ".git/index").read_bytes() == product_index
-            return
         if cut in {"overlap-reset-exit", "removal-reset-exit"}:
             from _ipc_support import request
 
@@ -535,8 +514,9 @@ def test_changed_dependency_advanced_rework_replays_exact_attempt(
 
 
 @pytest.mark.parametrize("multi_commit_rework", ["dependency"], indirect=True)
-@pytest.mark.parametrize("transition", ["add", "rename", "rename-admin"])
-@pytest.mark.parametrize("disposition", ["resume", "reset"])
+@pytest.mark.parametrize(("disposition", "transition"), [
+    ("resume", "rename"), ("reset", "add"), ("reset", "rename"),
+])
 def test_added_dependency_owner_exit_replay_and_ipc_disposition(
     multi_commit_rework, monkeypatch, short_state_dir, transition, disposition,
 ):
@@ -555,9 +535,6 @@ def test_added_dependency_owner_exit_replay_and_ipc_disposition(
             str(owner.repo / "dependency"), "new")
     else:
         git(owner.repo, "mv", "dependency", "new")
-        if transition == "rename-admin":
-            git(owner.repo, "config", "-f", ".gitmodules", "--rename-section",
-                "submodule.dependency", "submodule.moved")
     git(owner.repo, "add", ".")
     target = advance_product(owner.repo)
     product_index = (owner.repo / ".git/index").read_bytes()
@@ -691,15 +668,12 @@ def test_advanced_rework_changed_attributes_preserves_cycle_material(
     assert reviewed in ExecutionReportStore(owner.control_worktree).list("T-1")
 
 
-@pytest.mark.parametrize("cut", [
-    "unpack", "cache", "conversion", "settled", "overlap-reset",
-])
+@pytest.mark.parametrize("cut", ["unpack"])
 def test_attribute_installation_real_owner_exit_reopens_exact_native_cut(
     multi_commit_rework, monkeypatch, short_state_dir, cut,
 ):
     """Exit the actual owner without Python unwinding or SQLite/scratch cleanup."""
     import devlegate.runtime as runtime
-    from devlegate.runtime_store import SQLiteRuntimeStore
 
     owner, config, reviewed = multi_commit_rework
     source = owner._execution_generation_binding()
@@ -715,27 +689,15 @@ def test_attribute_installation_real_owner_exit_reopens_exact_native_cut(
     identity = [(p.stat().st_dev, p.stat().st_ino) for p in (path, admin)]
     product_index = (owner.repo / ".git/index").read_bytes()
     original_git = runtime._git
-    original_record = SQLiteRuntimeStore.record_installation
 
     def exit_after_git(repo, *args, **kwargs):
         result = original_git(repo, *args, **kwargs)
-        if repo == path and (
-            (cut in {"unpack", "overlap-reset"}
-             and "read-tree" in args and "-u" in args)
-            or (cut == "cache" and "update-index" in args)
-            or (cut == "conversion" and "restore" in args)
-        ):
+        if repo == path and "read-tree" in args and "-u" in args:
             os._exit(73)
         return result
 
-    def exit_after_settlement(store, *args, **kwargs):
-        original_record(store, *args, **kwargs)
-        if cut == "settled" and kwargs.get("settled"):
-            os._exit(73)
-
     def run_owner():
         runtime._git = exit_after_git
-        SQLiteRuntimeStore.record_installation = exit_after_settlement
         owner._workers.run = lambda *_a, **_k: os._exit(74)
         run_test_iteration(owner)
 
@@ -752,72 +714,11 @@ def test_attribute_installation_real_owner_exit_reopens_exact_native_cut(
     execution = resumed._state["execution_id"]
     attempt = resumed._resource_intent()["installation_attempt"]
     candidate, applied, settled = resumed._runtime_store.installation(attempt)
-    assert settled == (cut == "settled")
+    assert not settled
     assert applied == settled
     assert candidate and execution != reviewed.execution_id
     assert not resumed._runtime_store.worker_admitted(execution)
-    if cut != "settled":
-        assert git(path, "rev-parse", "HEAD").stdout.strip() == reviewed.workspace_head
-    if cut == "overlap-reset":
-        from _ipc_support import request
-
-        from devlegate.ipc_server import UnixIPCServer
-        from devlegate.ticket_reset import advance
-
-        (path / "first.txt").write_bytes(b"operator material after lost owner\x00\xff")
-        index = (admin / "index").read_bytes()
-        monkeypatch.setattr(resumed._workers, "run",
-                            lambda *_a, **_k: pytest.fail("overlap launch"))
-        with pytest.raises(WorkspacePreparationBlockedError, match="raw/index|partial"):
-            run_test_iteration(resumed)
-        assert (admin / "index").read_bytes() == index
-        assert (path / "first.txt").read_bytes() == (
-            b"operator material after lost owner\x00\xff"
-        )
-        assert not resumed._runtime_store.worker_admitted(execution)
-        # Actual socket admission crosses into the serialized owner. Admission
-        # is deliberately separated from explicit retirement, so the HOLD's raw
-        # material is still observable until the authorized disposition runs.
-        resumed.ensure_hosted_views()
-        monkeypatch.setattr(resumed, "run_iteration", lambda _intent=None: 0)
-        authority = resumed._lock()
-        stop = threading.Event()
-        server = UnixIPCServer(resumed, short_state_dir / "application.sock")
-        server.start()
-        thread = threading.Thread(target=resumed.serve, args=(stop,),
-                                  kwargs={"lock_handle": authority})
-        thread.start()
-        try:
-            response = request(server.path, "discard-attribute-overlap", "reset",
-                               {"ticket_id": "T-1"})
-            assert response.ok, response.error
-            assert response.result["accepted"]
-            assert resumed._state["ticket_reset"]["installation_attempt"] == attempt
-            assert (admin / "index").read_bytes() == index
-            assert path.exists()
-        finally:
-            stop.set()
-            resumed.wake()
-            thread.join(timeout=10)
-            server.stop()
-            authority.close()
-        assert not thread.is_alive()
-        disposed = Devlegate(config)
-        with disposed._lock():
-            advance(disposed)
-        assert disposed._state["ticket_reset"]["status"] == "queued"
-        assert not path.exists()
-        assert disposed._runtime_store.installation(attempt) == (
-            candidate, False, False,
-        )
-        for identity_execution, head in (
-            (reviewed.execution_id, reviewed.workspace_head), (execution, candidate),
-        ):
-            assert git(owner.repo, "rev-parse",
-                       f"refs/devlegate/executions/T-1/{identity_execution}"
-                       ).stdout.strip() == head
-        assert (owner.repo / ".git/index").read_bytes() == product_index
-        return
+    assert git(path, "rev-parse", "HEAD").stdout.strip() == reviewed.workspace_head
     calls, launches = [], []
 
     def observe(repo, *args, **kwargs):
@@ -840,7 +741,7 @@ def test_attribute_installation_real_owner_exit_reopens_exact_native_cut(
     assert run_test_iteration(resumed) == 0
     assert launches == [execution]
     assert not any("read-tree" in args and "-u" in args for args in calls)
-    assert any("restore" in args for args in calls) == (cut in {"unpack", "cache"})
+    assert any("restore" in args for args in calls)
     assert resumed._runtime_store.installation(attempt) == (candidate, True, True)
     assert (owner.repo / ".git/index").read_bytes() == product_index
     assert git(owner.repo, "rev-parse",
@@ -987,16 +888,8 @@ def test_scratch_real_owner_exit_reopens_exact_cleanup(
 
 
 @pytest.mark.parametrize(("advanced", "changed"), [
-    pytest.param(advanced, changed, id=f"{base}-{changed}")
-    for advanced, base, changes in [
-        # Without product movement, "resolved" is the same edit as True;
-        # material installation and conflict resolution need an advanced base.
-        (False, "same-base", [False, True, "net-zero"]),
-        (True, "advanced-base", [False, True, "net-zero", "resolved", "attributes",
-                                "dependency", "removed-dependency",
-                                "added-dependency", "renamed-dependency"]),
-    ]
-    for changed in changes
+    pytest.param(False, "net-zero", id="same-base-net-zero"),
+    pytest.param(True, "net-zero", id="advanced-base-net-zero"),
 ])
 def test_reviewed_route_effect_measurement(
     multi_commit_rework, monkeypatch, changed, advanced,
@@ -1008,26 +901,6 @@ def test_reviewed_route_effect_measurement(
     owner, _config, report = multi_commit_rework
     original_binding = owner._execution_generation_binding()
     if advanced:
-        if changed == "dependency":
-            dependency = owner.repo / "dependency"
-            (dependency / "file").write_text("new dependency\n")
-            git(dependency, "commit", "-am", "dependency C")
-            git(owner.repo, "add", "dependency")
-        elif changed == "removed-dependency":
-            git(owner.repo, "rm", "-f", "dependency")
-        elif changed == "added-dependency":
-            git(owner.repo, "submodule", "add", "--name", "added",
-                str(owner.repo / "dependency"), "new")
-            git(owner.repo, "add", ".")
-        elif changed == "renamed-dependency":
-            git(owner.repo, "mv", "dependency", "new")
-            git(owner.repo, "add", ".")
-        if changed == "attributes":
-            (owner.repo / ".gitattributes").write_text("*.txt text eol=crlf\n")
-            git(owner.repo, "add", ".gitattributes")
-        if changed == "resolved":
-            (owner.repo / "first.txt").write_text("conflicting product\n")
-            git(owner.repo, "add", "first.txt")
         advance_product(owner.repo)
     commands, statements = [], []
     sql_calls, setup_pragmas, changes = Counter(), [], []
@@ -1154,23 +1027,9 @@ def test_reviewed_route_effect_measurement(
     monkeypatch.setattr(os, "link", link)
 
     def work(workspace, *_args, **_kwargs):
-        if changed == "dependency":
-            assert (workspace.path / "dependency/file").read_text() == (
-                "new dependency\n"
-            )
-        elif changed == "removed-dependency":
-            assert not (workspace.path / "dependency").exists()
-        elif changed in {"added-dependency", "renamed-dependency"}:
-            assert (workspace.path / "new/file").read_text() == "old dependency\n"
-        elif changed == "attributes":
-            for name in ("first.txt", "second.txt"):
-                assert (workspace.path / name).read_bytes() == (name + "\r\n").encode()
-        elif changed == "net-zero":
-            (workspace.path / "first.txt").unlink()
-            git(workspace.path, "add", "-u", "first.txt")
-            (workspace.path / "second.txt").unlink()
-        elif changed:
-            (workspace.path / "third.txt").write_text("third contribution\n")
+        (workspace.path / "first.txt").unlink()
+        git(workspace.path, "add", "-u", "first.txt")
+        (workspace.path / "second.txt").unlink()
         return completed()
 
     monkeypatch.setattr(owner._workers, "run", work)
@@ -1193,18 +1052,6 @@ def test_reviewed_route_effect_measurement(
         return "local_read"
 
     started = time.monotonic()
-    if advanced and changed == "resolved":
-        with pytest.raises(WorkspacePreparationBlockedError, match="source resolution"):
-            run_test_iteration(owner)
-        conflict = owner._state["transfer_progress"]["conflict"]
-        candidate = Path(conflict["path"])
-        (candidate / "first.txt").write_text("explicit resolution\n")
-        with owner._lock():
-            owner._admit_operator_command(OperatorCommand(
-                request_id="measure-resolution", method="reconcile-resolve",
-                fingerprint="measure-resolution", ticket_id="T-1", onto=str(candidate),
-                plan_digest=source_resolution_digest(candidate),
-            ))
     assert run_test_iteration(owner) == 0
     elapsed = time.monotonic() - started
     route_scans, route_publications = len(scans), list(publications)
@@ -1217,31 +1064,26 @@ def test_reviewed_route_effect_measurement(
     assert binding.intent["generation"] == original_binding.intent["generation"]
     assert binding.manager.path == original_binding.manager.path
     if not advanced:
-        assert (current.workspace_head != report.workspace_head) == bool(changed)
+        assert current.workspace_head != report.workspace_head
         assert not any("worktree" in args and any(
             op in args for op in ("add", "remove")) for args in commands)
         assert not any("checkout" in args or "reset" in args
                        or ("submodule" in args and "update" in args)
                        for args in commands)
         ref_updates = [args for args in commands if "update-ref" in args]
-        assert len(ref_updates) == int(bool(changed))
-        if changed:
-            assert ref_updates[0] == (
-                "update-ref", "--no-deref", binding.intent["ref"],
-                current.code_base_head, report.workspace_head,
-            )
-        if changed != "net-zero":
-            assert git(binding.manager.path, "show", "-s", "--format=%P",
-                       current.workspace_head).stdout.strip() == current.code_base_head
+        assert len(ref_updates) == 1
+        assert ref_updates[0] == (
+            "update-ref", "--no-deref", binding.intent["ref"],
+            current.code_base_head, report.workspace_head,
+        )
         assert not any("recovery/" in arg for args in commands for arg in args)
         assert not any(path.startswith("transfers/") or "/pins/" in path
                        for path in after - before)
-    if changed == "net-zero":
-        assert current.workspace_head == current.code_base_head
-        assert not any(args[0] == "commit" and "(completed)" not in args[-1]
-                       for args in commands)
-        assert not any(args[0] == "push" and any(
-            "candidate/" in arg for arg in args) for args in commands)
+    assert current.workspace_head == current.code_base_head
+    assert not any(args[0] == "commit" and "(completed)" not in args[-1]
+                   for args in commands)
+    assert not any(args[0] == "push" and any(
+        "candidate/" in arg for arg in args) for args in commands)
     measurement = {"advanced": advanced, "changed": changed,
            "elapsed": elapsed, "git": len(commands),
            "git_effects": dict(Counter(effect(args) for args in commands)),
@@ -3068,7 +2910,7 @@ def test_unbound_amendment_rechecks_dependencies_before_fresh_admission(
 
 
 @pytest.mark.parametrize("decision", [
-    "accept", "rework", "stale", "stale-rework", "bad-accept", "changed-accept",
+    "accept", "rework", "stale", "bad-accept", "changed-accept",
 ])
 def test_running_amendment_publishes_and_reviews_current_spec(
     tmp_path, monkeypatch, decision,
@@ -3107,17 +2949,17 @@ def test_running_amendment_publishes_and_reviews_current_spec(
     artifact = control / "reviews" / "T-1" / f"{report.execution_id}.md"
     artifact.parent.mkdir(parents=True)
     artifact.write_text(
-        f"# {'REWORK' if decision in {'rework', 'stale-rework'} else 'ACCEPT'}\n"
+        f"# {'REWORK' if decision == 'rework' else 'ACCEPT'}\n"
         "Address amended requirements.\n"
     )
     if decision == "bad-accept":
         artifact.write_text("# REWORK\nThis does not accept the current spec.\n")
-    if decision in {"stale", "stale-rework"}:
+    if decision == "stale":
         ticket = control / "kanban/review/T-1.md"
         ticket.write_text(ticket.read_text() + "\nUnreviewed B2.\n")
         git(control, "add", "kanban/review/T-1.md")
         git(control, "commit", "-m", "change review specification")
-    destination = "todo" if decision in {"rework", "stale-rework"} else "accepted"
+    destination = "todo" if decision == "rework" else "accepted"
     git(control, "mv", "kanban/review/T-1.md", f"kanban/{destination}/T-1.md")
     if decision == "changed-accept":
         accepted = control / "kanban/accepted/T-1.md"
@@ -3148,11 +2990,11 @@ def test_running_amendment_publishes_and_reviews_current_spec(
             with pytest.raises(ExecutionProvenanceError):
                 historical_acceptance()
 
-    if decision in {"accept", "stale", "stale-rework", "bad-accept", "changed-accept"}:
+    if decision in {"accept", "stale", "bad-accept", "changed-accept"}:
         monkeypatch.setattr(
             owner._workers, "run", lambda *_a, **_k: pytest.fail("duplicate worker")
         )
-        if decision in {"stale", "stale-rework", "bad-accept", "changed-accept"}:
+        if decision in {"stale", "bad-accept", "changed-accept"}:
             with pytest.raises(
                 DevlegateError,
                 match=(
@@ -3716,7 +3558,7 @@ def test_live_rework_refuses_damaged_and_restored_review_artifact(
         run_test_iteration(restarted)
 
 
-@pytest.mark.parametrize("subject", ["exact", "equal-checkpoint-rework", "missing"])
+@pytest.mark.parametrize("subject", ["equal-checkpoint-rework", "missing"])
 def test_pending_acceptance_replays_exact_real_generation(
     tmp_path, monkeypatch, subject,
 ):

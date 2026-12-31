@@ -63,20 +63,17 @@ line-count or across-the-board performance saving: production adds 67 net lines
 the affected tests add 211 net lines (350 / 139) at this measurement boundary.
 Documentation is excluded. No new runtime dependency is used.
 
-## Comparable advanced REWORK measurement
+## Historical advanced REWORK measurement
 
-Reproduce the four advanced cases only:
+Only the net-zero measurement row survives the P1-C2 audit. Reproduce that route:
 
 ```sh
 ./dev test -q -s \
-  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-False]' \
-  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-True]' \
   'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-net-zero]' \
-  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-resolved]' \
   --tb=short
 ```
 
-The actual small two-execution reviewed fixture from the formation cut is reused.
+The following historical four-route results used the small two-execution reviewed fixture.
 Its source H is one aggregate, not two commits. Worker outcomes are supplied at
 the supervisor seam; Git, SQLite, publication, lifecycle and the real conflict /
 source confirmation / installation are exercised. The resolved measurement uses

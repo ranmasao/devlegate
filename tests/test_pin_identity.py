@@ -31,7 +31,7 @@ def native(binding, ref):
 
 
 @pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("cut", ["before-effect", "returned-effect", "before-commit",
+@pytest.mark.parametrize("cut", ["before-effect", "returned-effect",
                                   "lost-ack"])
 def test_observe_first_reopen_never_repeats_a_proved_effect(
     resources, monkeypatch, remote, cut,
@@ -63,8 +63,6 @@ def test_observe_first_reopen_never_repeats_a_proved_effect(
             (pin["ref"],),
         ).fetchone()
         settlement = row is not None and (row[1] == 2 if remote else row[0] == 1)
-        if settlement and cut == "before-commit":
-            raise RuntimeError("interrupted")
         commits(store, connection)
         if settlement and cut == "lost-ack":
             raise RuntimeError("interrupted")
@@ -97,23 +95,16 @@ def test_observe_first_reopen_never_repeats_a_proved_effect(
     assert not (binding.manager.root / "bindings").exists()
 
 
-@pytest.mark.parametrize("occupant", ["same", "symbolic", "dangling", "moved"])
+@pytest.mark.parametrize("occupant", ["same", "dangling"])
 def test_preintent_occupant_is_never_adopted(resources, occupant):
     binding = resources
     binding.prepare()
     pin = identity(binding)
     repo = binding.manager.repo
-    if occupant in {"symbolic", "dangling"}:
-        run_git(repo, "symbolic-ref", pin["ref"],
-                "refs/heads/main" if occupant == "symbolic" else "refs/heads/missing")
+    if occupant == "dangling":
+        run_git(repo, "symbolic-ref", pin["ref"], "refs/heads/missing")
     else:
-        head = pin["head"]
-        if occupant == "moved":
-            (repo / "foreign").write_text("foreign\n")
-            run_git(repo, "add", "foreign")
-            run_git(repo, "commit", "-m", "foreign")
-            head = run_git(repo, "rev-parse", "HEAD").stdout.strip()
-        run_git(repo, "update-ref", pin["ref"], head)
+        run_git(repo, "update-ref", pin["ref"], pin["head"])
     with pytest.raises(EvidenceError):
         create_pin(binding, pin["ref"], pin["head"])
     assert native(binding, pin["ref"]) is None

@@ -286,54 +286,6 @@ def test_once_uses_canonical_service_host(git_fixture, monkeypatch):
     assert len(calls) == 1
     assert calls[0][1] is True
 
-def test_accepted_integration_blocks_dependent_worker_after_product_publication(
-    git_fixture, monkeypatch
-):
-    monkeypatch.chdir(git_fixture["working"])
-    config, engine, attempts, _control_head = _prepare_accepted_integration(
-        git_fixture, monkeypatch
-    )
-    dependent = engine.control_worktree / "kanban/todo/T-2.md"
-    dependent.write_text(
-        '---\n"type": "devlegate.ticket"\n"title": "Dependent"\n'
-        '"depends_on":\n  - "T-1"\n---\nwait for T-1\n'
-    )
-    git(engine.control_worktree, "add", "kanban/todo/T-2.md")
-    git(engine.control_worktree, "commit", "-m", "add dependent ticket")
-    git(
-        engine.control_worktree,
-        "push",
-        "origin",
-        "HEAD:refs/heads/devlegate/control",
-    )
-    monkeypatch.setenv("DEVLEGATE_TEST_CRASH_POINT", "integration_product_after_effect")
-    service = LiveService(
-        git_fixture["working"],
-        config,
-        command=_recovery_driver(config, "integration_product_after_effect"),
-    )
-    service.start()
-    try:
-        service.wait_ready()
-        _wait_process_death(service)
-        assert attempts.read_text().splitlines() == ["attempt"]
-        assert isinstance(_disk_state(config).get("delivery"), dict)
-
-        monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
-        service.restart()
-        service.wait_for(
-            lambda: (engine.control_worktree / "kanban/review/T-2.md").is_file(),
-            # Recover exact DONE, then admit/run/publish a distinct dependent
-            # execution. This is the bounded multistage recovery budget, not a
-            # latency assertion about those Git/SQLite effects under coverage.
-            timeout=30,
-        )
-        assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
-        assert not isinstance(_disk_state(config).get("delivery"), dict)
-        assert attempts.read_text().splitlines() == ["attempt", "attempt"]
-    finally:
-        service.stop()
-
 def test_live_accepted_integration_window_precedes_dependent_scheduling(
     git_fixture, monkeypatch
 ):

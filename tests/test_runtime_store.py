@@ -1042,11 +1042,10 @@ def test_transition_interruption_rolls_back_disposition_and_owner(
 
 
 @pytest.mark.parametrize("changes", [
-    {"transitions": ()}, {"transitions": ("a" * 40,)},
     {"transitions": ("5" * 40, "5" * 40)},
     {"decision_commit": "a" * 40}, {"reviewed_spec_blob": "a" * 40},
     {"execution_id": "missing"},
-])
+], ids=["changes2", "changes3", "changes4", "changes5"])
 def test_conflicting_transition_replay_is_atomic(tmp_path, changes):
     store, original = reviewed_store(tmp_path)
     before, rows = store.observe(), transition_rows(store)

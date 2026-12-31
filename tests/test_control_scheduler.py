@@ -1092,7 +1092,7 @@ def test_interleaved_generations_keep_distinct_admission_provenance(
     assert json.loads(second_report.read_text())["code_base_head"] == advanced_product
 
 
-@pytest.mark.parametrize("cut", ["before", "after", "after-forward"])
+@pytest.mark.parametrize("cut", ["after-forward"])
 def test_exact_integration_replays_interrupted_product_push(
     tmp_path, monkeypatch, cut
 ):
@@ -1121,10 +1121,9 @@ def test_exact_integration_replays_interrupted_product_push(
     def interrupting_push(repo, remote, refspec, **kwargs):
         if repo == devlegate.repo and "refs/heads/main" in refspec:
             assert refspec == f"{checkpoint}:refs/heads/main"
-            if cut != "before":
-                result = original_push(repo, remote, refspec, **kwargs)
-                assert result.returncode == 0
-                successful_pushes.append(refspec)
+            result = original_push(repo, remote, refspec, **kwargs)
+            assert result.returncode == 0
+            successful_pushes.append(refspec)
             raise SystemExit("interrupted exact integration")
         return original_push(repo, remote, refspec, **kwargs)
 

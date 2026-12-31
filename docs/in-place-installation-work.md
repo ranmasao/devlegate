@@ -187,25 +187,22 @@ dependency validation; and exact scratch release validation. Raw checks currentl
 repeat within the bounded application path, and regular-file mode policy is read
 per checked entry in that historical sample; current code reads it once with the
 other materialization policy. These are local cost follow-ups, not a generic proof cache or
-new Git client. The existing four-route measurement in
-`tests/test_rework_handoff.py::test_reviewed_route_effect_measurement` remains the
-reproducible comparison; historical schema-18 results are in
+new Git client. The former four-route measurements below are historical;
+the measurement family now retains only same-base and advanced-base net-zero.
+Historical schema-18 results are in
 [aggregate computation work](aggregate-transfer-work.md).
 
-## Comparable four-route observation
+## Historical four-route observation
 
-Reproduce the existing fixture without unrelated routes:
+Only the advanced net-zero measurement remains reproducible:
 
 ```sh
 ./dev test -q -s \
-  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-False]' \
-  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-True]' \
   'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-net-zero]' \
-  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-resolved]' \
   --tb=short
 ```
 
-One serial Linux / Git 2.56.1 / Python 3.14.10 sample of this WIP:
+Historical serial Linux / Git 2.56.1 / Python 3.14.10 sample of that WIP:
 
 | Whole advanced route | Unchanged | Changed | Net-zero worker result | Real resolution |
 | --- | ---: | ---: | ---: | ---: |
@@ -290,7 +287,7 @@ mechanism/cost reduction, not a code-size reduction or complete G5 acceptance.
 
 ### Policy-only replay / explicit RESET continuation sample
 
-The same four-route command above was rerun after removing durable physical
+The former four-route measurement was rerun after removing durable physical
 witnesses and binding only relevant materialization policy. The fixture and
 effect classification are unchanged; these routes do not execute RESET.
 
@@ -340,22 +337,25 @@ is returned. It is observation scratch, not a durable witness or raw backup.
 Native unpack and targeted restore explicitly disable submodule recursion; a
 repository's `submodule.recurse=true` cannot enlarge those admitted effects.
 
-`test_attribute_installation_real_owner_exit_reopens_exact_native_cut` forks the
-owner and uses `os._exit` immediately after real native unpack, index stat-cache
-invalidation, raw conversion, or SQL settlement. There is no Python unwinding,
+`test_attribute_installation_real_owner_exit_reopens_exact_native_cut[unpack]`
+forks the owner and uses `os._exit` immediately after real native unpack.
+The component's `test_changed_attributes_expand_immutable_native_conversion_scope`
+retains unpack/cache/conversion classification; settled owner replay is covered
+by `test_rework_effect_replay[installation-after-False]`. There is no Python unwinding,
 scratch cleanup or synthetic SQL rollback. A new owner acquires custody and
 continues that exact attempt without another unpack, performs only still-needed
 raw conversion, settles C, and launches the exact admitted execution once. The
 test checks the original registration/admin/path identities, ignored environment
 bytes, independent historical H, and untouched operator index.
 
-Its overlap case adds unapproved raw bytes after the lost unpack acknowledgement.
-Replay holds without changing those bytes/index or admitting a worker. Actual
-Unix-socket RESET admission runs on the serialized owner, names the exact pending
-attempt and leaves the material in place until explicit disposition. A reopened
-owner then retires only that admitted slot and independently pins H and C; the
-unsettled application remains unsettled evidence. Existing native tests also
-exercise a genuine partial conversion I/O failure and exact per-path resumption.
+Unknown expanded attribute material is refused by
+`test_changed_attributes_preserve_unapproved_expanded_material` in
+`tests/test_workspace_application.py`. The owner IPC/disposition boundary is
+retained in `test_changed_dependency_advanced_rework_replays_exact_attempt`
+`[overlap-reset-exit-dependency]`, with exact RESET disposal also covered by
+`test_reset_explicitly_disposes_admitted_application[partial]`.
+Native tests also exercise genuine partial conversion I/O failure and exact
+per-path resumption.
 
 The renewed-target RESET regression separately covers an unlaunched installed
 source H followed by a second candidate C != H, including loss after the second
@@ -390,10 +390,9 @@ C dialect rejects Git's historical `struct thread_local` identifier. This is a
 test-tool build setting, not a product compatibility path. The native application
 proof does not claim whole-service Git-2.31 coverage or changed-gitlink support.
 
-### Refreshed equivalent route and attribute-effect sample
+### Historical equivalent route and attribute-effect sample
 
-Use the four-route command above plus
-`test_reviewed_route_effect_measurement[advanced-base-attributes]`. Serial
+The former four-route and changed-attribute measurement rows produced these serial
 Git 2.56.1 / Python 3.14.10 samples after the owner policy scope and explicit
 nonrecursive commands (attribute row refreshed after sharing its initial policy
 and conversion-scope scratch):
@@ -621,13 +620,13 @@ and exercise authenticated IPC RESET after operator overlap without duplicate
 launch/publication. No independent raw preimage copy is needed in these cases:
 removal accepts only reproducible H bytes; addition accepts no raw preimage.
 
-### Final focused route sample
+### Historical final focused route sample
 
-Reproduce the nine advanced nodes of `test_reviewed_route_effect_measurement`:
-suffixes `False`, `True`, `net-zero`, `resolved`, `attributes`, `dependency`,
-`removed-dependency`, `added-dependency`, `renamed-dependency`. Use `-q -s` and
-`--tb=short`; all remain the existing fixture/instrumentation, with config setter
-arguments now correctly classified as local mutations. Counts include owner Git
+The former nine advanced measurement rows covered unchanged/changed H, net-zero,
+resolution, attributes and changed/removed/added/renamed dependencies. P1-C2
+retired the redundant measurement rows, retaining net-zero. Functional and replay
+proof remains in the native application/dependency and owner handoff families.
+These historical counts classify config setters as local mutations and include owner Git
 children launched through its runner, not Git's internal subprocesses or fsyncs.
 Serial Linux / Git 2.56.1 / Python 3.14.10 sample, refreshed after the dependency
 origin/configuration and composed-cut corrections:

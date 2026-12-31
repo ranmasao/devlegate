@@ -116,13 +116,12 @@ and local/remote ref namespace before treating the workspace as absent. Unknown
 nested occupants remain unowned and cannot authorize disposal. Pre-relation
 historical report discovery remains read-only and cannot supply cleanup custody.
 
-## Ordinary-route effect sample
+## Historical ordinary-route effect sample
 
-Reproduce using:
-
-```sh
-./dev test tests/test_rework_handoff.py::test_reviewed_route_effect_measurement -q -s --tb=short
-```
+The former unchanged/changed-H measurement rows were retired in P1-C2. The
+following schema-16 samples are historical, not output of the surviving net-zero
+measurement selection. Current preservation proof remains in
+`test_real_reviewed_worker_preserves_workspace_and_submodule`.
 
 This instruments the same two-prior-execution fixture as the historical
 schema-14 sample in `same-base-workspaces.md`. The worker result is supplied at
@@ -188,7 +187,7 @@ has been introduced.
 ## Advanced-route effect sample
 
 The same measurement now includes `advanced-base` cases, advancing the product
-after the same two prior executions. The reproducible command above prints actual
+after the same two prior executions. That historical measurement printed actual
 Git argument/count pairs by effect class and repeated predicates by call boundary,
 in addition to SQL execute/trace verbs and metadata paths. Both advanced cases
 retain the original cycle token and address. They create an installation attempt,

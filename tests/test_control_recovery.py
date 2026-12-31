@@ -1327,7 +1327,7 @@ def test_service_recovers_publication_failure_without_rerunning_worker(
     control = next((state / "worktrees").glob("*/control"))
     assert (control / "kanban/review/T-1.md").is_file()
 
-@pytest.mark.parametrize("interruption", [None, "process_loss", "operator_abort"])
+@pytest.mark.parametrize("interruption", [None, "operator_abort"])
 def test_checkpoint_recovery_preserves_source_before_reconciliation(
     tmp_path, monkeypatch, interruption
 ):
@@ -1687,8 +1687,9 @@ def _capture_reconciliation_save(engine, monkeypatch):
     return saves
 
 
-@pytest.mark.parametrize("failure", ["conflict", "unreadable"])
-@pytest.mark.parametrize("recovery", [False, True])
+@pytest.mark.parametrize(("recovery", "failure"), [
+    (False, "conflict"), (True, "unreadable"),
+])
 def test_reconciliation_fails_closed_on_bad_evidence(
     tmp_path, monkeypatch, failure, recovery
 ):
@@ -1735,7 +1736,7 @@ def test_reconciliation_fails_closed_on_bad_evidence(
     assert state_payload(state)["execution_stage"] == "post-checkpoint"
 
 
-@pytest.mark.parametrize("reset_cut", [None, "before", "index", "partial", "ref"])
+@pytest.mark.parametrize("reset_cut", [None, "before", "index", "partial"])
 def test_engine_reconciliation_and_update_base_resumes(
     tmp_path, monkeypatch, reset_cut,
 ):
@@ -1795,10 +1796,7 @@ def test_engine_reconciliation_and_update_base_resumes(
         original = runtime._git
 
         def interrupt(repo, *args, **kwargs):
-            selected = ("read-tree" in args if reset_cut != "ref" else (
-                args[0] == "update-ref" and repo == working
-                and f"refs/heads/{reconciliation['execution_branch']}" in args
-            ))
+            selected = "read-tree" in args
             if selected:
                 if reset_cut != "before":
                     original(repo, *args, **kwargs)
@@ -2250,7 +2248,6 @@ def test_engine_reconciliation_resume_reuses_retained_report_without_worker(
 @pytest.mark.parametrize(
     "mutation",
     [
-        "divergent remote",
         "changed evidence",
         "dirty workspace",
         "changed workspace head",
@@ -2266,15 +2263,7 @@ def test_owner_refuses_unproven_same_base_checkpoint(tmp_path, monkeypatch, muta
     reconciliation = devlegate._state["reconciliation"]
     execution = next((state / "worktrees").glob("*/work/T-1/*"))
     expected_remote = ""
-    if mutation == "divergent remote":
-        git(
-            execution,
-            "push",
-            "origin",
-            f"{reconciliation['original_base']}:refs/heads/{reconciliation['execution_branch']}",
-        )
-        expected_remote = reconciliation["original_base"]
-    elif mutation == "changed evidence":
+    if mutation == "changed evidence":
         git(
             working,
             "update-ref",

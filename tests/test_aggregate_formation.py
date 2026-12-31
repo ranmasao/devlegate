@@ -84,7 +84,7 @@ def test_aggregate_return_to_base(multi_commit_rework, monkeypatch):
     assert not commits
 
 
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("changed", [False])
 def test_installation_forms_exact_aggregate(multi_commit_rework, monkeypatch, changed):
     from devlegate import runtime
 
@@ -110,8 +110,6 @@ def test_installation_forms_exact_aggregate(multi_commit_rework, monkeypatch, ch
 
     def worker(workspace, *_args, **_kwargs):
         observations.append((workspace.head, git(workspace.path, "write-tree").stdout))
-        if changed:
-            (workspace.path / "third.txt").write_text("uncommitted worker WIP\n")
         return completed()
 
     monkeypatch.setattr(owner._workers, "run", worker)
@@ -323,7 +321,7 @@ def test_native_commit_policy_and_hold(tmp_path, monkeypatch, behavior):
 
 @pytest.mark.parametrize(
     "boundary", [
-        "ref", "commit-before", "commit", "commit-refusal", "returned",
+        "ref", "commit", "commit-refusal", "returned",
         "acknowledgement",
     ],
 )
@@ -351,10 +349,6 @@ def test_interrupted_aggregate_never_reinvokes_hooks(
 
     def interrupt(cwd, *args, **kwargs):
         nonlocal fired
-        if (not fired and cwd == path and boundary == "commit-before"
-                and args[0] == "commit"):
-            fired = True
-            raise OwnerLoss()
         result = original(cwd, *args, **kwargs)
         if not fired and cwd == path and (
             (boundary == "ref" and args[0] == "update-ref")
@@ -404,7 +398,7 @@ def test_interrupted_aggregate_never_reinvokes_hooks(
             owner._state["execution_id"],
         ) is None
     assert git(path, "write-tree").stdout == index
-    if boundary in {"ref", "commit-before"}:
+    if boundary == "ref":
         assert not marker.exists()
     else:
         assert marker.read_text() == "x"

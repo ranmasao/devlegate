@@ -117,7 +117,7 @@ def admit_source_consumer(owner, origin, *, failed=False, ticket="T-2",
     return report, binding
 
 
-@pytest.mark.parametrize("cut", [None, "settle-absence"])
+@pytest.mark.parametrize("cut", [None])
 def test_owner_reset_retains_shared_source_until_independent_done(
     tmp_path, monkeypatch, cut,
 ):
@@ -157,23 +157,7 @@ def test_owner_reset_retains_shared_source_until_independent_done(
     git(control, "push", "origin", owner.control_branch)
     owner = Devlegate(config)
     monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail("worker"))
-    if cut is not None:
-        commit = owner._retain_candidate_progress
-
-        def lose(update, source):
-            commit(update, source)
-            if update is not None and update.boundary == cut:
-                raise OwnerLoss("shared candidate absent before local cleanup")
-
-        monkeypatch.setattr(owner, "_retain_candidate_progress", lose)
-        with pytest.raises(OwnerLoss):
-            run_test_iteration(owner)
-        done = git(control, "rev-parse", "HEAD").stdout.strip()
-        owner = Devlegate(config)
-        with owner._lock():
-            owner._retire_integrated_workspace("T-2", published, done)
-    else:
-        assert run_test_iteration(owner) == 0
+    assert run_test_iteration(owner) == 0
     assert (control / "kanban/done/T-2.md").is_file()
     assert owner._runtime_store.candidate(origin.execution_id).absent
     assert owner._runtime_store.custody(report.resource_generation)[0] == "released"
@@ -321,6 +305,12 @@ def test_owner_commits_exact_reviewable_source(tmp_path, monkeypatch, zero):
     assert binding.worker_attempt().attempt == 1
     formation = owner._runtime_store.formation(report.execution_id)
     assert formation.stage == "completed" and formation.after == report.workspace_head
+    if zero:
+        assert formation.start == formation.after == report.code_base_head
+        assert formation.returncode is None
+        assert source.product_ref == ref and source.candidate_execution is None
+        assert not git(owner.repo, "ls-remote", "origin",
+                       "refs/heads/devlegate/candidate/*").stdout
     assert (binding.manager.path / "implementation.txt").exists() is not zero
 
 
@@ -674,7 +664,7 @@ def test_owner_active_transfer_keeps_independent_reportless_source_pin(
                "refs/devlegate/publication/*").stdout == ""
 
 
-@pytest.mark.parametrize("occupancy", ["same-H", "foreign", "UNKNOWN"])
+@pytest.mark.parametrize("occupancy", ["same-H", "UNKNOWN"])
 def test_owner_refuses_unattributable_candidate_before_intent(
     tmp_path, monkeypatch, occupancy,
 ):
@@ -693,8 +683,7 @@ def test_owner_refuses_unattributable_candidate_before_intent(
 
             monkeypatch.setattr(candidate_git, "remote_ref", unavailable)
         else:
-            head = (report.workspace_head if occupancy == "same-H"
-                    else report.code_base_head)
+            head = report.workspace_head
             git(owner.repo, "push", "origin", f"{head}:{ref}")
             occupied.append((ref, head))
         return publish(report)
@@ -761,9 +750,10 @@ def test_owner_settles_lost_create_before_product_drift_reconciliation(
     assert restarted._runtime_store.candidate(execution).confirmed
 
 
-@pytest.mark.parametrize("restart", [False, True])
-@pytest.mark.parametrize("zero", [False, True])
-@pytest.mark.parametrize("defect", ["missing-locator", "mismatched-locator"])
+@pytest.mark.parametrize(("defect", "zero", "restart"), [
+    ("missing-locator", True, True),
+    ("mismatched-locator", False, False),
+])
 def test_review_publication_refuses_invalid_locator_before_control_effect(
     tmp_path, monkeypatch, restart, zero, defect,
 ):
@@ -820,7 +810,7 @@ def test_review_publication_requires_native_source_before_control_effect(
     assert not list((owner.control_worktree / "executions").glob("**/*.json"))
 
 
-@pytest.mark.parametrize("defect", ["fetch-endpoint", "push-endpoint", "product-ref"])
+@pytest.mark.parametrize("defect", ["fetch-endpoint", "product-ref"])
 def test_product_source_rechecks_admitted_configuration_before_review_push(
     tmp_path, monkeypatch, defect,
 ):

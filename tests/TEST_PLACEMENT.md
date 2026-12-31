@@ -31,10 +31,10 @@ process, transport, or recovery boundary is part of the claim.
   `test_ticket_reset.py`, `test_force_retry.py`; kernel provider mechanics:
   `test_execution_containment.py`, `test_worker_supervisor.py`
 - Reviewed continuation and installation effects: `test_rework_handoff.py`;
-  `test_reviewed_route_effect_measurement` retains same-base and advanced-base
-  observations, including historical net-zero effects. Attribute/dependency
-  installation and conflict-resolution rows apply only to advanced bases;
-  same-base resolution duplicated the ordinary changed-workspace witness.
+   `test_reviewed_route_effect_measurement` retains only same-base and advanced-base
+   net-zero observations. Ordinary unchanged/changed worker preservation and
+   advanced installation, attributes, dependency effects and resolution have
+   independent functional/replay witnesses in this domain and its native components.
   Run with `-s` for reproducible Git/SQLite/effect measurements.
 - Distribution and licensing: `test_distribution_graph.py`, `test_deb_package.py`, `test_licensing.py`
 

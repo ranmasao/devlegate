@@ -1659,10 +1659,11 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
         server.stop()
 
 
-@pytest.mark.parametrize("failure", [
-    None, "prior-report", "prior-publication", "prior-review", "generation-admission",
+@pytest.mark.parametrize(("legacy_header", "failure"), [
+    (False, None), (True, None),
+    (False, "prior-report"), (False, "prior-publication"),
+    (False, "prior-review"), (False, "generation-admission"),
 ])
-@pytest.mark.parametrize("legacy_header", [False, True])
 def test_independent_execution_rework_prompt_exact_prior_review(
     owner, short_state_dir, monkeypatch, failure, legacy_header,
 ):

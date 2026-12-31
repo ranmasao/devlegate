@@ -81,17 +81,18 @@ abandonment and REOPEN retain their independent operation-specific proof boundar
 No schema migration, checkpoint squash, COW infrastructure or compatibility path
 is introduced.
 
-## Effect comparison
+## Historical effect comparison
 
-`./dev test -q -s
-tests/test_rework_handoff.py::test_reviewed_route_effect_measurement` counts actual
-owner Git launches and SQLite trace statements, plus file inventory differences.
-The setup uses disposable local Git remotes, real SQLite and two ordinary reviewed
-implementation commits; the measured third execution either reuses unchanged H
-or adds one implementation file, selected by the `changed` parameter. Worker
-results in this measurement are supplied at the supervisor seam. The separate
-real-worker/submodule test covers process retirement, preserved checkout contents
-and exact delivery for unchanged H and changed implementation.
+The following comparisons used the former unchanged/changed-H measurement rows,
+which were retired in the P1-C2 test audit. They are historical measurements, not
+output reproducible with the current measurement selection. The fixture counted
+actual owner Git launches, SQLite trace statements and file inventory differences
+in disposable local repositories, with supervisor-supplied worker results.
+Current functional proof is
+`test_real_reviewed_worker_preserves_workspace_and_submodule[same-base-False]`
+and `[same-base-True]` in `tests/test_rework_handoff.py`. The measurement family
+now retains only the same-base and advanced-base **net-zero** routes; see
+[formation measurements](aggregate-candidate-work.md#net-zero-observations).
 
 Historical physical-to-logical sample from initial implementation, on the same
 host and fixture shape (not repeated during the consolidation below):
@@ -113,8 +114,8 @@ The prior route's only observed explicit `update-ref` created its recovery pin;
 it also removed and re-added the worktree despite unchanged H. The logical route
 issued no `update-ref`, checkout/reset, submodule update or recovery-ref operation.
 Both performed ordinary product/control fetches, exact remote availability
-observations and control publication. The command's output includes the actual
-remote/ref/worktree argument lists and SQL verb counts for reproduction.
+observations and control publication. The historical output included actual
+remote/ref/worktree argument lists and SQL verb counts.
 
 SQL counts include schema checks, read transactions and trigger trace callbacks,
 not distinct durable mutations. Timings include instrumentation and warm fixture
@@ -132,7 +133,7 @@ preparation proofs. The before sample executed the retained checkpoint's
 `reviewed_continuation` definitions, obtained with `git show HEAD:<path>` from the
 retained checkpoint, in the same fixture with extended measurement instrumentation. The
 disposable comparison test was removed; it added no production route. The after
-sample uses the command above. Both use local disposable remotes and mocked worker
+sample used the former measurement rows. Both used local disposable remotes and mocked worker
 results; neither samples hosted latency. No new physical-route SQL connection
 measurement was taken; the historical table does not supply that information.
 
@@ -154,7 +155,7 @@ measurement was taken; the historical table does not supply that information.
 Both remote command sequences contain six fetches (control twice, main four
 times), fourteen `ls-remote` observations (work ref once, control twice, product
 once, exact candidate ten times), and one control push. Neither pushes a candidate
-for unchanged H or touches a recovery ref. The command prints full argument lists;
+for unchanged H or touches a recovery ref. That measurement printed full argument lists;
 the subject-specific object IDs and paths vary per fixture.
 
 SQLite trace verb counts before/after: PRAGMA 364/348, SELECT 1782/1701,
@@ -192,8 +193,7 @@ authority separates those nested calls. Independent callers of
 module checks, clean/dirty policy, logical custody, native registration, endpoint
 and operation receipt checks remain in the bound observation.
 
-Reproduce both representative cases with the effect-measurement command above.
-It now also prints actual argument/count pairs by effect class, repeated
+The historical instrumentation also printed argument/count pairs by effect class, repeated
 predicates by repository role and four production call boundaries, and Python
 `os.fsync` calls by boundary. Fetch is classified as a local mutation, even though
 it also reads the remote. Push is a remote write; `ls-remote` is a remote read.
@@ -269,7 +269,7 @@ not permission to remove independent candidate, publication or launch gates.
 
 ### Execution/installation fact separation sample
 
-The preceding SQL measurements predate schema 14. Repeating the same command
+The preceding SQL measurements predate schema 14. Repeating those former rows
 after moving worker admission and installation effects out of custody produced
 319/339 Git calls for unchanged/changed H, with the same effect groups, six
 fetches, no worktree add/remove or explicit ref effects, and 21 Python fsyncs.

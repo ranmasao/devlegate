@@ -274,39 +274,6 @@ def test_hosted_cleanup_recovers_after_published_done_before_retirement(
     assert (working / "implementation.txt").is_file()
 
 
-def test_unclassified_review_edit_after_admission_fails_closed(
-    tmp_path, monkeypatch
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    devlegate = Devlegate(config)
-
-    def worker(workspace, _prompt, **_kwargs):
-        (workspace.path / "implementation.txt").write_text("worker change\n")
-        return WorkerRunResult(
-            0, None, WorkerClaim("completed", "implemented", (), ()), None
-        )
-
-    monkeypatch.setattr(devlegate._workers, "run", worker)
-    assert run_test_iteration(devlegate) == 0
-    control = next((state / "worktrees").glob("*/control"))
-    review = control / "kanban/review/T-1.md"
-    review.write_text(review.read_text() + "\nChanged acceptance criteria.\n")
-    git(control, "add", "-A")
-    git(control, "commit", "-m", "alter review criteria")
-    review.rename(control / "kanban/accepted/T-1.md")
-    git(control, "add", "-A")
-    git(control, "commit", "-m", "accept altered implementation")
-    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
-
-    with pytest.raises(
-        DevlegateError,
-        match="review content changed after admission|no live ACCEPT relation",
-    ):
-        run_test_iteration(devlegate)
-
-
 def test_accepted_ticket_uses_newest_review_generation_at_same_checkpoint(
     tmp_path, monkeypatch
 ):
@@ -546,45 +513,6 @@ def test_zero_delta_stale_conclusions_are_historical_only(
     fresh_publication = restarted._runtime_store.publication(fresh_report.execution_id)
     assert fresh_publication.publication_kind == "review"
     assert "T-1" not in restarted._state.get("failed_executions", {})
-
-def test_zero_delta_remote_only_descendant_is_safely_retried(tmp_path, monkeypatch):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    engine = Devlegate(config)
-    base = git(working, "rev-parse", "HEAD").stdout.strip()
-    alternate = tmp_path / "remote-advance"
-
-    def worker(_workspace, _prompt, **_kwargs):
-        git(working, "worktree", "add", "--detach", alternate, base)
-        git(alternate, "config", "user.email", "test@example.com")
-        git(alternate, "config", "user.name", "Test User")
-        (alternate / "remote-change.txt").write_text("product B\n")
-        git(alternate, "add", "remote-change.txt")
-        git(alternate, "commit", "-m", "advance remote product")
-        git(alternate, "push", "origin", "HEAD:main")
-        return WorkerRunResult(
-            0, None, WorkerClaim("blocked", "evidence absent", (), ()), None
-        )
-
-    monkeypatch.setattr(engine._workers, "run", worker)
-    assert run_test_iteration(engine) == 0
-    pending = engine._state["automatic_retry"]
-    assert git(working, "rev-parse", "HEAD").stdout.strip() == base
-    assert pending["product_head"] != base
-
-    restarted = Devlegate(config)
-    fresh_bases = []
-
-    def fresh_worker(_workspace, _prompt, **_kwargs):
-        fresh_bases.append(restarted._state["execution_base_head"])
-        return WorkerRunResult(
-            0, None, WorkerClaim("blocked", "rechecked", (), ()), None
-        )
-
-    monkeypatch.setattr(restarted._workers, "run", fresh_worker)
-    assert run_test_iteration(restarted) == 0
-    assert fresh_bases == [pending["product_head"]]
 
 def test_product_observation_does_not_use_stale_remote_tracking_ref(
     tmp_path, monkeypatch

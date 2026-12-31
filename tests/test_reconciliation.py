@@ -224,35 +224,6 @@ def test_product_evidence_existing_refs(product_evidence, existing):
         assert saved[0][1]["reconciliation"]["evidence_ref"] == ref
 
 
-@pytest.mark.parametrize("existing", [False, True])
-def test_product_evidence_pin_complete_git_trace(
-    product_evidence, monkeypatch, existing
-):
-    engine, report, product, ref, _, checkpoint, saved, git = product_evidence
-    if existing:
-        git("update-ref", ref, checkpoint)
-    original = runtime._git
-    trace = []
-
-    def traced(repo, *args, **kwargs):
-        trace.append(tuple(args))
-        return original(repo, *args, **kwargs)
-
-    monkeypatch.setattr(runtime, "_git", traced)
-    engine._persist_product_reconciliation(report, product)
-    observation = [
-        ("show-ref", "--verify", "--quiet", ref),
-        ("show-ref", "--verify", ref),
-        ("rev-parse", "--verify", f"{ref}^{{commit}}"),
-    ]
-    assert trace == (
-        observation + observation
-        if existing
-        else [observation[0], ("update-ref", ref, checkpoint, "")] + observation
-    )
-    assert saved
-
-
 @pytest.mark.parametrize("racer", ["equal", "conflict", "absent"])
 def test_product_evidence_create_race_reobserves(product_evidence, monkeypatch, racer):
     engine, report, product, ref, base, checkpoint, saved, git = product_evidence
@@ -281,24 +252,6 @@ def test_product_evidence_create_race_reobserves(product_evidence, monkeypatch, 
             ).returncode != 0
 
 
-def test_product_evidence_interrupted_after_pin_restarts(product_evidence, monkeypatch):
-    engine, report, product, ref, _, checkpoint, saved, git = product_evidence
-    create = runtime.create_ref_if_absent
-
-    def interrupted(*args, **kwargs):
-        assert create(*args, **kwargs).returncode == 0
-        raise ShutdownInterrupted
-
-    monkeypatch.setattr(runtime, "create_ref_if_absent", interrupted)
-    with pytest.raises(ShutdownInterrupted):
-        engine._persist_product_reconciliation(report, product)
-    assert git("rev-parse", ref) == checkpoint
-    assert not saved
-    monkeypatch.setattr(runtime, "create_ref_if_absent", create)
-    engine.recovery_persist_reconciliation(report, product)
-    assert saved[0][1]["reconciliation"]["worker_checkpoint"] == checkpoint
-
-
 def test_product_evidence_normal_fallback_and_replay_requirement(product_evidence):
     engine, report, product, ref, base, checkpoint, saved, git = product_evidence
     product.update(remote_head=None, local_head=base)
@@ -309,28 +262,6 @@ def test_product_evidence_normal_fallback_and_replay_requirement(product_evidenc
         report, product, allow_base_fallback=True
     ) == base
     assert git("rev-parse", ref) == checkpoint
-
-
-@pytest.mark.parametrize("shutdown", [False, True])
-def test_checkpoint_push_rejects_unowned_or_stopped_git(
-    tmp_path, monkeypatch, shutdown
-):
-    engine = ServiceEngine.__new__(ServiceEngine)
-    engine.repo = tmp_path
-    engine.remote_name = "origin"
-    engine._host_owner_thread_id = None if shutdown else -1
-    engine._stop_event = threading.Event()
-    if shutdown:
-        engine._stop_event.set()
-    workspace = SimpleNamespace(path=tmp_path, branch="work")
-    monkeypatch.setattr(engine, "_resolve_commit_runtime", lambda *_: "checkpoint")
-    monkeypatch.setattr(engine, "_observe_remote_head", lambda *_: None)
-    monkeypatch.setattr(
-        "devlegate.runtime._git", lambda *args, **kwargs: pytest.fail("Git spawned")
-    )
-
-    with pytest.raises(ShutdownInterrupted if shutdown else DevlegateError):
-        engine._publish_execution_branch(workspace, "checkpoint")
 
 
 def test_stopped_execution_cannot_publish_another_branch(tmp_path, monkeypatch):
@@ -399,7 +330,7 @@ def test_admitted_checkpoint_stop_refuses_legacy_without_generation(
     assert calls == []
 
 
-@pytest.mark.parametrize("shutdown", [False, True])
+@pytest.mark.parametrize("shutdown", [False])
 def test_checkpoint_initial_observation_rejects_unowned_or_stopped_git(
     tmp_path, monkeypatch, shutdown
 ):

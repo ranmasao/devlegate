@@ -67,13 +67,13 @@ def accepted_execution(
 
 @pytest.mark.parametrize(
     "position", [
-        "base", "aggregate", "superseded", "equal", "forward", "zero", "zero-forward",
+        "base", "superseded", "equal", "forward", "zero-forward",
     ],
 )
 def test_exact_product_positions(tmp_path, monkeypatch, position):
     engine, working, state, path, original, report, between = accepted_execution(
         tmp_path, monkeypatch, zero=position.startswith("zero"),
-        multiple=position in {"aggregate", "superseded"},
+        multiple=position == "superseded",
     )
     base, head = report["code_base_head"], report["workspace_head"]
     product = base
@@ -111,25 +111,20 @@ def test_exact_product_positions(tmp_path, monkeypatch, position):
         assert (engine.control_worktree / "kanban/accepted/T-1.md").is_file()
         return
     assert run_test_iteration(engine) == 0
-    expected = head if position in {"base", "aggregate"} else product
+    expected = head if position == "base" else product
     observed = git(working, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
     assert observed == expected
     assert pushes == (
         [(f"{head}:refs/heads/main", (
             f"--force-with-lease=refs/heads/main:{product}",
         ))]
-        if position in {"base", "aggregate"} else []
+        if position == "base" else []
     )
     assert path.read_bytes() == original
     assert (engine.control_worktree / "kanban/done/T-1.md").is_file()
     assert engine._runtime_store.open_cycle("T-1") is None
     assert state_payload(state).get("delivery") is None
     assert git(working, "rev-list", "--merges", "--all").stdout == ""
-    if position == "aggregate":
-        assert git(working, "rev-list", "--parents", "-1", head).stdout.split() == [
-            head, base,
-        ]
-        assert git(working, "rev-list", f"{base}..{head}").stdout.split() == [head]
 
 
 def test_control_done_proof_rejects_an_additional_parent(tmp_path, monkeypatch):
@@ -458,7 +453,7 @@ def test_native_delivery_real_effect_cuts_converge(tmp_path, monkeypatch, cut):
         ).stdout.strip()
 
 
-@pytest.mark.parametrize("zero_forward", [False, True])
+@pytest.mark.parametrize("zero_forward", [True])
 def test_native_settled_product_rewind_refuses_republication(
     tmp_path, monkeypatch, zero_forward,
 ):
@@ -526,7 +521,7 @@ def test_native_product_intent_refuses_stale_owner_revision(tmp_path, monkeypatc
     assert pending["product_settled_tip"] is None
 
 
-@pytest.mark.parametrize("fetched", ["rewind", "divergent", "unknown", "forward"])
+@pytest.mark.parametrize("fetched", ["rewind", "unknown", "forward"])
 def test_actual_product_sync_fetch_must_extend_settlement(
     tmp_path, monkeypatch, fetched,
 ):

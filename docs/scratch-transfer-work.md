@@ -97,17 +97,13 @@ native application. Separate regressions cover unknown pools, later occupants,
 actual SQL rows/constraints, source resolution, renewed-target RESET, active
 transfer, dependency roots, historical source/inspection and DROP.
 
-## Equivalent-route measurement
+## Historical equivalent-route measurement
 
-Use the existing two-execution reviewed fixture, same arguments and instrumentation
-on schema 21 and schema 22:
-
-```sh
-./dev test -q -s \
-  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-False]' \
-  'tests/test_rework_handoff.py::test_reviewed_route_effect_measurement[advanced-base-resolved]' \
-  --tb=short
-```
+These samples used the former unchanged-H and resolved advanced measurement
+rows with identical instrumentation on schema 21 and schema 22. P1-C2 retired
+those redundant rows; they are not current reproduction commands. The surviving
+net-zero measurement route is documented in
+[formation work](aggregate-candidate-work.md#net-zero-observations).
 
 Both runs use disposable real Git repositories/SQLite and inert supervisor
 outcomes; resolved includes the real source-edit/confirmation path. Owner-launched

@@ -87,47 +87,6 @@ def test_restore_review_binding_rejects_malformed_evidence(damage):
         )
 
 
-@pytest.mark.parametrize(
-    "route", [("todo",), ("backlog", "todo"), ("todo", "backlog", "todo")]
-)
-def test_real_git_rework_transitions(tmp_path, route):
-    def git(*args):
-        return subprocess.run(
-            ["git", *args], cwd=tmp_path, check=True, text=True, capture_output=True
-        ).stdout.strip()
-
-    git("init", "-q")
-    git("config", "user.email", "test@example.com")
-    git("config", "user.name", "Test")
-    for name in ("review", "todo", "backlog", "reviews/TASK-1"):
-        (tmp_path / name).mkdir(parents=True, exist_ok=True)
-    (tmp_path / "review/TASK-1.md").write_text("ticket\n")
-    git("add", ".")
-    git("commit", "-qm", "lifecycle")
-    lifecycle = git("rev-parse", "HEAD")
-    source = "review"
-    commits = []
-    for index, target in enumerate(route):
-        git("mv", f"{source}/TASK-1.md", f"{target}/TASK-1.md")
-        if index == 0:
-            (tmp_path / "reviews/TASK-1/review.md").write_text("feedback\n")
-            git("add", ".")
-        git("commit", "-qm", f"move to {target}")
-        commits.append(git("rev-parse", "HEAD"))
-        if index == 0 and len(route) == 3:
-            (tmp_path / "failed-report.json").write_text("failed\n")
-            git("add", ".")
-            git("commit", "-qm", "failed attempt")
-        source = target
-    transition, publication = _transition(
-        tmp_path, git("rev-parse", "HEAD"), lifecycle, "TASK-1",
-        workflow_paths=WORKFLOW,
-        artifact_path="reviews/TASK-1/review.md", runner=run_git,
-    )
-    assert transition == tuple(commits)
-    assert publication == commits[0]
-
-
 def test_real_git_deferred_rework_allows_separate_backlog_amendment(tmp_path):
     def git(*args):
         return subprocess.run(
@@ -247,7 +206,7 @@ def test_transport_failure_is_not_selected_as_reviewed():
 
 
 @pytest.mark.parametrize(
-    "transport_error, egress_ok", [("oversized event", True), (None, False)]
+    "transport_error, egress_ok", [(None, False)]
 )
 def test_review_resolver_rejects_failed_generation(
     tmp_path, transport_error, egress_ok

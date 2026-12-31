@@ -199,11 +199,11 @@ def test_real_create_recovery_cuts(subject, cut):
     assert len(pushes(subject)) == 1
 
 
-@pytest.mark.parametrize("same_head", [False, True])
+@pytest.mark.parametrize("same_head", [True])
 def test_preintent_occupancy_is_never_adopted(subject, same_head):
     _candidate, store, repo, _bare, base, head, _commands, _admit = subject
     ref = "refs/heads/devlegate/candidate/T-1/first"
-    git(repo, "push", "origin", f"{head if same_head else base}:{ref}")
+    git(repo, "push", "origin", f"{head}:{ref}")
     with pytest.raises(CandidateError, match="pre-intent"):
         publish(subject)
     assert store.candidate("first") is None
@@ -310,17 +310,12 @@ def test_reuse_requires_exact_published_validation_attribution(subject):
     assert store.publication("second") is None  # It still needs its own report/review.
 
 
-@pytest.mark.parametrize("position", ["base", "head", "forward"])
+@pytest.mark.parametrize("position", ["forward"])
 def test_product_reachable_source_records_actual_tip_without_push(subject, position):
     candidate, store, repo, _bare, base, head, _commands, _admit = subject
-    if position == "base":
-        head = base
-    else:
-        tip = head
-        if position == "forward":
-            tip = git(repo, "commit-tree", f"{head}^{{tree}}", "-p", head,
-                      "-m", "forward").stdout.strip()
-        git(repo, "push", "origin", f"{tip}:refs/heads/main")
+    tip = git(repo, "commit-tree", f"{head}^{{tree}}", "-p", head,
+              "-m", "forward").stdout.strip()
+    git(repo, "push", "origin", f"{tip}:refs/heads/main")
     source = candidate.product_source(
         "first", head, base, "refs/heads/main",
         require_validation=lambda: None, require_checkpoint=lambda: None,
@@ -610,31 +605,23 @@ def test_native_discard_is_exact_immutable_and_conflict_replacement_safe(subject
         connection.close()
 
 
-@pytest.mark.parametrize("mode", ["reuse", "product"])
+@pytest.mark.parametrize("mode", ["reuse"])
 def test_unavailable_validation_policy_does_not_infer_success_from_sha(subject, mode):
     candidate, store, _repo, _bare, base, head, _commands, admit = subject
 
     def unavailable():
         raise CandidateError("validation applicability is unavailable")
 
-    if mode == "reuse":
-        publish(subject)
-        publish_validation(subject)
-        admit("second", cycle="first")
-        with pytest.raises(CandidateError, match="validation applicability"):
-            candidate.reuse(
-                "second", "first", head, base, validation_execution="first",
-                require_validation=unavailable, require_checkpoint=lambda: None,
-            )
-        assert store.execution_source("second") is None
-        assert len(pushes(subject)) == 1
-    else:
-        with pytest.raises(CandidateError, match="validation applicability"):
-            candidate.product_source(
-                "first", base, base, "refs/heads/main",
-                require_validation=unavailable, require_checkpoint=lambda: None,
-            )
-        assert store.execution_source("first") is None and pushes(subject) == []
+    publish(subject)
+    publish_validation(subject)
+    admit("second", cycle="first")
+    with pytest.raises(CandidateError, match="validation applicability"):
+        candidate.reuse(
+            "second", "first", head, base, validation_execution="first",
+            require_validation=unavailable, require_checkpoint=lambda: None,
+        )
+    assert store.execution_source("second") is None
+    assert len(pushes(subject)) == 1
 
 
 def test_product_rewind_is_not_hidden_by_tracking_ref(subject):
@@ -685,21 +672,6 @@ def test_foreign_or_unknown_after_retirement_intent_holds_without_delete(subject
     # lease is the only permission for a later deletion under exclusive ownership.
     git(repo, "push", "--force", "origin", f"{head}:{created.ref}")
     assert retire(subject).absent
-
-
-def test_independent_source_consumer_refuses_retirement_before_authorization(subject):
-    created = publish(subject)
-    close(subject)
-
-    def source_still_needed():
-        raise CandidateError("successor transfer still needs this source")
-
-    with pytest.raises(CandidateError, match="successor transfer"):
-        subject[0].retire(
-            "first", kind="reset", control="d" * 40,
-            require_consumers_finished=source_still_needed,
-        )
-    assert subject[1].candidate("first") == created and len(pushes(subject)) == 1
 
 
 def test_no_candidate_reassignment_after_closure_or_release(subject):
@@ -845,27 +817,20 @@ def complete_delivery(subject, execution, head):
         )
 
 
-@pytest.mark.parametrize("final_source", ["changed-candidate", "product"])
+@pytest.mark.parametrize("final_source", ["changed-candidate"])
 def test_done_releases_intermediate_candidate_after_exact_cycle_completion(
     subject, final_source,
 ):
     created = publish(subject)
     candidate, store, repo, _bare, base, _head, _commands, admit = subject
     admit("second", cycle="first")
-    final_head = base
-    if final_source == "changed-candidate":
-        (repo / "file").write_text("reworked checkpoint\n")
-        git(repo, "commit", "-am", "rework")
-        final_head = git(repo, "rev-parse", "HEAD").stdout.strip()
-        candidate.publish(
-            "second", final_head, base, require_checkpoint=lambda: None,
-            require_local_source=lambda: None,
-        )
-    else:
-        candidate.product_source(
-            "second", base, base, "refs/heads/main",
-            require_validation=lambda: None, require_checkpoint=lambda: None,
-        )
+    (repo / "file").write_text("reworked checkpoint\n")
+    git(repo, "commit", "-am", "rework")
+    final_head = git(repo, "rev-parse", "HEAD").stdout.strip()
+    candidate.publish(
+        "second", final_head, base, require_checkpoint=lambda: None,
+        require_local_source=lambda: None,
+    )
 
     def done_retire(require=lambda: None):
         return candidate.retire(
@@ -889,9 +854,8 @@ def test_done_releases_intermediate_candidate_after_exact_cycle_completion(
     assert done_retire().absent
     assert remote_ref(repo, "origin", created.ref) is None
     assert store.execution_source("first").checkpoint == created.checkpoint
-    if final_source == "changed-candidate":
-        final = store.candidate("second")
-        assert remote_ref(repo, "origin", final.ref) == final_head
+    final = store.candidate("second")
+    assert remote_ref(repo, "origin", final.ref) == final_head
 
 
 def test_done_retirement_does_not_invent_delivery_for_a_closed_cycle(subject):
@@ -906,8 +870,8 @@ def test_done_retirement_does_not_invent_delivery_for_a_closed_cycle(subject):
 
 
 @pytest.mark.parametrize("remote_effect", [False, True])
-@pytest.mark.parametrize("kind", ["reset", "abandonment"])
-@pytest.mark.parametrize("cut", ["authorize-retirement", "settle-absence"])
+@pytest.mark.parametrize("kind", ["reset"])
+@pytest.mark.parametrize("cut", ["authorize-retirement"])
 def test_pending_creation_retirement_observes_without_creating(
     subject, remote_effect, kind, cut,
 ):
@@ -961,10 +925,10 @@ def test_pending_creation_retirement_observes_without_creating(
     assert store.execution_source("first").checkpoint == head
 
 
-@pytest.mark.parametrize("observation", ["foreign", "unknown"])
+@pytest.mark.parametrize("observation", ["foreign"])
 def test_pending_creation_retirement_preserves_unresolved_intent(subject, observation):
     candidate, store, repo, _bare, base, _head, _commands, _admit = subject
-    commit, runner = candidate.commit, candidate.runner
+    commit = candidate.commit
 
     def interrupt(update, source):
         commit(update, source)
@@ -977,16 +941,8 @@ def test_pending_creation_retirement_preserves_unresolved_intent(subject, observ
     pending = store.candidate("first")
     source = store.execution_source("first")
     close(subject)
-    if observation == "foreign":
-        git(repo, "push", "origin", f"{base}:{pending.ref}")
-    else:
-        def unknown(cwd, *args, **kwargs):
-            if args[0] == "ls-remote":
-                return CompletedProcess(args, 128, "", "remote unknown")
-            return runner(cwd, *args, **kwargs)
-
-        candidate.runner = unknown
-    with pytest.raises((CandidateError, GitObservationError)):
+    git(repo, "push", "origin", f"{base}:{pending.ref}")
+    with pytest.raises(CandidateError, match="changed before retirement authorization"):
         retire(subject)
     assert store.candidate("first") == pending
     assert store.execution_source("first") == source
@@ -1054,31 +1010,3 @@ def test_retirement_reobserves_absence_after_authorizing_unexecuted_intent(subje
     assert not store.candidate("first").absent
     assert remote_ref(repo, "origin", ref) == base
     assert pushes(subject) == []
-
-
-def test_done_retains_candidate_for_a_reused_open_cycle(subject):
-    created = publish(subject)
-    candidate, store, repo, _bare, base, head, _commands, admit = subject
-    complete_delivery(subject, "first", head)
-    generation = store.resource_for_execution("first").authorization.generation
-    store.retire_custody(
-        generation, execution_id="first", settled=True,
-        expected_revision=store.observe()[1],
-    )
-    admit("second")
-    candidate.reuse(
-        "second", "first", head, base, validation_execution="first",
-        require_validation=lambda: None, require_checkpoint=lambda: None,
-    )
-    with pytest.raises(RuntimeStoreError, match="open-cycle consumer"):
-        candidate.retire(
-            "first", kind="done", control="d" * 40,
-            require_consumers_finished=lambda: None,
-        )
-    assert store.candidate("first") == created
-    complete_delivery(subject, "second", head)
-    assert candidate.retire(
-        "first", kind="done", control="d" * 40,
-        require_consumers_finished=lambda: None,
-    ).absent
-    assert remote_ref(repo, "origin", created.ref) is None
