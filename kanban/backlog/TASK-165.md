@@ -1,7 +1,14 @@
 ---
 "type": "devlegate.ticket"
-"title": "Audit end-to-end Git and SQLite operation proportionality against manual SDLC workflows"
+"title": "Close residual architecture and proportionality audit gaps after O00"
 ---
+## Current residual scope — 2027-01-01
+O00 externally completed the primary joint proportionality audit at product 180ce83efae46388929f374bff02b22b4fb0174b / control 450a912a, schema 23. TASK-267 f61d2947 did not change runtime. No duplicate audit of the completed scope. Still backlog until the curator schedules after the remediation slices; do not dispatch another full audit.
+O00 measured ordinary stub execution/acceptance 292/313 Git launches, 285/161 DB connections, 559/325 SELECTs, 23/16 durable commits (real supervisor execution 303 connections, 592 SELECT, 26 commits). Prototype 213/213 Git, 4/3 connections, 229/147 SELECT, 21/15 commits; projected ~145/~135 Git, ~14/~10 commits absent product decisions. Manual 11/9 Git. Minimal real-Git/SQLite reference uses 16/16 Git, 6/3 commits and one connection, but omits production obligations and itself permits relaunch before return commit (independently reproduced same execution launches 1→2 after worker-step cut; cuts() reports relaunches without asserting zero). Do not claim 84 final-state convergence cuts prove no duplicate inference or full Devlegate semantics. Prototype 617 pass, 9 fail, 20 skipped, no whole suite: two proof injection gaps T0615 and T0612 retained in implementation tickets. No real GitHub network trace.
+Actionable remediation scheduled TASK-305 (R1 first return, rebaseline TASK-285), TASK-306 (R2), TASK-302 (R4), TASK-307 (R5), TASK-303 (R6), TASK-308 (R3), TASK-301 (R7), TASK-309 (R9), TASK-310 (R8 execution markers). TASK-311 decision-gated R10. No-go TASK-163, deferred decisions TASK-304. Rebaseline before analysis; use changed effects and retained measurable gaps rather than repeat O00.
+Remaining deliverable: independent TASK-073 criteria 1–7 matrix / criteria 1–8 human crosswalk; quantitative unmeasured abandonment, DROP, control reconciliation, native workspace application, large backlog and submodule routes; REWORK advanced (617 Git baseline, 538 prototype; TransferTransaction.prepare alone 294 launches) and RESET (296→294 Git) targeted amplification analysis; actual supported remote limitations/measurement only if possible without production mutations. Distinguish measured vs inferred, identify further bounded simplifications and proof gaps. Retain prior evidence and no human-gate waiver. Audit only; no code changes, no replacement of owner protocol.
+## Historical context
+Earlier requirements below are historical inputs; this residual scope supersedes broad measurement instructions and old scheduling.
 
 ## Primary scope — 2026-12-31, curator direction (supersedes earlier prioritization)
 
@@ -23,7 +30,7 @@
 Audit/report only, not implementation. Do not change tracked product files, runtime, control workflow (except ordinary execution report), add migration paths, introduce a native Git reader or add a cache/pool to make the same unnecessary work cheaper. No real provider requests from audit harnesses; use existing inert fixtures. If permanent report support is needed, prefer the existing report artifact, not new product infrastructure. Exact safety and product behavior remain unchanged pending curator review.
 
 ## Historical specification and additional correctness requirements
-The earlier sections below remain evidence/context and required correctness crosswalk where compatible. The 2026-12-31 scope above takes priority over old scheduling and latency-focused wording. This ticket is temporarily held in backlog pending the independently commissioned O00 audit; do not dispatch a duplicate audit while that external work is in flight. Review its evidence and schedule only residual work, if needed.
+The earlier sections below remain evidence/context and required correctness crosswalk where compatible. The 2026-12-31 scope above takes priority over old scheduling and latency-focused wording. The independently commissioned O00 audit is complete. Only the new residual scope remains.
 
 ## Current scope — 2026-12-27 (A00–A11 reconciliation)
 

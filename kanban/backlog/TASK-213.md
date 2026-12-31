@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "EPIC: Eliminate architectural debt and consolidate Devlegate runtime ownership"
-"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235", "TASK-238", "TASK-239", "TASK-240", "TASK-241", "TASK-243", "TASK-247", "TASK-248", "TASK-251", "TASK-252", "TASK-253", "TASK-254", "TASK-255", "TASK-256", "TASK-258", "TASK-259", "TASK-260", "TASK-262", "TASK-263", "TASK-264", "TASK-265", "TASK-268", "TASK-269", "TASK-270", "TASK-271", "TASK-272", "TASK-273", "TASK-274", "TASK-276", "TASK-277", "TASK-278", "TASK-301", "TASK-302", "TASK-303"]
+"depends_on": ["TASK-207", "TASK-208", "TASK-209", "TASK-210", "TASK-211", "TASK-216", "TASK-217", "TASK-206", "TASK-212", "TASK-139", "TASK-165", "TASK-168", "TASK-073", "TASK-181", "TASK-013", "TASK-219", "TASK-220", "TASK-228", "TASK-229", "TASK-230", "TASK-231", "TASK-232", "TASK-233", "TASK-234", "TASK-235", "TASK-238", "TASK-239", "TASK-240", "TASK-241", "TASK-243", "TASK-247", "TASK-248", "TASK-251", "TASK-252", "TASK-253", "TASK-254", "TASK-255", "TASK-256", "TASK-258", "TASK-259", "TASK-260", "TASK-262", "TASK-263", "TASK-264", "TASK-265", "TASK-268", "TASK-269", "TASK-270", "TASK-271", "TASK-272", "TASK-273", "TASK-274", "TASK-276", "TASK-277", "TASK-278", "TASK-301", "TASK-302", "TASK-303", "TASK-305", "TASK-306", "TASK-307", "TASK-308", "TASK-309", "TASK-310"]
 ---
 
 ## Current scope — 2026-12-27 (A00–A11 reconciliation)
@@ -384,3 +384,7 @@ Actual post-G5 source inspection finds ResourceBinding._OPERATIONS now only work
 
 ## G00 audit disposition — 2026-12-31
 G00 (product 452b7150, control b0be2558) found local Git subprocess cost modest; prioritize network RTT reduction (TASK-301) and immutable acceptance proof reuse (TASK-302), plus precise ref observation/unused helper correction (TASK-303). TASK-163 is no-go on current evidence; TASK-304 retains deferred orientations, including unapproved P2 behavior change, outside required epic dependencies. TASK-165 records quantitative evidence and remaining proof gaps; no new direct Git reader or full repeat audit authorized.
+
+
+## O00 disposition — 2027-01-01
+External O00 (180ce83e / 450a912a, schema 23) establishes broad operational amplification, not a latency optimization mandate. Stub ordinary execution/acceptance 292/313 Git, 285/161 DB connections, 23/16 durable commits; experiment 213/213 Git, 4/3 connections, 21/15 commits; projected ~145/~135 Git and ~14/~10 commits. Prototypes are not integrated proof; reference final-state crash cuts permit relaunch (independently reproduced after worker step), so preserve native and report authority. TASK-305 R1 verifies TASK-285 overlap; TASK-306 owner session; TASK-302 now authoritative settled DONE cleanup R4; TASK-307 R5; TASK-303 R6; TASK-308 R3; TASK-301 narrowed R7; TASK-309 R9; TASK-310 execution-side R8. TASK-165 reduced to residual audit. TASK-311 atomic publication R10 is outside required dependencies pending remote capability and explicit product decision; delivery-side R8 held pending that decision. No new reader/cache/migration. TASK-304 retains deferred decisions.

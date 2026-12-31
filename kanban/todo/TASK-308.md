@@ -1,0 +1,13 @@
+---
+"type": "devlegate.ticket"
+"title": "Replace redundant owner pre-reads with exact conditional state writes"
+"depends_on": ["TASK-306"]
+---
+
+## Scope
+O00 R3/C2; O00 operational proportionality audit, product 180ce83efae46388929f374bff02b22b4fb0174b, control 450a912a (schema 23); TASK-267 f61d2947 did not alter runtime source. Rebaseline at actual admission, including TASK-285/245. Audit reports and prototype are external evidence, not a patch or new contract.
+O00 reproduced ordinary replace(state) overwriting a changed revision despite preceding observations. Expected revision in the write transaction refuses. Projected ~40/28 fewer SELECTs per execution/acceptance. Use TASK-306's bounded owner store/session. No independent retained-row cache; pass already-read immutable facts as values where useful.
+## Change
+Audit _save_state_locked and _replace. Always supply exact expected revision derived from the admitted/current authoritative owner observation for ordinary and native state writes, validate at the write transaction, preserve native cycle/current custody/identity guards; remove only open_cycle/observe pre-reads that duplicate transactional guard at commit. Ensure status/read-only samples never overwrite owner revision. Authorized cross-thread force/mutable writes must use existing serialized authority and exact reconciliation; stale revision refusal, not blind refresh/retry with new revision or copying desired state over current. Revision not retained across session/reopen or assumed valid after uncertain writes. Preserve native worker return/admission, delivery, state projection and existing recovery semantics. Do not invent a new revision journal or extra schema.
+## Tests
+Reproduce revision changed between owner observation and ordinary save with disposable real SQLite; refusal preserves newer data and emits correct diagnostic. Verify normal writes, cross-thread force stop/restart, queued RESET, IPC, uncertain commit/reopen and exact current closed-cycle refusal. T1888/1889 adjust redundant diagnostic assertions only where semantic refusal retained (T1889 already T00 deletion candidate); no obsolete exact call-count tests. Measure substantive reads and write count; preserve schema checks at proper session admission. Use existing focused real Git/SQLite/native owner/reopen witnesses, preserve independent guarantees and the test-retention contract; report collection delta, before/after operation counts as diagnostic measurements, lint and complete cumulative check. Hosted exact-checkpoint CI remains reviewer-owned. No migration, legacy reader, broad rewrite or live-resource experiment.
