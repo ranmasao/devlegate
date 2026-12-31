@@ -4,6 +4,20 @@ This high-volume check is intentionally outside CI: it needs an external
 OpenCode process, a local model endpoint, and LSP protocol orchestration.
 The small Node hook tests remain mandatory in CI.
 
+The maintained local HTTP regression is:
+
+```sh
+DEVLEGATE_LIVE_OPENCODE=1 ./dev test -q -rs tests/test_diagnostics_plugin.py::test_live_opencode_loads_hook
+```
+
+It loads the injector and packaged hook using an explicit ordered plugin list;
+do not infer hook ordering from discovered filenames. It also checks recovered
+and terminal local HTTP 429 responses, local socket-reset failures and actual
+large `apply_patch` deletions.
+See [event evidence](opencode-event-evidence.md) for the diagnosed earlier fixture
+failure, supported CLI fields and aggregate metadata policy. The optional LSP
+setup below supplies the stronger genuine LSP-to-model feedback check.
+
 Use a disposable workspace and configuration, not a Devlegate execution
 workspace. Record the OpenCode, Python, and Node versions used for each run:
 

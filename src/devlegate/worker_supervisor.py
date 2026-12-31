@@ -6,7 +6,6 @@
 import codecs
 import dataclasses
 import io
-import json
 import os
 import select
 import signal
@@ -34,6 +33,8 @@ from devlegate.execution_containment import (
 from devlegate.execution_workspace import ExecutionWorkspace
 from devlegate.opencode_adapter import (
     OpenCodeAdapter,
+    OpenCodeDecoder,
+    OpenCodeProtocolError,
     PreparedBlackboard,
     PreparedLaunch,
 )
@@ -200,16 +201,6 @@ def _render_worker_text(text: str) -> str:
     return "".join(rendered)
 
 
-_OPENCODE_JSON_TYPES = {
-    "error",
-    "reasoning",
-    "step_finish",
-    "step_start",
-    "text",
-    "tool_use",
-}
-
-
 def _write_worker_text(text: str, stream) -> None:
     rendered = _render_worker_text(text)
     _write_rendered_worker_text(rendered, stream)
@@ -220,23 +211,6 @@ def _write_rendered_worker_text(rendered: str, stream) -> None:
         return
     stream.write(rendered)
     stream.flush()
-
-
-def _extract_error_message(error: object) -> str | None:
-    if isinstance(error, str):
-        return error
-    if not isinstance(error, dict):
-        return None
-    message = error.get("message")
-    if isinstance(message, str):
-        return message
-    data = error.get("data")
-    if isinstance(data, dict):
-        message = data.get("message")
-        if isinstance(message, str):
-            return message
-    name = error.get("name")
-    return name if isinstance(name, str) else None
 
 
 def _write_worker_line(text: str, stream) -> None:
@@ -378,6 +352,7 @@ def _run_opencode(
     log_error: str | None = None
     read_errors: list[str] = []
     cancel_io = threading.Event()
+    decoder = OpenCodeDecoder()
 
     def write(text: str, stream: str) -> None:
         nonlocal log_error
@@ -422,57 +397,13 @@ def _run_opencode(
                             break
                 continue
             try:
-                event = json.loads(raw_line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                transport_error = "invalid JSON event on stdout"
+                event = decoder.decode(raw_line, semantic_handler=event_handler)
+            except OpenCodeProtocolError as error:
+                transport_error = str(error)
                 _log(f"OpenCode protocol error: {transport_error}")
                 continue
-            if event_handler is not None:
-                event_handler(event)
-            if (
-                not isinstance(event, dict)
-                or event.get("type") not in _OPENCODE_JSON_TYPES
-            ):
-                transport_error = "unsupported event on stdout"
-                _log(f"OpenCode protocol error: {transport_error}")
-                continue
-            event_type = event["type"]
-            if event_type == "text" or event_type == "reasoning":
-                part = event.get("part")
-                if not isinstance(part, dict) or not isinstance(part.get("text"), str):
-                    transport_error = "text event has no text part"
-                    _log(f"OpenCode protocol error: {transport_error}")
-                    continue
-                write_stdout(part["text"] + "\n")
-            elif event_type == "tool_use":
-                part = event.get("part")
-                if (
-                    not isinstance(part, dict)
-                    or not isinstance(part.get("tool"), str)
-                    or not isinstance(part.get("state"), dict)
-                    or part["state"].get("status")
-                    not in {"pending", "running", "completed", "error"}
-                ):
-                    transport_error = "invalid tool event on stdout"
-                    _log(f"OpenCode protocol error: {transport_error}")
-                    continue
-                tool = part["tool"]
-                write_stdout(f"OpenCode tool: {tool}\n")
-                if tool == "devlegate_blackboard":
-                    continue  # Keep note pages out of logs.
-                state = part["state"]
-                if state.get("status") == "completed":
-                    output = state.get("output")
-                    if isinstance(output, str):
-                        write_stdout(output)
-                elif state.get("status") == "error":
-                    error = _extract_error_message(state.get("error"))
-                    if error:
-                        write_stdout(f"OpenCode tool failed: {error}")
-            elif event_type == "error":
-                error = _extract_error_message(event.get("error"))
-                if error:
-                    write_stdout(f"OpenCode error: {error}\n")
+            for text in event.display:
+                write_stdout(text)
 
     def consume_stderr(stream) -> None:
         read = getattr(stream, "read1", stream.read)
@@ -787,6 +718,9 @@ def _run_opencode(
     return OpenCodeRunResult(
         returncode, transport_error, interruption_kind, group_retired, True,
         leader_exited, tuple(stamp) if stamp is not None else None,
+        decoder.finish(
+            returncode, transport_error is None and interruption_kind is None,
+        ),
     )
 
 
@@ -1081,6 +1015,7 @@ class WorkerSupervisor:
                 opencode_result.process_started,
                 opencode_result.return_observed,
                 opencode_result.boundary_stamp,
+                opencode_result.observation,
             )
             if execution_log and worker_started and result.worker_group_retired:
                 service_log(

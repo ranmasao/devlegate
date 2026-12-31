@@ -1,14 +1,15 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-"""OpenCode launch preparation; process authority stays with WorkerSupervisor."""
+"""OpenCode preparation and event interpretation, without process authority."""
 
 import dataclasses
 import json
 import os
+import re
 import shutil
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from importlib.resources import files
 from pathlib import Path
@@ -16,6 +17,181 @@ from pathlib import Path
 from devlegate.blackboard_channel import BlackboardChannel
 from devlegate.change_channel import RevisionChannel
 from devlegate.evidence_channel import EvidenceSocket
+from devlegate.worker_egress import EventIdentity, HarnessError, HarnessObservation
+
+
+class OpenCodeProtocolError(ValueError):
+    """Bounded diagnostics only; never include the discarded payload."""
+
+
+@dataclasses.dataclass(frozen=True)
+class DecodedEvent:
+    identity: EventIdentity
+    display: tuple[str, ...] = ()
+    error: HarnessError | None = None
+
+
+def _identifier(value: object) -> str | None:
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", value):
+        return value
+    return None
+
+
+def _integer(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
+
+
+def _header_integer(headers: object, key: str) -> int | None:
+    value = headers.get(key) if isinstance(headers, dict) else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,19}", value):
+        return _integer(int(value))
+    return None
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> object:
+    raise ValueError("nonstandard JSON constant")
+
+
+class OpenCodeDecoder:
+    """Interpret the supported run --format json seam, without process policy.
+
+    Missing attribution remains unknown. Only the CLI envelope supplies session
+    authority; nested errors and exported message history are never inspected.
+    Keep the latest error and event, not an unbounded session transcript.
+    """
+
+    def __init__(self) -> None:
+        self.observation = HarnessObservation()
+
+    def decode(
+        self, raw: bytes, *, semantic_handler: Callable[[object], None] | None = None,
+    ) -> DecodedEvent:
+        try:
+            event = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields,
+                               parse_constant=_reject_constant)
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            raise OpenCodeProtocolError("invalid JSON event on stdout") from None
+        # Semantic egress independently inspects every parsed report candidate,
+        # even when its envelope subsequently fails transport validation. A later
+        # valid report must not erase a malformed/duplicate reserved invocation.
+        if semantic_handler is not None:
+            semantic_handler(event)
+        if (not isinstance(event, dict)
+                or not isinstance(event.get("type"), str)
+                or event["type"] not in {
+                    "error", "reasoning", "step_finish", "step_start",
+                    "text", "tool_use",
+                }):
+            raise OpenCodeProtocolError("unsupported event on stdout")
+        kind = event["type"]
+        session = _identifier(event.get("sessionID"))
+        if "sessionID" in event and session is None:
+            raise OpenCodeProtocolError("invalid session identity on stdout")
+        previous = self.observation
+        if session and previous.session_id and session != previous.session_id:
+            raise OpenCodeProtocolError("conflicting session identity on stdout")
+        part = event.get("part", {})
+        if not isinstance(part, dict):
+            raise OpenCodeProtocolError("invalid event part on stdout")
+        if "sessionID" in part and part["sessionID"] != session:
+            raise OpenCodeProtocolError("conflicting part session identity on stdout")
+        if any(key in part and _identifier(part[key]) is None
+               for key in ("id", "messageID", "callID")):
+            raise OpenCodeProtocolError("invalid part identity on stdout")
+        if (kind in {"step_start", "step_finish"}
+                and part.get("type") != kind.replace("_", "-")):
+            raise OpenCodeProtocolError("invalid step event on stdout")
+        identity = EventIdentity(kind, session, _identifier(part.get("id")),
+                                 _identifier(part.get("messageID")),
+                                 _identifier(part.get("callID")),
+                                 _integer(event.get("timestamp")))
+        display: tuple[str, ...] = ()
+        error = None
+        if kind in {"text", "reasoning"}:
+            if not isinstance(part.get("text"), str):
+                raise OpenCodeProtocolError("text event has no text part")
+            display = (part["text"] + "\n",)
+        elif kind == "tool_use":
+            state = part.get("state")
+            if (not isinstance(part.get("tool"), str) or not isinstance(state, dict)
+                    or not isinstance(state.get("status"), str)
+                    or state["status"] not in {
+                        "pending", "running", "completed", "error",
+                    }):
+                raise OpenCodeProtocolError("invalid tool event on stdout")
+            tool = part["tool"]
+            display = (f"OpenCode tool: {tool}\n",)
+            if tool != "devlegate_blackboard":
+                if (state["status"] == "completed"
+                        and isinstance(state.get("output"), str)):
+                    display += (state["output"],)
+                elif state["status"] == "error":
+                    # Do not log arbitrary error messages/headers containing secrets.
+                    display += ("OpenCode tool failed\n",)
+        elif kind == "error":
+            value = event.get("error")
+            if not isinstance(value, dict):
+                raise OpenCodeProtocolError("invalid error event on stdout")
+            data = value.get("data", {})
+            if not isinstance(data, dict):
+                data = {}
+            body = data.get("responseBody")
+            response = {}
+            if isinstance(body, str):
+                try:
+                    if len(body.encode("utf-8")) <= 65536:
+                        parsed = json.loads(body, object_pairs_hook=_unique_fields,
+                                            parse_constant=_reject_constant)
+                        # JSON escapes can also decode to lone surrogates. Reject
+                        # the whole optional body, including malformed unused data.
+                        json.dumps(parsed, ensure_ascii=False).encode("utf-8")
+                        if (isinstance(parsed, dict)
+                                and isinstance(parsed.get("error"), dict)):
+                            response = parsed["error"]
+                except (ValueError, UnicodeEncodeError, RecursionError):
+                    pass
+            error = HarnessError(
+                identity, _identifier(value.get("name")),
+                _integer(data.get("statusCode")),
+                (data.get("isRetryable")
+                 if type(data.get("isRetryable")) is bool else None),
+                _identifier(response.get("type")),
+                _integer(response.get("limit_window_minutes")),
+                _integer(response.get("resets_at")),
+                _integer(response.get("resets_in_seconds")),
+                _header_integer(data.get("responseHeaders"), "retry-after-ms"),
+                _header_integer(data.get("responseHeaders"), "retry-after"),
+            )
+            display = ("OpenCode error\n",)
+        last_error = error or previous.last_error
+        if error is None and last_error is not None:
+            last_error = dataclasses.replace(last_error, terminal=False)
+        self.observation = HarnessObservation(
+            session or previous.session_id, identity, last_error,
+        )
+        return DecodedEvent(identity, display, error)
+
+    def finish(self, returncode: int, transport_ok: bool) -> HarnessObservation:
+        observation = self.observation
+        error = observation.last_error
+        if (error and error.terminal is None and error.identity.session_id
+                and error.name in {
+                    "APIError", "UnknownError", "ProviderAuthError",
+                    "MessageAbortedError", "ContextOverflowError",
+                    "StructuredOutputError",
+                }
+                and transport_ok and returncode > 0):
+            error = dataclasses.replace(error, terminal=True)
+        return dataclasses.replace(observation, last_error=error)
 
 
 def resource(name: str) -> str:

@@ -1,23 +1,51 @@
 // Copyright (c) 2026 Daniil Romanov
 // SPDX-License-Identifier: EUPL-1.2
 /*
- * OpenCode attaches workspace-wide LSP diagnostic snapshots to edit-tool
+ * OpenCode attaches duplicate full patches and workspace-wide LSP snapshots to edit-tool
  * metadata. Unrelated and unchanged diagnostics can be repeatedly serialized
  * into session history and JSONL events; their size is not bounded by the edit.
- * Bound this redundant metadata without modifying tool output or disabling
+ * Bound this redundant metadata with one aggregate policy, without modifying tool output or disabling
  * automatic LSP feedback for coding agents.
  */
 import path from "node:path"
 
 const limit = 65536
+// Leave 256 KiB for the CLI part/session/time envelope and serialization growth.
+// Inputs, output and unknown metadata are essential, never silently shortened.
+const aggregateLimit = 768 * 1024
 const size = (value) => Buffer.byteLength(JSON.stringify(value), "utf8")
+
+function boundMetadata(input, result) {
+  const metadata = result.metadata
+  const total = () => size({ input: input.args, ...result })
+  if (total() <= aggregateLimit) return
+  const omitted = { serializedBytes: 0, fields: [] }
+  const omit = (object, key, label) => {
+    if (!object || typeof object[key] !== "string" || !object[key]) return
+    omitted.serializedBytes += size(object[key])
+    object[key] = "" // UI treats an empty patch as unavailable, not a partial diff.
+    if (!omitted.fields.includes(label)) omitted.fields.push(label)
+  }
+  if (["apply_patch", "edit"].includes(input.tool)) omit(metadata, "diff", "diff")
+  if (input.tool === "apply_patch" && Array.isArray(metadata.files)) {
+    for (const file of metadata.files) omit(file, "patch", "files[].patch")
+  }
+  if (input.tool === "edit") omit(metadata.filediff, "patch", "filediff.patch")
+  if (omitted.fields.length) metadata.devlegateMetadataOmitted = omitted
+  if (total() > aggregateLimit) {
+    // Effects may already exist in the worktree. This is a truthful failed tool,
+    // not successful transport of a silently damaged essential payload.
+    throw new Error("Devlegate edit event essential payload exceeds byte budget; inspect worktree changes")
+  }
+}
 
 export default async function diagnosticsPlugin({ directory }) {
   return {
     "tool.execute.after": async (input, result) => {
       if (!["apply_patch", "edit", "write"].includes(input.tool)) return
       const metadata = result?.metadata
-      if (!metadata || typeof metadata !== "object" || !("diagnostics" in metadata)) return
+      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return
+      if (!("diagnostics" in metadata)) { boundMetadata(input, result); return }
       const diagnostics = metadata.diagnostics
       const touched = new Set()
       const add = (name) => {
@@ -70,6 +98,7 @@ export default async function diagnosticsPlugin({ directory }) {
       if (!touched.size && diagnostics && Object.keys(diagnostics).length) truncated = true
       metadata.diagnostics = filtered
       if (truncated) metadata.devlegateDiagnosticsTruncated = true
+      boundMetadata(input, result)
     },
   }
 }

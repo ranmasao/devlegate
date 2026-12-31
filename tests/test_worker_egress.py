@@ -6,7 +6,13 @@
 import json
 
 import pytest
-from _worker_support import event, report, run_typed_worker, run_worker
+from _worker_support import (
+    event,
+    report,
+    run_jsonl_worker,
+    run_typed_worker,
+    run_worker,
+)
 
 from devlegate.worker_egress import WorkerClaim, WorkerEgressParser
 from devlegate.worker_supervisor import MAX_STDOUT_EVENT_BYTES
@@ -18,7 +24,9 @@ def parse_report(payload):
     return parser.finish()
 
 
-@pytest.mark.parametrize("payload", [b"not-json\n", b"{}\n", b'{"type":"text"}\n'])
+@pytest.mark.parametrize("payload", [b"not-json\n", b"{}\n", b'{"type":"text"}\n',
+                                     b'{"type":"text","type":"error"}\n',
+                                     b'{"type":"error","error":{},"extra":NaN}\n'])
 def test_malformed_worker_events_fail_closed(capsys, monkeypatch, payload):
     _, result = run_worker(monkeypatch, payload)
     assert result.process_returncode == 0
@@ -93,7 +101,7 @@ def test_process_zero_and_oversized_json_preserve_independent_status(
 
 
 def test_transport_failure_preserves_valid_typed_egress(tmp_path, monkeypatch):
-    result = run_typed_worker(monkeypatch, tmp_path, b"not-json\n" + report())
+    result = run_typed_worker(monkeypatch, tmp_path, report() + b"not-json\n")
     assert result.process_returncode == 0
     assert not result.transport_ok
     assert result.transport_error is not None
@@ -120,18 +128,27 @@ def test_valid_transport_without_report_is_typed_egress_failure(tmp_path, monkey
     assert "exactly one" in result.egress_error
 
 
+@pytest.mark.parametrize("malformation", ["arguments", "envelope"])
 def test_malformed_report_then_valid_report_is_typed_egress_failure(
-    tmp_path, monkeypatch
+    tmp_path, malformation
 ):
     malformed = json.loads(report().decode())
-    malformed["part"]["state"]["input"]["summary"] = None
-    result = run_typed_worker(
-        monkeypatch, tmp_path, (json.dumps(malformed) + "\n").encode() + report()
+    if malformation == "arguments":
+        malformed["part"]["state"]["input"]["summary"] = None
+    else:
+        # A transport-rejected candidate must still poison semantic egress.
+        # The argument-schema witness alone misses callback ordering.
+        malformed["part"]["state"] = None
+    result = run_jsonl_worker(
+        tmp_path, (json.dumps(malformed) + "\n").encode() + report()
     )
     assert result.process_returncode == 0
-    assert result.transport_ok
+    assert result.transport_ok == (malformation == "arguments")
     assert result.claim is None
-    assert result.egress_error is not None
+    assert result.egress_error == (
+        "devlegate_report summary must be a string" if malformation == "arguments"
+        else "devlegate_report event is not completed"
+    )
 
 
 @pytest.mark.parametrize("outcome", ["completed", "incomplete", "blocked"])
@@ -242,3 +259,125 @@ def test_non_completed_reserved_tool_is_protocol_failure():
     payload["part"]["state"]["status"] = "running"
     parser.consume(payload)
     assert parser.finish()[0] is None
+
+
+def test_attributed_cli_error_and_continuation_observations(tmp_path, capsys):
+    # Envelope/fields captured from the inert 1.19.6 terminal HTTP fixture.
+    session = "ses_d33847db7ffeSuolMvx5DSkFNr"
+    error = {"type": "error", "sessionID": session, "error": {
+        "name": "APIError", "data": {"message": "credential-secret", "statusCode": 429,
+        "isRetryable": True, "responseHeaders": {"authorization": "credential-secret"},
+        "responseBody": json.dumps({"error": {"type": "usage_limit_reached",
+            "limit_window_minutes": 300, "resets_at": 1798587726, "resets_in_seconds": 5526}})}}}
+    step = {"type": "step_start", "sessionID": session, "part": {
+        "type": "step-start", "sessionID": session, "id": "prt_2cc7738860010rf0H33iAIJRpQ",
+        "messageID": "msg_2cc773581001mxs6czIgUDQP5E"}}
+    def frames(*values):
+        return b"".join((json.dumps(value) + "\n").encode() for value in values)
+    terminal = run_jsonl_worker(tmp_path, frames(step, error), returncode=1)
+    observed = terminal.observation
+    assert terminal.transport_ok and not terminal.egress_ok
+    assert observed.session_id == session
+    assert observed.last_error.identity == observed.last_event
+    assert observed.last_error.source == "cli.error" and observed.last_error.terminal is True
+    assert observed.last_error.status_code == 429 and observed.last_error.retryable is True
+    assert (observed.last_error.response_error_type, observed.last_error.limit_window_minutes,
+            observed.last_error.resets_at, observed.last_error.resets_in_seconds) == (
+                "usage_limit_reached", 300, 1798587726, 5526)
+    # Optional body failures must erase all body hints without erasing valid
+    # outer attribution/status/retry headers or breaking real JSONL transport.
+    # The valid-body witness above misses duplicate-key and encoding ambiguity.
+    for body in (
+        '{"error":{"type":"different","type":"usage_limit_reached","resets_at":1,"resets_at":1798587726}}',
+        '{"error":{"type":"usage_limit_reached"},"extra":{"key":1,"key":2}}',
+        *('{"error":{"type":"usage_limit_reached"},"extra":' + constant + '}'
+          for constant in ("NaN", "Infinity", "-Infinity")),
+        '{"error":{"type":"usage_limit_reached"}',
+        '\ud800',
+        '{"error":{"type":"usage_limit_reached"},"extra":"\\ud800"}',
+        json.dumps({"error": {"type": "usage_limit_reached"}, "extra": "é" * 32768}, ensure_ascii=False),
+        '[' * 1000 + '0' + ']' * 1000,
+    ):
+        malformed = json.loads(json.dumps(error))
+        malformed["error"]["data"].update(
+            responseBody=body, responseHeaders={"retry-after-ms": "1"})
+        result = run_jsonl_worker(tmp_path, frames(step, malformed), returncode=1)
+        assert result.process_returncode == 1 and result.transport_ok and not result.egress_ok
+        assert result.observation.session_id == session
+        unavailable = result.observation.last_error
+        assert unavailable.identity == observed.last_error.identity
+        assert unavailable.source == "cli.error" and unavailable.terminal is True
+        assert unavailable.name == "APIError"
+        assert unavailable.status_code == 429 and unavailable.retryable is True
+        assert unavailable.retry_after_ms == 1
+        assert (unavailable.response_error_type, unavailable.limit_window_minutes,
+                unavailable.resets_at, unavailable.resets_in_seconds) == (None, None, None, None)
+    # Recovery/report authority remains independent even after malformed optional
+    # data; a terminal-only witness would miss accidental poisoning of egress.
+    malformed["error"]["data"]["responseBody"] = '\ud800'
+    recovered = run_jsonl_worker(tmp_path, frames(malformed, step) + report())
+    assert recovered.process_returncode == 0 and recovered.transport_ok and recovered.egress_ok
+    assert recovered.claim == WorkerClaim("completed", "implemented", (), ())
+    assert recovered.observation.last_error.terminal is False
+    continued = run_jsonl_worker(tmp_path, frames(error, step) + report())
+    assert continued.transport_ok and continued.egress_ok
+    assert continued.observation.last_error.terminal is False
+    # The actual CLI does not emit session.status retry events; successful
+    # retries are proved by the live fixture, not a fictional JSONL retry event.
+    assert continued.observation.last_event.kind == "tool_use"
+    from devlegate.opencode_adapter import OpenCodeDecoder
+    identity = OpenCodeDecoder().decode(frames(step)).identity
+    assert identity.part_id == step["part"]["id"]
+    assert identity.message_id == step["part"]["messageID"]
+    killed = OpenCodeDecoder()
+    killed.decode(frames(error))
+    assert killed.finish(-9, True).last_error.terminal is None
+    # Actual local socket-reset capture from the opt-in connectivity fixture.
+    network = {"type": "error", "timestamp": 1798727701306,
+               "sessionID": "ses_d337a6992ffetFtjYKkRFAMQto", "error": {
+                   "name": "APIError", "data": {
+                       "message": "Cannot connect to API: ECONNRESET: The socket connection was closed unexpectedly.",
+                       "isRetryable": True}}}
+    disconnected = run_jsonl_worker(tmp_path, frames(network), returncode=1)
+    assert disconnected.observation.last_error.name == "APIError"
+    assert disconnected.observation.session_id == network["sessionID"]
+    assert disconnected.observation.last_error.status_code is None
+    assert disconnected.observation.last_error.retryable is True
+    assert disconnected.observation.last_error.terminal is True
+    assert "credential-secret" not in capsys.readouterr().out
+    assert "credential-secret" not in repr(observed)
+
+
+def test_unknown_attribution_and_nested_errors_are_not_terminal_authority(tmp_path):
+    nested = {"type": "tool_use", "part": {"type": "tool", "tool": "bash", "state": {
+        "status": "completed", "output": json.dumps({"type": "error", "sessionID": "nested"}),
+        "metadata": {"error": {"name": "APIError", "statusCode": 429}}}}}
+    unknown = {"type": "error", "error": {"name": "UnknownError"}}
+    def raw(value):
+        return (json.dumps(value) + "\n").encode()
+    result = run_jsonl_worker(tmp_path, raw(nested) + raw(unknown), returncode=1)
+    assert result.transport_ok and result.observation.session_id is None
+    assert result.observation.last_error.terminal is None
+    for bad in (
+        {"type": "session.error", "properties": {"error": {"name": "APIError"}}},
+        {"type": "message.updated", "properties": {"info": {"error": {"name": "APIError"}}}},
+        {"type": []},
+        {"type": "step_finish", "part": {}},
+        {"type": "tool_use", "part": {"tool": "bash", "state": {"status": []}}},
+        {"type": "text", "sessionID": "x" * 161, "part": {"text": "bad"}},
+        {"type": "text", "sessionID": "outer", "part": {"text": "bad", "sessionID": "other"}},
+    ):
+        refused = run_jsonl_worker(tmp_path, report() + raw(bad))
+        assert not refused.transport_ok and refused.egress_ok
+        assert refused.observation.last_error is None
+
+
+def test_real_jsonl_duplicate_report_and_truncated_fixture_frame(tmp_path):
+    duplicate = run_jsonl_worker(tmp_path, report() + report())
+    assert duplicate.transport_ok and duplicate.egress_error == "duplicate devlegate_report event"
+    # Captured stdout failure was a partial tool JSON object, not an auxiliary
+    # line that may be ignored. Keep the report independent from failed transport.
+    truncated = b'{"type":"tool_use","timestamp":1798726695477,"sessionID":"ses_d3388ce2dffezRVio9uoDFvtGo","part":'
+    failed = run_jsonl_worker(tmp_path, report() + truncated)
+    assert failed.process_returncode == 0 and failed.egress_ok
+    assert failed.transport_error == "invalid JSON event on stdout"

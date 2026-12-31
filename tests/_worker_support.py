@@ -5,6 +5,7 @@
 import io
 import json
 import subprocess
+import sys
 
 from devlegate.execution_workspace import ExecutionWorkspace
 from devlegate.opencode_adapter import OpenCodeAdapter
@@ -92,3 +93,22 @@ def transport_only(monkeypatch):
         return _run_opencode(command, prompt, **kwargs)
 
     monkeypatch.setattr("devlegate.worker_supervisor._run_opencode", run)
+
+
+def run_jsonl_worker(tmp_path, stdout, returncode=0):
+    """Real inert process through the supervisor, adapter and strict egress."""
+    payload = tmp_path / "events.jsonl"
+    payload.write_bytes(stdout)
+    executable = tmp_path / "inert-worker"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, sys\n"
+        "sys.stdin.buffer.read()\n"
+        f"sys.stdout.buffer.write(pathlib.Path({str(payload)!r}).read_bytes())\n"
+        "sys.stdout.buffer.flush()\n"
+        f"sys.exit({returncode})\n"
+    )
+    executable.chmod(0o700)
+    supervisor = WorkerSupervisor(OpenCodeAdapter(str(executable), "inert/model", ""))
+    workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
+    return supervisor.run(workspace, "inert prompt", execution_id="jsonl-replay")

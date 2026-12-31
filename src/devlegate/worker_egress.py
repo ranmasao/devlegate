@@ -1,10 +1,44 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-"""Typed, untrusted semantic egress from one worker process."""
+"""Typed harness observations and untrusted semantic egress from one worker."""
 
 from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass(frozen=True)
+class EventIdentity:
+    kind: str
+    session_id: str | None = None
+    part_id: str | None = None
+    message_id: str | None = None
+    call_id: str | None = None
+    timestamp_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class HarnessError:
+    identity: EventIdentity
+    name: str | None = None
+    status_code: int | None = None
+    retryable: bool | None = None
+    response_error_type: str | None = None
+    limit_window_minutes: int | None = None
+    resets_at: int | None = None
+    resets_in_seconds: int | None = None
+    retry_after_ms: int | None = None
+    retry_after_seconds: int | None = None
+    # CLI top-level error, not model text, a tool failure or auxiliary bus error.
+    source: str = "cli.error"
+    terminal: bool | None = None
+
+
+@dataclass(frozen=True)
+class HarnessObservation:
+    session_id: str | None = None
+    last_event: EventIdentity | None = None
+    last_error: HarnessError | None = None
 
 
 class WorkerProtocolError(ValueError):
@@ -29,6 +63,7 @@ class OpenCodeRunResult:
     process_started: bool = True
     return_observed: bool = False
     boundary_stamp: tuple[int, int] | None = None
+    observation: HarnessObservation = HarnessObservation()
 
     @property
     def transport_ok(self) -> bool:
@@ -46,6 +81,7 @@ class WorkerRunResult:
     process_started: bool = True
     return_observed: bool = False
     boundary_stamp: tuple[int, int] | None = None
+    observation: HarnessObservation = HarnessObservation()
 
     @property
     def transport_ok(self) -> bool:
