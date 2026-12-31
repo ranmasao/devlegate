@@ -8715,6 +8715,9 @@ class ServiceEngine:
         before_fresh_effect: Callable[[], None] | None = None,
     ) -> bool:
         """Retire only the checkout proven by the accepted-to-done commit."""
+        pending = self._state.get("execution_ref_retirement")
+        if pending is not None and pending.get("branch") != report.execution_branch:
+            self._resume_execution_ref_retirement()
         if report.resource_generation is None:
             raise WorkflowBlockedError("execution resource generation is unproven")
         if report.ticket_id != ticket_id or report.workspace_head is None:
@@ -8897,6 +8900,65 @@ class ServiceEngine:
             pass
         return resources
 
+    def _resume_execution_ref_retirement(self) -> None:
+        """Revisit the admitted subject even when its Git inventory is empty."""
+        retirement = self._state.get("execution_ref_retirement")
+        if retirement is None:
+            return
+        self._assert_repository_owner()
+        if self._stop_requested():
+            raise ShutdownInterrupted
+        branch = retirement["branch"]
+        try:
+            subject = self._runtime_store.resource_for_generation(
+                branch.rsplit("/", 1)[-1],
+            )
+            manager = ExecutionWorkspaceManager(
+                self.repo, self.execution_worktree_root,
+                subject.authorization.ticket_id, runner=self._git_runtime,
+            )
+            binding = ResourceBinding.from_subject(manager, subject)
+            if manager.branch != branch or binding.custody()[0] != "retiring":
+                raise WorkflowBlockedError(
+                    "execution ref retirement differs from pending custody",
+                )
+            abandoned = (self._state.get("abandonment_retirements") or {}).get(
+                manager.ticket_id,
+            )
+            if abandoned is not None:
+                if abandoned["admission"]["resources"]["branch"] != branch:
+                    raise WorkflowBlockedError(
+                        "execution ref retirement differs from abandonment subject",
+                    )
+                self._finish_abandonment(target_id=manager.ticket_id, retry=True)
+                if self._state.get("execution_ref_retirement") is not None:
+                    raise WorkflowBlockedError(
+                        "execution ref retirement remains held by abandonment cleanup",
+                    )
+                return
+            target = {
+                "ticket_id": manager.ticket_id, "path": str(manager.path),
+                "branch": branch, "head": retirement["expected_head"],
+                "generation": str(binding.intent["generation"]),
+            }
+            # Reuse ordinary cleanup's current workflow, worker, dependency,
+            # publication and resource proofs. An admitted ref deletion cannot
+            # authorize removing a checkout that appeared after admission.
+            _, workspace, _ = self._observe_cleanup_candidate(
+                target, manager._registrations(),
+            )
+            if workspace is not None or manager.path.is_symlink():
+                raise WorkflowBlockedError(
+                    "execution ref retirement has a surviving workspace occupant",
+                )
+            self._retire_execution_refs(
+                branch, retirement["expected_head"], candidate=target,
+            )
+        except (RuntimeStoreError, ExecutionWorkspaceError) as error:
+            raise WorkflowBlockedError(
+                f"execution ref retirement remains held: {error}",
+            ) from error
+
     def _retire_execution_refs(
         self,
         branch: str,
@@ -8914,6 +8976,11 @@ class ServiceEngine:
         self._assert_repository_owner()
         if self._stop_requested():
             raise ShutdownInterrupted
+        pending = self._state.get("execution_ref_retirement")
+        if pending is not None and pending != {
+            "branch": branch, "expected_head": expected_head,
+        }:
+            self._resume_execution_ref_retirement()
         if not branch.startswith("devlegate/work/") or not _is_git_identity(
             expected_head
         ):
@@ -9004,9 +9071,8 @@ class ServiceEngine:
                         or "cannot restore occupied execution ref after interruption"
                     )
                 local_head = expected_head
-            # The delete either never happened, or its post-delete occupancy
-            # proof is now safe to resume. Do not retain a stale recovery grant.
-            self._save_state(str(self._state["phase"]), execution_ref_retirement=None)
+            # Retain this exact intent until both Git absence and durable
+            # custody release can settle together. Contradictions keep it held.
         if occupied:
             raise WorkflowBlockedError(
                 f"execution ref {branch} is attached to worktree {occupied[0]}"
@@ -9036,9 +9102,9 @@ class ServiceEngine:
                 before_fresh_effect()
             custody.retire_custody()
 
-            # Persist recovery authority before the destructive compare-and-
-            # delete. A restarted owner may use it only to recreate this exact
-            # absent ref when a post-delete worktree occupant is proven.
+            # Persist the exact subject before compare-and-delete. Recovery
+            # reuses custody and cleanup proof to resume or settle this effect;
+            # the existing post-delete occupancy repair remains exact too.
             self._save_state(
                 str(self._state["phase"]),
                 execution_ref_retirement={
@@ -9073,7 +9139,6 @@ class ServiceEngine:
                 raise WorkflowBlockedError(
                     removed.stderr.strip() or "cannot retire local execution ref"
                 )
-            self._save_state(str(self._state["phase"]), execution_ref_retirement=None)
             # The local-ref transaction is complete. Leave the remote ref for
             # a fresh cleanup proof on re-entry rather than starting new work.
             if self._stop_requested():
@@ -9082,6 +9147,7 @@ class ServiceEngine:
                 raise WorkflowBlockedError("local execution ref remains after removal")
         if abandonment is not None:
             # Remote progress has its own abandonment journal and authority.
+            self._save_state(str(self._state["phase"]), execution_ref_retirement=None)
             return
         remote_head = remote_ref(
             self.repo,
@@ -9090,12 +9156,31 @@ class ServiceEngine:
             runner=self._git_runtime,
         )
         if remote_head is None:
+            if (self._resolve_commit_runtime(self.repo, local_ref) is not None
+                    or self._git_runtime(
+                        self.repo, "symbolic-ref", "-q", local_ref, check=False,
+                    ).returncode != 1):
+                raise WorkflowBlockedError(
+                    "local execution ref reappeared before custody release",
+                )
+            if (manager.path.exists() or manager.path.is_symlink() or any(
+                path == manager.path.resolve() or item.get("branch") == branch
+                for path, item in manager._registrations().items()
+            )):
+                raise WorkflowBlockedError(
+                    "execution ref retirement has a surviving workspace occupant",
+                )
             if local_head is None:
                 if (before_fresh_effect is not None
                         and custody.custody()[0] == "current"):
                     before_fresh_effect()
                 custody.retire_custody()
-            custody.retire_custody(settled=True)
+            # The coordinator intent and native custody share the existing
+            # state transaction: losing an acknowledgement cannot strand one.
+            self._save_state(
+                str(self._state["phase"]), execution_ref_retirement=None,
+                release_resources=(str(custody.intent["generation"]),),
+            )
             return
         # No production operation creates a remote workspace branch. A same-H
         # occupant is consequently foreign too; candidate identity cannot own it.
@@ -9559,6 +9644,8 @@ class ServiceEngine:
         """List, or apply, a bounded cleanup of proven done-ticket worktrees."""
         if limit < 1:
             raise ValueError("workspace cleanup limit must be positive")
+        if apply:
+            self._resume_execution_ref_retirement()
         registrations = ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root, "T-1", runner=self._git_runtime
         )._registrations()
@@ -13070,6 +13157,16 @@ class ServiceEngine:
                             retry: bool = False) -> None:
         """Keep the terminal control decision independent of cleanup progress."""
         self._assert_repository_owner()
+        pending = self._state.get("execution_ref_retirement")
+        if pending is not None:
+            admission = (
+                self._state["abandonment_admission"] if target_id is None
+                else self._state["abandonment_retirements"][target_id]["admission"]
+            )
+            if pending["branch"] != admission["resources"]["branch"]:
+                # Resume before capturing the journal below: another target's
+                # settlement must not be overwritten by a stale local copy.
+                self._resume_execution_ref_retirement()
         retirements = dict(self._state.get("abandonment_retirements") or {})
         if target_id is None:
             admission = AbandonmentAdmission.restore(
@@ -13307,11 +13404,20 @@ class ServiceEngine:
             if owned is not None:
                 manager.retire_abandoned(owned, resources["local_head"], authority)
 
+        def authorize_local_ref(observed):
+            authority()
+            if observed is None and self._state.get("execution_ref_retirement") == {
+                "branch": manager.branch, "expected_head": resources["local_head"],
+            }:
+                self._retire_execution_refs(
+                    manager.branch, resources["local_head"], abandonment=authority,
+                )
+
         resource("worktree", worktree_observation, lambda _o: authority(),
                  remove_worktree, resources["generation"])
         resource("local_ref", lambda: self._resolve_commit_runtime(
             self.repo, f"refs/heads/{manager.branch}"
-        ), lambda _o: authority(), lambda _o: self._retire_execution_refs(
+        ), authorize_local_ref, lambda _o: self._retire_execution_refs(
             manager.branch, resources["local_head"], abandonment=authority,
         ), resources["generation"])
 

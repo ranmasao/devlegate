@@ -1034,13 +1034,35 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
     engine = Devlegate(config)
     control = next((state / "worktrees").glob("*/control"))
     checkpoint = git(working, "rev-parse", "HEAD").stdout.strip()
+    (control / "kanban/todo/T-2.md").write_text(
+        '---\n"type": "devlegate.ticket"\n"title": "Second cleanup"\n---\nwork\n'
+    )
+    git(control, "add", "kanban/todo/T-2.md")
+    git(control, "commit", "-m", "add unrelated cleanup ticket")
     workspace = _settled_cleanup_workspace(engine, checkpoint)
+    generation = workspace.branch.rsplit("/", 1)[-1]
     _publish_done_execution(control, workspace, "T-1", checkpoint, "boundary-crash")
+    second = _settled_cleanup_workspace(
+        engine, checkpoint, "second-cleanup", manager=ExecutionWorkspaceManager(
+            engine.repo, engine.execution_worktree_root, "T-2",
+        ),
+    )
+    _publish_done_execution(control, second, "T-2", checkpoint, "second-cleanup")
     assert (
         git(control, "push", "origin", "HEAD:refs/heads/devlegate/control").returncode
         == 0
     )
 
+    deletes = Counter()
+    original_delete = runtime_module.delete_branch_if_unoccupied
+
+    def counted_delete(*args, **kwargs):
+        result = original_delete(*args, **kwargs)
+        if result.returncode == 0:
+            deletes[args[1]] += 1
+        return result
+
+    monkeypatch.setattr(runtime_module, "delete_branch_if_unoccupied", counted_delete)
     if boundary == "worktree":
         original_retire = ExecutionWorkspaceManager.retire
 
@@ -1049,10 +1071,27 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
             raise RuntimeError("crash after worktree retirement")
 
     else:
-        original_delete = runtime_module.delete_branch_if_unoccupied
+        # Also lose admission's acknowledgement before the conditional delete:
+        # the same continuation must resume a present exact ref, not assume the
+        # persisted intent proves that Git has already performed the effect.
+        def crash_before_local(*_args, **_kwargs):
+            raise RuntimeError("crash before local ref retirement")
+
+        with monkeypatch.context() as admission_cut:
+            admission_cut.setattr(
+                runtime_module, "delete_branch_if_unoccupied", crash_before_local,
+            )
+            with pytest.raises(RuntimeError, match="crash before local"):
+                engine.cleanup_workspaces(apply=True, limit=1)
+        assert resolve_commit(working, f"refs/heads/{workspace.branch}") == checkpoint
+        assert engine._runtime_store.load()["execution_ref_retirement"] == {
+            "branch": workspace.branch, "expected_head": checkpoint,
+        }
+        assert deletes == {}
+        engine = Devlegate(config)
 
         def crash_after_local(*args, **kwargs):
-            original_delete(*args, **kwargs)
+            assert counted_delete(*args, **kwargs).returncode == 0
             raise RuntimeError("crash after local ref retirement")
 
     with monkeypatch.context() as fault:
@@ -1076,8 +1115,72 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
         is resources["remote"]
     )
 
+    # Stores open/close SQLite connections per operation. A new owner must load
+    # the physical database, not inherit the interrupted owner's in-memory state.
+    durable = engine._runtime_store.load()
+    assert engine._runtime_store.custody(generation)[0] == (
+        "retiring" if boundary == "local" else "current"
+    )
+    assert durable.get("execution_ref_retirement") == (
+        {"branch": workspace.branch, "expected_head": checkpoint}
+        if boundary == "local" else None
+    )
     restarted = Devlegate(config)
-    restarted.cleanup_workspaces(apply=True, limit=1)
+    assert restarted._state == durable
+    if boundary == "local":
+        # Absence cannot release a contradictory resource. The nearest prior
+        # changed-ref witness has a discoverable ref and no persisted intent.
+        workspace.path.mkdir(parents=True)
+        wip = workspace.path / "foreign.txt"
+        wip.write_text("preserve foreign WIP\n")
+        with pytest.raises(WorkflowBlockedError, match="registration is absent"):
+            restarted.cleanup_workspaces(apply=True, limit=1)
+        assert wip.read_text() == "preserve foreign WIP\n"
+        assert restarted._runtime_store.load()["execution_ref_retirement"] == (
+            durable["execution_ref_retirement"]
+        )
+        assert restarted._runtime_store.custody(generation)[0] == "retiring"
+        assert second.path.exists()
+        assert resolve_commit(working, f"refs/heads/{second.branch}") == checkpoint
+        wip.unlink()
+        workspace.path.rmdir()
+        changed = git(control, "rev-parse", "HEAD").stdout.strip()
+        git(working, "branch", workspace.branch, changed)
+        with pytest.raises(
+            WorkflowBlockedError, match="independent generation receipt",
+        ):
+            restarted.cleanup_workspaces(apply=True, limit=1)
+        assert resolve_commit(working, f"refs/heads/{workspace.branch}") == changed
+        assert restarted._runtime_store.custody(generation)[0] == "retiring"
+        assert restarted._runtime_store.load()["execution_ref_retirement"] == (
+            durable["execution_ref_retirement"]
+        )
+        git(working, "branch", "-D", workspace.branch)
+        with monkeypatch.context() as unavailable:
+            def refuse_observation(*_args, **_kwargs):
+                raise runtime_module.GitObservationError(
+                    "retirement evidence unavailable",
+                )
+
+            unavailable.setattr(runtime_module, "remote_ref", refuse_observation)
+            with pytest.raises(
+                runtime_module.GitObservationError,
+                match="retirement evidence unavailable",
+            ):
+                restarted.cleanup_workspaces(apply=True, limit=1)
+        assert restarted._runtime_store.load()["execution_ref_retirement"] == (
+            durable["execution_ref_retirement"]
+        )
+        assert restarted._runtime_store.custody(generation)[0] == "retiring"
+        assert deletes == {workspace.branch: 1}
+        assert second.path.exists()
+        # No inventory subject remains. Even an empty cleanup pass must settle
+        # the exact admitted effect through the normal continuation authority.
+        restarted.cleanup_workspaces(apply=True, limit=1, targets=[])
+    else:
+        restarted.cleanup_workspaces(apply=True, limit=1)
+    assert restarted._runtime_store.load().get("execution_ref_retirement") is None
+    assert restarted._runtime_store.custody(generation)[0] == "released"
 
     # Fault removal must preserve suite containment across the real owner reopen;
     # the resource assertions alone also pass on a delegated host after undo().
@@ -1089,6 +1192,20 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
     assert not git(
         working, "ls-remote", "origin", f"refs/heads/{workspace.branch}"
     ).stdout
+
+    result = restarted.cleanup_workspaces(apply=True, limit=1)
+    assert [(d["ticket_id"], d["status"]) for d in result["decisions"]] == [
+        ("T-2", "retired"),
+    ]
+    again = Devlegate(config)
+    again.cleanup_workspaces(apply=True, limit=1)
+    assert again._runtime_store.load().get("execution_ref_retirement") is None
+    assert (
+        again._runtime_store.custody(second.branch.rsplit("/", 1)[-1])[0] == "released"
+    )
+    assert not second.path.exists()
+    assert resolve_commit(working, f"refs/heads/{second.branch}") is None
+    assert deletes == {workspace.branch: 1, second.branch: 1}
 
 
 @pytest.mark.parametrize("denial", ["stop", "owner"])
@@ -2132,9 +2249,15 @@ def test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution(tmp_p
     live_resource = engine._runtime_store.resource_for_execution(
         "live-execution",
     ).authorization
-    engine._state.update(
-        {
-            "phase": "agent_running",
+    live_binding = engine._execution_generation_binding()
+    live_workspace = live_binding.prepare()
+    live_worker = run_native_worker(
+        live_binding, live_workspace.head, retire=False,
+        provider=engine._workers.containment_provider,
+    )
+    engine._state = engine._runtime_store.load()
+    engine._save_state(
+        "agent_running", **{
             "local_head": checkpoint,
             "remote_head": checkpoint,
             "changed_paths": "",
@@ -2142,14 +2265,9 @@ def test_workspace_cleanup_ignores_unrelated_live_execution_and_resolution(tmp_p
             "execution_base_head": checkpoint,
             "execution_branch": live_resource.local_ref.removeprefix("refs/heads/"),
             "execution_path": live_resource.worktree_path,
-            "worker_identity": {
-                "execution_id": "live-execution",
-                "pid": 1,
-                "pgid": 1,
-                "sid": 1,
-                "boot_id": "fixture",
-                "start_time": 1,
-            },
+            "execution_stage": "worker-running",
+            "execution_start_head": live_worker.start,
+            "worker_identity": live_worker.identity,
             "reconciliation": {
                 "status": "resolved",
                 "ticket_id": "T-3",

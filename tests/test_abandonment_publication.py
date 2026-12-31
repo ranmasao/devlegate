@@ -329,6 +329,10 @@ def test_crash_replay_converges_without_duplicate_publication(
     run_test_iteration(restored)
     cleanup = restored._state["abandonment_cleanup"]
     assert cleanup["status"] == "retired", cleanup
+    assert restored._runtime_store.load().get("execution_ref_retirement") is None
+    assert (
+        restored._runtime_store.custody(binding.intent["generation"])[0] == "released"
+    )
     assert not binding.manager.path.exists()
     assert len(calls) == 1
     reports = list((engine.control_worktree / "abandonments/A-TARGET").glob("*.md"))
