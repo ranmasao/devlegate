@@ -265,6 +265,11 @@ deterministic provider. A deterministic green run does not prove those boundarie
 | `test_worker_supervisor.py`: `real_rejected_spawn_requires_exact_empty_containment_before_retry`, `real_retirement_binds_launch_key_and_captured_process_birth`, `real_rejected_spawn_does_not_retire_populated_boundary`, `real_joiner_exec_failure_is_started_fast_return_not_rejected_spawn` | Kernel rejection versus started exec failure, exact birth/launch identity, populated-boundary refusal |
 | `test_force_retry.py`: `force_retry_holds_unstamped_empty_linux_boundary_until_actual_retirement` | Empty unstamped Linux boundary cannot authorize retry before actual retirement |
 
+The separate [bounded native capability experiment](../docs/native-capability-proof.md)
+collects the exact current kernel cohort, verifies isolated delegation and refuses
+skipped proof. It leaves the complete coverage/lint gate unchanged; admission
+availability alone does not prove native tests ran.
+
 Run each kernel file serially inside its **own** disposable delegated scope, e.g.
 `systemd-run --user --scope -p Delegate=yes ./dev test -q -rs tests/test_no_start_retry.py`
 from the checkout. Repeat for the other kernel files above; do not share one scope
@@ -272,8 +277,8 @@ between concurrent pytest processes/workers: fixed probe names can collide.
 The provider also supports `DEVLEGATE_CGROUP_ROOT` for an already provisioned,
 writable delegated root. Confirm these rows **pass**, rather than merely getting
 a successful exit with skips. Ordinary hosted runners may lack this capability;
-a separately provisioned capability lane is the bounded follow-up, not evidence
-supplied by default CI.
+the experiment's uploaded native-proof result must establish actual execution,
+not merely successful collection or admission.
 
 | Other conditional node/family | Condition/reason and supported validation route |
 | --- | --- |

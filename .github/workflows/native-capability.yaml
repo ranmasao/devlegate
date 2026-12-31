@@ -1,0 +1,92 @@
+name: Native capability experiment
+
+on:
+  push:
+    branches-ignore:
+      - badges
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  admission:
+    name: Delegation admission (may report unsupported)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      available: ${{ steps.probe.outputs.available }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: ./dev setup
+      - name: Inventory the exact current kernel cohort
+        run: .venv/bin/python tools/native_capability.py --collect --output native-cohort.json
+      - name: Detect two-rejection limit mutation in disposable source
+        run: .venv/bin/python tools/native_capability.py --negative-control --output native-negative-control
+      - name: Probe four isolated transient delegations
+        id: probe
+        shell: bash
+        run: |
+          set +e
+          .venv/bin/python tools/native_capability.py --hosted --probe-only --output native-admission
+          code=$?
+          set -e
+          case "$code" in
+            0) echo 'available=true' >> "$GITHUB_OUTPUT" ;;
+            77)
+              echo 'available=false' >> "$GITHUB_OUTPUT"
+              echo '## Unsupported: native proof did not run' >> "$GITHUB_STEP_SUMMARY"
+              echo 'See native-admission logs and result.json for the exact admission failure.' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit "$code" ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-admission-${{ github.sha }}
+          path: |
+            native-cohort.json
+            native-admission/
+            native-negative-control/
+
+  native-proof:
+    name: Native containment proof (zero skips required)
+    needs: admission
+    if: needs.admission.outputs.available == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: ./dev setup
+      - name: Re-probe and execute exact cohort in four isolated services
+        run: .venv/bin/python tools/native_capability.py --hosted --output native-proof
+      - name: Publish native proof disposition
+        if: always()
+        run: |
+          .venv/bin/python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          path = Path('native-proof/result.json')
+          result = json.loads(path.read_text()) if path.exists() else {'status': 'incomplete'}
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('## Native proof: ' + result['status'] + '\n')
+              summary.write('Selected: ' + str(result.get('selected_count', 0)) + '\n')
+              summary.write('See artifact for exact nodes, phase outcomes, skip reasons, scope membership and cleanup.\n')
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-proof-${{ github.sha }}
+          path: native-proof/

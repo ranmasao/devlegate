@@ -22,6 +22,8 @@ process, transport, or recovery boundary is part of the claim.
 - Worker process groups, stdin delivery, and interruption: `test_worker_process.py`
 - Worker execution-log ownership and handoff: `test_worker_logging.py`
 - Remaining worker boundary and inline configuration: `test_worker_protocol.py`
+- Native capability-lane selection and strict outcome accounting:
+  `test_native_capability.py` (tooling proof, not successful kernel delegation)
 - Project registration and address resolution: `test_project_registry.py`
 - Project rename/remove/list and systemd lifecycle: `test_project_lifecycle.py`
 - Host signal/install policy: `test_daemon_host.py`, `test_host_installation.py`, `test_systemd_supervisor.py`

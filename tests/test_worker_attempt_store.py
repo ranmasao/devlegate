@@ -128,6 +128,18 @@ def test_closed_admission_and_failed_launch_retry_have_distinct_immutable_keys(n
     assert read_attempt(connection, subject.execution_id, 2) == failed
     assert read_attempt(connection, subject.execution_id) == third
     assert closed.settled and failed.settled and not third.settled
+    # The nearest real-kernel retry witness is capability-gated. This native
+    # transaction also proves CLOSED is not a rejection and the second actual
+    # rejection prevents a third spawn admission, even after reopening SQLite.
+    third_failed = transition(connection, third, WorkerAttemptState.LAUNCH_FAILED,
+                              store.observe()[1], returncode=-1)
+    reopened = SQLiteRuntimeStore(store.path.parent, "project")
+    fourth = admission(reopened, subject, attempt=4)
+    with reopened._connect(read_only=False) as fresh:
+        with pytest.raises(WorkerAttemptError, match="two proved launch rejections"):
+            admit_attempt(fresh, fourth)
+        assert read_attempt(fresh, subject.execution_id) == third_failed
+        assert fresh.execute("SELECT count(*) FROM worker_attempt").fetchone() == (3,)
     assert connection.execute(
         "SELECT count(*) FROM sqlite_master WHERE name = 'execution_worker_admission'",
     ).fetchone() == (0,)
