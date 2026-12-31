@@ -6,6 +6,8 @@
 from dataclasses import dataclass
 from typing import Any
 
+from devlegate.provider_observation import ProviderObservation
+
 
 @dataclass(frozen=True)
 class EventIdentity:
@@ -32,6 +34,7 @@ class HarnessError:
     # CLI top-level error, not model text, a tool failure or auxiliary bus error.
     source: str = "cli.error"
     terminal: bool | None = None
+    response_error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,7 @@ class HarnessObservation:
     session_id: str | None = None
     last_event: EventIdentity | None = None
     last_error: HarnessError | None = None
+    inference: ProviderObservation | None = None
 
 
 class WorkerProtocolError(ValueError):

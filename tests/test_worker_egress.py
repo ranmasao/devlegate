@@ -262,6 +262,8 @@ def test_non_completed_reserved_tool_is_protocol_failure():
 
 
 def test_attributed_cli_error_and_continuation_observations(tmp_path, capsys):
+    from devlegate.provider_observation import InferenceKind, normalize_provider
+
     # Envelope/fields captured from the inert 1.19.6 terminal HTTP fixture.
     session = "ses_d33847db7ffeSuolMvx5DSkFNr"
     error = {"type": "error", "sessionID": session, "error": {
@@ -277,6 +279,7 @@ def test_attributed_cli_error_and_continuation_observations(tmp_path, capsys):
     terminal = run_jsonl_worker(tmp_path, frames(step, error), returncode=1)
     observed = terminal.observation
     assert terminal.transport_ok and not terminal.egress_ok
+    assert normalize_provider("openai/gpt-5.2", observed).kind == InferenceKind.TEMPORARY_ALLOWANCE
     assert observed.session_id == session
     assert observed.last_error.identity == observed.last_event
     assert observed.last_error.source == "cli.error" and observed.last_error.terminal is True
@@ -311,7 +314,8 @@ def test_attributed_cli_error_and_continuation_observations(tmp_path, capsys):
         assert unavailable.status_code == 429 and unavailable.retryable is True
         assert unavailable.retry_after_ms == 1
         assert (unavailable.response_error_type, unavailable.limit_window_minutes,
-                unavailable.resets_at, unavailable.resets_in_seconds) == (None, None, None, None)
+                 unavailable.resets_at, unavailable.resets_in_seconds) == (None, None, None, None)
+        assert normalize_provider("openai/gpt-5.2", result.observation).kind == InferenceKind.THROTTLE
     # Recovery/report authority remains independent even after malformed optional
     # data; a terminal-only witness would miss accidental poisoning of egress.
     malformed["error"]["data"]["responseBody"] = '\ud800'
@@ -344,6 +348,7 @@ def test_attributed_cli_error_and_continuation_observations(tmp_path, capsys):
     assert disconnected.observation.last_error.status_code is None
     assert disconnected.observation.last_error.retryable is True
     assert disconnected.observation.last_error.terminal is True
+    assert normalize_provider("openai/gpt-5.2", disconnected.observation).kind == InferenceKind.TRANSIENT
     assert "credential-secret" not in capsys.readouterr().out
     assert "credential-secret" not in repr(observed)
 
@@ -370,6 +375,101 @@ def test_unknown_attribution_and_nested_errors_are_not_terminal_authority(tmp_pa
         refused = run_jsonl_worker(tmp_path, report() + raw(bad))
         assert not refused.transport_ok and refused.egress_ok
         assert refused.observation.last_error is None
+
+
+def test_provider_terminal_rules_and_adapter_handoff():
+    """Quota proof needs route + terminal identity + explicit limit + reset.
+
+    The real JSONL attribution witness above does not exercise provider meaning;
+    these deterministic variants cover each independent refusal/classification.
+    """
+    import dataclasses
+
+    from devlegate.opencode_adapter import OpenCodeDecoder, OpenCodeProtocolError
+    from devlegate.provider_observation import InferenceKind as K
+    from devlegate.provider_observation import normalize_provider
+
+    # Sanitized TASK-281/OpenCode 1.19.6 structured OpenAI shape (no message,
+    # headers, credentials or account identifiers retained).
+    limit = {"type": "usage_limit_reached", "limit_window_minutes": 300,
+             "resets_at": 1798587726, "resets_in_seconds": 5526}
+
+    def observe(model="openai/gpt-5.2", *, status=429, body=limit,
+                name="APIError", retryable=True, continuation=False):
+        decoder = OpenCodeDecoder(model)
+        data = {"isRetryable": retryable}
+        if status is not None:
+            data["statusCode"] = status
+        if body is not None:
+            data["responseBody"] = json.dumps({"error": body})
+        decoder.decode(json.dumps({"type": "error", "sessionID": "ses_observed",
+                                   "error": {"name": name, "data": data}}).encode())
+        if continuation:
+            decoder.decode(report())
+        return decoder.finish(1, True)
+
+    for model in ("openai/gpt-5.2", "openai/gpt-5.1-codex"):
+        observed = observe(model)
+        value = observed.inference
+        assert value.kind == K.TEMPORARY_ALLOWANCE
+        assert value.configured_model == model and value.route == "openai"
+        assert value.source == "cli.error"
+        assert (value.observed_model, value.serving_provider,
+                value.account, value.allowance_scope) == (None, None, None, None)
+        assert [(hint.value, hint.unit, hint.source) for hint in value.reset] == [
+            (1798587726, "unix-seconds", "response.error.resets_at"),
+            (5526, "seconds", "response.error.resets_in_seconds")]
+    # Header backoff or a window length alone cannot establish allowance reset.
+    for body, expected in (
+        (None, K.THROTTLE),
+        ({"type": "rate_limit_exceeded"}, K.THROTTLE),
+        ({"type": "usage_limit_reached", "limit_window_minutes": 300}, K.UNKNOWN),
+        ({"type": "usage_limit_reached", "resets_in_seconds": "0"}, K.UNKNOWN),
+        ({"type": "usage_limit_reached", "resets_at": False}, K.UNKNOWN),
+        ({"type": "usage_limit_reached", "resets_in_seconds": 0}, K.TEMPORARY_ALLOWANCE),
+        ({"type": "insufficient_quota"}, K.PERMANENT),
+        ({"type": "requests", "code": "insufficient_quota"}, K.PERMANENT),
+    ):
+        value = observe(body=body).inference
+        assert value.kind == expected
+        if expected != K.TEMPORARY_ALLOWANCE:
+            assert value.reset == ()
+        else:
+            assert value.reset[0].value == 0
+    # No hosted free-route capture is available: reused OpenAI data is not proof.
+    assert observe("opencode/big-pickle").inference.kind == K.UNKNOWN
+    assert observe("other/gpt-5.2").inference.kind == K.UNKNOWN
+    assert observe("").inference.kind == K.UNKNOWN
+    for route in ("openai/gpt-5.2", "opencode/big-pickle"):
+        for status in (500, 502, 503, 504, None):
+            # Missing status + APIError/isRetryable is the captured local
+            # ECONNRESET shape; 5xx are synthetic HTTP rule variants.
+            assert observe(route, status=status, body=None).inference.kind == K.TRANSIENT
+        for status in (400, 401, 403, 404, 422):
+            assert observe(route, status=status, body=None).inference.kind == K.PERMANENT
+        assert observe(route, status=None, body=None,
+                       name="ProviderAuthError").inference.kind == K.PERMANENT
+        assert observe(route, body=None).inference.kind == K.THROTTLE
+        assert observe(route, status=None, body=None,
+                       retryable=False).inference.kind == K.UNKNOWN
+    assert observe(name="UnknownError").inference.kind == K.UNKNOWN
+    assert observe(status=503).inference.kind == K.UNKNOWN
+    assert observe(continuation=True).inference.kind == K.NONTERMINAL
+    observed = observe()
+    error = observed.last_error
+    for replacement in (
+        dataclasses.replace(error, source="session.error"),
+        dataclasses.replace(error, terminal=None),
+        dataclasses.replace(error, identity=dataclasses.replace(error.identity, session_id="foreign")),
+    ):
+        assert normalize_provider("openai/gpt-5.2", dataclasses.replace(
+            observed, last_error=replacement)).kind == K.UNKNOWN
+    assert normalize_provider("openai/gpt-5.2", dataclasses.replace(
+        observed, last_event=None)).kind == K.UNKNOWN
+    decoder = OpenCodeDecoder("openai/gpt-5.2")
+    decoder.decode(json.dumps({"type": "error", "sessionID": "first", "error": {}}).encode())
+    with pytest.raises(OpenCodeProtocolError, match="conflicting session"):
+        decoder.decode(json.dumps({"type": "error", "sessionID": "other", "error": {}}).encode())
 
 
 def test_real_jsonl_duplicate_report_and_truncated_fixture_frame(tmp_path):

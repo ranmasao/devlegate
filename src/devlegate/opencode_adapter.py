@@ -17,6 +17,7 @@ from pathlib import Path
 from devlegate.blackboard_channel import BlackboardChannel
 from devlegate.change_channel import RevisionChannel
 from devlegate.evidence_channel import EvidenceSocket
+from devlegate.provider_observation import normalize_provider
 from devlegate.worker_egress import EventIdentity, HarnessError, HarnessObservation
 
 
@@ -69,7 +70,8 @@ class OpenCodeDecoder:
     Keep the latest error and event, not an unbounded session transcript.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, configured_model: str | None = None) -> None:
+        self.configured_model = configured_model
         self.observation = HarnessObservation()
 
     def decode(
@@ -170,6 +172,7 @@ class OpenCodeDecoder:
                 _integer(response.get("resets_in_seconds")),
                 _header_integer(data.get("responseHeaders"), "retry-after-ms"),
                 _header_integer(data.get("responseHeaders"), "retry-after"),
+                response_error_code=_identifier(response.get("code")),
             )
             display = ("OpenCode error\n",)
         last_error = error or previous.last_error
@@ -191,7 +194,11 @@ class OpenCodeDecoder:
                 }
                 and transport_ok and returncode > 0):
             error = dataclasses.replace(error, terminal=True)
-        return dataclasses.replace(observation, last_error=error)
+        observation = dataclasses.replace(observation, last_error=error)
+        return dataclasses.replace(
+            observation,
+            inference=normalize_provider(self.configured_model, observation),
+        )
 
 
 def resource(name: str) -> str:

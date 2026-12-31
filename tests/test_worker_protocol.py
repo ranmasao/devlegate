@@ -70,6 +70,7 @@ def test_worker_boundary_uses_only_workspace_path_and_prompt(tmp_path, monkeypat
         event_handler=None,
         **kwargs,
     ):
+        assert kwargs["configured_model"] == "provider/model"
         calls.append((command, prompt, cwd, env, event_handler))
         event_handler(json.loads(report().decode()))
         return OpenCodeRunResult(0)
@@ -252,6 +253,8 @@ def test_worker_result_requires_report_and_keeps_exit_status_distinct(
     )
 
     assert result.claim is None
+    assert result.observation.inference.configured_model == "provider/model"
+    assert result.observation.inference.kind == "unknown"
     assert result.transport_ok
     assert not result.egress_ok
     if returncode:

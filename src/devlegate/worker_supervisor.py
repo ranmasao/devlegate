@@ -300,6 +300,7 @@ def _run_opencode(
     | None = None,
     stall_poll: StallPoll | None = None,
     activity: WorkerActivity | None = None,
+    configured_model: str | None = None,
 ) -> OpenCodeRunResult:
     """Run OpenCode headlessly and render its worker output as inert text."""
     try:
@@ -352,7 +353,7 @@ def _run_opencode(
     log_error: str | None = None
     read_errors: list[str] = []
     cancel_io = threading.Event()
-    decoder = OpenCodeDecoder()
+    decoder = OpenCodeDecoder(configured_model)
 
     def write(text: str, stream: str) -> None:
         nonlocal log_error
@@ -978,6 +979,7 @@ class WorkerSupervisor:
                 prompt,
                 cwd=execution_path,
                 env=prepared.environment,
+                configured_model=self.adapter.opencode_model,
                 event_handler=parser.consume,
                 stop_request=stop_request,
                 execution_id=execution_id,
