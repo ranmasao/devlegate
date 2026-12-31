@@ -675,7 +675,8 @@ def observe(target: ProjectTarget, executable: Path) -> Service:
 @dataclass(frozen=True)
 class ProjectPlan:
     # Evidence/serialization model, also retained in restart-inventory.jsonl.
-    # Diagnostic changes must update the human projection and output-route tests.
+    # Diagnostic changes must update compact --plan, actionable blocker details
+    # and output-route tests. Healthy ordinary preflight remains silent.
     alias: str
     repository: str | None
     database: str | None
@@ -699,7 +700,7 @@ class FleetPlan:
     def services(self) -> dict[str, Service]:
         return {p.alias: p.service for p in self.projects if p.service is not None}
 
-    def display(self, *, structured: bool = False) -> None:
+    def display(self, *, structured: bool = False, summary: bool = True) -> None:
         # Presentation only: never re-observe authority or feed text to admission.
         # Keep machine facts and the journal contract independent of this layout.
         # Exact detail tokens must not widen grids; keep them on attributed lines.
@@ -713,6 +714,8 @@ class FleetPlan:
                 "blockers": self.blockers,
             }, "json"))
             return
+        if not summary and not self.blockers:
+            return
         width = shutil.get_terminal_size(fallback=(100, 24)).columns
 
         def detail(label, value):
@@ -722,7 +725,7 @@ class FleetPlan:
                 print((prefix if index == 0 else " " * len(prefix)) + line)
 
         rows = []
-        for project in self.projects:
+        for project in self.projects if summary else ():
             state = project.compatibility
             schema = (
                 f"{state.observed if state.observed is not None else 'unknown'}"
@@ -739,24 +742,32 @@ class FleetPlan:
                 project.disposition.replace('-', ' '),
             ])
         headers = ["Alias", "Schema: disk / target", "Owner / manager", "Disposition"]
-        if width >= 80:
+        if summary and width >= 80:
             print(render_grid(
                 "Native-install fleet preflight", headers, rows,
                 policies=[ColumnPolicy(wrap=True)] * 4, width=width,
             ))
-        else:
+        elif summary:
             print("Native-install fleet preflight")
             for row in rows:
                 print(render_grid(
                     row[0], ("Field", "Observation"), zip(headers[1:], row[1:]),
                     policies=[ColumnPolicy(), ColumnPolicy(wrap=True)], width=width,
                 ))
-        if not rows:
+        if summary and not rows:
             print("No registered projects.")
         for project in self.projects:
+            if project.disposition != "blocked":
+                continue
+            state = project.compatibility
             details = [
                 ("Repository", project.repository), ("Database", project.database),
-                ("Reader", project.reader), ("Phase", project.phase),
+                ("Schema", (
+                    f"{state.observed if state.observed is not None else 'unknown'} / "
+                    f"{state.required if state.required is not None else 'unknown'} "
+                    f"({state.state})"
+                )),
+                ("Reader", project.reader),
                 ("Authority", project.authority),
             ]
             # The existing manager evidence string is a stored contract. Expand
@@ -772,7 +783,8 @@ class FleetPlan:
                 details.append(("Manager", project.manager))
             if project.compatibility.detail:
                 details.append(("Schema evidence", project.compatibility.detail))
-            details.append(("Next action", project.next_action))
+            # Attributed blockers already carry phase and next action; do not
+            # repeat them here or through the installer's exception route.
             print(_display(f"@{project.alias} details"))
             for key, value in details:
                 detail(key, value)
@@ -780,8 +792,6 @@ class FleetPlan:
             print(f"BLOCKED: {len(self.blockers)} preflight blocker(s)")
             for index, blocker in enumerate(self.blockers, 1):
                 detail(f"Blocker {index}", blocker)
-        else:
-            print("Preflight admitted.")
 
     def require_admitted(self) -> None:
         if self.blockers:
@@ -1285,10 +1295,13 @@ def native_install(args, *, preflight, build) -> int:
     before = installed()
     executable = before.executable
     fleet = fleet_preflight(executable, args.leave_offline)
-    fleet.display(structured=args.json)
+    fleet.display(structured=args.json, summary=args.plan)
     if args.plan:
         return int(bool(fleet.blockers))
-    fleet.require_admitted()
+    if fleet.blockers:
+        # Complete attributed diagnostics were rendered above. Keep the error
+        # route/status without printing every blocker a second time.
+        raise UpdateError("fleet preflight refused")
     manager = "dpkg" if before.kind == "deb" else "pacman"
     for tool in ("sudo", manager):
         if not _tool_exists(tool):

@@ -1262,11 +1262,15 @@ Inspect the fleet first, using the helper in the **exact target checkout**:
 ./dev package native-install --plan --json > fleet-plan.json
 ```
 
-Ordinary installation and plan mode print a comparative human-readable fleet
-summary (alias, disk/target schema compatibility, owner/manager, disposition),
-with full paths, reader/phase, manager evidence and next actions in attributed
-details. Narrow terminals use labeled rows; redirected output is also readable.
-No safety-critical identity is truncated. Blockers are listed together.
+Ordinary installation is silent on successful fleet preflight and proceeds
+directly to installation progress and results, including the restart-inventory
+location. If blocked, it reports all attributed blockers and actionable context
+for affected registrations only, before any installation effects.
+Explicit `--plan` prints a comparative human-readable fleet summary (alias,
+disk/target schema compatibility, owner/manager, disposition), with full paths,
+reader/phase, manager evidence and next actions only for blocked registrations.
+Narrow terminals use labeled rows; redirected output is also readable.
+No safety-critical identity is truncated. Blockers are listed together once.
 Explicit `--plan --json` instead emits one JSON object with complete `projects`
 and `blockers` arrays, without human text. `--json` without `--plan` is refused
 before effects. Restart-inventory JSONL records are unchanged.
@@ -1284,7 +1288,8 @@ Health observation uses the selected locator and an existing noncreating lock
 probe, validates ping protocol/identity, and refuses changed configuration or lock
 identity. A disappearing lock never causes the observer to recreate it.
 
-Each row names the alias, repository, database, observed and required schema,
+Each complete structured project record names the alias, repository, database,
+observed and required schema,
 reader and phase, point-in-time owner presence, manager observation, planned
 disposition and next action. Unknown paths or schemas are reported as unknown,
 not omitted. Manager candidates observed without matching persisted authority are

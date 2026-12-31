@@ -90,17 +90,25 @@ def files_beneath(root):
     }
 
 
-@pytest.mark.parametrize("options", [[], ["--plan"], ["--plan", "--json"]])
-def test_dev_helper_fleet_output_routes_are_read_only(fleet, options):
+@pytest.mark.parametrize(("blocked", "options", "width"), [
+    (True, [], 80), (True, ["--plan"], 80), (True, ["--plan", "--json"], 80),
+    (False, [], 45), (False, [], 100),
+    (False, ["--plan"], 45), (False, ["--plan", "--json"], 100),
+])
+def test_dev_helper_fleet_output_routes_are_read_only(fleet, blocked, options, width):
     fleet.add("prepared-one")
     fleet.add("prepared-two")
-    old = fleet.add("old")
-    with sqlite3.connect(database_path(old)) as db:
-        db.execute("PRAGMA user_version=20")
-    db.close()
+    if blocked:
+        old = fleet.add("old")
+        with sqlite3.connect(database_path(old)) as db:
+            db.execute("PRAGMA user_version=20")
+        db.close()
     checkout = Path(__file__).parents[1]
     # The real shell helper and argument parser run in a separate process.
-    # Replace host discovery only: no installed package or user service is used.
+    # Replace host discovery: no installed package or user service is used.
+    # Healthy ordinary invocation reaches a sentinel at the source/build
+    # preflight boundary. The full disposable install/inventory witness
+    # lives in test_native_install; it previously missed the shell output route.
     shim = fleet.root / "shim"
     shim.mkdir()
     (shim / "sitecustomize.py").write_text(
@@ -109,9 +117,24 @@ def test_dev_helper_fleet_output_routes_are_read_only(fleet, options):
         "import native_install as u\n"
         "u.os.getuid = u.os.geteuid = lambda: 1234\n"
         "u.installed = lambda: SimpleNamespace(\n"
-        f"    executable=Path({str(INSTALLED_READER)!r}))\n"
-        "u.observe = lambda target, _: u.Service(target, None)\n"
-        f"u.manager_candidate = lambda *_: {MANAGER_EVIDENCE!r}\n",
+        f"    kind='deb', executable=Path({str(INSTALLED_READER)!r}))\n"
+        "def observe(target, _):\n"
+        "    if target.alias == 'prepared-one':\n"
+        "        return u.Service(target,\n"
+        f"            u.Unit('managed.service', {MANAGER_HASH!r}, 42, False),\n"
+        "            u.ProcessHost(u.ProcessIdentity(42, 'fixture', 1234),\n"
+        "                          'external', str(target.env_file)))\n"
+        "    return u.Service(target, None)\n"
+        "u.observe = observe\n"
+        f"u.manager_candidate = lambda *_: {MANAGER_EVIDENCE!r}\n"
+        "u._tool_exists = lambda _: True\n"
+        "def source_preflight(_):\n"
+        "    print('installation progress sentinel')\n"
+        "    raise SystemExit(0)\n"
+        "original = u.native_install\n"
+        "def install(args, *, preflight, build):\n"
+        "    return original(args, preflight=source_preflight, build=build)\n"
+        "u.native_install = install\n",
     )
     before = files_beneath(fleet.root)
     result = subprocess.run([
@@ -121,23 +144,41 @@ def test_dev_helper_fleet_output_routes_are_read_only(fleet, options):
         "PYTHONPATH": os.pathsep.join(map(str, (
             shim, checkout / "src", checkout / "tools",
         ))),
-        "PYTHONDONTWRITEBYTECODE": "1", "COLUMNS": "80",
+        "PYTHONDONTWRITEBYTECODE": "1", "COLUMNS": str(width),
     }, capture_output=True, text=True, check=False)
-    assert result.returncode == 1, result.stderr
+    assert result.returncode == int(blocked), result.stderr
     if "--json" in options:
         value = json.loads(result.stdout)
-        assert len(value["projects"]) == 3
-        assert len(value["blockers"]) == 1
+        assert len(value["projects"]) == (3 if blocked else 2)
+        assert len(value["blockers"]) == int(blocked)
+        running = next(p for p in value["projects"] if p["alias"] == "prepared-one")
+        assert running["manager"].startswith("managed.service:")
+    elif not blocked and not options:
+        assert result.stdout == "installation progress sentinel\n"
     else:
-        assert "Native-install fleet preflight" in result.stdout
-        assert "@prepared-one" in result.stdout and "@prepared-two" in result.stdout
-        assert "BLOCKED:" in result.stdout
-        assert "20 / 23" in result.stdout
-        assert str(database_path(old)) in result.stdout
-        assert MANAGER_HASH in result.stdout
-        assert str(INSTALLED_READER) in result.stdout
+        assert ("Native-install fleet preflight" in result.stdout) == bool(options)
+        for alias in ("prepared-one", "prepared-two"):
+            assert (f"@{alias}" in result.stdout) == bool(options)
+            assert f"@{alias} details" not in result.stdout
+            target = fleet.registry.target_for_alias(alias)
+            assert str(database_path(target)) not in result.stdout
+        if blocked:
+            assert "BLOCKED:" in result.stdout
+            assert "20 / 23" in result.stdout
+            assert str(database_path(old)) in result.stdout
+            assert MANAGER_HASH in result.stdout
+            assert str(INSTALLED_READER) in result.stdout
+            combined = result.stdout + result.stderr
+            assert combined.count("acknowledgement is not evidence") == 1
+        else:
+            assert "Preflight admitted" not in result.stdout
+            assert "systemd" in result.stdout and "stopped" in result.stdout
+            assert MANAGER_HASH not in result.stdout
+            assert str(INSTALLED_READER) not in result.stdout
         assert '{"' not in result.stdout
-        assert_bounded_human_output(result.stdout, 80)
+        assert_bounded_human_output(result.stdout, width)
+    if not blocked or options:
+        assert result.stderr == ""
     assert files_beneath(fleet.root) == before
 
 
@@ -342,14 +383,18 @@ def test_complete_plan_aggregates_without_initialization_or_service_effects(
     monkeypatch.setattr(graph, "preflight", forbidden)
     monkeypatch.setattr(graph, "package", forbidden)
     assert graph.main() == 1
-    output = capsys.readouterr().out
+    captured = capsys.readouterr()
+    output = captured.out
     if "--json" not in options:
         plain = " ".join(output.replace("│", " ").split())
-        assert "Native-install fleet preflight" in output
-        assert "Schema: disk / target" in output
+        assert ("Native-install fleet preflight" in output) == ("--plan" in options)
+        assert ("Schema: disk / target" in output) == ("--plan" in options)
         assert "BLOCKED:" in output
-        assert "@prepared-second" in output and "@active" in output
-        assert "stop and restore" in plain
+        for target in (compatible, active):
+            assert (f"@{target.alias}" in output) == ("--plan" in options)
+            assert f"@{target.alias} details" not in output
+            assert str(database_path(target)) not in output
+        assert ("stop and restore" in plain) == ("--plan" in options)
         assert "unmatched candidate (not authority)" in plain
         assert "Manager Job" in output and "/full/foreign/unit.service" in output
         assert str(old_path) in output and str(old.repo) in output
@@ -358,6 +403,9 @@ def test_complete_plan_aggregates_without_initialization_or_service_effects(
         assert_bounded_human_output(output, width)
         assert "matched-reader retirement admission" in plain
         assert "acknowledgement is not evidence" in plain
+        assert (output + captured.err).count("acknowledgement is not evidence") == 1
+        for alias in ("absent", "corrupt", "missing", "old", "partial"):
+            assert f"@{alias} [" in plain
         assert '{"' not in output and "{'" not in output
         assert "do-not-print" not in output
         assert files_beneath(fleet.root) == before

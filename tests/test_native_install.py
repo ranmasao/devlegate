@@ -324,9 +324,10 @@ def test_human_install_route_preserves_plan_and_restart_inventory(
     # invoke route; exercise the real parser and complete installer effects.
     assert host.invoke() == 0
     output = capsys.readouterr().out
-    assert "Native-install fleet preflight" in output
-    assert all(f"@{alias}" in output for alias in host.projects)
-    assert "Preflight admitted." in output
+    assert output.startswith("Restart inventory and diagnostics: ")
+    assert "Native-install fleet preflight" not in output
+    assert "Preflight admitted." not in output
+    assert not any(f"@{alias} details" in output for alias in host.projects)
     assert '"compatibility"' not in output and "{'" not in output
     records = journal(host)
     assert records[0]["projects"] == expected["projects"]
@@ -511,13 +512,15 @@ def test_native_cross_schema_opt_in_refuses_before_other_owner_stop(
         update, "authority_present",
         lambda target: target.alias == "old" and old_running,
     )
-    with pytest.raises(update.UpdateError, match="cannot prove offline eligibility"):
+    with pytest.raises(update.UpdateError, match="^fleet preflight refused$"):
         host.invoke(extra=["--leave-offline", "old"])
     assert host.events == []
     assert old_path.read_bytes() == before
     assert not absent_path.exists()
     output = capsys.readouterr().out
-    assert all(f"@{alias}" in output for alias in host.projects)
+    assert "@prepared" not in output
+    assert "@old" in output and "@absent" in output
+    assert "cannot prove offline eligibility" in " ".join(output.split())
     # Blocker prose may wrap; retain its complete diagnostic and attribution.
     assert (
         "@absent [uninitialized retirement admission]: "

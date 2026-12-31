@@ -10,8 +10,11 @@ plain text, not tables. JSON and YAML go through render_machine and their data
 and IPC schemas are independent of table layout.
 
 Native-install renders its existing fleet evidence at the display boundary:
-comparative registration rows and attributed full-path, reader, phase, manager
-and action details. Below 80 columns, labeled registration rows replace the
+ordinary successful preflight is silent; ordinary blocked preflight shows only
+attributed blockers and actionable context for affected registrations. Explicit
+`--plan` adds comparative registration rows, with full-path, reader, phase,
+manager and action details only for blocked registrations.
+Below 80 columns, labeled registration rows replace the
 four-column summary. Redirected output uses the terminal-size environment or a
 100-column fallback, so wrapping does not depend on a TTY. Details and blockers
 use labeled standalone lines with wrapped prose, not padded grids. Exact paths,
