@@ -23,7 +23,7 @@
 Audit/report only, not implementation. Do not change tracked product files, runtime, control workflow (except ordinary execution report), add migration paths, introduce a native Git reader or add a cache/pool to make the same unnecessary work cheaper. No real provider requests from audit harnesses; use existing inert fixtures. If permanent report support is needed, prefer the existing report artifact, not new product infrastructure. Exact safety and product behavior remain unchanged pending curator review.
 
 ## Historical specification and additional correctness requirements
-The earlier sections below remain evidence/context and required correctness crosswalk where compatible. The 2026-12-31 scope above takes priority over old scheduling and latency-focused wording. This ticket is now scheduled in todo for the current architectural-debt iteration.
+The earlier sections below remain evidence/context and required correctness crosswalk where compatible. The 2026-12-31 scope above takes priority over old scheduling and latency-focused wording. This ticket is temporarily held in backlog pending the independently commissioned O00 audit; do not dispatch a duplicate audit while that external work is in flight. Review its evidence and schedule only residual work, if needed.
 
 ## Current scope — 2026-12-27 (A00–A11 reconciliation)
 
