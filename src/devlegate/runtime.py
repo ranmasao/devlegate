@@ -5850,6 +5850,7 @@ class ServiceEngine:
                     rendered.text,
                     execution_id=execution_id,
                     launch_id=launch_id,
+                    generation=str(binding.intent["generation"]),
                     stop_request=reset_stop,
                     owner_poll=poll_worker_activity,
                     revisions=revisions,

@@ -45,6 +45,11 @@ from devlegate.worker_egress import (
     WorkerEgressParser,
     WorkerRunResult,
 )
+from devlegate.worker_telemetry import (
+    AttemptTelemetry,
+    TelemetryCapacityError,
+    TelemetryStore,
+)
 
 
 class WorkerSupervisionError(Exception):
@@ -301,6 +306,7 @@ def _run_opencode(
     stall_poll: StallPoll | None = None,
     activity: WorkerActivity | None = None,
     configured_model: str | None = None,
+    telemetry=None,
 ) -> OpenCodeRunResult:
     """Run OpenCode headlessly and render its worker output as inert text."""
     try:
@@ -403,6 +409,12 @@ def _run_opencode(
                 transport_error = str(error)
                 _log(f"OpenCode protocol error: {transport_error}")
                 continue
+            if telemetry is not None:
+                try:
+                    telemetry.observe(event.identity.session_id, event.telemetry)
+                except Exception:
+                    # Observation is never transport or semantic authority.
+                    telemetry.drop()
             for text in event.display:
                 write_stdout(text)
 
@@ -850,6 +862,7 @@ class WorkerSupervisor:
         *,
         execution_id: str,
         launch_id: str | None = None,
+        generation: str | None = None,
         stop_request: object | None = None,
         identity_handler: Callable[[WorkerProcessIdentity], None] | None = None,
         interruption_handler: Callable[[str], None] | None = None,
@@ -897,6 +910,7 @@ class WorkerSupervisor:
                 evidence=evidence, owner_poll=owner_poll, revisions=revisions,
                 blackboard=blackboard, activity=activity, stall_poll=stall_poll,
                 execution_path=execution_path, prepared=prepared, parser=parser,
+                generation=generation,
             )
 
     def _run_prepared(
@@ -919,6 +933,7 @@ class WorkerSupervisor:
         execution_path: Path,
         prepared: PreparedLaunch,
         parser: WorkerEgressParser,
+        generation: str | None,
     ) -> WorkerRunResult:
         """Supervise a prepared launch within the adapter's resource lifetime."""
         with self._lock:
@@ -930,6 +945,7 @@ class WorkerSupervisor:
         execution_log = None
         worker_started = False
         output_abandoned = False
+        telemetry = None
 
         def mark_worker_started() -> None:
             nonlocal worker_started
@@ -963,7 +979,36 @@ class WorkerSupervisor:
             if blackboard is not None:
                 blackboard.channel.poll()
 
+        def observe_result(result):
+            if telemetry is not None:
+                try:
+                    telemetry.finish(result)
+                except Exception:
+                    service_log(
+                        "worker telemetry unavailable: terminal observation lost"
+                    )
+            return result
+
         try:
+            if self.state_dir is not None and self.state_key is not None:
+                try:
+                    telemetry_path = self.state_dir / "telemetry" / "workers.sqlite3"
+                    telemetry = AttemptTelemetry(
+                        TelemetryStore(telemetry_path),
+                        project=self.state_key, ticket=workspace.ticket_id,
+                        execution=execution_id, launch=launch_id or execution_id,
+                        generation=generation, model=self.adapter.opencode_model,
+                    )
+                except Exception as exc:
+                    reason = ("collector-capacity"
+                              if isinstance(exc, TelemetryCapacityError)
+                              else "collector-unavailable")
+                    service_log(
+                        "worker telemetry unavailable: launch observation lost "
+                        f"reason={reason} project={self.state_key} "
+                        f"ticket={workspace.ticket_id} execution={execution_id} "
+                        f"launch={launch_id or execution_id} generation={generation}"
+                    )
             if self.state_dir is not None and self.state_key is not None:
                 execution_log = open_execution_log(
                     self.state_dir, self.state_key, execution_id
@@ -997,6 +1042,7 @@ class WorkerSupervisor:
                 ) else None),
                 activity=activity,
                 stall_poll=stall_poll,
+                telemetry=telemetry,
             )
             claim, egress_error = (
                 (None, "worker output incomplete")
@@ -1019,6 +1065,7 @@ class WorkerSupervisor:
                 opencode_result.boundary_stamp,
                 opencode_result.observation,
             )
+            observe_result(result)
             if execution_log and worker_started and result.worker_group_retired:
                 service_log(
                     "execution finished: "
@@ -1032,14 +1079,16 @@ class WorkerSupervisor:
                 service_log(
                     f"execution supervision failed: execution={execution_id}; {detail}"
                 )
-            return WorkerRunResult(
+            return observe_result(WorkerRunResult(
                 -1, str(error), None, None,
                 # create() can fail on a populated or foreign allocation. A
                 # local callback not having run does not establish retirement.
                 worker_group_retired=False,
                 process_started=worker_started,
-            )
+            ))
         finally:
+            if telemetry is not None:
+                telemetry.closed.set()
             if execution_log is not None and not output_abandoned:
                 try:
                     execution_log.close()

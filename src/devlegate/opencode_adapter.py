@@ -19,6 +19,7 @@ from devlegate.change_channel import RevisionChannel
 from devlegate.evidence_channel import EvidenceSocket
 from devlegate.provider_observation import normalize_provider
 from devlegate.worker_egress import EventIdentity, HarnessError, HarnessObservation
+from devlegate.worker_telemetry import StepFact, ToolFact
 
 
 class OpenCodeProtocolError(ValueError):
@@ -30,6 +31,7 @@ class DecodedEvent:
     identity: EventIdentity
     display: tuple[str, ...] = ()
     error: HarnessError | None = None
+    telemetry: StepFact | ToolFact | None = None
 
 
 def _identifier(value: object) -> str | None:
@@ -73,6 +75,11 @@ class OpenCodeDecoder:
     def __init__(self, configured_model: str | None = None) -> None:
         self.configured_model = configured_model
         self.observation = HarnessObservation()
+        # One ordered context, independent of telemetry enqueue/write success.
+        # Missing or conflicting message identity never implies a match.
+        self._step: tuple[str | None, str | None] = (None, None)
+        self._step_finish: str | None = None
+        self._step_finished = False
 
     def decode(
         self, raw: bytes, *, semantic_handler: Callable[[object], None] | None = None,
@@ -118,6 +125,37 @@ class OpenCodeDecoder:
                                  _integer(event.get("timestamp")))
         display: tuple[str, ...] = ()
         error = None
+        telemetry = None
+        if kind in {"step_start", "step_finish"}:
+            if kind == "step_start":
+                self._step = (identity.message_id, identity.part_id)
+                self._step_finish = None
+                self._step_finished = False
+            matched_step = (
+                self._step[1] if identity.message_id is not None
+                and identity.message_id == self._step[0]
+                and (not self._step_finished
+                     or (identity.part_id is not None
+                         and self._step_finish == identity.part_id)) else None
+            )
+            if kind == "step_finish":
+                self._step = (identity.message_id, matched_step or identity.part_id)
+                self._step_finish = identity.part_id
+                self._step_finished = True
+            tokens = part.get("tokens")
+            tokens = tokens if isinstance(tokens, dict) else {}
+            cache = tokens.get("cache")
+            cache = cache if isinstance(cache, dict) else {}
+            cost = part.get("cost")
+            telemetry = StepFact(
+                kind, identity.part_id, identity.message_id, identity.timestamp_ms,
+                _integer(tokens.get("input")), _integer(tokens.get("output")),
+                _integer(tokens.get("reasoning")), _integer(cache.get("read")),
+                _integer(cache.get("write")),
+                (float(cost) if type(cost) in (int, float)
+                 and 0 <= cost <= 1e15 else None),
+                self._step[1],
+            )
         if kind in {"text", "reasoning"}:
             if not isinstance(part.get("text"), str):
                 raise OpenCodeProtocolError("text event has no text part")
@@ -131,6 +169,16 @@ class OpenCodeDecoder:
                     }):
                 raise OpenCodeProtocolError("invalid tool event on stdout")
             tool = part["tool"]
+            timing = state.get("time")
+            timing = timing if isinstance(timing, dict) else {}
+            telemetry = ToolFact(
+                ("call:" + identity.call_id if identity.call_id else
+                 "part:" + identity.part_id if identity.part_id else None),
+                _identifier(tool), state["status"],
+                _integer(timing.get("start")), _integer(timing.get("end")),
+                (self._step[1] if identity.message_id is not None
+                 and identity.message_id == self._step[0] else None),
+            )
             display = (f"OpenCode tool: {tool}\n",)
             if tool != "devlegate_blackboard":
                 if (state["status"] == "completed"
@@ -181,7 +229,7 @@ class OpenCodeDecoder:
         self.observation = HarnessObservation(
             session or previous.session_id, identity, last_error,
         )
-        return DecodedEvent(identity, display, error)
+        return DecodedEvent(identity, display, error, telemetry)
 
     def finish(self, returncode: int, transport_ok: bool) -> HarnessObservation:
         observation = self.observation

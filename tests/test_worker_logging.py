@@ -144,7 +144,9 @@ def test_execution_log_handoff_markers_follow_sink_and_worker_order(
         events.append(("open", str(log_path)))
         return FakeLog()
     def log(message):
-        events.append(("service", message))
+        # Advisory telemetry diagnostics are independent of log handoff order.
+        if message.startswith("execution "):
+            events.append(("service", message))
     def run_opencode(*_args, **kwargs):
         events.append(("popen", "worker"))
         kwargs["worker_started_handler"]()
@@ -173,7 +175,7 @@ def test_execution_log_open_failure_has_no_handoff_or_worker_launch(
     def open_log(*_args):
         raise OSError("cannot open")
     monkeypatch.setattr(worker_supervisor, "open_execution_log", open_log)
-    monkeypatch.setattr(worker_supervisor, "service_log", events.append)
+    monkeypatch.setattr(worker_supervisor, "service_log", lambda message: events.append(message) if message.startswith("execution ") else None)
     monkeypatch.setattr(worker_supervisor, "_run_opencode", lambda *_args, **_kwargs: pytest.fail("worker launched after log failure"))
     supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "provider/model", ""), state_dir=tmp_path / "state", state_key="key")
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
@@ -198,7 +200,7 @@ def test_popen_failure_has_start_but_no_completion_marker(monkeypatch, tmp_path)
         events.append(("popen", "worker"))
         raise OSError("cannot launch")
     monkeypatch.setattr(worker_supervisor, "open_execution_log", open_log)
-    monkeypatch.setattr(worker_supervisor, "service_log", lambda message: events.append(("service", message)))
+    monkeypatch.setattr(worker_supervisor, "service_log", lambda message: events.append(("service", message)) if message.startswith("execution ") else None)
     monkeypatch.setattr(worker_supervisor.subprocess, "Popen", fail_to_launch)
     supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "provider/model", ""), state_dir=tmp_path / "state", state_key="key")
     workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
@@ -227,7 +229,8 @@ def test_successful_popen_precedes_completion_marker_and_log_close(
         events.append(("popen", "worker"))
         return original_popen(*_args, **_kwargs)
     def log(message):
-        events.append(("service", message))
+        if message.startswith("execution "):
+            events.append(("service", message))
     monkeypatch.setattr(worker_supervisor, "open_execution_log", open_log)
     monkeypatch.setattr(worker_supervisor, "service_log", log)
     monkeypatch.setattr(worker_supervisor.subprocess, "Popen", popen)

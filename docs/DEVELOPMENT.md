@@ -105,6 +105,9 @@ hosted acceptance gate on the exact published checkpoint.
 
 ### Optional source navigation
 
+The independent [local worker telemetry store](worker-telemetry.md) documents
+collection semantics, loss, retention and bounded read-only methods.
+
 For bounded outlines, symbol search and exact source spans, see the
 [source-query experiment](source-query-experiment.md). It is an opt-in source-tree
 CLI with explicit partial/unsupported results; ordinary read/grep/glob remain

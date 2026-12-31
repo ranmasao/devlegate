@@ -21,6 +21,8 @@ process, transport, or recovery boundary is part of the claim.
 - Worker egress and claim validation: `test_worker_egress.py`
 - Worker process groups, stdin delivery, and interruption: `test_worker_process.py`
 - Worker execution-log ownership and handoff: `test_worker_logging.py`
+- Advisory worker telemetry, decoded JSONL and independent SQLite retention:
+  `test_worker_telemetry.py`
 - Remaining worker boundary and inline configuration: `test_worker_protocol.py`
 - Native capability-lane selection and strict outcome accounting:
   `test_native_capability.py` (tooling proof, not successful kernel delegation)
