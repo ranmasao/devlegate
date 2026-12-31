@@ -25,11 +25,11 @@ file producer and the shared resource JSON helpers; pin ownership is relational.
 | --- | --- |
 | `worker_attempt`: admission | Execution FK (therefore immutable cycle), resource generation FK, positive per-execution attempt ordinal, unique 32-hex `launch_id`, immutable technical START, admission owner revision, expected containment ID, launch-root device/inode/path and boot. An immediate owner-CAS transaction commits before external allocation/spawn. The open cycle's exact latest execution, current custody and linked settled installation are required. |
 | `admitted` → `identified` | Exact execution/boot/containment match; captured PID = PGID = SID and process birth become immutable. The owner's commit precedes its identity acknowledgement. |
-| `admitted` → `closed` | Supervisor admission closed before allocation/process. Only this state and a proved rejected launch permit a subsequent attempt in the same execution. |
+| `admitted` → `closed` | Supervisor admission closed before allocation/process. This state and a proved rejected launch retain same-execution admission eligibility. The schema-24 transient interruption exception below also permits a new launch after a positively retired started worker. |
 | `admitted` → `launch-failed` | A definitively rejected `Popen`, with the exact allocated boundary independently proved empty and destroyed. Missing callbacks, allocation errors or unknown spawn acknowledgements do not establish this outcome. |
 | `admitted` → `fast-exit` | A process started but exited before captured identity; a known return code and independently proved containment retirement are required. This is a started lifetime, not retry permission. |
 | `identified` → `retired` | Exact independently observed leader and containment retirement; preserve identity and any known return code. Recovery/RESET can leave return code unknown. A SQL row never proves present OS liveness or absence. |
-| Known return while retirement is pending | A trusted supervisor's observed return code and exact boundary device/inode are appended once to the same admitted/identified attempt. `record_worker_return` commits them with the existing pending execution report under the current owner revision in one transaction. This is not a settled state or retry permission. The report retains semantic/transport results independently of boundary cleanup. No additional report journal or JSON column is introduced. |
+| Known return, including normal retirement | A trusted supervisor's observed return code and exact boundary device/inode are appended once to the same admitted/identified attempt. `record_worker_return` commits them with the existing pending execution report and any eligible interruption under the current owner revision in the first return transaction, before recording retirement. This is not a settled state or launch permission. The report retains semantic/transport results independently of boundary cleanup. No additional report journal or JSON column is introduced. |
 | `worker_attempt_stall` | Exact execution/attempt FK, decision owner revision, finite nonnegative idle interval and containment device/inode. Process, root and launch facts are referenced, not serialized again. This one native transaction is the watchdog decision; there is no second aggregate decision write. |
 
 Admissions/updates reject stale owner revisions, foreign identities, conflicting
@@ -71,6 +71,88 @@ only that empty boundary
 without signalling. It then uses ordinary checkpoint/publication recovery. Lost
 return acknowledgements observe the atomic native/report commit; a rolled-back
 commit retains neither a guessed report nor a new same-execution launch grant.
+
+### Schema 24: exact-session transient continuation
+
+Fresh schema 24 adds one immutable child, `worker_attempt_interruption`, keyed by
+the exact `(execution_id, attempt)` FK. Its scalar values are the actually observed
+session ID (not unique across attempts or executions), kind (`transient` or the
+reserved `allowance-exhausted`), finite observed Unix wall time, nullable normalized
+reset wall time, and exact decision owner revision. Allowance/reset columns reserve
+the TASK-245 contract; this implementation writes only transient observations with
+null reset. There is one schema increment, no migration, legacy reader, synthetic
+history, automatic repair, session registry or raw conversation storage. Preserve
+real state and WIP; conversion is a separately authorized quiescent operator task.
+
+`ServiceEngine._eligible_worker_interruption` is the production decision producer.
+It requires a started returned process, complete valid transport, a normalized
+terminal transient CLI provider error attributed to its observed session, unchanged
+START/current generation/custody and no lifecycle, stall or RESET cancellation.
+`WorkerEgressParser.report_invoked` supplies typed negative report evidence: any
+reserved invocation, including invalid, duplicate, incomplete or blocked claims,
+prevents continuation. Reports are never promoted after a provider failure.
+`SQLiteRuntimeStore.record_worker_return` is the only production interruption
+writer. It commits the fact with the first observed native return and pending
+report, on both ordinary and retirement-unproven paths. UPDATE, DELETE and duplicate
+insertion refuse. Permission requires exact current cycle/custody and owner revision.
+Independent workspace/START observation refusal omits the optional interruption,
+without suppressing known native return/retirement. Ordinary post-worker integrity
+failure preserves WIP and refuses checkpointing; contradictory native settlement
+authority still fails closed. RESET/force cancellation racing retirement retains
+an already committed fact without turning it into launch or checkpoint authority.
+
+After positive retirement `_read` and `_recover_no_start` project the same held
+`agent_pending` execution. Before that, known-return recovery holds without another
+launch or checkpoint and independently proves exact leader/boundary retirement.
+Before the first return commit ordinary process-loss recovery still applies.
+The native admission trigger allows only closed/rejected predecessors or settled
+started predecessors with exact transient facts and matching START/generation.
+The fact does not replace owner eligibility, the launch grant, installation,
+workspace, workflow, drain or containment checks. Every launch has a new attempt,
+launch key and containment, with one final report/checkpoint for the execution.
+
+The existing TASK-274 eligibility function derives the latest session, finite
+automatic allowance and due time from native history. The three automatic started
+continuations wait 5/15/45 seconds from the corresponding immutable observations.
+Closed/rejected launches do not consume started allowance. Exhaustion retains WIP
+and requires explicit retry; the existing receipt grants one launch and its launch
+key is consumed by native admission, without replenishing automatic allowance.
+The service's interruptible wait uses the freshly published owner observation to
+shorten its interval only to a future deadline, with its existing floor. An expired
+deadline behind independent workflow refusal uses ordinary wait/wake semantics;
+idle timing does not query SQLite continuation authority.
+Held continuation retains the singleton execution, admitted base and dirty checkout;
+started-attempt classification prevents unlaunched REWORK/transfer supersession.
+Final product drift retains the ordinary running-worker checkpoint policy. Forced
+stop holds for explicit retry; forced restart retains the hold/due observation.
+RESET uses the settled-worker disposition and invalidates the old subject.
+
+`OpenCodeAdapter.prepare(session_id=...)` stages current scoped tools/config for
+each launch and passes only explicit `--session`. The decoder keeps expected and
+observed session identities separate and refuses a mismatch at the first event.
+Continued configuration pins `compaction.prune=false`, retaining ordinary automatic
+compaction. Missing sessions use ordinary failed-attempt/checkpoint handling; no
+fresh/fork/fallback conversation is inferred. This preparation seam supplies no
+cross-execution continuation authority; TASK-300 must establish its own completed
+predecessor attribution before opting in. Advisory telemetry remains per launch.
+
+Machine and human status expose derived continuation state, reason and due time
+beside independent workflow/owner blockers. Read-only IPC stays available. A ticket
+amendment or abandonment refusal does not discard WIP or free the bound slot.
+
+The focused continuation proof is maintained in the existing
+`test_worker_attempt_store.py` budget/transaction witness and
+`test_no_start_retry.py` owner/reopen witness. The latter runs inert JSONL workers
+in real delegated containment, including first-return/admission cuts, held lifecycle
+and RESET, workflow blockers, the bounded interruptible wait, and failed-checkpoint
+exits for missing or mismatched sessions. The existing advanced REWORK admission
+witness in `test_rework_handoff.py` also covers held same-base/transfer product drift.
+Run the installed CLI seam independently with
+`DEVLEGATE_LIVE_OPENCODE=1 ./dev test -q
+'tests/test_diagnostics_plugin.py::test_live_opencode_loads_hook[continuation]'`.
+Its provider is a loopback HTTP fixture; it proves explicit same-session launch,
+fresh report tools, disjoint old/new event IDs and missing-session refusal without
+external provider requests. These boundaries do not substitute for each other.
 
 ### Independent process and disposition boundary
 

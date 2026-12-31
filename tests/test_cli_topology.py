@@ -2148,7 +2148,9 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
         if service.process is not None and service.process.poll() is None:
             service.stop()
 
-def test_real_service_post_worker_loss_requires_resume(git_fixture, monkeypatch):
+def test_real_service_durable_worker_return_recovers_without_resume(
+    git_fixture, monkeypatch,
+):
     monkeypatch.chdir(git_fixture["working"])
     service, config, engine, attempts = _recovery_execution_service(
         git_fixture, monkeypatch, "post-worker"
@@ -2157,6 +2159,7 @@ def test_real_service_post_worker_loss_requires_resume(git_fixture, monkeypatch)
         _wait_process_death(service)
         crashed = _disk_state(config)
         old_id = crashed["execution_id"]
+        assert crashed["pending_execution_report"]["execution_id"] == old_id
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         service.restart()
 
@@ -2168,10 +2171,10 @@ def test_real_service_post_worker_loss_requires_resume(git_fixture, monkeypatch)
             )
 
         service.wait_for(resumed)
-        assert attempts.read_text().splitlines() == ["attempt", "attempt"]
+        assert attempts.read_text().splitlines() == ["attempt"]
         reports = list((engine.control_worktree / "executions/T-1").glob("*.json"))
         assert len(reports) == 1
-        assert json.loads(reports[0].read_text())["execution_id"] != old_id
+        assert json.loads(reports[0].read_text())["execution_id"] == old_id
     finally:
         service.stop()
 

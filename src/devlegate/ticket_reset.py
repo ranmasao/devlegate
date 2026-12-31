@@ -363,6 +363,9 @@ def admit(owner, ticket_id):
         == owner._state.get("execution_id")
         and owner._state.get("phase") == "agent_pending"
         and owner._state.get("worker_identity") is None
+        and not owner._runtime_store.worker_started(
+            str(owner._state.get("execution_id")),
+        )
     )
     if settled_human_install:
         installed = owner._execution_generation_binding()
@@ -372,7 +375,12 @@ def admit(owner, ticket_id):
             raise ValueError(
                 "reset installed resolution checkpoint changed"
             )
-    elif reconciliation is not None:
+    elif reconciliation is not None and not (
+        owner._bound_ticket_id() == ticket_id
+        and reconciliation.get("resumed_execution_id")
+        == owner._state.get("execution_id")
+        and owner._runtime_store.worker_started(str(owner._state.get("execution_id")))
+    ):
         active_binding = transfer.get("active_installation")
         if not (
             reconciliation.get("status") == "pending"
@@ -457,7 +465,10 @@ def admit(owner, ticket_id):
     if (isinstance(rework, dict) and binding is not None
             and binding.get("transfer_origin") is not None
             and owner._state["phase"] == "agent_pending"
-            and owner._state.get("worker_identity") is None):
+            and owner._state.get("worker_identity") is None
+            and not owner._runtime_store.worker_started(
+                str(owner._state.get("execution_id")),
+            )):
         from devlegate.transfer_transaction import ReworkTransfer
 
         transaction = ReworkTransfer(

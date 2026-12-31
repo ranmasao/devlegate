@@ -86,6 +86,7 @@ class WorkerRunResult:
     return_observed: bool = False
     boundary_stamp: tuple[int, int] | None = None
     observation: HarnessObservation = HarnessObservation()
+    report_invoked: bool = False
 
     @property
     def transport_ok(self) -> bool:
@@ -134,6 +135,7 @@ class WorkerEgressParser:
     def __init__(self) -> None:
         self.claim: WorkerClaim | None = None
         self.error: str | None = None
+        self.report_invoked = False
 
     def consume(self, event: object) -> None:
         if self.error is not None:
@@ -143,6 +145,7 @@ class WorkerEgressParser:
         part = event.get("part")
         if not isinstance(part, dict) or part.get("tool") != "devlegate_report":
             return
+        self.report_invoked = True
         if part.get("type") != "tool":
             self.error = "devlegate_report event has invalid tool type"
             return

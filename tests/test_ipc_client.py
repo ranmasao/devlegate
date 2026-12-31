@@ -302,7 +302,9 @@ def test_standalone_status_serializes_complete_view():
         "failed_executions",
         "reconciliation",
         "workspace_cleanup",
+        "continuation",
     }
+    assert payload["continuation"] is None
     assert payload["execution"] == {
         "phase": "agent_running",
         "stage": "worker-running",

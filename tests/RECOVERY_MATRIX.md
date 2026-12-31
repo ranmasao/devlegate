@@ -13,7 +13,8 @@ repositories, and worktrees.
 | worker-launch | agent_running, no worker identity | Keep service alive and blocked | No | No | Ownership cannot be proven absent |
 | worker-running, matching live | Exact worker identity is live | Keep service alive and blocked | No | No | Never signal or duplicate the live worker |
 | worker-running, absent | Exact identity is absent | Normalize process loss and use RESUME policy | No | One RESUME | Product/control generation must still match |
-| post-worker | Worker retired; result not durable | Normalize as lost outcome, then explicit/automatic RESUME | No | One RESUME | Never fabricate a worker report |
+| first durable worker return | Exact native return/boundary and pending result; optional immutable terminal interruption | Prove exact retirement before normalizing the result or held continuation | Yes | Only an eligible exact-session continuation | Before this transaction, existing process-loss rules apply; interruption observation alone never authorizes launch |
+| post-worker | Worker retired; first-return result durable | Reprove integrity and continue checkpointing the same result | Yes | No | Never fabricate a report or grant continuation without exact START/custody; integrity failure preserves WIP |
 | checkpointing | Worker result, independent generation/retirement and relational formation | Form the retired worker's aggregate on A before admission, or replay an exact completed formation | Yes | No | Incomplete admission, including a durable native return without settlement, holds without rerunning hooks; exact explicit disposition remains separately authorized |
 | post-checkpoint | Report and exact H durable | Re-observe product and continue publication | Yes | No | Product movement triggers reconciliation |
 | publishing before push | H and expected remote R durable | Atomically push H and its exclusive acknowledgement | Yes | No | Unexpected remote history blocks |

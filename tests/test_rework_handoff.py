@@ -64,6 +64,21 @@ def publish_rework(owner, report):
 
 @pytest.fixture
 def multi_commit_rework(tmp_path, monkeypatch, request):
+    native_continuation = (
+        request.node.originalname
+        == "test_closed_admission_keeps_advanced_installation_and_exact_real_retry"
+        and request.node.callspec.params["mode"] != "closed"
+    )
+    if native_continuation:
+        from devlegate.execution_containment import (
+            LinuxCgroupContainmentProvider,
+            probe_containment,
+        )
+        from devlegate.worker_supervisor import WorkerSupervisor
+
+        capability = probe_containment()
+        if not capability.usable:
+            pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
     repo, config, _ = control_fixture(tmp_path)
     if getattr(request, "param", None) == "canonical":
         git(repo, "remote", "rename", "origin", "canonical")
@@ -84,10 +99,30 @@ def multi_commit_rework(tmp_path, monkeypatch, request):
     assert invoke(repo, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(repo)
     owner = Devlegate(config)
+    if native_continuation:
+        owner._workers.containment_provider = LinuxCgroupContainmentProvider()
+        worker = tmp_path / "predecessor-reporting-worker"
+        worker.write_text(
+            f"#!{sys.executable}\n"
+            "import json,sys\n"
+            "assert sys.stdin.read()\n"
+            "print(json.dumps({'type':'tool_use','part':{'type':'tool',"
+            "'tool':'devlegate_report','state':{'status':'completed','input':{"
+            "'outcome':'completed','summary':'predecessor','remaining':[],"
+            "'questions':[]}}}}), flush=True)\n"
+        )
+        worker.chmod(0o700)
+        owner._workers.adapter = dataclasses.replace(
+            owner._workers.adapter, opencode_bin=str(worker),
+        )
 
     for name in ("first.txt", "second.txt"):
         def work(workspace, _prompt, *, filename=name, **_kwargs):
             (workspace.path / filename).write_text(filename + "\n")
+            if native_continuation:
+                return WorkerSupervisor.run(
+                    owner._workers, workspace, _prompt, **_kwargs,
+                )
             return WorkerRunResult(
                 0, None, WorkerClaim("completed", "done", (), (), "Worker detail.\n"),
                 None,
@@ -1152,20 +1187,27 @@ def test_reviewed_route_effect_measurement(
         })
 
 
+@pytest.mark.parametrize("mode", [
+    "closed", "interrupted", "interrupted-transfer-drift", "interrupted-handoff-drift",
+])
 def test_closed_admission_keeps_advanced_installation_and_exact_real_retry(
-    multi_commit_rework, monkeypatch, tmp_path,
+    multi_commit_rework, monkeypatch, tmp_path, mode,
 ):
     from devlegate.worker_attempt import WorkerAttemptState
     from devlegate.worker_supervisor import WorkerSupervisor
 
     owner, config, prior = multi_commit_rework
-    target = advance_product(owner.repo)
+    if mode != "closed":
+        from devlegate.execution_containment import LinuxCgroupContainmentProvider
+    handoff = mode == "interrupted-handoff-drift"
+    target = prior.code_base_head if handoff else advance_product(owner.repo)
     original_admit = ResourceBinding.prepare_worker_admission
     starts = []
 
     def admission(binding, start, launch_id, launch):
-        assert binding.is_unlaunched_transfer()
-        binding.require_unlaunched_install()
+        if not handoff:
+            assert binding.is_unlaunched_transfer()
+            binding.require_unlaunched_install()
         starts.append(start)
         return original_admit(binding, start, launch_id, launch)
 
@@ -1173,17 +1215,43 @@ def test_closed_admission_keeps_advanced_installation_and_exact_real_retry(
         owner._workers.begin_drain()
         return WorkerSupervisor.run(owner._workers, *args, **kwargs)
 
+    if mode != "closed":
+        interrupted = tmp_path / "interrupted-worker"
+        interrupted.write_text(
+            f"#!{sys.executable}\n"
+            "import json,pathlib,sys\n"
+            "assert sys.stdin.read()\n"
+            "pathlib.Path('provider-wip').write_bytes(b'exact dirty rework\\x00')\n"
+            "print(json.dumps({'type':'error','sessionID':'ses_rework_exact',"
+            "'error':{'name':'APIError','data':{'statusCode':503,"
+            "'isRetryable':True}}}), flush=True)\n"
+            "sys.exit(1)\n",
+        )
+        interrupted.chmod(0o700)
+        owner._workers.adapter = dataclasses.replace(
+            owner._workers.adapter, opencode_bin=str(interrupted),
+            opencode_model="openai/inert",
+        )
+
     with monkeypatch.context() as patch:
         patch.setattr(ResourceBinding, "prepare_worker_admission", admission)
-        patch.setattr(owner._workers, "run", closed)
-        assert run_test_iteration(owner) == 0
+        patch.setattr(owner._workers, "run", closed if mode == "closed" else
+                      WorkerSupervisor.run.__get__(owner._workers))
+        if mode == "closed":
+            assert run_test_iteration(owner) == 0
+        else:
+            with pytest.raises(DevlegateError, match="transient provider"):
+                run_test_iteration(owner)
     binding = owner._execution_generation_binding()
     first = binding.worker_attempt()
-    assert first.state == WorkerAttemptState.CLOSED
+    assert first.state in ({WorkerAttemptState.CLOSED} if mode == "closed" else {
+        WorkerAttemptState.RETIRED, WorkerAttemptState.FAST_EXIT,
+    })
     assert first.start == starts[0] != target
     assert not binding.is_unlaunched_transfer()
-    with pytest.raises(ExecutionWorkspaceError, match="launch absence is unproved"):
-        binding.require_unlaunched_install()
+    if not handoff:
+        with pytest.raises(ExecutionWorkspaceError, match="launch absence is unproved"):
+            binding.require_unlaunched_install()
     assert owner._runtime_store.formation(first.execution_id) is None
     worker = tmp_path / "advanced-reporting-worker"
     launches = tmp_path / "advanced-launches"
@@ -1191,30 +1259,53 @@ def test_closed_admission_keeps_advanced_installation_and_exact_real_retry(
         f"#!{sys.executable}\n"
         "import json,pathlib,sys,time\n"
         "assert sys.stdin.read()\n"
-        f"with pathlib.Path({str(launches)!r}).open('a') as log:\n"
+        + ("assert sys.argv[sys.argv.index('--session') + 1] == 'ses_rework_exact'\n"
+           "data = pathlib.Path('provider-wip').read_bytes()\n"
+           "assert data == b'exact dirty rework\\x00'\n"
+           if mode != "closed" else "")
+        + f"with pathlib.Path({str(launches)!r}).open('a') as log:\n"
         "    log.write('launch\\n')\n"
         "pathlib.Path('third.txt').write_text('real advanced retry\\n')\n"
         "time.sleep(.1)\n"
-        "print(json.dumps({'type':'tool_use','part':{'type':'tool',"
+        "print(json.dumps({'type':'tool_use',"
+        + ("'sessionID':'ses_rework_exact'," if mode != "closed" else "")
+        + "'part':{'type':'tool',"
         "'tool':'devlegate_report','state':{'status':'completed','input':{"
         "'outcome':'completed','summary':'advanced retry','remaining':[],"
         "'questions':[]}}}}))\n",
     )
     worker.chmod(0o700)
     restarted = Devlegate(config)
+    if mode != "closed":
+        restarted._workers.containment_provider = LinuxCgroupContainmentProvider()
     restarted._workers.adapter = dataclasses.replace(
         restarted._workers.adapter, opencode_bin=str(worker),
     )
-    assert run_test_iteration(restarted) == 0
+    if "drift" in mode:
+        (owner.repo / "later-product.txt").write_text("movement while WIP is held\n")
+        git(owner.repo, "add", "later-product.txt")
+        git(owner.repo, "commit", "-m", "advance held product")
+        git(owner.repo, "push", "origin", "HEAD:main")
+    fact = owner._runtime_store.worker_interruption(first.execution_id, first.attempt)
+    with monkeypatch.context() as patch:
+        if fact is not None:
+            patch.setattr("devlegate.worker_attempt.time.time",
+                          lambda: fact.observed_at + 6)
+        assert run_test_iteration(restarted) == (1 if "drift" in mode else 0)
     final = restarted._execution_generation_binding().worker_attempt()
     assert final.execution_id == first.execution_id
     assert final.attempt == 2 and final.launch_id != first.launch_id
     assert final.start == first.start
     assert final.state == WorkerAttemptState.RETIRED
     assert launches.read_text() == "launch\n"
-    report = ExecutionReportStore(restarted.control_worktree).read(
-        "T-1", final.execution_id,
-    )
+    if "drift" in mode:
+        reconciliation = restarted._state["reconciliation"]
+        assert reconciliation["status"] == "pending"
+        report = ExecutionReport.from_dict(reconciliation["execution_report"])
+    else:
+        report = ExecutionReportStore(restarted.control_worktree).read(
+            "T-1", final.execution_id,
+        )
     assert report.resource_generation == prior.resource_generation
     assert report.code_base_head == target
     assert restarted._runtime_store.formation(final.execution_id).start == first.start

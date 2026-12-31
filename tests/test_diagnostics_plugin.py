@@ -13,6 +13,8 @@ from importlib.resources import files
 import pytest
 from _worker_support import report, run_jsonl_worker
 
+from devlegate.opencode_adapter import OpenCodeAdapter
+from devlegate.worker_egress import WorkerEgressParser
 from devlegate.worker_supervisor import _run_opencode
 
 PLUGIN = files("devlegate").joinpath("diagnostics_plugin.mjs")
@@ -218,7 +220,7 @@ def test_edit_patch_budget_and_essential_refusal():
             "(local HTTP fixture)"),
 )
 @pytest.mark.parametrize("mode", [
-    "success", "retry", "terminal", "large_patch", "connectivity",
+    "success", "retry", "terminal", "large_patch", "connectivity", "continuation",
 ])
 def test_live_opencode_loads_hook(tmp_path, mode):
     model = "gpt-fixture" if mode == "large_patch" else "test"
@@ -235,6 +237,7 @@ def test_live_opencode_loads_hook(tmp_path, mode):
         calls = 0
         requests = []
         failures = 0
+        resumed = False
 
         def log_message(self, *args):
             pass
@@ -242,6 +245,17 @@ def test_live_opencode_loads_hook(tmp_path, mode):
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             Handler.requests.append(request)
+            if (request.get("tools") and mode == "continuation"
+                    and Handler.calls and not Handler.resumed):
+                Handler.failures += 1
+                body = b'{"error":{"message":"inert transient outage"}}'
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("retry-after-ms", "1")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if request.get("tools") and mode == "connectivity":
                 Handler.failures += 1
                 self.connection.shutdown(socket.SHUT_RDWR)
@@ -294,6 +308,15 @@ def test_live_opencode_loads_hook(tmp_path, mode):
                             for i in range(5)
                         ) + "*** End Patch"}),
                 }
+            if (mode == "continuation" and Handler.resumed
+                    and Handler.calls == 2 and request.get("tools")):
+                delta = {"tool_calls": [{
+                    "index": 0, "id": "call-current-report", "type": "function",
+                    "function": {"name": "devlegate_report", "arguments": json.dumps({
+                        "outcome": "completed", "summary": "inert exact session",
+                        "remaining": [], "questions": [],
+                    })},
+                }]}
             chunk = {
                 "id": "test",
                 "object": "chat.completion.chunk",
@@ -383,6 +406,64 @@ def test_live_opencode_loads_hook(tmp_path, mode):
         event_handler=events.append,
         show_worker_output=False,
     )
+    if mode == "continuation":
+        try:
+            assert result.process_returncode == 1 and result.transport_ok
+            assert result.observation.last_error.terminal is True
+            assert result.observation.last_error.status_code == 503
+            session = result.observation.session_id
+            assert session and (tmp_path / "hello.py").is_file()
+            Handler.resumed = True
+            current = []
+            parser = WorkerEgressParser()
+            adapter = OpenCodeAdapter("opencode", f"test/{model}", "")
+            with adapter.prepare(tmp_path, session_id=session) as prepared:
+                # The adapter stages fresh production tools and compaction policy;
+                # the fixture contributes only the isolated loopback provider.
+                continued_config = {**config, **json.loads(
+                    prepared.environment["OPENCODE_CONFIG_CONTENT"],
+                )}
+                continued = _run_opencode(
+                    prepared.command, "Finish with devlegate_report exactly once.",
+                    cwd=tmp_path, env={**prepared.environment,
+                        "OPENCODE_CONFIG_CONTENT": json.dumps(continued_config)},
+                    expected_session=session,
+                    event_handler=lambda event: (
+                        current.append(event), parser.consume(event),
+                    ),
+                    show_worker_output=False,
+                )
+            assert continued.process_returncode == 0 and continued.transport_ok
+            assert continued.observation.session_id == session
+            assert parser.finish()[1] is None
+            assert parser.claim.outcome == "completed"
+            assert parser.report_invoked
+            old_ids = {event.get("part", {}).get("id") for event in events} - {None}
+            new_ids = {event.get("part", {}).get("id") for event in current} - {None}
+            assert old_ids and new_ids and old_ids.isdisjoint(new_ids)
+            assert sum(event.get("part", {}).get("tool") == "devlegate_report"
+                       for event in current) == 1
+            assert all(event.get("sessionID") == session for event in current)
+            calls_before_missing = len(Handler.requests)
+            with adapter.prepare(
+                tmp_path, session_id="ses_missing_fixture_only",
+            ) as prepared:
+                missing = _run_opencode(
+                    prepared.command, "This exact missing session must refuse.",
+                    cwd=tmp_path, env={**prepared.environment,
+                        "OPENCODE_CONFIG_CONTENT": json.dumps({**config, **json.loads(
+                            prepared.environment["OPENCODE_CONFIG_CONTENT"],
+                        )})},
+                    expected_session="ses_missing_fixture_only",
+                    show_worker_output=False,
+                )
+            assert missing.process_returncode != 0
+            assert missing.observation.session_id is None
+            assert len(Handler.requests) == calls_before_missing
+            return
+        finally:
+            server.shutdown()
+            server.server_close()
     server.shutdown()
     server.server_close()
     if mode in {"terminal", "connectivity"}:

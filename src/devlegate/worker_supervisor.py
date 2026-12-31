@@ -306,6 +306,7 @@ def _run_opencode(
     stall_poll: StallPoll | None = None,
     activity: WorkerActivity | None = None,
     configured_model: str | None = None,
+    expected_session: str | None = None,
     telemetry=None,
 ) -> OpenCodeRunResult:
     """Run OpenCode headlessly and render its worker output as inert text."""
@@ -359,7 +360,7 @@ def _run_opencode(
     log_error: str | None = None
     read_errors: list[str] = []
     cancel_io = threading.Event()
-    decoder = OpenCodeDecoder(configured_model)
+    decoder = OpenCodeDecoder(configured_model, expected_session)
 
     def write(text: str, stream: str) -> None:
         nonlocal log_error
@@ -873,6 +874,7 @@ class WorkerSupervisor:
         blackboard: PreparedBlackboard | None = None,
         activity: WorkerActivity | None = None,
         stall_poll: StallPoll | None = None,
+        session_id: str | None = None,
     ) -> WorkerRunResult:
         """Run one validated worker and return typed process/egress results.
 
@@ -900,7 +902,7 @@ class WorkerSupervisor:
         parser = WorkerEgressParser()
         with self.adapter.prepare(
             execution_path, evidence=evidence, revisions=revisions,
-            blackboard=blackboard,
+            blackboard=blackboard, session_id=session_id,
         ) as prepared:
             return self._run_prepared(
                 workspace, prompt, execution_id=execution_id, launch_id=launch_id,
@@ -910,7 +912,7 @@ class WorkerSupervisor:
                 evidence=evidence, owner_poll=owner_poll, revisions=revisions,
                 blackboard=blackboard, activity=activity, stall_poll=stall_poll,
                 execution_path=execution_path, prepared=prepared, parser=parser,
-                generation=generation,
+                generation=generation, expected_session=session_id,
             )
 
     def _run_prepared(
@@ -934,6 +936,7 @@ class WorkerSupervisor:
         prepared: PreparedLaunch,
         parser: WorkerEgressParser,
         generation: str | None,
+        expected_session: str | None,
     ) -> WorkerRunResult:
         """Supervise a prepared launch within the adapter's resource lifetime."""
         with self._lock:
@@ -1025,6 +1028,7 @@ class WorkerSupervisor:
                 cwd=execution_path,
                 env=prepared.environment,
                 configured_model=self.adapter.opencode_model,
+                expected_session=expected_session,
                 event_handler=parser.consume,
                 stop_request=stop_request,
                 execution_id=execution_id,
@@ -1064,6 +1068,7 @@ class WorkerSupervisor:
                 opencode_result.return_observed,
                 opencode_result.boundary_stamp,
                 opencode_result.observation,
+                parser.report_invoked,
             )
             observe_result(result)
             if execution_log and worker_started and result.worker_group_retired:

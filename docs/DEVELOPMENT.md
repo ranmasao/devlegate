@@ -335,9 +335,14 @@ Schema 21 replaces the pin file family with
 [native preservation facts](native-pin-work.md). Schema 22 removes
 scratch intent/release files and duplicate release lineage, retaining only
 [scratch reservation and cleanup disposition](scratch-transfer-work.md) beside the
-existing native installation facts. Current fresh schema 23 replaces the complete
+existing native installation facts. Schema 23 replaces the complete
 [Blackboard file store](blackboard.md) with immutable ticket-scoped notes and an
-execution-bound budget reservation. None of these schemas has a conversion path.
+execution-bound budget reservation. Current fresh schema 24 adds immutable exact
+worker-attempt interruption observations for same-execution/session transient
+continuation and reserves allowance/reset fields for TASK-245. The return
+transaction and derived scheduling contract are in
+[native worker attempts](worker-attempt-native-work.md#schema-24-exact-session-transient-continuation).
+None of these schemas has a conversion path.
 The [filesystem conformance inventory](filesystem-persistence-conformance.md)
 records current producer/consumer closure, justified host/content/native resources
 and the separately admitted complete Blackboard persistence replacement.

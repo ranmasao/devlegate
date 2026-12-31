@@ -87,7 +87,8 @@ def test_worker_boundary_uses_only_workspace_path_and_prompt(tmp_path, monkeypat
         execution_id="execution-1", workspace=workspace, prompt="assembled prompt"
     )
     assert result == WorkerRunResult(
-        0, None, WorkerClaim("completed", "implemented", (), ()), None
+        0, None, WorkerClaim("completed", "implemented", (), ()), None,
+        report_invoked=True,
     )
     assert calls[0][:3] == (
         [

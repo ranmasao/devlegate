@@ -72,8 +72,10 @@ class OpenCodeDecoder:
     Keep the latest error and event, not an unbounded session transcript.
     """
 
-    def __init__(self, configured_model: str | None = None) -> None:
+    def __init__(self, configured_model: str | None = None,
+                 expected_session: str | None = None) -> None:
         self.configured_model = configured_model
+        self.expected_session = expected_session
         self.observation = HarnessObservation()
         # One ordered context, independent of telemetry enqueue/write success.
         # Missing or conflicting message identity never implies a match.
@@ -105,6 +107,8 @@ class OpenCodeDecoder:
         session = _identifier(event.get("sessionID"))
         if "sessionID" in event and session is None:
             raise OpenCodeProtocolError("invalid session identity on stdout")
+        if self.expected_session is not None and session != self.expected_session:
+            raise OpenCodeProtocolError("event differs from expected session identity")
         previous = self.observation
         if session and previous.session_id and session != previous.session_id:
             raise OpenCodeProtocolError("conflicting session identity on stdout")
@@ -339,11 +343,16 @@ class OpenCodeAdapter:
         self, execution_path: Path, *, evidence: EvidenceSocket | None = None,
         revisions: RevisionChannel | None = None,
         blackboard: PreparedBlackboard | None = None,
+        session_id: str | None = None,
     ) -> Iterator[PreparedLaunch]:
         command = [self.opencode_bin, "run", "--dir", str(execution_path),
                    "--format", "json", "--model", self.opencode_model]
         if self.opencode_agent:
             command.extend(("--agent", self.opencode_agent))
+        if session_id is not None:
+            if _identifier(session_id) is None:
+                raise ValueError("invalid exact session identity")
+            command.extend(("--session", session_id))
         config_dir = (blackboard.config_dir if blackboard is not None else
                       Path(tempfile.mkdtemp(prefix="devlegate-opencode-")))
         try:
@@ -379,6 +388,8 @@ class OpenCodeAdapter:
                     "*": "deny", f"{execution_path}/**": "allow",
                 }},
             }
+            if session_id is not None:
+                config["compaction"] = {"prune": False}
             environment = worker_environment()
             if evidence is not None:
                 # Hygiene under the trusted-worker model, not kernel confinement.

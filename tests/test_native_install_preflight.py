@@ -164,7 +164,7 @@ def test_dev_helper_fleet_output_routes_are_read_only(fleet, blocked, options, w
             assert str(database_path(target)) not in result.stdout
         if blocked:
             assert "BLOCKED:" in result.stdout
-            assert "20 / 23" in result.stdout
+            assert "20 / 24" in result.stdout
             assert str(database_path(old)) in result.stdout
             assert MANAGER_HASH in result.stdout
             assert str(INSTALLED_READER) in result.stdout
@@ -345,7 +345,7 @@ def test_complete_plan_aggregates_without_initialization_or_service_effects(
     db.close()
     partial_path = database_path(partial)
     with sqlite3.connect(partial_path) as db:
-        db.execute("PRAGMA user_version=23")
+        db.execute("PRAGMA user_version=24")
     db.close()
     corrupt_path = database_path(corrupt)
     corrupt_path.write_bytes(b"not a SQLite database")
@@ -424,7 +424,7 @@ def test_complete_plan_aggregates_without_initialization_or_service_effects(
     }
     assert by_alias["compatible"]["disposition"] == "remain-stopped"
     assert by_alias["old"]["compatibility"]["observed"] == 20
-    assert by_alias["old"]["compatibility"]["required"] == 23
+    assert by_alias["old"]["compatibility"]["required"] == 24
     assert by_alias["old"]["database"] == str(old_path)
     assert by_alias["old"]["repository"] == str(old.repo)
     assert by_alias["old"]["manager"] == MANAGER_EVIDENCE
@@ -564,7 +564,7 @@ def test_source_and_installed_same_version_schema_boundary_preserves_fleet(
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     store_source = package / "runtime_store.py"
     store_source.write_text(store_source.read_text().replace(
-        "schema_version = 23", "schema_version = 21",
+        "schema_version = 24", "schema_version = 21",
     ))
     (source / "pyproject.toml").write_text(
         '[build-system]\nrequires=["setuptools>=77.0.3"]\n'
@@ -601,7 +601,7 @@ def test_source_and_installed_same_version_schema_boundary_preserves_fleet(
         str(database_path(prepared)),
     ], env=env, cwd=synthetic, text=True, capture_output=True, check=False)
     assert rejected.returncode != 0
-    assert "unsupported runtime database schema version: 23" in rejected.stderr
+    assert "unsupported runtime database schema version: 24" in rejected.stderr
     (offline.repo / "pending-workflow.md").write_text(
         "pending review and dormant workflow\n",
     )
@@ -643,7 +643,7 @@ def test_source_and_installed_same_version_schema_boundary_preserves_fleet(
         old = next(p for p in rows if p["alias"] == "offline")
         assert old["database"] == str(path)
         assert old["compatibility"]["observed"] == 21
-        assert old["compatibility"]["required"] == 23
+        assert old["compatibility"]["required"] == 24
         assert old["disposition"] == "blocked"
         assert (
             "installed CLI has no supported read-only comprehensive" in observed.stdout

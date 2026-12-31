@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import sqlite3
+import time
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -86,6 +87,17 @@ class WorkerStall:
     boundary_inode: int
 
 
+@dataclass(frozen=True)
+class WorkerInterruption:
+    execution_id: str
+    attempt: int
+    session_id: str
+    kind: str
+    observed_at: float
+    reset_at: float | None
+    owner_revision: str
+
+
 class WorkerAttemptError(ValueError):
     """The owner observation cannot advance the exact admitted attempt."""
 
@@ -125,6 +137,8 @@ class NoStartEligibility:
     worker: WorkerAttempt | None = None
     reason: str | None = None
     grant: NoStartDispatch | None = None
+    session_id: str | None = None
+    due: float | None = None
 
 
 def no_start_eligibility(connection, state) -> NoStartEligibility:
@@ -137,14 +151,27 @@ def no_start_eligibility(connection, state) -> NoStartEligibility:
     if not execution or state.get("phase") not in {"agent_pending", "agent_running"}:
         return NoStartEligibility()
     worker = read_attempt(connection, execution)
-    if worker is None or worker.state not in {
+    if worker is None:
+        return NoStartEligibility()
+    interruptions = connection.execute(
+        "SELECT i.session_id, i.observed_at, i.kind FROM worker_attempt_interruption i "
+        "JOIN worker_attempt a USING (execution_id, attempt) "
+        "WHERE i.execution_id = ? ORDER BY i.attempt DESC", (execution,),
+    ).fetchall()
+    continued = bool(interruptions)
+    if worker.state not in {
         WorkerAttemptState.CLOSED, WorkerAttemptState.LAUNCH_FAILED,
-    }:
+    } and not (continued and worker.settled and read_interruption(
+        connection, execution, worker.attempt,
+    ) is not None):
         return NoStartEligibility()
     if (state.get("execution_interruption_kind") is not None
             or state.get("manual_retry_required") is not None):
-        return NoStartEligibility(worker, "no-start execution was cancelled; "
-                                  "inspect the cancellation before operator retry")
+        return NoStartEligibility(worker, (
+                                  "provider continuation requires explicit retry"
+                                  if continued else "no-start execution was cancelled; "
+                                  "inspect the cancellation before operator retry"),
+                                  session_id=interruptions[0][0] if continued else None)
     reset = state.get("ticket_reset") or {}
     if reset and (reset.get("status") not in {"queued", "started"}
                   or reset.get("status") == "queued" and (
@@ -156,7 +183,7 @@ def no_start_eligibility(connection, state) -> NoStartEligibility:
         "SELECT count(*) FROM worker_attempt WHERE execution_id = ? "
         "AND state = 'launch-failed'", (execution,),
     ).fetchone()[0]
-    if rejected < 2:
+    if rejected < 2 and not continued:
         return NoStartEligibility(worker)
     subject = connection.execute(
         "SELECT e.cycle_id, c.ticket_id FROM execution e JOIN cycle c USING (cycle_id) "
@@ -198,8 +225,28 @@ def no_start_eligibility(connection, state) -> NoStartEligibility:
             grants.append(grant)
     if len(grants) > 1:
         raise WorkerAttemptError("conflicting no-start retry receipts")
-    return NoStartEligibility(worker, None if grants else NO_START_HOLD,
-                              grants[0] if grants else None)
+    if grants:
+        return NoStartEligibility(worker, grant=grants[0],
+                                  session_id=interruptions[0][0] if continued else None)
+    if not continued:
+        return NoStartEligibility(worker, NO_START_HOLD)
+    session, observed, kind = interruptions[0]
+    started = connection.execute(
+        "SELECT count(*) FROM worker_attempt a WHERE a.execution_id = ? "
+        "AND a.state IN ('identified', 'retired', 'fast-exit') AND a.attempt > "
+        "(SELECT min(attempt) FROM worker_attempt_interruption WHERE execution_id = ?)",
+        (execution, execution),
+    ).fetchone()[0]
+    if kind != "transient" or started >= 3 or rejected >= 2:
+        return NoStartEligibility(worker, "provider interruption held; automatic "
+                                  "continuation allowance exhausted; retry explicitly "
+                                  "to launch once with this execution and WIP",
+                                  session_id=session)
+    due = observed + (5, 15, 45)[started]
+    return NoStartEligibility(
+        worker, (f"transient provider interruption; continuation due at {due:.3f}"
+                 if time.time() < due else None), session_id=session, due=due,
+    )
 
 
 _ATTEMPT_FIELDS = tuple(WorkerAttempt.__dataclass_fields__)
@@ -368,6 +415,26 @@ def read_stall(
     return None if row is None else WorkerStall(*row)
 
 
+def record_interruption(connection, interruption: WorkerInterruption) -> None:
+    """Only called inside the first actual-return transaction, never a later save."""
+    if not connection.in_transaction:
+        raise WorkerAttemptError("interruption requires the worker return transaction")
+    connection.execute(
+        "INSERT INTO worker_attempt_interruption VALUES (?, ?, ?, ?, ?, ?, ?)",
+        tuple(getattr(interruption, name)
+              for name in WorkerInterruption.__dataclass_fields__),
+    )
+
+
+def read_interruption(connection, execution_id, attempt):
+    row = connection.execute(
+        "SELECT execution_id, attempt, session_id, kind, observed_at, reset_at, "
+        "owner_revision FROM worker_attempt_interruption "
+        "WHERE execution_id = ? AND attempt = ?", (execution_id, attempt),
+    ).fetchone()
+    return None if row is None else WorkerInterruption(*row)
+
+
 WORKER_ATTEMPT_SCHEMA = {
     "worker_attempt": (
         "CREATE TABLE worker_attempt ("
@@ -415,8 +482,14 @@ WORKER_ATTEMPT_SCHEMA = {
         "OR NEW.returncode IS NOT NULL OR NEW.boundary_inode IS NOT NULL "
         "OR NEW.attempt != COALESCE((SELECT max(attempt) + 1 FROM worker_attempt "
         "WHERE execution_id = NEW.execution_id), 1) "
-        "OR EXISTS (SELECT 1 FROM worker_attempt WHERE execution_id = NEW.execution_id "
-        "AND state NOT IN ('closed', 'launch-failed')) "
+        "OR EXISTS (SELECT 1 FROM worker_attempt a "
+        "WHERE execution_id = NEW.execution_id "
+        "AND (generation != NEW.generation OR start != NEW.start OR "
+        "(state NOT IN ('closed', 'launch-failed') AND NOT "
+        "(state IN ('retired', 'fast-exit') AND EXISTS "
+        "(SELECT 1 FROM worker_attempt_interruption i WHERE "
+        "i.execution_id = a.execution_id AND i.attempt = a.attempt "
+        "AND i.kind = 'transient'))))) "
         "OR NOT EXISTS (SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
         "JOIN resource_intent w ON w.cycle_id = e.cycle_id "
         "JOIN resource_custody r ON r.generation = w.generation "
@@ -504,6 +577,46 @@ WORKER_ATTEMPT_SCHEMA = {
         "BEGIN SELECT RAISE(ABORT, 'invalid worker stall permission'); END"
     ),
 }
+
+WORKER_ATTEMPT_SCHEMA.update({
+    "worker_attempt_interruption": (
+        "CREATE TABLE worker_attempt_interruption ("
+        "execution_id TEXT NOT NULL, attempt INTEGER NOT NULL, "
+        "session_id TEXT NOT NULL CHECK (length(session_id) BETWEEN 1 AND 160), "
+        "kind TEXT NOT NULL CHECK (kind IN ('transient', 'allowance-exhausted')), "
+        "observed_at REAL NOT NULL CHECK (typeof(observed_at) IN ('integer', 'real') "
+        "AND observed_at >= 0 AND observed_at <= 1.7976931348623157e308), "
+        "reset_at REAL CHECK (reset_at IS NULL OR "
+        "(typeof(reset_at) IN ('integer', 'real') "
+        "AND reset_at >= 0 AND reset_at <= 1.7976931348623157e308)), "
+        "owner_revision TEXT NOT NULL CHECK (length(owner_revision) > 0), "
+        "PRIMARY KEY (execution_id, attempt), FOREIGN KEY (execution_id, attempt) "
+        "REFERENCES worker_attempt(execution_id, attempt))"
+    ),
+    "worker_attempt_interruption_permission": (
+        "CREATE TRIGGER worker_attempt_interruption_permission BEFORE INSERT "
+        "ON worker_attempt_interruption WHEN NOT EXISTS ("
+        "SELECT 1 FROM worker_attempt a JOIN execution e USING (execution_id) "
+        "JOIN cycle c USING (cycle_id) "
+        "JOIN resource_custody r ON r.generation = a.generation "
+        "JOIN runtime_state o ON o.id = 1 "
+        "WHERE a.execution_id = NEW.execution_id AND a.attempt = NEW.attempt "
+        "AND a.state IN ('admitted', 'identified', 'retired', 'fast-exit') "
+        "AND a.returncode IS NOT NULL AND c.latest_execution_id = e.execution_id "
+        "AND c.closed = 0 AND r.role = 'current' "
+        "AND NEW.owner_revision = 'sqlite:' || o.revision) "
+        "OR EXISTS (SELECT 1 FROM worker_attempt_interruption "
+        "WHERE execution_id = NEW.execution_id AND attempt = NEW.attempt) "
+        "BEGIN SELECT RAISE(ABORT, 'invalid worker interruption permission'); END"
+    ),
+})
+
+for _action in ("UPDATE", "DELETE"):
+    _name = f"worker_attempt_interruption_no_{_action.lower()}"
+    WORKER_ATTEMPT_SCHEMA[_name] = (
+        f"CREATE TRIGGER {_name} BEFORE {_action} ON worker_attempt_interruption "
+        "BEGIN SELECT RAISE(ABORT, 'worker interruption observation is immutable'); END"
+    )
 
 for _action in ("UPDATE", "DELETE"):
     _name = f"worker_attempt_stall_no_{_action.lower()}"

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 import uuid
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import pytest
 
@@ -20,13 +20,16 @@ from devlegate.execution_containment import (
 )
 from devlegate.runtime_store import SQLiteRuntimeStore
 from devlegate.worker_attempt import (
+    NoStartDispatch,
     WorkerAttempt,
     WorkerAttemptError,
     WorkerAttemptState,
+    WorkerInterruption,
     WorkerStall,
     advance_attempt,
     identify_attempt,
     read_attempt,
+    read_interruption,
     read_stall,
     record_stall,
 )
@@ -264,6 +267,105 @@ def test_known_return_and_report_commit_atomically_without_retry_permission(nati
     with pytest.raises(sqlite3.IntegrityError, match="admission"):
         admit_attempt(connection, admission(store, subject, attempt=2))
     assert store.worker_attempt(first.execution_id) == known
+
+
+def test_interrupted_return_is_atomic_immutable_and_has_finite_native_budget(
+    native, monkeypatch,
+):
+    """Ordinary-return refusal misses the exact exception and its finite budget."""
+    from devlegate.execution_result import build_execution_report
+    from devlegate.runtime import _retry_request_fingerprint
+    from devlegate.worker_egress import WorkerRunResult
+
+    store, subject, connection = native
+    clock = [1000.0]
+    monkeypatch.setattr("devlegate.worker_attempt.time.time", lambda: clock[0])
+    for number, delay in enumerate((5, 15, 45, None, None, None), 1):
+        worker = admission(store, subject, attempt=number)
+        if number >= 5:
+            previous = store.worker_attempt(worker.execution_id)
+            grant = NoStartDispatch(
+                worker.execution_id, store.execution(worker.execution_id).cycle_id,
+                worker.generation, previous.attempt, previous.launch_id,
+                worker.start, worker.launch_id,
+            )
+            state = {**store.load(), "mutable_receipts": {"one-launch": {
+                "method": "retry", "fingerprint": _retry_request_fingerprint(
+                    subject.ticket_id,
+                ), "accepted": True, "ticket_id": subject.ticket_id,
+                "execution_id": worker.execution_id, "no_start_dispatch": asdict(grant),
+            }}}
+            store.replace(state, expected_revision=store.observe()[1])
+            worker = replace(worker, owner_revision=store.observe()[1])
+            assert store.no_start_eligibility(store.load()).grant == grant
+        admit_attempt(connection, worker)
+        connection.commit()
+        worker = transition(
+            connection, worker, WorkerAttemptState.IDENTIFIED, store.observe()[1],
+            pid=123, pgid=123, sid=123, process_start=42,
+        )
+        report = replace(build_execution_report(
+            execution_id=worker.execution_id, ticket_id=subject.ticket_id,
+            code_base_head=subject.effective_base,
+            control_head=store.execution(worker.execution_id).admitted_control,
+            execution_branch=subject.local_ref.removeprefix("refs/heads/"),
+            execution_path=subject.worktree_path, workspace_head=None,
+            run=WorkerRunResult(1, None, None, "no report"),
+        ), resource_generation=subject.generation)
+        state = {**store.load(), "pending_execution_report": report.as_dict()}
+        fact = WorkerInterruption(worker.execution_id, worker.attempt,
+                                  "ses_same", "transient", clock[0], None,
+                                  store.observe()[1])
+        # A fact without a durable first return cannot buy admission.
+        with pytest.raises(sqlite3.IntegrityError, match="permission"):
+            connection.execute(
+                "INSERT INTO worker_attempt_interruption VALUES (?, ?, ?, ?, ?, ?, ?)",
+                tuple(getattr(fact, f) for f in fact.__dataclass_fields__),
+            )
+        connection.rollback()
+        store.record_worker_return(state, (worker, 1, (1, 99)),
+                                   expected_revision=fact.owner_revision,
+                                   interruption=None if number == 6 else fact)
+        known = store.worker_attempt(worker.execution_id)
+        assert read_interruption(connection, worker.execution_id, number) == (
+            None if number == 6 else fact
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="admission"):
+            admit_attempt(connection, admission(store, subject, attempt=number + 1))
+        # Return is known but retirement remains an independent barrier.
+        retired = transition(connection, known, WorkerAttemptState.RETIRED,
+                             store.observe()[1])
+        if number == 6:
+            # Earlier interruption facts cannot authorize another launch after
+            # a later ordinary return, even after an explicit one-shot retry.
+            assert store.no_start_eligibility(store.load()).session_id is None
+            with pytest.raises(sqlite3.IntegrityError, match="admission"):
+                admit_attempt(connection, admission(store, subject, attempt=7))
+            connection.rollback()
+            continue
+        reopened = SQLiteRuntimeStore(store.path.parent, "project")
+        pending = reopened.load()
+        assert pending["phase"] == "agent_pending"
+        assert pending["pending_execution_report"] is None
+        eligibility = reopened.no_start_eligibility(pending)
+        assert eligibility.session_id == "ses_same"
+        assert eligibility.worker == retired
+        if delay is None:
+            assert "exhausted" in eligibility.reason
+            with pytest.raises(WorkerAttemptError, match="exhausted"):
+                admit_attempt(connection, admission(store, subject, attempt=number + 1))
+        else:
+            assert eligibility.due == clock[0] + delay
+            with pytest.raises(WorkerAttemptError, match="due"):
+                admit_attempt(connection, admission(store, subject, attempt=number + 1))
+            clock[0] += delay
+            assert reopened.no_start_eligibility(pending).reason is None
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            connection.execute("DELETE FROM worker_attempt_interruption")
+        connection.rollback()
+    assert connection.execute(
+        "SELECT count(*), count(DISTINCT session_id) FROM worker_attempt_interruption",
+    ).fetchone() == (5, 1)
 
 
 def test_revision_read_failure_rolls_back_the_admission_transaction(native):

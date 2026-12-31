@@ -71,6 +71,7 @@ def inspect_bound_workspace(
             if (
                 state.get("phase") == "agent_pending"
                 and state.get("worker_identity") is None
+                and not binding.store(manager).worker_started(execution_id)
                 and isinstance(rework, dict)
                 and not (state.get("transfer_progress") or {}).get("candidate")
                 and (intent.get("transfer_origin")
@@ -100,9 +101,9 @@ def inspect_bound_workspace(
     worker = binding.find_worker_attempt()
     if (topology.reason == "execution worktree is dirty"
             and worker is not None
-            and worker.state in {
+            and (worker.state in {
                 WorkerAttemptState.CLOSED, WorkerAttemptState.LAUNCH_FAILED,
-            }):
+            } or binding.store(manager).worker_started(execution_id))):
         workspace = binding.require_local(clean=False)
         if workspace.head == worker.start:
             return WorkspaceInspection(
@@ -116,6 +117,7 @@ def inspect_bound_workspace(
         topology.reason == "execution worktree is dirty"
         and state.get("phase") == "agent_pending"
         and state.get("worker_identity") is None
+        and not binding.store(manager).worker_started(execution_id)
         and isinstance(state.get("rework_provenance"), dict)
         and ((state.get("transfer_progress") or {}).get("candidate") is not None
              or isinstance(intent, dict) and intent.get("predecessor_execution"))

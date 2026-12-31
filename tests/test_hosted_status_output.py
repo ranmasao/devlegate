@@ -326,6 +326,7 @@ def test_hosted_machine_payload_is_unchanged(hosted, monkeypatch, output, malfor
     assert result == 0 and calls == ["status"]
     expected = copy.deepcopy(payload)
     expected["client"] = {"version": __version__}
+    expected["continuation"] = None
     service = actual.pop("service")
     assert service["state"] == "running" and service["lifecycle"] == lifecycle
     expected["execution"]["worker_liveness"] = payload["worker_liveness"]

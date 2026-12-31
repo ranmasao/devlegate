@@ -84,6 +84,10 @@ def test_recovery_blocker_logs_changes_and_resets_after_validation(
 
     monkeypatch.setattr(engine, "run_iteration", iteration)
     monkeypatch.setattr(engine, "_wait_for_service_event", wait)
+    # Idle and post-worker waits have no held prelaunch subject. Calculating
+    # their interval must not open/validate SQLite for retry eligibility.
+    monkeypatch.setattr(engine._runtime_store, "no_start_eligibility",
+                        lambda *_: pytest.fail("ordinary wait queried retry authority"))
     assert engine.serve(stop_event) == 0
     assert waits == [
         (1, "blocked", outage),

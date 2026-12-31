@@ -40,12 +40,15 @@ from devlegate.worker_attempt import (
     WorkerAttempt,
     WorkerAttemptError,
     WorkerAttemptState,
+    WorkerInterruption,
     WorkerStall,
     admit_attempt,
     advance_attempt,
     identify_attempt,
     read_attempt,
+    read_interruption,
     read_stall,
+    record_interruption,
     record_stall,
 )
 
@@ -934,7 +937,7 @@ class SQLiteRuntimeStore:
     infer them from the remaining state payload.
     """
 
-    schema_version = 23
+    schema_version = 24
 
     def __init__(self, state_dir: Path, state_key: str) -> None:
         self.state_dir = state_dir
@@ -1217,6 +1220,17 @@ class SQLiteRuntimeStore:
                         execution_start_head=worker.start,
                         pending_execution_report=None,
                     )
+            if (worker is not None and worker.settled
+                    and state.get("phase") == "agent_running"
+                    and state.get("execution_stage") in {
+                        "worker-launch", "worker-running", "post-worker",
+                    }
+                    and state.get("execution_interruption_kind") is None
+                    and read_interruption(connection, execution_id, worker.attempt)
+                    is not None):
+                state.update(phase="agent_pending", execution_stage=None,
+                             execution_start_head=worker.start, worker_identity=None,
+                             pending_execution_report=None)
             admission = closed = None
             if execution_id is not None:
                 admission = self._admission(connection, execution_id)
@@ -1391,10 +1405,11 @@ class SQLiteRuntimeStore:
         self, state: dict[str, object],
         observation: tuple[WorkerAttempt, int, tuple[int, int]],
         *, expected_revision: str,
+        interruption: WorkerInterruption | None = None,
     ) -> None:
         """Commit report and exact return together, without retirement permission."""
         self._replace(state, expected_revision=expected_revision,
-                      worker_return=observation)
+                      worker_return=observation, worker_interruption=interruption)
 
     def replace(
         self, state: dict[str, object], *, expected_revision: str | None = None,
@@ -2433,6 +2448,7 @@ class SQLiteRuntimeStore:
         cycle_discard: tuple[str, str, str] | None = None,
         formation: Formation | None = None,
         worker_return: tuple[WorkerAttempt, int, tuple[int, int]] | None = None,
+        worker_interruption: WorkerInterruption | None = None,
         worker_admission: WorkerAttempt | None = None,
     ) -> dict[str, object] | None:
         if "accepted_integration" in state:
@@ -2511,6 +2527,14 @@ class SQLiteRuntimeStore:
                     "boundary_inode = ? WHERE execution_id = ? AND attempt = ?",
                     (returncode, *stamp, worker.execution_id, worker.attempt),
                 )
+                if worker_interruption is not None:
+                    if (worker_interruption.execution_id != worker.execution_id
+                            or worker_interruption.attempt != worker.attempt
+                            or worker_interruption.owner_revision != expected_revision):
+                        raise RuntimeStoreError(
+                            "interruption differs from first worker return",
+                        )
+                    record_interruption(connection, worker_interruption)
             if formation is not None:
                 permission = connection.execute(
                     "SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
@@ -3032,6 +3056,27 @@ class SQLiteRuntimeStore:
         try:
             self._validate_schema(connection)
             return read_attempt(connection, execution_id)
+        finally:
+            connection.close()
+
+    def worker_interruption(self, execution_id: str, attempt: int):
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            return read_interruption(connection, execution_id, attempt)
+        finally:
+            connection.close()
+
+    def worker_started(self, execution_id: str) -> bool:
+        """Exact native history, independent of pending/running coordinator phase."""
+        connection = self._connect(read_only=True)
+        try:
+            self._validate_schema(connection)
+            return bool(connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM worker_attempt WHERE execution_id = ? "
+                "AND (state IN ('identified', 'retired', 'fast-exit') "
+                "OR boundary_inode IS NOT NULL))", (execution_id,),
+            ).fetchone()[0])
         finally:
             connection.close()
 

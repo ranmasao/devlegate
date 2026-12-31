@@ -1,6 +1,12 @@
 # SQLite representation and consumer inventory
 
-Current fresh schema **23** replaces blackboard execution-budget marker files with
+Current fresh schema **24** adds immutable exact-attempt provider interruption
+facts, with session identity, kind, observed/reset wall times and owner revision.
+The first native worker return and eligible interruption commit together;
+continuation history is derived, not stored as counters or another journal. See
+[the worker transaction inventory](worker-attempt-native-work.md#schema-24-exact-session-transient-continuation).
+
+Schema **23** replaces blackboard execution-budget marker files with
 `blackboard_budget(execution_id)`, an immutable execution PK/FK. The first
 authenticated request commits this one fact through the existing owner transaction
 before any response or note mutation. Exact current running execution/ticket/latest

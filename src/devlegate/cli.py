@@ -138,6 +138,7 @@ class ReadOnlyView:
     integration: dict[str, object] | None = None
     observed_execution: dict[str, object] | None = None
     reconciliation: dict[str, object] | None = None
+    continuation: dict[str, object] | None = None
 
 
 def _service_metadata(response: dict[str, object]) -> dict[str, object]:
@@ -240,6 +241,8 @@ def _read_only_view(env_file: Path) -> ReadOnlyView:
                 response.get("execution"), dict) else None),
             reconciliation=(response.get("reconciliation") if isinstance(
                 response.get("reconciliation"), dict) else None),
+            continuation=(response.get("continuation") if isinstance(
+                response.get("continuation"), dict) else None),
         )
     except RuntimeLocatorError as error:
         raise DevlegateError(str(error)) from error
@@ -2496,6 +2499,8 @@ def _render_hosted_status_text(view: ReadOnlyView) -> str:
     # regressions as well as machine/transport tests (published_status_payload).
     execution = _hosted_execution_projection(view)
     lines = _hosted_service_summary(view)
+    if view.continuation is not None:
+        lines.append(_continuation_text(view.continuation))
     if execution["state"] != "idle":
         attribution = ("owner-published" if execution["state"] == "owned/observed"
                        else "unverified")
@@ -2730,6 +2735,12 @@ def _blocked_reason_text(
     return "scheduler admission is blocked"
 
 
+def _continuation_text(value: dict[str, object]) -> str:
+    due = value.get("due_at_unix")
+    return (f"Provider continuation: {value.get('state')} — {value.get('reason')}"
+            + (f"; due {due:.3f} Unix seconds" if type(due) in (int, float) else ""))
+
+
 def _render_status_text(
     snapshot: StatusSnapshot | None,
     service_state: str,
@@ -2738,6 +2749,8 @@ def _render_status_text(
     service_metadata: dict[str, object] | None = None,
 ) -> str:
     lines = [f"Devlegate {__version__}  •  service {service_state}"]
+    if snapshot is not None and snapshot.continuation is not None:
+        lines.append(_continuation_text(snapshot.continuation))
     if service_state == "running" and service_metadata is not None:
         lifecycle = service_metadata.get("lifecycle")
         intent = lifecycle.get("intent") if isinstance(lifecycle, dict) else None
@@ -4015,6 +4028,7 @@ def _main() -> int:
                 payload["plan"] = view.owner_plan
                 payload["integration"] = view.integration
                 payload["reconciliation"] = view.reconciliation
+                payload["continuation"] = view.continuation
                 if view.live_execution is not None:
                     payload["live_execution"] = view.live_execution
                 if view.worker_liveness is not None:

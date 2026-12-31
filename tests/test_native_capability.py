@@ -39,16 +39,18 @@ def test_current_cohort_is_disjoint_and_no_delegation_cannot_pass(tmp_path):
         assert result.returncode == 1, result.stdout + result.stderr
         proof = json.loads(output.read_text())
         assert proof["status"] == "failed" and proof["passed"] == 0
-        assert len(proof["selected"]) == 18
+        expected = len(range(shard, native_capability.EXPECTED, 4))
+        assert len(proof["selected"]) == expected
         nodes.extend(proof["selected"])
         skipped = [r for r in proof["reports"] if r["outcome"] == "skipped"]
-        assert len(skipped) == 18
+        assert len(skipped) == expected
         assert all("real delegated cgroup unavailable" in r["reason"]
                    and r["phase"] in {"setup", "call"} for r in skipped)
         reports.extend(skipped)
-    assert len(set(nodes)) == len(nodes) == len(reports) == 72
+    assert len(set(nodes)) == len(nodes) == len(reports) == native_capability.EXPECTED
     assert Counter(n.split("::")[0] for n in nodes) == {
-        "tests/test_no_start_retry.py": 34,
+        "tests/test_no_start_retry.py": 51,
+        "tests/test_rework_handoff.py": 3,
         "tests/test_launch_policy_evidence.py": 11,
         "tests/test_ticket_reset.py": 7,
         "tests/test_worker_attempt_store.py": 2,

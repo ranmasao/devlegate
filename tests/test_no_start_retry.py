@@ -4,9 +4,12 @@
 """Retained-execution retry authority at real owner/IPC/SQLite boundaries."""
 
 import dataclasses
+import json
 import sqlite3
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -656,3 +659,482 @@ def test_unsupported_launch_state_without_native_authority_is_not_repaired(
     assert restored._runtime_store.worker_attempt(execution) is None
     assert restored._runtime_store.formation(execution) is None
     assert restored._state.get("pending_execution_report") is None
+
+
+@pytest.mark.parametrize("mode", [
+    "no-report", "completed", "incomplete", "blocked", "invalid-report",
+    "duplicate-report", "ordinary-429", "unsupported", "missing-session",
+    "wrong-session", "nonterminal", "moved-start", "owner-abort",
+])
+def test_return_decision_requires_terminal_attribution_and_no_report_invocation(mode):
+    """The real native witness proves effects; this isolates independent refusal axes.
+
+    In particular a rejected reserved invocation is not the absence of a report.
+    """
+    from devlegate.opencode_adapter import OpenCodeDecoder, OpenCodeProtocolError
+    from devlegate.worker_egress import WorkerEgressParser, WorkerRunResult
+
+    parser = WorkerEgressParser()
+    decoder = OpenCodeDecoder(
+        "other/inert" if mode == "unsupported" else "openai/inert",
+        "ses_expected" if mode == "wrong-session" else None,
+    )
+    report_modes = {"completed", "incomplete", "blocked", "invalid-report",
+                    "duplicate-report"}
+    if mode in report_modes:
+        value = {"type": "tool_use", "sessionID": "ses_exact", "part": {
+            "type": "tool", "tool": "devlegate_report", "state": {
+                "status": "completed", "input": {
+                    "outcome": (mode if mode in {"incomplete", "blocked"}
+                                else "completed"),
+                    "summary": None if mode == "invalid-report" else "typed report",
+                    "remaining": [], "questions": [],
+                },
+            },
+        }}
+        decoder.decode(json.dumps(value).encode(), semantic_handler=parser.consume)
+        if mode == "duplicate-report":
+            decoder.decode(json.dumps(value).encode(), semantic_handler=parser.consume)
+    error = {"type": "error", "sessionID": "ses_exact", "error": {
+        "name": "APIError", "data": {
+            "statusCode": 429 if mode == "ordinary-429" else 503,
+            "isRetryable": True,
+        },
+    }}
+    if mode == "missing-session":
+        del error["sessionID"]
+    transport = None
+    try:
+        decoder.decode(json.dumps(error).encode(), semantic_handler=parser.consume)
+        if mode == "nonterminal":
+            decoder.decode(json.dumps({"type": "text", "sessionID": "ses_exact",
+                                       "part": {"text": "recovered"}}).encode())
+    except OpenCodeProtocolError as error:
+        transport = str(error)
+    claim, egress = parser.finish()
+    run = WorkerRunResult(
+        1, transport, claim, egress, process_started=True, return_observed=True,
+        observation=decoder.finish(1, transport is None),
+        report_invoked=parser.report_invoked,
+    )
+    worker = SimpleNamespace(execution_id="exact", attempt=1, start="start")
+    workspace = SimpleNamespace(head="moved" if mode == "moved-start" else "start")
+    binding = SimpleNamespace(
+        require_current=lambda: None, worker_attempt=lambda: worker,
+        require_local=lambda **_: workspace,
+    )
+    owner = SimpleNamespace(
+        _state={"execution_start_head": "start", "execution_interruption_kind": (
+            "operator_abort" if mode == "owner-abort" else None
+        )},
+        _stop_before_admission=lambda: False,
+        _require_execution_generation=lambda **_: None,
+        _execution_generation_binding=lambda: binding,
+        _runtime_store=SimpleNamespace(observe=lambda: (None, "sqlite:1")),
+    )
+    fact = Devlegate._eligible_worker_interruption(owner, workspace, run)
+    assert (fact is not None) == (mode == "no-report")
+    assert run.report_invoked == (mode in report_modes)
+
+
+@pytest.mark.parametrize("cut", [
+    "settled", "before-return", "after-return", "after-admission", "unproven",
+    "ipc", "force-stop", "force-restart",
+    "reset", "amended", "abandonment", "wait", "missing-session", "wrong-session",
+    "moved-start", "return-force-stop", "return-reset",
+])
+def test_terminal_transient_retains_subject_and_native_session_after_reopen(
+    tmp_path, monkeypatch, short_state_dir, cut,
+):
+    """A returned provider failure keeps WIP; a new native launch reports once.
+
+    The no-start receipt witness cannot prove reuse after an actual process ran.
+    This crosses production owner, Git, SQLite, containment and JSONL boundaries.
+    """
+    capability = probe_containment()
+    if not capability.usable:
+        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
+    repo, config, state = control_fixture(tmp_path)
+    config.write_text(config.read_text().replace(str(state), str(short_state_dir))
+                      .replace("OPENCODE_MODEL=fake", "OPENCODE_MODEL=openai/inert"))
+    assert invoke(repo, "control", "init", config=config).returncode == 0
+    monkeypatch.chdir(repo)
+    launches = []
+    script = '''
+import json, os, pathlib, sys
+command = json.loads(sys.argv[1])
+mode = sys.argv[2]
+root = pathlib.Path.cwd()
+tools = pathlib.Path(os.environ["OPENCODE_CONFIG_DIR"]) / "tools"
+assert (tools / "devlegate_report.ts").is_file()
+assert (tools / "revisions.ts").is_file()
+assert not (root / "finished").exists()
+session = "ses_exact_inert"
+if (root / "dirty-wip").exists():
+    assert command[command.index("--session") + 1] == session
+    if mode == "missing-session":
+        sys.exit(1)  # Native CLI's missing-session refusal emits no JSONL.
+    if mode == "wrong-session":
+        session = "ses_unexpected"
+print(json.dumps({"type":"step_start", "sessionID":session,
+                  "part":{"type":"step-start", "id":"part_new"}}), flush=True)
+if not (root / "dirty-wip").exists():
+    assert "--session" not in command
+    (root / "dirty-wip").write_bytes(b"preserved WIP\\x00")
+    print(json.dumps({"type":"error", "sessionID":session,
+                      "error":{"name":"APIError", "data":{
+                          "statusCode":503, "isRetryable":True}}}), flush=True)
+    sys.exit(1)
+assert command[command.index("--session") + 1] == session
+config = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+assert config["compaction"] == {"prune":False}
+assert (root / "dirty-wip").read_bytes() == b"preserved WIP\\x00"
+(root / "finished").write_text("one final result")
+print(json.dumps({"type":"tool_use", "sessionID":session,
+                  "part":{"type":"tool", "tool":"devlegate_report", "state":{
+                      "status":"completed", "input":{
+                          "outcome":"completed", "summary":"inert continuation",
+                          "remaining":[], "questions":[]}}}}), flush=True)
+'''
+
+    class Inert(LinuxCgroupContainmentProvider):
+        def create(self, launch_id):
+            boundary = super().create(launch_id)
+            spawn = boundary.spawn
+
+            def inert(command, **kwargs):
+                launches.append((launch_id, command,
+                                 kwargs["env"]["OPENCODE_CONFIG_DIR"]))
+                return spawn(
+                    [sys.executable, "-u", "-c", script, json.dumps(command), cut],
+                    **kwargs,
+                )
+
+            boundary.spawn = inert
+            return boundary
+
+    provider = Inert()
+    owner = Devlegate(config)
+    owner._workers.containment_provider = provider
+    moved_workspaces = []
+    with monkeypatch.context() as patches:
+        record = owner._runtime_store.record_worker_return
+        run = owner._workers.run
+
+        def return_cut(*args, **kwargs):
+            if cut == "before-return":
+                raise OwnerLost()
+            record(*args, **kwargs)
+            if cut == "after-return":
+                raise OwnerLost()
+
+        def unproven(*args, **kwargs):
+            return dataclasses.replace(run(*args, **kwargs), worker_group_retired=False)
+
+        def moved_start(*args, **kwargs):
+            result = run(*args, **kwargs)
+            workspace = args[0]
+            moved_workspaces.append(workspace.path)
+            git(workspace.path, "commit", "--allow-empty", "-m", "worker moved START")
+            # Use the actual binding's independent expected-START proof, rather
+            # than a fake returning a mismatched head.
+            from devlegate.execution_workspace import ExecutionWorkspaceError
+
+            with pytest.raises(ExecutionWorkspaceError):
+                owner._execution_generation_binding().require_local(clean=False)
+            return result
+
+        if cut in {"return-force-stop", "return-reset"}:
+            from devlegate.resource_binding import ResourceBinding
+            from devlegate.ticket_reset import admit as reset_admit
+
+            settle = ResourceBinding.settle_worker
+
+            def cancel_at_retirement(binding, *args, **kwargs):
+                worker = binding.worker_attempt()
+                assert owner._runtime_store.worker_interruption(
+                    worker.execution_id, worker.attempt,
+                ) is not None
+                if cut == "return-reset":
+                    assert reset_admit(owner, "T-1")["accepted"] is True
+                else:
+                    owner.request_lifecycle("stop", "return-race", force=True)
+                return settle(binding, *args, **kwargs)
+
+            patches.setattr(ResourceBinding, "settle_worker", cancel_at_retirement)
+        patches.setattr(owner._runtime_store, "record_worker_return", return_cut)
+        if cut == "unproven":
+            patches.setattr(owner._workers, "run", unproven)
+        if cut == "moved-start":
+            patches.setattr(owner._workers, "run", moved_start)
+        if cut in {"before-return", "after-return"}:
+            with pytest.raises(OwnerLost):
+                run_test_iteration(owner)
+        elif cut == "return-reset":
+            assert run_test_iteration(owner) == 0
+        elif cut == "return-force-stop":
+            with pytest.raises(
+                DevlegateError, match="forced lifecycle interruption requires recovery",
+            ):
+                run_test_iteration(owner)
+        else:
+            reason = {"unproven": "retirement is unproven",
+                      "moved-start": "post-worker execution integrity"}.get(
+                          cut, "transient provider",
+                      )
+            with pytest.raises(DevlegateError, match=reason):
+                run_test_iteration(owner)
+    # Integrity failure clears the bound subject; the native row still exists.
+    with sqlite3.connect(owner._runtime_store.path) as connection:
+        execution = connection.execute(
+            "SELECT execution_id FROM worker_attempt",
+        ).fetchone()[0]
+    first = owner._runtime_store.worker_attempt(execution)
+    fact = owner._runtime_store.worker_interruption(first.execution_id, first.attempt)
+    if cut == "moved-start":
+        assert first.settled and first.returncode == 1 and fact is None
+        assert owner._state["phase"] == "idle"
+        assert "integrity failure" in owner._state["failed_executions"]["T-1"]["reason"]
+        assert (moved_workspaces[0] / "dirty-wip").read_bytes() == b"preserved WIP\x00"
+        assert len(launches) == 1
+        assert owner._runtime_store.formation(first.execution_id) is None
+        return
+    if cut in {"return-force-stop", "return-reset"}:
+        assert first.settled and fact is not None
+        assert len(launches) == 1
+        assert owner._runtime_store.formation(first.execution_id) is None
+        restored = Devlegate(config)
+        assert restored._runtime_store.worker_interruption(
+            first.execution_id, first.attempt,
+        ) == fact
+        assert (Path(restored._state["execution_path"]) / "dirty-wip").read_bytes() == (
+            b"preserved WIP\x00"
+        )
+        if cut == "return-reset":
+            assert restored._state["ticket_reset"]["status"] == "stopping-worker"
+        else:
+            assert restored._state["execution_interruption_kind"] == "operator_abort"
+        assert restored._runtime_store.no_start_eligibility(restored._state).reason
+        return
+    original = owner._resource_intent()
+    assert owner._runtime_store.formation(first.execution_id) is None
+    restored = Devlegate(config)
+    restored._workers.containment_provider = provider
+    assert restored._resource_intent() == original
+    if cut == "before-return":
+        assert fact is None and first.returncode is None and not first.settled
+        assert restored._state["phase"] == "agent_running"
+        assert restored._runtime_store.no_start_eligibility(
+            restored._state,
+        ).session_id is None
+        assert len(launches) == 1
+        return  # The independent process-loss witnesses own subsequent RESUME.
+    assert fact.session_id == "ses_exact_inert" and fact.kind == "transient"
+    if cut in {"after-return", "unproven"}:
+        assert not first.settled and first.returncode == 1
+        if cut == "unproven":
+            from devlegate.execution_containment import ContainmentError
+
+            def refuse(*_):
+                raise ContainmentError("exact boundary temporarily unobservable")
+
+            with monkeypatch.context() as patches:
+                patches.setattr(provider, "retire_empty", refuse)
+                with pytest.raises(DevlegateError, match="held pending retirement"):
+                    run_test_iteration(restored)
+            assert len(launches) == 1
+        assert run_test_iteration(restored) == 0
+    assert restored._state["phase"] == "agent_pending"
+    eligibility = restored._runtime_store.no_start_eligibility(restored._state)
+    assert eligibility.due == fact.observed_at + 5
+    assert len(launches) == 1
+    if cut == "wait":
+        # Budget/store witnesses miss the real owner's interruptible wait bound.
+        # Stop at that boundary, without sleeping or letting a second worker run.
+        intervals = []
+        restored.poll_interval = 600
+        with monkeypatch.context() as patches:
+            patches.setattr("devlegate.worker_attempt.time.time",
+                            lambda: fact.observed_at)
+            patches.setattr(restored, "_wait_for_service_event",
+                            lambda event, interval: intervals.append(interval) or True)
+            assert restored.serve(stop_event=threading.Event()) == 0
+        assert intervals == [5]
+        assert len(launches) == 1
+        assert restored._state["execution_id"] == first.execution_id
+        assert restored._runtime_store.formation(first.execution_id) is None
+        return
+    if cut == "reset":
+        from devlegate.ticket_reset import admit as reset_admit
+        from devlegate.ticket_reset import advance as reset_advance
+
+        with restored._lock():
+            assert reset_admit(restored, "T-1")["accepted"] is True
+            reset_advance(restored)
+        assert restored._state["ticket_reset"]["status"] == "queued"
+        assert restored._state.get("execution_id") != first.execution_id
+        assert restored._runtime_store.worker_interruption(
+            first.execution_id, first.attempt,
+        ) == fact
+        assert len(launches) == 1
+        assert restored._runtime_store.no_start_eligibility(
+            restored._state,
+        ).session_id is None
+        return
+    if cut in {"amended", "abandonment"}:
+        publisher = control_publisher(tmp_path)
+        git(publisher, "pull", "--ff-only", "origin", "devlegate/control")
+        if cut == "amended":
+            ticket = publisher / restored.todo_path / "T-1.md"
+            ticket.write_text(ticket.read_text() + "\nAmended assignment\n")
+        else:
+            from test_abandonment import request as abandonment_request
+
+            abandonment_request(publisher, target="T-1", start_head=first.start)
+        git(publisher, "add", ".")
+        git(publisher, "commit", "-m", "Change held assignment eligibility")
+        git(publisher, "push", "origin", "devlegate/control")
+        with pytest.raises(
+            DevlegateError, match="amend|specification|changed|abandonment",
+        ):
+            run_test_iteration(restored)
+        assert restored._state["execution_id"] == first.execution_id
+        assert len(launches) == 1
+        workspace = restored._execution_generation_binding().require_local(clean=False)
+        assert (workspace.path / "dirty-wip").read_bytes() == b"preserved WIP\x00"
+        # The hosted loop publishes early workflow refusals at its loop tail.
+        with monkeypatch.context() as patches:
+            # The future-deadline witness misses an expired deadline blocked by
+            # independent workflow authority. It must use the ordinary interval.
+            intervals = []
+            restored.poll_interval = 600
+            patches.setattr("devlegate.worker_attempt.time.time",
+                            lambda: fact.observed_at + 6)
+            patches.setattr(restored, "_wait_for_service_event",
+                            lambda event, interval: intervals.append(interval) or True)
+            assert restored.serve(stop_event=threading.Event()) == 0
+            assert intervals == [600]
+        status = restored.published_status_payload()
+        assert status["continuation"] is not None
+        blocker = status["owner_progress"]["blocked_reason"]
+        assert blocker and ("abandonment" in blocker if cut == "abandonment"
+                            else "ticket eligibility" in blocker)
+        if cut == "abandonment":
+            assert "resolve the request" in blocker and "WIP is preserved" in blocker
+        text = _render_hosted_status_text(ReadOnlyView(
+            None, "ready", owner_progress=status["owner_progress"],
+            committed_workflow=status, observed_execution=status["execution"],
+            owner_plan=status["plan"], continuation=status["continuation"],
+        ))
+        assert blocker in " ".join(text.split()) and "Provider continuation:" in text
+        assert len(launches) == 1
+        return
+    if cut in {"force-stop", "force-restart"}:
+        action = cut.removeprefix("force-")
+        restored.request_lifecycle(action, "held-lifecycle", force=True)
+        restored.require_lifecycle_retirement()
+        restored = Devlegate(config)
+        restored._workers.containment_provider = provider
+        held_again = restored._runtime_store.no_start_eligibility(restored._state)
+        assert restored._state.get("execution_interruption_kind") is None
+        if cut == "force-stop":
+            assert "explicit retry" in held_again.reason
+            admit(restored, "after-manual-stop")
+        else:
+            assert held_again.due == eligibility.due
+    if cut == "ipc":
+        queued = threading.Event()
+        with monkeypatch.context() as patches:
+            patches.setattr("devlegate.worker_attempt.time.time",
+                            lambda: fact.observed_at)
+            with pytest.raises(DevlegateError, match="transient provider"):
+                run_test_iteration(restored)
+            patches.setattr(restored, "wake", queued.set)
+            restored.ensure_hosted_views()
+            server = UnixIPCServer(restored, restored.ipc_socket_path)
+            server.start()
+            try:
+                status = request(restored.ipc_socket_path, "status", "status").result
+                assert status["continuation"]["due_at_unix"] == eligibility.due
+                text = _render_hosted_status_text(ReadOnlyView(
+                    None, "ready", owner_progress=status["owner_progress"],
+                    committed_workflow=status, observed_execution=status["execution"],
+                    owner_plan=status["plan"], continuation=status["continuation"],
+                ))
+                assert "Provider continuation: held" in text
+                assert f"{eligibility.due:.3f}" in text
+                with ThreadPoolExecutor(max_workers=1) as clients:
+                    pending = clients.submit(
+                        request, restored.ipc_socket_path, "exact-retry", "retry",
+                        {"ticket_id": "T-1"},
+                    )
+                    assert queued.wait(5)
+                    command, scheduler = restored._claim_owner_work(True)
+                    assert command is not None and not scheduler
+                    with restored._lock():
+                        restored._admit_operator_command(command)
+                    assert pending.result(5).result["accepted"] is True
+                    restored._release_operator_command()
+                assert len(launches) == 1  # Receipt alone cannot spawn.
+            finally:
+                server.stop()
+                restored.end_hosted_owner()
+    # Advance only the scheduling clock, leaving real process clocks unchanged.
+    with monkeypatch.context() as patches:
+        patches.setattr("devlegate.worker_attempt.time.time",
+                        lambda: fact.observed_at + 6)
+        if cut == "after-admission":
+            commit = SQLiteRuntimeStore._commit
+
+            def admitted(store, connection):
+                row = connection.execute(
+                    "SELECT state FROM worker_attempt WHERE attempt = 2",
+                ).fetchone()
+                commit(store, connection)
+                if row == ("admitted",):
+                    raise OwnerLost()
+
+            patches.setattr(SQLiteRuntimeStore, "_commit", admitted)
+            with pytest.raises(OwnerLost):
+                run_test_iteration(restored)
+        else:
+            assert run_test_iteration(restored) == (
+                1 if cut in {"missing-session", "wrong-session"} else 0
+            )
+    second = restored._runtime_store.worker_attempt(first.execution_id)
+    assert second.execution_id == first.execution_id
+    assert second.generation == first.generation and second.start == first.start
+    assert second.attempt == first.attempt + 1
+    assert second.launch_id != first.launch_id
+    assert second.containment_id != first.containment_id
+    if cut == "after-admission":
+        reopened = Devlegate(config)
+        reopened._workers.containment_provider = provider
+        with pytest.raises(DevlegateError, match="unknown"):
+            run_test_iteration(reopened)
+        assert len(launches) == 1
+        assert reopened._runtime_store.formation(first.execution_id) is None
+        return
+    assert len(launches) == 2 and launches[0][2] != launches[1][2]
+    if cut in {"missing-session", "wrong-session"}:
+        # A decoder refusal alone misses the owner's failed-checkpoint exit:
+        # retain WIP and ordinary retry, without inventing a fresh conversation.
+        assert restored._runtime_store.worker_interruption(
+            second.execution_id, second.attempt,
+        ) is None
+        assert restored._state["phase"] == "idle"
+        binding = owner._execution_generation_binding()
+        workspace = binding.require_local(clean=False)
+        assert (workspace.path / "dirty-wip").read_bytes() == b"preserved WIP\x00"
+        failures = restored._state["failed_executions"]
+        assert any(row["execution_id"] == first.execution_id
+                   for row in failures.values())
+        assert any(ticket == "T-1" for ticket, _, _ in restored._retry_candidates())
+    with sqlite3.connect(restored._runtime_store.path) as connection:
+        assert connection.execute("SELECT count(*) FROM execution").fetchone() == (1,)
+        assert connection.execute(
+            "SELECT count(*) FROM checkpoint_formation",
+        ).fetchone() == (1,)
+        assert connection.execute(
+            "SELECT count(*) FROM report_publication",
+        ).fetchone() == (1,)

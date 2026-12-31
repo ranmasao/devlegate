@@ -33,6 +33,10 @@ FAMILIES = {
         "accepted_no_start_grant_waits_for_lifecycle_drain",
         "retry_native_transaction_validates_exact_grant_and_revision",
         "native_admission_boundary_reopens_without_stranding_or_duplicate_spawn",
+        "terminal_transient_retains_subject_and_native_session_after_reopen",
+    ),
+    "test_rework_handoff.py": (
+        "closed_admission_keeps_advanced_installation_and_exact_real_retry",
     ),
     "test_launch_policy_evidence.py": (
         "definitive_rejection_owner_and_reopen_cuts",
@@ -65,7 +69,7 @@ FAMILIES = {
         "force_retry_holds_unstamped_empty_linux_boundary_until_actual_retirement",
     ),
 }
-EXPECTED = 72
+EXPECTED = 92
 WITNESS = ("tests/test_worker_attempt_store.py::"
            "test_closed_admission_and_failed_launch_retry_have_distinct_immutable_keys")
 
@@ -74,6 +78,7 @@ def selected(item):
     names = FAMILIES.get(item.path.name, ())
     params = item.callspec.params if hasattr(item, "callspec") else {}
     return (item.originalname in {f"test_{name}" for name in names}
+            and params.get("mode") != "closed"
             and params.get("provider_kind", "linux") == "linux")
 
 
@@ -183,13 +188,14 @@ def negative_control(output):
         shutil.copy2("pyproject.toml", root / "pyproject.toml")
         target = root / "src/devlegate/worker_attempt.py"
         original = target.read_text()
-        needle = "if rejected < 2:"
+        needle = "if rejected < 2 and not continued:"
         if original.count(needle) != 1:
             raise SystemExit("negative-control mutation anchor changed")
         results = []
+        replacement = "if rejected < 3 and not continued:"
         for mutated in (False, True):
             if mutated:
-                target.write_text(original.replace(needle, "if rejected < 3:"))
+                target.write_text(original.replace(needle, replacement))
                 # Avoid stale bytecode after a same-size, same-second mutation.
                 for cache in (root / "src").rglob("__pycache__"):
                     shutil.rmtree(cache)
@@ -207,7 +213,7 @@ def negative_control(output):
                     and "1 failed" in results[1].stdout)
         evidence = {
             "status": "detected" if detected else "failed", "witness": WITNESS,
-            "mutation": "if rejected < 2: -> if rejected < 3:",
+            "mutation": f"{needle} -> {replacement}",
             "original_sha256": hashlib.sha256(original.encode()).hexdigest(),
             "mutant_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
             "baseline_returncode": results[0].returncode,
