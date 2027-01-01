@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "Use settled DONE delivery facts as cleanup authority instead of reconstructing Git history"
-"depends_on": ["TASK-306"]
+"depends_on": ["TASK-306","TASK-308"]
 ---
 
 ## Scope

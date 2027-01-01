@@ -1,6 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "Prevent ordinary worktree retirement from discarding late human edits"
+"depends_on": ["TASK-291"]
 ---
 
 ## Scope

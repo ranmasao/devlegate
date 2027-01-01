@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "Remove redundant schema, worker, launch, prompt and recovery cases"
-"depends_on": ["TASK-288", "TASK-291"]
+"depends_on": ["TASK-288","TASK-291","TASK-305","TASK-309"]
 ---
 
 ## Milestone

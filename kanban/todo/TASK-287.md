@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "Expose bounded telemetry through existing inspect views"
-"depends_on": ["TASK-214","TASK-281"]
+"depends_on": ["TASK-214","TASK-281","TASK-293","TASK-294","TASK-295","TASK-296"]
 ---
 
 ## Milestone

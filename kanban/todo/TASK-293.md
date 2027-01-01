@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "Remove redundant Git, workspace, custody and dependency cases"
-"depends_on": ["TASK-288"]
+"depends_on": ["TASK-288","TASK-305","TASK-309"]
 ---
 
 ## Milestone

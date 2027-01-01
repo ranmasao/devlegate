@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "Consolidate SQLite operations into a bounded owner session"
-"depends_on": ["TASK-305"]
+"depends_on": ["TASK-305","TASK-287"]
 ---
 
 ## Scope

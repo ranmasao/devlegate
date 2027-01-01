@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "Establish isolated cgroup-delegated hosted proof for native worker safety"
-"depends_on": ["TASK-288"]
+"depends_on": ["TASK-288","TASK-245"]
 ---
 
 ## Milestone

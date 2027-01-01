@@ -1,12 +1,15 @@
 ---
 "type": "devlegate.ticket"
 "title": "Remove redundant remote observations around acknowledged leased Git effects"
-"depends_on": ["TASK-302","TASK-303","TASK-308"]
+"depends_on": ["TASK-302","TASK-303","TASK-308","TASK-311"]
 ---
 
 ## Scope
 G00 P1 narrowed by O00 R7, after settled cleanup and identity/conditional write changes. O00 operational proportionality audit, product 180ce83efae46388929f374bff02b22b4fb0174b, control 450a912a (schema 23); TASK-267 f61d2947 did not alter runtime source. Rebaseline at actual admission, including TASK-285/245. Audit reports and prototype are external evidence, not a patch or new contract.
 O00 measured remote requests 16→13 execution, 22→19 acceptance; grouping may save more. Rebaseline nine G00 P1 cuts after TASK-302/303/308. Preserve same-remote authority and independent failure.
+## Post-atomic scope (2027-01-01)
+Rebaseline after the mandatory atomic-publication replacement. The publication-specific sequence below describes the pre-atomic baseline, not a requirement to preserve or reconstruct split product/control/candidate effects. Apply only still-reachable redundant observations and safe grouping to the integrated atomic and other existing paths. Keep exact leases, failure/unknown response recovery, and fresh proofs at retained effect boundaries. Report already-retired items as such; no separate non-atomic delivery work or compatibility fallback.
+
 ## Change
 For an exact leased mutation acknowledged successful by Git, do not immediately re-query solely to duplicate its result; unknown/lost/failed response still resolve by exact fresh observations. Never reuse absence of a never-created candidate, prove it again after deletion authorization when needed. Keep actual product fetch after delivery to detect rewind before DONE; remove only immediate redundant ls-remote when fetch proves same fact. Before control report publication keep one current candidate/product availability check; no check across changed effects. Revisit G00 cleanup share and exact multi-ref grouping (_reconcile_workspace_backlog/_publish_workspace_cleanup_inventory/_workspace_cleanup_cohort; _publish_checkpoint_report; _report_matches_execution_state; _retire_done_candidates/CheckpointCandidate.retire; _revalidate_cleanup_retirement; _integrate_accepted; clean_reset.retire_ticket_generation; _publish_abandonment_transaction; require_assignment in transfer_transaction/reviewed_continuation). Batch present/absent/error exact refs only within one proof boundary; keep destructive rechecks, leases/CAS, control/product fetch independent, settlement of uncertain outcomes. Remove G00 cuts already retired by TASK-302, do not recreate them for batching. Preserve remote devlegate/work/* foreign screening (D2 not authorized); no atomic publication or schema change here. P1 publication changes must be narrow so potential R10 does not rewrite same path extensively.
 ## Validation

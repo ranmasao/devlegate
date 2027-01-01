@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "Remove redundant owner, admission, IPC, scheduling and CLI cases"
-"depends_on": ["TASK-288"]
+"depends_on": ["TASK-288","TASK-305","TASK-309"]
 ---
 
 ## Milestone

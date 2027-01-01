@@ -1,7 +1,7 @@
 ---
 "type": "devlegate.ticket"
 "title": "Close the lost-report crash cut on the unified native worker return boundary"
-"depends_on": ["TASK-285"]
+"depends_on": ["TASK-285","TASK-291"]
 ---
 
 ## Scope
