@@ -1,10 +1,19 @@
-# Bounded native capability experiment
+# Bounded native capability proof in CI
 
-The separate `Native capability experiment` workflow is observational. The
-existing `CI / check` complete coverage/lint gate and its acceptance policy are
-unchanged. Reviewer evaluates actual hosted evidence on the exact checkpoint
-before deciding whether a mandatory lane is justified. Adding this workflow is
-not successful hosted delegation evidence.
+The single `CI` workflow in `.github/workflows/ci.yaml` contains the complete
+coverage/lint `check` job and the required native capability lane. `check` and
+`admission` run in parallel on isolated runners; `native-proof` depends only on
+successful admission and uses another fresh runner. Hosted delegation has been
+demonstrated on the supported runner; the former separate experiment workflow
+is retired. The complete coverage/lint gate is unchanged, and badge publication
+still depends only on `check` with its existing push/branch policy.
+
+Acceptance requires successful `check`, `admission` and `native-proof` jobs in
+this one workflow on the exact published checkpoint. Reviewer must inspect the
+actual job outcomes and the `native-admission-${sha}` and `native-proof-${sha}`
+artifacts, including the negative control. A green main check, admission alone,
+or a skipped native job is not complete proof. Workflow configuration and prior
+hosted runs do not establish native execution for a new checkpoint.
 
 ## Inventory and proof boundary
 
@@ -66,9 +75,11 @@ worker log. Cleanup uncertainty is a failure, never unsupported success.
 
 Admission returns 77 for unsupported capability, 1 for failed/incomplete proof,
 and 0 only for available delegation (probe-only) or complete native proof. The
-admission job explicitly reports unsupported and skips the separately named
-native-proof job. An available result does not certify tests ran. The proof job
-gets a fresh runner and re-probes; unsupported there fails the step. No
+admission job explicitly reports unsupported, fails with exit 77 and skips the
+separately named native-proof job, leaving the combined CI run non-successful.
+Its evidence artifact is still uploaded with `always()`. Other admission failures
+also prevent native proof and fail CI. An available result does not certify tests
+ran. The proof job gets a fresh runner and re-probes; unsupported there fails the step. No
 `continue-on-error` or coverage waiver converts missing proof into success.
 
 Real systemd lifecycle escalation remains a separate opt-in capability:
@@ -109,6 +120,7 @@ The accounting regression points the existing gate at an absent disposable root:
 it observes all 94 real skip decisions/reasons across disjoint shards and
 requires the strict lane to refuse them. It does not mock containment or claim
 kernel success. Isolated pytest accounting examples cover call failure, skip and
-teardown failure separately. Hosted feasibility and successful kernel execution
-remain unresolved until the workflow's actual evidence is reviewed; no hosted
-run is required from the implementation worker.
+teardown failure separately. Hosted feasibility was established by successful
+candidate runs; the current exact-checkpoint kernel evidence must still be
+reviewed before acceptance. No hosted run is required from the implementation
+worker.

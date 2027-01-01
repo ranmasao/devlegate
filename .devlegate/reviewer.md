@@ -2,6 +2,13 @@
 
 Independent review and integration require successful authoritative hosted CI on
 the exact published checkpoint: the complete configured suite, coverage and lint.
+The single `CI` workflow (`.github/workflows/ci.yaml`) must have successful
+`check`, `admission` and `native-proof` jobs. Inspect the separate native admission
+and proof artifacts for that checkpoint, including the two-rejection negative
+control, exact current cohort with zero skips, four distinct delegated service
+roots and successful cleanup. A green main check or skipped native proof does
+not satisfy acceptance; unsupported admission is explicit missing proof and
+makes CI non-successful. See [native capability proof](../docs/native-capability-proof.md).
 Infrastructure initiates this gate after the worker session. Worker does not
 initiate, wait for or monitor it, and its absence is neither remaining worker work
 nor a blocker. Do not ask Worker to claim its outcome. Distinguish the applicable
