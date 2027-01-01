@@ -261,6 +261,17 @@ schemas and JSON delivery authority are refused without conversion. The owner
 relation, consumers and explicit effect table are described in
 [exact delivery work](exact-delivery-work.md).
 
+Ordinary execution-worktree retirement uses non-force `git worktree remove`
+after the existing exact generation, registration, ref and cleanliness proofs.
+Git's fresh refusal of modified, staged or non-ignored untracked content retains
+the checkout, branch and logical custody for operator resolution and later cleanup.
+There is no force retry. Ignored artifacts retain their existing policy: they do
+not block retirement and Git may remove them. Clean initialized submodule
+worktrees still require one force after recursive path, HEAD and cleanliness
+verification; that exception does not gain Git's final dirty-content refusal, so
+concurrent edits after those proofs remain a limitation. Explicitly authorized
+abandonment and RESET retain their separate destructive admission policies.
+
 Local branch deletion uses an expected-old ref transaction, while remote deletion
 uses an exact lease. Git does not atomically combine the local worktree occupancy
 check with ref deletion: a foreign worktree can register between that check and

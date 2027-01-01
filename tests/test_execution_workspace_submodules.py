@@ -138,11 +138,18 @@ def test_wrong_submodule_head_is_preserved_and_rejected(
 
 
 def test_clean_submodule_execution_worktree_can_be_retired(
-    linked_submodule_fixture,
+    linked_submodule_fixture, monkeypatch,
 ):
+    monkeypatch.setenv("LC_ALL", "C")
     manager, base, _s1, _dependency_path = linked_submodule_fixture
     workspace = materialize_worktree(manager, base)
 
+    # This is the scoped exception: Git itself refuses even a clean initialized
+    # submodule checkout without force. The manager still proves it recursively.
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        git(manager.repo, "worktree", "remove", str(workspace.path))
+    assert "submodules" in refused.value.stderr
+    assert workspace.path.is_dir()
     manager.retire(workspace, workspace.head)
 
     assert not workspace.path.exists()

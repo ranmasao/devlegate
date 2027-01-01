@@ -219,13 +219,18 @@ class ExecutionWorkspaceManager:
         if validated.head != expected_head or (validated.dirty and authorize is None):
             raise ExecutionWorkspaceError("execution worktree changed before removal")
         self._validate_submodule_paths(self.path)
-        self._verify_submodules(self.path)
+        has_submodules = self._verify_submodules(self.path)
+        # Git refuses ordinary removal of initialized submodule worktrees even
+        # when clean. Keep one force only for that recursively verified case or
+        # explicit abandonment; never retry an ordinary refusal with force.
+        force = authorize is not None or has_submodules
         if authorize is not None:
             authorize()
         if before_remove is not None:
             before_remove()
         removed = self._runner(
-            self.repo, "worktree", "remove", "--force", str(self.path), check=False
+            self.repo, "worktree", "remove", *(("--force",) if force else ()),
+            str(self.path), check=False,
         )
         if removed.returncode:
             raise ExecutionWorkspaceError(
@@ -346,10 +351,11 @@ class ExecutionWorkspaceManager:
                 paths.append(path)
         return paths
 
-    def _verify_submodules(self, repo: Path, *, clean=True, exclude=()) -> None:
+    def _verify_submodules(self, repo: Path, *, clean=True, exclude=()) -> bool:
         if not clean:
             self._validate_submodule_paths(repo)
-        for path in self._gitlink_paths(repo):
+        paths = self._gitlink_paths(repo)
+        for path in paths:
             if str(path) in exclude:
                 continue  # Exact attempt-bound native proof is the caller's duty.
             candidate = repo / path
@@ -380,6 +386,7 @@ class ExecutionWorkspaceManager:
                     f"submodule {path} is dirty; dependency integrity cannot be proven"
                 )
             self._verify_submodules(candidate, clean=clean)
+        return bool(paths)
 
     def _expected_gitlink(self, repo: Path, path: Path) -> str:
         output = self._runner(repo, "ls-tree", "-r", "-z", "HEAD").stdout

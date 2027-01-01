@@ -425,7 +425,7 @@ def test_cleanup_screening_shares_ref_advance_refusal(
     assert git(control, "rev-parse", "HEAD^").stdout.strip() == head
 
 
-def test_validated_workspace_retirement_forces_removal_but_keeps_branch(
+def test_validated_workspace_retirement_uses_git_refusal_but_keeps_branch(
     tmp_path, monkeypatch
 ):
     working, config, state = control_fixture(tmp_path)
@@ -436,6 +436,12 @@ def test_validated_workspace_retirement_forces_removal_but_keeps_branch(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
     workspace = materialize_worktree(manager, base)
+    # Ignored artifacts have never blocked ordinary retirement. Non-force Git
+    # removal must preserve that policy while refusing late non-ignored WIP.
+    excludes = tmp_path / "retirement-excludes"
+    excludes.write_text("/retirement-cache\n")
+    git(working, "config", "core.excludesFile", str(excludes))
+    (workspace.path / "retirement-cache").write_bytes(b"ignored artifact\n")
     calls = []
     real_git = execution_workspace_module._git
 
@@ -447,7 +453,7 @@ def test_validated_workspace_retirement_forces_removal_but_keeps_branch(
 
     manager.retire(workspace, base)
 
-    assert ("worktree", "remove", "--force", str(workspace.path)) in calls
+    assert ("worktree", "remove", str(workspace.path)) in calls
     assert not workspace.path.exists()
     assert not any(
         item.get("branch") == manager.branch
@@ -2552,7 +2558,9 @@ def test_workspace_cleanup_retains_published_pending_candidate_integration(tmp_p
     assert resolve_commit(working, f"refs/heads/{workspace.branch}") == checkpoint
 
 
-@pytest.mark.parametrize("dependency", ["active", "accepted_integration"])
+@pytest.mark.parametrize("dependency", [
+    "active", "accepted_integration", "late-tracked", "late-staged", "late-untracked",
+])
 def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
     tmp_path, monkeypatch, dependency
 ):
@@ -2594,16 +2602,33 @@ def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
     manager = ExecutionWorkspaceManager(
         engine.repo, engine.execution_worktree_root, "T-1"
     )
-    ResourceBinding.for_execution(manager, execution_id)
+    binding = ResourceBinding.for_execution(manager, execution_id)
     workspace = manager._validate_existing(
         manager._registrations().get(manager.path.resolve()), checkpoint,
     )
     original_validate = ExecutionWorkspaceManager._validate_existing
     admitted = False
+    late = dependency.startswith("late-")
+    tracked = git(workspace.path, "ls-files").stdout.splitlines()[0]
+    wip = workspace.path / ("late-wip" if dependency == "late-untracked" else tracked)
+    original_bytes = wip.read_bytes() if wip.exists() else None
+    held_custody = binding.custody()
+    original_git = engine._git_runtime
+
+    def edit_after_clean_observation(repo, *args, **kwargs):
+        nonlocal admitted
+        if args[:2] == ("worktree", "remove"):
+            assert not admitted
+            assert not git(workspace.path, "status", "--porcelain").stdout
+            admitted = True
+            wip.write_bytes(b"late operator WIP\n")
+            if dependency == "late-staged":
+                git(workspace.path, "add", tracked)
+        return original_git(repo, *args, **kwargs)
 
     def admit_candidate(*args, **kwargs):
         nonlocal admitted
-        if not admitted:
+        if not late and not admitted:
             admitted = True
             if dependency == "accepted_integration":
                 engine._state["delivery"] = {
@@ -2626,17 +2651,53 @@ def test_workspace_cleanup_revalidates_ownership_before_worktree_removal(
     monkeypatch.setattr(
         ExecutionWorkspaceManager, "_validate_existing", admit_candidate
     )
+    if late:
+        monkeypatch.setattr(engine, "_git_runtime", edit_after_clean_observation)
 
     result = engine.cleanup_workspaces(apply=True, limit=1)
 
     assert result["decisions"][0]["status"] == "blocked"
-    assert result["decisions"][0]["reason"] == (
-        "accepted execution is still active"
-        if dependency == "active"
-        else "accepted execution has a pending integration dependency"
-    )
+    if late:
+        assert admitted
+        reason = result["decisions"][0]["reason"]
+        assert "cannot remove execution worktree" in reason
+        assert "modified or untracked files" in reason
+        assert wip.read_bytes() == b"late operator WIP\n"
+        assert binding.custody() == held_custody
+        assert engine._runtime_store.load().get("execution_ref_retirement") is None
+        assert manager.path.resolve() in manager._registrations()
+        if dependency == "late-staged":
+            assert git(workspace.path, "show", f":{tracked}").stdout == (
+                "late operator WIP\n"
+            )
+    else:
+        assert result["decisions"][0]["reason"] == (
+            "accepted execution is still active"
+            if dependency == "active"
+            else "accepted execution has a pending integration dependency"
+        )
     assert workspace.path.is_dir()
     assert resolve_commit(working, f"refs/heads/{workspace.branch}") == checkpoint
+    if late:
+        # A physical owner reopen must retain custody, then converge only after
+        # the operator resolves the exact late edit. Earlier ownership races
+        # never reached Git's fresh removal refusal.
+        reopened = Devlegate(config)
+        restored_manager = reopened.recovery_workspace_manager("T-1")
+        restored = ResourceBinding.for_execution(restored_manager, execution_id)
+        assert restored.custody() == binding.custody()
+        assert wip.read_bytes() == b"late operator WIP\n"
+        if dependency == "late-staged":
+            git(workspace.path, "reset", "HEAD", "--", tracked)
+        if original_bytes is None:
+            wip.unlink()
+        else:
+            wip.write_bytes(original_bytes)
+        cleaned = reopened.cleanup_workspaces(apply=True, limit=1)
+        assert cleaned["decisions"][0]["status"] == "retired", cleaned
+        assert not workspace.path.exists()
+        assert resolve_commit(working, f"refs/heads/{workspace.branch}") is None
+        assert restored.custody()[0] == "released"
 
 
 @pytest.mark.parametrize("publish", [False, True], ids=["staged", "committed"])
