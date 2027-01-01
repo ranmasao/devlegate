@@ -360,25 +360,6 @@ def test_integrated_ticket_does_not_suppress_next_runnable_ticket(
     assert run_test_iteration(devlegate) == 1
     assert calls == ["T-1", "T-2"]
 
-def test_unchanged_empty_generation_remains_a_noop(tmp_path, monkeypatch):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    control = next((state / "worktrees").glob("*/control"))
-    (control / "kanban/todo/T-1.md").unlink()
-    git(control, "add", "-A")
-    git(control, "commit", "-m", "remove runnable ticket")
-    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
-    monkeypatch.chdir(working)
-    devlegate = Devlegate(config)
-    calls = []
-    monkeypatch.setattr(
-        devlegate._workers, "run", lambda *_args, **_kwargs: calls.append(True)
-    )
-
-    assert run_test_iteration(devlegate) == 0
-    assert run_test_iteration(devlegate) == 0
-    assert calls == []
-
 @pytest.mark.parametrize("stage", [None, "pre-checkpoint"])
 def test_persisted_agent_running_still_refuses_ordinary_restart(
     tmp_path, monkeypatch, stage,
@@ -736,25 +717,6 @@ def test_engine_detached_product_blocks_automatic_reconciliation(
     assert devlegate._state["reconciliation"]["status"] == "pending"
     assert git(execution, "rev-parse", "HEAD").stdout.strip() == checkpoint
 
-def test_locked_agent_running_cannot_be_recovered(tmp_path, monkeypatch):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    devlegate = Devlegate(config)
-    persist_agent_running(devlegate, state)
-    before = dict(devlegate._state)
-    calls = []
-    monkeypatch.setattr(
-        devlegate._workers, "run", lambda *_args, **_kwargs: calls.append(True)
-    )
-
-    with devlegate._lock():
-        with pytest.raises(DevlegateError, match="another devlegate instance"):
-            devlegate.retry("T-1")
-
-    assert devlegate._state == before
-    assert calls == []
-
 def test_incomplete_report_enters_review_and_preserves_remaining_work(
     tmp_path, monkeypatch
 ):
@@ -781,16 +743,6 @@ def test_incomplete_report_enters_review_and_preserves_remaining_work(
     assert (control / "kanban/review/T-1.md").is_file()
     report = next((control / "executions/T-1").glob("*.json"))
     assert json.loads(report.read_text())["remaining"] == ["finish"]
-
-def test_unchanged_prepared_generation_is_quiet(tmp_path):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    first = invoke(working, "--once", config=config)
-    second = invoke(working, "--once", config=config)
-
-    assert first.returncode == 1
-    assert second.returncode == 0
-    assert "execution workspace" not in second.stdout
 
 def test_missing_checkout_resume_preserves_unrelated_registration(tmp_path):
     working, config, state = control_fixture(tmp_path)

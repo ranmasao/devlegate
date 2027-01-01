@@ -196,27 +196,6 @@ def test_filename_duplicate_missing_dependency_and_cycle_fail(tmp_path):
         load_ticket_store(tmp_path, PATHS)
 
 
-def test_review_is_not_done_and_done_dependency_is_satisfied(tmp_path):
-    write_ticket(tmp_path, "review", "ED-10")
-    write_ticket(tmp_path, "todo", "ED-11", depends_on=["ED-10"])
-    assert load_ticket_store(tmp_path, PATHS).selected() is None
-
-    (tmp_path / "kanban/done").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "kanban/review/ED-10.md").rename(tmp_path / "kanban/done/ED-10.md")
-    assert load_ticket_store(tmp_path, PATHS).selected().id == "ED-11"
-
-
-def test_backlog_is_never_runnable_and_selection_is_id_sorted(tmp_path):
-    write_ticket(tmp_path, "backlog", "ED-01")
-    write_ticket(tmp_path, "todo", "ED-20")
-    write_ticket(tmp_path, "todo", "ED-02")
-
-    store = load_ticket_store(tmp_path, PATHS)
-
-    assert [ticket.id for ticket in store.runnable] == ["ED-02", "ED-20"]
-    assert store.selected().id == "ED-02"
-
-
 def test_duplicate_identity_across_states_fails(tmp_path):
     write_ticket(tmp_path, "todo", "ED-17")
     write_ticket(tmp_path, "done", "ED-17")

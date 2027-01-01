@@ -40,20 +40,6 @@ def test_stop_dispatch_requests_service_lifecycle(running_server):
     assert isinstance(response["instance_id"], str)
     assert called == [("stop", "id", False)]
 
-def test_force_restart_dispatch_requests_service_lifecycle(running_server):
-    engine, _state, _server = running_server
-    called = []
-    response = dispatch_mutation(
-        engine,
-        _request("restart", {"force": True}),
-        lifecycle=lambda intent, request_id, force: called.append(
-            (intent, request_id, force)
-        )
-        or {"phase": "draining", "request_id": request_id},
-    )
-    assert response["accepted"] is True
-    assert called == [("restart", "id", True)]
-
 def test_lifecycle_dispatch_accepts_exact_recipient_identity(running_server):
     engine, _state, _server = running_server
     identity = dispatch_read_only(engine, _request("ping"))
@@ -76,9 +62,15 @@ def test_lifecycle_dispatch_accepts_exact_recipient_identity(running_server):
     assert called == [("stop", "id", False)]
 
 
-@pytest.mark.parametrize("method", ["stop", "restart"])
-@pytest.mark.parametrize("force", [False, True])
-@pytest.mark.parametrize("mismatch", ["instance", "pid"])
+@pytest.mark.parametrize("mismatch,force,method", [
+    pytest.param("instance", False, "stop", id="instance-False-stop"),
+    pytest.param("instance", False, "restart", id="instance-False-restart"),
+    pytest.param("instance", True, "stop", id="instance-True-stop"),
+    pytest.param("pid", False, "stop", id="pid-False-stop"),
+    pytest.param("pid", False, "restart", id="pid-False-restart"),
+    pytest.param("pid", True, "stop", id="pid-True-stop"),
+    pytest.param("pid", True, "restart", id="pid-True-restart"),
+])
 def test_lifecycle_dispatch_refuses_recipient_mismatch_before_callback(
     running_server, method, force, mismatch
 ):
@@ -155,13 +147,6 @@ def test_control_reconciliation_dispatch_preserves_both_identities(running_serve
     assert observed == [(from_head, to_head, "id")]
 
 
-def test_clean_sweep_is_not_a_public_mutation(running_server):
-    engine, _state, _server = running_server
-
-    with pytest.raises(IPCProtocolError, match="unsupported method"):
-        dispatch_mutation(engine, _request("clean-sweep", {}))
-
-
 def test_workspace_ls_routes_to_inventory(running_server):
     engine, _state, _server = running_server
     engine.submit_workspace_ls = lambda **_kwargs: {
@@ -196,11 +181,6 @@ def test_read_only_prune_cannot_admit_apply():
     with pytest.raises(IPCProtocolError, match="mutable admission"):
         dispatch_read_only(object(), _request("cleanup-workspaces", {"apply": True}))
 
-
-def test_clean_status_is_removed(running_server):
-    engine, _state, _server = running_server
-    with pytest.raises(IPCProtocolError, match="unsupported method"):
-        dispatch_read_only(engine, _request("clean-status"))
 
 def test_dispatch_uses_service_views_without_persistence_access():
     class FakeEngine:

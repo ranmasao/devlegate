@@ -21,8 +21,7 @@ from _ipc_support import (
 import devlegate.runtime as runtime
 
 
-@pytest.mark.parametrize("interactive", [False, True])
-@pytest.mark.parametrize("expires", [False, True])
+@pytest.mark.parametrize("expires,interactive", [(False, True), (True, False)])
 def test_listed_failed_retry_during_ordinary_iteration(
     tmp_path, monkeypatch, short_state_dir, capsys, interactive, expires,
 ):

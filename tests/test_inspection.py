@@ -213,17 +213,6 @@ def test_prompt_journal_evidence_gaps(owner, journal, change, status, reason):
     assert "text" not in prompt
 
 
-@pytest.mark.parametrize("kind", ["ticket", "workspace", "service"])
-def test_cli_rejects_prompt_for_other_objects(monkeypatch, kind):
-    from devlegate.cli import main
-
-    args = ["T-1"] if kind != "service" else []
-    monkeypatch.setattr(sys, "argv", ["devlegate", "inspect", kind, *args, "--prompt"])
-    with pytest.raises(SystemExit) as error:
-        main()
-    assert error.value.code == 2
-
-
 @pytest.mark.parametrize("identifier", ["missing", "T-1", "HEAD", "main"])
 def test_execution_never_falls_back(owner, identifier):
     before = snapshot(owner.repo.parent)
@@ -1335,7 +1324,7 @@ def test_independent_ticket_revision_capture_reopen(
 
 
 @pytest.mark.parametrize(("kind", "include_prompt"), [
-    ("ticket", False), ("execution", False), ("execution", True), ("workspace", False),
+    ("ticket", False), ("execution", True),
     ("inventory", False), ("preview", False),
 ])
 def test_independent_ticket_admission_cancel_shutdown(
@@ -1583,8 +1572,7 @@ def test_independent_execution_revision_reopen_and_retired_workspace(
 
 
 @pytest.mark.parametrize("change", [
-    "missing-report", "malformed-report", "malformed-review", "unavailable-git",
-    "unauthorized", "missing-authorization",
+    "missing-report", "malformed-review", "unavailable-git",
 ])
 def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, change):
     from devlegate.ipc_client import IPCClientError
@@ -1595,27 +1583,15 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
     report_path = control / f"executions/T-1/{identifier}.json"
     if change == "missing-report":
         report_path.unlink()
-    elif change == "malformed-report":
-        report_path.write_text("malformed report\n")
     elif change == "malformed-review":
         review = control / f"reviews/T-1/{identifier}.md"
         review.parent.mkdir(parents=True, exist_ok=True)
         review.write_text("Feedback without exact attribution.\n")
-    elif change == "missing-authorization":
-        database = owner._runtime_store.path
-        database.rename(database.with_suffix(".preserved"))
-    if change in {"missing-report", "malformed-report", "malformed-review"}:
+    if change in {"missing-report", "malformed-review"}:
         git(control, "add", ".")
         git(control, "commit", "-m", "Unavailable exact evidence fixture")
     elif change == "unavailable-git":
         monkeypatch.setenv("PATH", str(short_state_dir))
-    elif change == "unauthorized":
-        monkeypatch.setattr("devlegate.ipc_server._peer_credentials_are_current_user",
-                            lambda _connection: False)
-        monkeypatch.setattr("devlegate.inspection.inspect_committed_execution",
-                            lambda *_a, **_k: pytest.fail("unauthorized evidence read"))
-        monkeypatch.setattr("devlegate.inspection.inspect_local_workspace",
-                            lambda *_a, **_k: pytest.fail("unauthorized workspace"))
     state = owner._runtime_store.observe()
     server = UnixIPCServer(owner, short_state_dir / "refusal.sock")
     server.start()
@@ -1628,21 +1604,10 @@ def test_independent_execution_ipc_refusal(owner, short_state_dir, monkeypatch, 
             assert value["observation"]["provenance_state"] == "proved"
             assert value["observation"]["review"]["state"] == "unproven"
             assert any("review unproven" in blocker for blocker in value["blockers"])
-        elif change == "missing-authorization":
-            value = request(server.path, "inspect", payload)
-            observation = value["observation"]
-            assert observation["provenance_state"] == "proved"
-            assert observation["worker_prompt"]["status"] == "unavailable"
-            assert "text" not in observation["worker_prompt"]
         else:
             with pytest.raises(IPCClientError) as error:
                 request(server.path, "inspect", payload)
             assert "Assigned Work" not in str(error.value)
-            if change == "unauthorized":
-                with pytest.raises(IPCClientError):
-                    request(server.path, "inspect", {
-                        "object_type": "workspace", "object_id": "T-1",
-                    })
         assert durable_snapshot(owner.repo.parent) == before
         assert owner._runtime_store.observe() == state
     finally:

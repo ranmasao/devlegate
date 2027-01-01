@@ -78,7 +78,7 @@ current test-case inventory; this map does not prescribe fixed suite counts.
 | `test_ipc_dispatch.py` fake dispatch tests | IPC/component | Request validation and read-only dispatch against a minimal fake engine | `dispatch_*` with `FakeEngine` cannot prove mutation serialization or real engine semantics |
 | `test_ipc_transport.py` socket tests | IPC transport | Real Unix socket framing, malformed/disconnected/idle client isolation, endpoint permissions, cleanup, multiple endpoints | Most use a server without an owner loop; mutable authority claims require the owner-thread families below |
 | `test_ipc_owner.py` owner-thread tests | IPC/owner handoff | `test_retry_submission_runs_on_service_owner_thread`, read-only availability during owner retry, shutdown admission race, retry/reconcile receipt semantics | In-process owner thread proves handoff and serialization, not independent process lifetime |
-| `test_cli_parser.py`, `test_cli_common.py` parser/render/bootstrap tests | Pure/component/bootstrap | Argument parsing, formatting, command routing, `init`, `render`, `check`, repository-root and readiness rules | In-process `main()` and `invoke()` do not prove CLI/service separation |
+| `test_cli_parser.py`, parser cases in `test_cli_cross_layer.py` | Pure/component/bootstrap | Argument parsing, formatting, command routing, `init`, `render`, `check`, repository-root and readiness rules | In-process `main()` and `invoke()` do not prove CLI/service separation |
 | `test_cli_ipc.py` IPC boundary tests | IPC/owner boundary | CLI refuses mutable fallback, uses service IPC, authority/socket fail-closed behavior, read-only projection selection | In-process socket servers are not production topology |
 | `test_cli_ipc.py`, `test_cli_topology.py` `test_real_service_*` families | Production topology | Real service subprocess, real CLI subprocess, socket authority, worker process identity, recovery and concurrency behavior | These names are truthful; assertions still define the exact claim, and pytest disk inspection remains controller-side observation |
 | `test_daemon_host.py` fake-host tests | Host component | Signal installation and return-code policy for `run_service` | Fake `ServiceEngine` is intentionally not service topology |
@@ -144,13 +144,13 @@ The concurrency matrix is split deliberately:
 
 | Concurrency claim | IPC/component evidence | Production-topology evidence |
 | --- | --- | --- |
-| Idle/incomplete/malformed clients do not block others | `test_idle_connection_does_not_block_unrelated_client`, `test_incomplete_frame_does_not_block_unrelated_client`, malformed/disconnect tests in `test_ipc_transport.py` | Real socket is exercised, but no independent service process is required for this transport claim |
+| Idle/incomplete/malformed clients do not block others | `test_incomplete_frame_does_not_block_unrelated_client`, `test_real_socket_framing_failures_leave_server_usable` in `test_ipc_transport.py` | Real socket is exercised, but no independent service process is required for this transport claim |
 | Many observers and read-only state remain available | `test_many_read_only_clients_overlap_without_mutating_runtime`, client round-trip tests | `test_real_service_many_observers_succeed_while_worker_runs`, `test_real_service_observers_succeed_during_owner_retry` |
 | Mutable submission crosses handler to owner thread | `test_retry_submission_runs_on_service_owner_thread`, reconcile owner-thread test | Real CLI retry/reconcile tests prove the same handoff through separate processes |
 | Same request ID executes once; collision is rejected | `test_retry_request_receipt_coalesces_duplicates_and_survives_restart`, reconcile equivalent | `test_real_service_same_request_id_retries_concurrently_once` |
 | Distinct concurrent requests cannot duplicate a worker | Owner/admission tests and concurrency engine tests | `test_real_service_distinct_concurrent_retries_do_not_duplicate_worker` |
 | Stale observation is not authority | Direct admission tests and IPC owner revalidation | `test_real_service_stale_status_cannot_authorize_second_retry` |
-| Shutdown rejects pending mutation and cleans handlers | `test_shutdown_rejects_operator_command_waiting_for_owner_admission`, handler cleanup/shutdown tests | Service host lifecycle is additionally exercised by `LiveService` restart/stop tests |
+| Shutdown rejects pending mutation and cleans handlers | `test_timeout_waiting_for_owner_lock_returns_committed_admission[validation]`, `test_shutdown_closes_multiple_active_connection_handlers` | Service host lifecycle is additionally exercised by `LiveService` restart/stop tests |
 
 The concurrency matrix's in-process owner tests prove transport plus handoff and are not
 weaker copies of the LiveService tests: they identify handler-thread versus
@@ -225,8 +225,9 @@ use the same owner-held transfer transaction.
 
 The following tests exercise bootstrap, semantic, or IPC seams:
 
-- `test_operational_cli_constructs_service_engine_directly` checks the canonical
-  runtime construction contract.
+- `test_service_host_once_owns_authority_and_socket_lifecycle` checks the canonical
+  once-host authority and real socket contract; `test_once_emits_one_startup_identity_block`
+  additionally exercises the real CLI entry point.
 - `test_foreground_service_command_constructs_one_service_engine` checks the
   foreground host construction contract.
 - `test_service_engine_status_and_plan_return_immutable_views` checks the
@@ -236,8 +237,12 @@ The following tests exercise bootstrap, semantic, or IPC seams:
 - Runtime-owned private helpers and methods in the control and daemon semantic
   modules, plus `test_worker_protocol.py`, are direct semantic seams.
 
-These tests are not production topology proof. Independent service and CLI
-processes are required for that claim.
+The semantic seams are not production topology proof. The once CLI companion
+proves actual startup in a subprocess; independent persistent service/client
+lifetime is proved by the `test_real_service_*` families.
+
+The [P1-A deletion record](../docs/test-reduction-p1a.md) records the first audit
+slice's exact case accounting, surviving boundaries and disposable negative controls.
 
 ## Required Proof
 

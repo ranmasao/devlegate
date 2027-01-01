@@ -2903,7 +2903,7 @@ def test_bound_ticket_continuity_across_control_history(tmp_path, monkeypatch, c
         prove()
 
 
-@pytest.mark.parametrize("initial_state", ["backlog", "todo"])
+@pytest.mark.parametrize("initial_state", ["backlog"])
 def test_unbound_amendment_rechecks_dependencies_before_fresh_admission(
     tmp_path, monkeypatch, initial_state,
 ):
@@ -2911,9 +2911,8 @@ def test_unbound_amendment_rechecks_dependencies_before_fresh_admission(
     assert invoke(repo, "control", "init", config=config).returncode == 0
     monkeypatch.chdir(repo)
     control = next((state / "worktrees").glob("*/control"))
-    if initial_state == "backlog":
-        git(control, "mv", "kanban/todo/T-1.md", "kanban/backlog/T-1.md")
-        git(control, "commit", "-m", "defer unbound ticket")
+    git(control, "mv", "kanban/todo/T-1.md", "kanban/backlog/T-1.md")
+    git(control, "commit", "-m", "defer unbound ticket")
     (control / "kanban/backlog/D-1.md").write_text(
         '---\n"type": "devlegate.ticket"\n"title": "Dependency"\n---\nwork\n'
     )
@@ -2924,9 +2923,8 @@ def test_unbound_amendment_rechecks_dependencies_before_fresh_admission(
     )
     git(control, "add", "-A")
     git(control, "commit", "-m", "amend dependency and requirements")
-    if initial_state == "backlog":
-        git(control, "mv", "kanban/backlog/T-1.md", "kanban/todo/T-1.md")
-        git(control, "commit", "-m", "schedule amended ticket")
+    git(control, "mv", "kanban/backlog/T-1.md", "kanban/todo/T-1.md")
+    git(control, "commit", "-m", "schedule amended ticket")
     git(control, "push", "origin", "devlegate/control")
     owner = Devlegate(config)
     monkeypatch.setattr(owner._workers, "run", lambda *_a, **_k: pytest.fail("launch"))

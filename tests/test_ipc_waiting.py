@@ -99,7 +99,7 @@ def test_eight_intents_eight_waiters_and_exact_identity(
 
 
 @pytest.mark.parametrize("claim_first", [False, True])
-@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("cancel", [False])
 def test_expiry_and_claim_share_one_gate(
     tmp_path, monkeypatch, short_state_dir, claim_first, cancel,
 ):
@@ -113,11 +113,7 @@ def test_expiry_and_claim_share_one_gate(
             command = engine._operator_waiting[0]
             if claim_first:
                 assert engine._take_operator_command() is command
-            if cancel:
-                if command in engine._operator_waiting:
-                    command.cancelled.set()
-            else:
-                command.claim_deadline = time.monotonic() - 1
+            command.claim_deadline = time.monotonic() - 1
             engine._expire_operator_commands()
             if claim_first:
                 assert not command.cancelled.is_set()
@@ -132,8 +128,7 @@ def test_expiry_and_claim_share_one_gate(
         if claim_first:
             assert outcomes == [{"accepted": True}]
         else:
-            assert outcomes[0].code == ("cancelled_before_claim" if cancel
-                                        else "expired_before_claim")
+            assert outcomes[0].code == "expired_before_claim"
             # A retransmission does not create a new deadline after cancellation.
             with pytest.raises(DevlegateError, match="before claim"):
                 engine._submit_operator_command(

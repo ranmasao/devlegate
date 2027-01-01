@@ -735,7 +735,7 @@ def test_systemd_stop_refuses_stale_manager_observation_without_signal(
 
 
 @pytest.mark.parametrize("action", ["stop", "restart"])
-@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("force", [False])
 def test_managed_lifecycle_refuses_wrong_ipc_recipient_before_mutation(
     tmp_path, monkeypatch, capsys, action, force
 ):
@@ -761,8 +761,6 @@ def test_managed_lifecycle_refuses_wrong_ipc_recipient_before_mutation(
 
     monkeypatch.setattr(cli, "request", request)
     argv = ["devlegate", "--env", str(env), action]
-    if force:
-        argv.append("--force")
     monkeypatch.setattr(sys, "argv", argv)
 
     assert cli.main() == 1

@@ -45,7 +45,7 @@ process, transport, or recovery boundary is part of the claim.
 ## Remaining Maintained Domains
 
 - Agent/bootstrap protocol: `test_agent_protocol.py`
-- CLI common, cross-layer, and topology: `test_cli_common.py`, `test_cli_cross_layer.py`, `test_cli_topology.py`
+- CLI common parser behavior, cross-layer, and topology: `test_cli_cross_layer.py`, `test_cli_topology.py`
 - Control scheduler, workspace, recovery, and cross-layer: `test_control_scheduler.py`, `test_control_workspace.py`, `test_control_recovery.py`, `test_control_cross_layer.py`
 - Daemon cross-layer and recovery: `test_daemon_cross_layer.py`, `test_daemon_recovery.py`
 - Execution result/workspace and project context: `test_execution_result.py`, `test_execution_workspace_submodules.py`, `test_project_context.py`

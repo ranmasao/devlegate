@@ -155,37 +155,6 @@ def test_control_init_rejects_ambiguous_local_control_state(tmp_path):
     assert "expected control worktree path already exists" in result.stderr
     assert control_path.read_text() == "foreign\n"
 
-def test_dependency_state_change_on_control_changes_plan(tmp_path, monkeypatch):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    control = next((state / "worktrees").glob("*/control"))
-    (control / "kanban/review/D-1.md").write_text(
-        '---\n"type": "devlegate.ticket"\n"title": "Dependency"\n---\ndependency\n'
-    )
-    (control / "kanban/todo/T-1.md").write_text(
-        '---\n"type": "devlegate.ticket"\n"title": "Waiting"\n'
-        '"depends_on":\n  - "D-1"\n---\nwork\n'
-    )
-    git(control, "add", ".")
-    git(control, "commit", "-m", "add dependency workflow")
-    blocked = json.loads(invoke(working, "status", "--json", config=config).stdout)[
-        "plan"
-    ]
-    assert blocked["action"] == "none"
-
-    (control / "kanban/review/D-1.md").rename(control / "kanban/done/D-1.md")
-    git(control, "add", ".")
-    git(control, "commit", "-m", "complete dependency")
-    runnable = json.loads(invoke(working, "status", "--json", config=config).stdout)[
-        "plan"
-    ]
-    assert runnable["action"] == "run-worker"
-    assert runnable["ticket"]["id"] == "T-1"
-    snapshot = Devlegate(config).status_view()
-    assert snapshot.eligible == (("T-1", "Waiting"),)
-    assert snapshot.blocked == ()
-
 def test_idle_diagnostic_uses_scheduler_barrier_reason(tmp_path, monkeypatch):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
@@ -294,56 +263,6 @@ def test_diamond_frontier_keeps_all_ready_tickets_eligible(tmp_path, monkeypatch
                 "dependencies",
                 tickets=(("B-1", "todo"), ("C-1", "todo")),
             ),
-        ),
-    )
-
-def test_wide_frontier_keeps_join_blockers_immediate_and_deterministic(
-    tmp_path, monkeypatch
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    control = next((state / "worktrees").glob("*/control"))
-    (control / "kanban/todo/T-1.md").unlink()
-    for ticket_id, title in (
-        ("F-1", "Front 1"),
-        ("F-2", "Front 2"),
-        ("F-3", "Front 3"),
-    ):
-        (control / f"kanban/todo/{ticket_id}.md").write_text(
-            f'---\n"type": "devlegate.ticket"\n"title": "{title}"\n---\nwork\n'
-        )
-    for ticket_id, title, dependencies in (
-        ("J-1", "Join 1", ("F-1", "F-2")),
-        ("J-2", "Join 2", ("F-2", "F-3")),
-    ):
-        dependency_lines = "".join(f'  - "{item}"\n' for item in dependencies)
-        (control / f"kanban/todo/{ticket_id}.md").write_text(
-            f'---\n"type": "devlegate.ticket"\n"title": "{title}"\n'
-            f'"depends_on":\n{dependency_lines}---\nwork\n'
-        )
-    git(control, "add", "-A")
-    git(control, "commit", "-m", "add wide workflow frontier")
-    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
-
-    snapshot = Devlegate(config).status_view()
-
-    assert snapshot.plan.ticket_id == "F-1"
-    assert snapshot.eligible == (
-        ("F-1", "Front 1"),
-        ("F-2", "Front 2"),
-        ("F-3", "Front 3"),
-    )
-    assert snapshot.blocked == (
-        (
-            "J-1",
-            "Join 1",
-            BlockedReason("dependencies", tickets=(("F-1", "todo"), ("F-2", "todo"))),
-        ),
-        (
-            "J-2",
-            "Join 2",
-            BlockedReason("dependencies", tickets=(("F-2", "todo"), ("F-3", "todo"))),
         ),
     )
 
@@ -615,6 +534,10 @@ def test_review_and_accepted_states_enforce_serial_planning(tmp_path, monkeypatc
     (control / "kanban/todo/T-2.md").write_text(
         '---\n"type": "devlegate.ticket"\n"title": "Second"\n---\nwork\n'
     )
+    (control / "kanban/todo/T-4.md").write_text(
+        '---\n"type": "devlegate.ticket"\n"title": "Dependent"\n'
+        '"depends_on": ["T-1"]\n---\nwork\n'
+    )
     (control / "kanban/todo/T-1.md").rename(control / "kanban/review/T-1.md")
     git(control, "add", "-A")
     git(control, "commit", "-m", "send ticket to review")
@@ -626,9 +549,13 @@ def test_review_and_accepted_states_enforce_serial_planning(tmp_path, monkeypatc
     assert review["action"] == "none"
     assert "waiting for review" in review["reason"]
     review_status = Devlegate(config).status_view()
+    assert review_status.runnable == (("T-2", "Second"),)
     assert review_status.eligible == ()
     assert review_status.blocked == (
         ("T-2", "Second", BlockedReason("review", ticket_id="T-1")),
+        ("T-4", "Dependent", BlockedReason(
+            "dependencies", tickets=(("T-1", "review"),),
+        )),
     )
 
     (control / "kanban/review/T-1.md").rename(control / "kanban/accepted/T-1.md")
@@ -641,9 +568,13 @@ def test_review_and_accepted_states_enforce_serial_planning(tmp_path, monkeypatc
     assert accepted["action"] == "integrate"
     assert accepted["ticket"]["id"] == "T-1"
     accepted_status = Devlegate(config).status_view()
+    assert accepted_status.runnable == (("T-2", "Second"),)
     assert accepted_status.eligible == ()
     assert accepted_status.blocked == (
         ("T-2", "Second", BlockedReason("accepted", ticket_id="T-1")),
+        ("T-4", "Dependent", BlockedReason(
+            "dependencies", tickets=(("T-1", "accepted"),),
+        )),
     )
 
 def test_control_fast_forward_logs_generation_change(tmp_path, monkeypatch, capsys):

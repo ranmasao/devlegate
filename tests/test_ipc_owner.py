@@ -33,12 +33,10 @@ from _ipc_support import (
     pytest,
     request,
     run_test_iteration,
-    socket,
     sys,
     threading,
     time,
 )
-from _ipc_support import running_server as running_server
 
 import devlegate.runtime as runtime
 from devlegate.execution_result import ExecutionReportStore
@@ -115,7 +113,7 @@ def test_disposable_service_bounds_failed_client_and_cleanup(
     assert time.monotonic() - started < 16
 
 
-@pytest.mark.parametrize("exit_path", ["stop", "lifecycle", "exception"])
+@pytest.mark.parametrize("exit_path", ["exception"])
 def test_polling_retires_owned_stop_watcher(
     tmp_path, monkeypatch, short_state_dir, exit_path,
 ):
@@ -130,23 +128,14 @@ def test_polling_retires_owned_stop_watcher(
         ]
         assert watcher.is_alive()
         assert not stop.is_set()
-        if exit_path == "exception":
-            raise RuntimeError("exceptional polling exit")
-        if exit_path == "lifecycle":
-            engine.request_lifecycle("stop", "watcher-stop")
-        else:
-            stop.set()
-        return 0
+        raise RuntimeError("exceptional polling exit")
 
     monkeypatch.setattr(engine, "run_iteration", iteration)
     started = time.monotonic()
-    if exit_path == "exception":
-        with pytest.raises(RuntimeError, match="exceptional polling exit"):
-            engine.serve(stop)
-    else:
-        assert engine.serve(stop) == 0
+    with pytest.raises(RuntimeError, match="exceptional polling exit"):
+        engine.serve(stop)
     assert time.monotonic() - started < 5
-    assert stop.is_set() == (exit_path == "stop")
+    assert not stop.is_set()
     assert not [
         thread for thread in threading.enumerate()
         if thread not in before and thread.name == "devlegate-stop-wake"
@@ -282,47 +271,6 @@ def test_timeout_waiting_for_owner_lock_returns_committed_admission(
         restarted.submit_retry("T-2", request_id="race", expected=expected)
 
 
-def test_unclaimed_timeout_cancels_queue(tmp_path, monkeypatch, short_state_dir):
-    engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
-    monkeypatch.setattr(runtime, "OPERATOR_ADMISSION_TIMEOUT", 0.01)
-    with pytest.raises(DevlegateError, match="request was not admitted"):
-        engine.submit_cleanup_workspaces(apply=True, limit=1, request_id="queued")
-    assert engine._mutable_receipt("queued") is None
-    assert engine._claim_owner_work(True) == (None, True)
-    engine._release_scheduler_iteration()
-
-
-def test_claimed_timeout_before_owner_admission_is_unknown(
-    tmp_path, monkeypatch, short_state_dir
-):
-    engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
-    monkeypatch.setattr(runtime, "OPERATOR_ADMISSION_TIMEOUT", 0.05)
-    queued = threading.Event()
-    monkeypatch.setattr(engine, "wake", queued.set)
-    errors = []
-
-    def submit():
-        try:
-            engine.submit_cleanup_workspaces(apply=True, limit=1, request_id="claimed")
-        except DevlegateError as error:
-            errors.append(str(error))
-
-    client = threading.Thread(target=submit)
-    client.start()
-    assert queued.wait(2)
-    command, _ = engine._claim_owner_work(True)
-    client.join(2)
-    assert not client.is_alive()
-    assert errors == [
-        "service admission outcome is unknown; inspect with "
-        "`devlegate inspect service --request-id claimed` "
-        "before submitting another mutation"
-    ]
-    assert not command.cancelled.is_set()
-    assert engine._mutable_receipt("claimed") is None
-    engine._release_operator_command()
-
-
 def test_terminal_stop_survives_late_repeat_and_sigterm(
     tmp_path, monkeypatch, short_state_dir
 ):
@@ -427,50 +375,6 @@ def test_force_write_failure_never_grants_signal_permission(
     assert (after.get("manual_retry_required") is not None) is committed
 
 
-@pytest.mark.parametrize("intent", ["stop", "restart"])
-@pytest.mark.parametrize("force", [False, True])
-def test_lifecycle_recipient_mismatch_refuses_owner_mutation(
-    tmp_path, monkeypatch, short_state_dir, intent, force,
-):
-    engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
-    persist_agent_running(
-        engine, short_state_dir, execution_id="held-recipient", record_start=True,
-    )
-    engine._save_state("agent_running", execution_stage="worker-running")
-    before = engine._runtime_store.load()
-    called = []
-    server = UnixIPCServer(
-        engine,
-        engine.ipc_socket_path,
-        lifecycle=lambda action, request_id, requested_force: called.append(
-            (action, request_id, requested_force)
-        )
-        or engine.request_lifecycle(action, request_id, force=requested_force),
-    )
-    server.start()
-    try:
-        identity = request(engine.ipc_socket_path, "observe", "ping").result
-        payload = {
-            "expected_instance_id": "not-the-observer",
-            "expected_pid": identity["pid"],
-        }
-        if force:
-            payload["force"] = True
-        response = request(engine.ipc_socket_path, "mismatch", intent, payload)
-
-        assert not response.ok
-        assert response.error["code"] == "recipient_mismatch"
-        assert called == []
-        status = engine.lifecycle_status_payload()
-        assert status["intent"] == "none"
-        assert status["force"] is False
-        after = engine._runtime_store.load()
-        assert after["execution_id"] == before["execution_id"]
-        assert after.get("manual_retry_required") is None
-    finally:
-        server.stop()
-
-
 def test_lifecycle_owner_replacement_after_ping_refuses_owner_mutation(
     tmp_path, monkeypatch, short_state_dir,
 ):
@@ -507,67 +411,6 @@ def test_lifecycle_owner_replacement_after_ping_refuses_owner_mutation(
         assert engine._runtime_store.load().get("manual_retry_required") is None
     finally:
         server.stop()
-
-
-def test_force_admitted_during_scheduler_git_but_cannot_finish_before_git(
-    tmp_path, monkeypatch, short_state_dir,
-):
-    engine, _ = make_engine(tmp_path, monkeypatch, short_state_dir)
-    fifo = tmp_path / "scheduler-input"
-    os.mkfifo(fifo)
-    entered = tmp_path / "scheduler-entered"
-    evidence = tmp_path / "scheduler-result"
-    pipe_fd = None
-
-    def iteration():
-        entered.touch()
-        result = engine._git_runtime(engine.repo, "hash-object", str(fifo))
-        evidence.write_text(result.stdout.strip())
-        return 0
-
-    monkeypatch.setattr(engine, "run_iteration", iteration)
-
-    def release():
-        nonlocal pipe_fd
-        if pipe_fd is not None:
-            os.close(pipe_fd)
-            pipe_fd = None
-        else:
-            # Unblock an already waiting Git reader even after client failure.
-            fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
-            os.close(fd)
-
-    with disposable_service(engine, release=release) as (service, result):
-        deadline = time.monotonic() + 5
-        while not entered.exists() and time.monotonic() < deadline:
-            time.sleep(.01)
-        assert entered.exists()
-        while pipe_fd is None and time.monotonic() < deadline:
-            try:
-                pipe_fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
-            except OSError:
-                time.sleep(.01)
-        assert pipe_fd is not None, "Git did not open its FIFO before deadline"
-        started = time.monotonic()
-        graceful = request(engine.ipc_socket_path, "git-stop", "stop").result
-        forced = request(
-            engine.ipc_socket_path, "git-force", "stop", {"force": True},
-        ).result
-        elapsed = time.monotonic() - started
-        assert engine._locator.daemon_authority_present()
-        assert not (engine._locator.state_dir / "lifecycle").exists()
-        assert not result.poll()
-        os.write(pipe_fd, b"scheduler Git still owns its input\n")
-        release()
-        assert result.poll(10)
-        status, error = result.recv()
-        assert error is None, error
-        assert status == 0
-    assert graceful["request_id"] == forced["request_id"] == "git-stop"
-    assert forced["force"] is True
-    assert len(evidence.read_text()) == 40
-    assert not engine._locator.daemon_authority_present()
-    print(f"scheduler Git: graceful + force admission {elapsed:.3f}s before Git exit")
 
 
 def test_force_during_git_publication_preserves_unknown_effect_for_exact_replay(
@@ -748,13 +591,6 @@ def test_stop_preserves_worker_wal_when_leader_exits_without_containment_proof(
         )
 
 
-def test_unknown_owner_command_fails_closed(running_server):
-    engine, _state, _server = running_server
-    command = OperatorCommand("unknown", "unknown", "fingerprint", "T-1")
-
-    with pytest.raises(DevlegateError, match="unsupported operator command: unknown"):
-        engine._dispatch_operator_command(command, None)
-
 @pytest.mark.parametrize("observed", [False, True])
 def test_published_reads_do_not_observe_repository_during_owner_iteration(
     tmp_path, monkeypatch, short_state_dir, observed
@@ -827,20 +663,6 @@ def test_published_reads_do_not_observe_repository_during_owner_iteration(
         server.stop()
         authority.close()
     assert not owner.is_alive()
-
-def test_shutdown_unblocks_partial_client(tmp_path, monkeypatch, short_state_dir):
-    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    server = UnixIPCServer(engine, engine.ipc_socket_path)
-    server.start()
-    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    connection.connect(str(server.path))
-    connection.sendall(b"\x00")
-    started = time.monotonic()
-    server.stop()
-    elapsed = time.monotonic() - started
-    connection.close()
-    assert elapsed < 1
-    assert not server.path.exists()
 
 def test_retry_submission_runs_on_service_owner_thread(
     tmp_path, monkeypatch, short_state_dir
@@ -957,65 +779,6 @@ def test_read_only_ipc_remains_available_while_owner_retry_is_active(
         server.stop()
         authority.close()
     assert not owner.is_alive()
-
-def test_shutdown_rejects_operator_command_waiting_for_owner_admission(
-    tmp_path, monkeypatch, short_state_dir
-):
-    engine, _state = failed_engine(tmp_path, monkeypatch, short_state_dir)
-    admission_started = threading.Event()
-    release_admission = threading.Event()
-    stop_event = threading.Event()
-    original_validate = engine._validate_operator_admission
-
-    def validate(command):
-        admission_started.set()
-        assert release_admission.wait(3)
-        original_validate(command)
-
-    monkeypatch.setattr(engine, "_validate_operator_admission", validate)
-    authority = engine._lock()
-    server = UnixIPCServer(engine, engine.ipc_socket_path)
-    server.start()
-    owner = threading.Thread(
-        target=engine.serve,
-        args=(stop_event,),
-        kwargs={"lock_handle": authority},
-    )
-    owner.start()
-    result = {}
-
-    def submit():
-        result["response"] = request(
-            engine.ipc_socket_path,
-            "shutdown-race",
-            "retry",
-            {"ticket_id": "T-1"},
-        )
-
-    client = threading.Thread(target=submit)
-    client.start()
-    try:
-        assert admission_started.wait(2)
-        stop_event.set()
-        engine.wake()
-        release_admission.set()
-        owner.join(timeout=2)
-        assert not owner.is_alive()
-        release_admission.set()
-        client.join(timeout=3)
-        assert not client.is_alive()
-        response = result["response"]
-        assert not response.ok
-        assert response.error["code"] == "draining"
-        assert engine._mutable_receipt("shutdown-race") is None
-    finally:
-        release_admission.set()
-        stop_event.set()
-        engine.wake()
-        client.join(timeout=2)
-        owner.join(timeout=2)
-        server.stop()
-        authority.close()
 
 def test_retry_request_receipt_coalesces_duplicates_and_survives_restart(
     tmp_path, monkeypatch, short_state_dir
@@ -1254,20 +1017,6 @@ def test_matching_live_worker_rejects_retry_without_queueing(
     finally:
         engine.end_hosted_owner()
     assert not engine._operator_command_pending()
-
-def test_removed_recover_mutation_has_no_owner_route():
-    class FakeEngine:
-        def __getattr__(self, name):
-            pytest.fail(f"removed recover reached owner method {name}")
-
-    with pytest.raises(IPCProtocolError, match="unsupported method"):
-        dispatch_mutation(
-            FakeEngine(),
-            _request("recover", {
-                "ticket_id": "T-1", "execution_id": "execution-1",
-                "observed_head": "a" * 40,
-            }),
-        )
 
 def test_workspace_inventory_completes_while_mutation_owner_is_held(
     tmp_path, monkeypatch

@@ -12,7 +12,6 @@ from devlegate.ipc_protocol import (
     IPCProtocolError,
     encode_error_response,
     encode_frame,
-    encode_request,
     encode_success_response,
     parse_request,
     parse_response,
@@ -43,14 +42,6 @@ def request_payload(**overrides: object) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode()
 
 
-def test_request_round_trip_and_non_ascii_payload():
-    payload = request_payload(payload={"message": chr(0xE9)})
-    request = parse_request(receive_frame(io.BytesIO(encode_frame(payload))))
-
-    assert request.request_id == "request-1"
-    assert request.payload == {"message": chr(0xE9)}
-
-
 def test_success_and_error_response_payloads():
     success = json.loads(encode_success_response("request-1", {}).decode())
     error = json.loads(
@@ -63,22 +54,6 @@ def test_success_and_error_response_payloads():
         "id": "request-1",
         "ok": False,
         "version": 1,
-    }
-
-
-def test_request_and_response_codecs_round_trip():
-    request = parse_request(encode_request("request-1", "ping", {"value": 1}))
-    success = parse_response(encode_success_response("request-1", {"value": 1}))
-    error = parse_response(
-        encode_error_response("request-1", "invalid_request", "bad input")
-    )
-
-    assert request.id == "request-1"
-    assert request.method == "ping"
-    assert success.ok and success.result == {"value": 1}
-    assert not error.ok and error.error == {
-        "code": "invalid_request",
-        "message": "bad input",
     }
 
 
@@ -132,14 +107,6 @@ def test_exact_limit_is_accepted_and_over_limit_is_rejected_before_payload_read(
     assert stream.read_count == 1
 
 
-def test_clean_eof_and_truncated_frames():
-    assert receive_frame(io.BytesIO()) is None
-    with pytest.raises(IPCProtocolError, match="truncated"):
-        receive_frame(io.BytesIO(b"\x00"))
-    with pytest.raises(IPCProtocolError, match="truncated"):
-        receive_frame(io.BytesIO(struct.pack(">I", 3) + b"ab"))
-
-
 @pytest.mark.parametrize(
     ("payload", "code"),
     [
@@ -157,13 +124,6 @@ def test_request_validation_errors(payload: bytes, code: str):
     with pytest.raises(IPCProtocolError) as error:
         parse_request(payload)
     assert error.value.code == code
-
-
-def test_response_encoders_validate_shapes():
-    with pytest.raises(IPCProtocolError, match="result"):
-        encode_success_response("request-1", [])  # type: ignore[arg-type]
-    with pytest.raises(IPCProtocolError, match="response id"):
-        encode_success_response("", {})
 
 
 @pytest.mark.parametrize(

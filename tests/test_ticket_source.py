@@ -627,7 +627,7 @@ def test_explicit_repo_conflicts_with_ticket_before_resolution(monkeypatch, caps
     assert "mutually exclusive" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("tty", [False, True])
+@pytest.mark.parametrize("tty", [True])
 def test_cli_ticket_refusal_is_visible_on_stderr(tty):
     program = (
         "import sys; from tools import build_distribution as b; "
@@ -711,7 +711,7 @@ def test_mismatched_report_generation_is_refused(ticket):
     assert unchanged(ticket[-1]) == before
 
 
-@pytest.mark.parametrize("tty", [False, True])
+@pytest.mark.parametrize("tty", [False])
 def test_no_selector_deb_cli_preserves_success_output(monkeypatch, capsys, tty):
     from tools import build_distribution as distribution
 

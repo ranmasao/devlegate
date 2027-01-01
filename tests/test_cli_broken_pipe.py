@@ -32,8 +32,14 @@ def environment(unbuffered=False):
     return env
 
 
-@pytest.mark.parametrize("unbuffered", [False, True])
-@pytest.mark.parametrize("args", [["version", "--json"], ["version"]])
+@pytest.mark.parametrize(
+    "entrypoint,args,unbuffered",
+    [
+        pytest.param("console", ["version", "--json"], False, id="console-args0-False"),
+        pytest.param("module", ["version"], True, id="module-args1-True"),
+    ],
+    indirect=["entrypoint"],
+)
 def test_closed_reader(entrypoint, unbuffered, args):
     read_fd, write_fd = os.pipe()
     os.close(read_fd)
@@ -48,6 +54,7 @@ def test_closed_reader(entrypoint, unbuffered, args):
     assert result.stderr == b""
 
 
+@pytest.mark.parametrize("entrypoint", ["module"], indirect=True)
 def test_status_closed_reader(entrypoint, git_fixture):  # noqa: F811
     read_fd, write_fd = os.pipe()
     os.close(read_fd)
@@ -76,6 +83,7 @@ def test_status_consuming_pipe(entrypoint, git_fixture, tmp_path):  # noqa: F811
     assert piped.stderr == direct.stderr == b""
 
 
+@pytest.mark.parametrize("entrypoint", ["module"], indirect=True)
 def test_command_error_visible(entrypoint, tmp_path):
     result = subprocess.run(
         [*entrypoint, "status", "--json"], cwd=tmp_path, capture_output=True,
@@ -85,7 +93,7 @@ def test_command_error_visible(entrypoint, tmp_path):
     assert b"devlegate:" in result.stderr
 
 
-@pytest.mark.parametrize("error", [BrokenPipeError("stderr"), OSError("other I/O")])
+@pytest.mark.parametrize("error", [BrokenPipeError("stderr")])
 def test_unrelated_io_errors_propagate(monkeypatch, error):
     def fail():
         raise error

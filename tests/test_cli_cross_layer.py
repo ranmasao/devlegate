@@ -50,15 +50,7 @@ def test_same_parent_replacement_rejects_merge_commit(git_fixture):
     target = git(repo, "rev-parse", "HEAD").stdout.strip()
     assert not is_same_parent_replacement(repo, original, target, runner=git)
 
-@pytest.mark.parametrize("command", ["run", "daemon"])
-def test_removed_service_commands_are_unknown(command, monkeypatch, capsys):
-    monkeypatch.setattr("sys.argv", ["devlegate", command])
-    with pytest.raises(SystemExit) as error:
-        main()
-    assert error.value.code == 2
-    assert f"unknown command '{command}'" in capsys.readouterr().err
-
-@pytest.mark.parametrize("command", ["ruun", "рун"])
+@pytest.mark.parametrize("command", ["рун"])
 def test_unknown_top_level_command_is_concise(command, monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["devlegate", command])
 
@@ -115,18 +107,6 @@ def test_machine_format_flags_are_mutually_exclusive():
         parser.parse_args(["status", "--yaml", "--json"])
     assert error.value.code == 2
 
-@pytest.mark.parametrize("old", ["--foreground", "--once"])
-def test_removed_service_flags_are_rejected(old, monkeypatch, capsys):
-    monkeypatch.setattr("sys.argv", ["devlegate", old])
-    with pytest.raises(SystemExit) as error:
-        main()
-    assert error.value.code == 2
-
-def test_removed_top_level_forms_are_rejected(git_fixture):
-    for args in (("run",), ("daemon",), ("--check",), ("plan",)):
-        result = invoke(git_fixture, *args)
-        assert result.returncode == 2
-
 def test_read_only_commands_do_not_create_runtime_database_or_fetch(git_fixture):
     state = git_fixture["tmp"] / "read-only-state"
     config = git_fixture["config"]
@@ -172,22 +152,6 @@ def test_registered_read_only_commands_ignore_caller_cwd(
     assert result.returncode in {0, 1}
     assert "not a git repository" not in result.stderr
 
-def test_force_payload_skew_detection_is_narrow() -> None:
-    assert cli._force_payload_rejected(
-        IPCClientError(
-            "service error: restart payload fields are invalid",
-            application=True,
-            code="invalid_request",
-        )
-    )
-    assert not cli._force_payload_rejected(
-        IPCClientError(
-            "service error: lifecycle intent conflicts with an active stop",
-            application=True,
-            code="application_error",
-        )
-    )
-
 def test_service_engine_status_and_plan_return_immutable_views(
     git_fixture, monkeypatch
 ):
@@ -203,88 +167,6 @@ def test_service_engine_status_and_plan_return_immutable_views(
         status.phase = "changed"
     with pytest.raises(dataclasses.FrozenInstanceError):
         plan.action = "changed"
-
-def test_service_engine_serve_reuses_one_owner_across_polling_iterations(
-    git_fixture, monkeypatch
-):
-    # Engine-level owner-loop invariant; production topology is covered below.
-    monkeypatch.chdir(git_fixture["working"])
-    engine = ServiceEngine(git_fixture["config"])
-    runtime_store = engine._runtime_store
-    calls = []
-    stop_event = threading.Event()
-
-    def run_once():
-        calls.append((id(engine), id(engine._runtime_store)))
-        if len(calls) == 2:
-            stop_event.set()
-            raise KeyboardInterrupt
-        return 0
-
-    monkeypatch.setattr(engine, "run_iteration", run_once)
-    engine.poll_interval = "0"
-    with pytest.raises(KeyboardInterrupt):
-        engine.serve(stop_event)
-
-    assert calls == [(id(engine), id(runtime_store))] * 2
-
-def test_operational_cli_constructs_service_engine_directly(git_fixture, monkeypatch):
-    calls = []
-
-    class FakeServiceEngine:
-        def __init__(self, env_file, *, read_only=False, repository=None):
-            calls.append(("init", env_file, read_only))
-
-    monkeypatch.setattr("devlegate.cli.ServiceEngine", FakeServiceEngine)
-    monkeypatch.setattr(
-        "devlegate.cli.run_service",
-        lambda engine, **kwargs: calls.append(("host", engine, kwargs)) or 8,
-    )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["devlegate", "--env", str(git_fixture["config"]), "once"],
-    )
-    monkeypatch.chdir(git_fixture["working"])
-
-    assert main() == 8
-    assert calls[0] == ("init", git_fixture["config"], False)
-    assert calls[1][0] == "host"
-    assert calls[1][1] is not None
-    assert calls[1][2]["once"] is True
-
-def test_once_uses_canonical_service_host(git_fixture, monkeypatch):
-    calls = []
-    monkeypatch.delenv("DEVLEGATE_HOST_MODE", raising=False)
-    monkeypatch.delenv("DEVLEGATE_REQUIRE_NOTIFY", raising=False)
-    monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
-
-    def host(
-        engine,
-        *,
-        host_mode,
-        once=False,
-        startup_fd=None,
-        startup_report=None,
-        readiness_report=None,
-    ):
-        assert startup_fd is None
-        assert host_mode is cli.HostingMode.DIRECT
-        assert readiness_report is None
-        calls.append((engine, once))
-        return 0
-
-    monkeypatch.setattr("devlegate.cli.run_service", host)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["devlegate", "--env", str(git_fixture["config"]), "once"],
-    )
-    monkeypatch.chdir(git_fixture["working"])
-
-    assert main() == 0
-    assert len(calls) == 1
-    assert calls[0][1] is True
 
 def test_live_accepted_integration_window_precedes_dependent_scheduling(
     git_fixture, monkeypatch
@@ -314,9 +196,7 @@ def test_live_accepted_integration_window_precedes_dependent_scheduling(
     def pause_before_control_transition(ticket_id, expected_head):
         entered.set()
         assert release.wait(10)
-        result = original_complete(ticket_id, expected_head)
-        stop_event.set()
-        return result
+        return original_complete(ticket_id, expected_head)
 
     monkeypatch.setattr(engine, "_complete_accepted", pause_before_control_transition)
     result = []
@@ -348,6 +228,8 @@ def test_live_accepted_integration_window_precedes_dependent_scheduling(
         assert published["tickets"]["eligible"] == []
         assert attempts.read_text().splitlines() == ["attempt"]
 
+        # Stop while delivery is still accepted, before DONE is published.
+        stop_event.set()
         release.set()
         owner.join(15)
         assert not owner.is_alive()

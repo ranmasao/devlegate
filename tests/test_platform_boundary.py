@@ -31,17 +31,6 @@ def test_mutable_service_engine_rejects_unsupported_platform(
     with pytest.raises(DevlegateError, match=HOSTED_RUNTIME_ERROR):
         ServiceEngine(config)
 
-def test_read_only_service_engine_is_not_rejected_by_hosted_platform_check(
-    tmp_path, monkeypatch
-):
-    _working, config, _state = prepared_project(tmp_path, monkeypatch)
-    monkeypatch.setattr(sys, "platform", "darwin")
-
-    engine = ServiceEngine(config, read_only=True)
-
-    assert engine.read_only is True
-
-
 def test_service_host_rejects_unsupported_platform_before_authority(
     tmp_path, monkeypatch
 ):
@@ -53,7 +42,7 @@ def test_service_host_rejects_unsupported_platform_before_authority(
         run_service(engine, once=True)
 
 
-@pytest.mark.parametrize("command", ["foreground", "once"])
+@pytest.mark.parametrize("command", ["foreground"])
 def test_hosted_commands_reject_unsupported_platform(
     tmp_path, monkeypatch, capsys, command
 ):

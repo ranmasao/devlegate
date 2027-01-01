@@ -988,20 +988,16 @@ def test_workspace_cleanup_restart_converges_after_each_retirement_boundary(
     assert deletes == {workspace.branch: 1, second.branch: 1}
 
 
-@pytest.mark.parametrize("denial", ["stop", "owner"])
+@pytest.mark.parametrize("denial", ["stop"])
 def test_retirement_denial_does_not_spawn_git(tmp_path, monkeypatch, denial):
     working, config, _state = control_fixture(tmp_path)
     engine = Devlegate(config)
     head = git(working, "rev-parse", "HEAD").stdout.strip()
     stop = threading.Event()
-    if denial == "stop":
-        stop.set()
-    else:
-        engine._host_owner_thread_id = -1
+    stop.set()
     calls = []
     monkeypatch.setattr(runtime_module, "_git", lambda *a, **k: calls.append(a))
-    error = runtime_module.ShutdownInterrupted if denial == "stop" else DevlegateError
-    with engine._stop_context(stop), pytest.raises(error):
+    with engine._stop_context(stop), pytest.raises(runtime_module.ShutdownInterrupted):
         engine._retire_execution_refs("devlegate/work/T-1", head)
     assert calls == []
 

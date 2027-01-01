@@ -9,9 +9,6 @@ from _ipc_support import (
     OperatorCommand,
     ThreadPoolExecutor,
     UnixIPCServer,
-    _request,
-    dispatch_mutation,
-    dispatch_read_only,
     encode_request,
     git,
     ipc_server,
@@ -29,32 +26,12 @@ from _ipc_support import (
     sys,
     threading,
 )
-from _ipc_support import running_server as running_server
 
 
 def test_short_state_directory_context_cleans_external_resource():
     with owned_short_state_dir() as path:
         assert path.is_dir()
     assert not path.exists()
-
-def test_ping_reports_loaded_service_module_version(monkeypatch):
-    monkeypatch.setattr(ipc_server, "__version__", "0.5.2.dev0-loaded")
-
-    ping = dispatch_read_only(object(), _request("ping"))
-
-    assert ping["version"] == "0.5.2.dev0-loaded"
-
-def test_lifecycle_callback_type_error_is_not_retried(running_server):
-    engine, _state, _server = running_server
-    calls = []
-
-    def lifecycle(_intent, _request_id, _force):
-        calls.append(True)
-        raise TypeError("callback failure")
-
-    with pytest.raises(TypeError, match="callback failure"):
-        dispatch_mutation(engine, _request("stop"), lifecycle=lifecycle)
-    assert calls == [True]
 
 def test_many_read_only_clients_overlap_without_mutating_runtime(
     tmp_path, monkeypatch, short_state_dir

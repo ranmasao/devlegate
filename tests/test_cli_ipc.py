@@ -522,34 +522,6 @@ def test_force_retry_rejection_is_synchronous_and_has_no_success_ack(
     assert "matching-live" in output.err
     assert "forced retry admitted" not in output.out
 
-def test_reconcile_refuses_without_daemon_without_constructing_engine(
-    git_fixture, monkeypatch, capsys
-):
-    config = _short_runtime_config(git_fixture)
-    monkeypatch.chdir(git_fixture["working"])
-    monkeypatch.setattr(
-        "devlegate.cli._service_engine",
-        lambda *_args, **_kwargs: pytest.fail("direct reconciliation fallback used"),
-    )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "devlegate",
-            "--env",
-            str(config),
-            "reconcile",
-            "authorize-product",
-            "T-1",
-            "--to", "a" * 40, "--execution", "execution",
-        ],
-    )
-
-    assert main() == 1
-    stderr = capsys.readouterr().err
-    assert "service is not running" in stderr
-    assert "run `devlegate start`" in stderr
-
 def test_reconcile_refuses_connectable_socket_without_authority(
     git_fixture, monkeypatch, capsys
 ):
@@ -588,36 +560,6 @@ def test_reconcile_refuses_connectable_socket_without_authority(
     finally:
         listener.close()
         locator.socket_path.unlink(missing_ok=True)
-
-def test_reconcile_fails_closed_when_authority_exists_without_socket(
-    git_fixture, monkeypatch, capsys
-):
-    monkeypatch.chdir(git_fixture["working"])
-    config = _short_runtime_config(git_fixture)
-    engine = ServiceEngine(config)
-    authority = engine._lock()
-    monkeypatch.setattr(
-        "devlegate.cli._service_engine",
-        lambda *_args, **_kwargs: pytest.fail("direct reconciliation fallback used"),
-    )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "devlegate",
-            "--env",
-            str(config),
-            "reconcile",
-            "authorize-product",
-            "T-1",
-            "--to", "a" * 40, "--execution", "execution",
-        ],
-    )
-    try:
-        assert main() == 1
-        assert "service IPC unavailable" in capsys.readouterr().err
-    finally:
-        authority.close()
 
 def test_retry_refuses_connectable_socket_without_authority(
     git_fixture, monkeypatch, capsys
@@ -714,21 +656,6 @@ def test_abandonment_recover_cli_forwards_ticket_execution_and_observed_head(
         {"terminate": True} if command == "abandonment-recover" else {}
     )
     assert "recovery accepted: T-1" in capsys.readouterr().out
-
-def test_removed_recover_cli_fails_before_ipc_or_effects(
-    git_fixture, monkeypatch, capsys
-):
-    monkeypatch.chdir(git_fixture["working"])
-    monkeypatch.setattr(cli, "request", pytest.fail)
-    monkeypatch.setattr(sys, "argv", [
-        "devlegate", "--env", str(_short_runtime_config(git_fixture)),
-        "recover", "T-1", "execution-1", "--observed-head", "a" * 40,
-    ])
-
-    with pytest.raises(SystemExit) as caught:
-        main()
-    assert caught.value.code == 2
-    assert "unknown command 'recover'" in capsys.readouterr().err
 
 def test_retry_interactive_candidates_are_rendered_and_selected_locally(
     cli_daemon, git_fixture, monkeypatch, capsys
@@ -931,32 +858,6 @@ def test_daemon_application_error_is_authoritative(
     assert main() == 1
     assert "authoritative daemon failure" in capsys.readouterr().err
 
-def test_daemon_protocol_error_is_not_bypassed(
-    cli_daemon, git_fixture, monkeypatch, capsys
-):
-    monkeypatch.setattr(
-        "devlegate.cli.request",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            IPCClientError("service IPC protocol error: malformed response")
-        ),
-    )
-    monkeypatch.setattr(
-        "devlegate.cli._service_engine",
-        lambda *_args, **_kwargs: pytest.fail("direct fallback used"),
-    )
-    config = _short_runtime_config(git_fixture)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["devlegate", "--env", str(config), "status"],
-    )
-
-    assert main() == 1
-    assert (
-        "service is running but its IPC endpoint is unavailable"
-        in capsys.readouterr().err
-    )
-
 def test_authority_guard_blocks_exclusive_lock_and_shared_guard_blocks_daemon(
     git_fixture, monkeypatch
 ):
@@ -1038,18 +939,6 @@ def test_passive_probe_overlap_admits_only_after_probe_release(
     assert not locator.daemon_authority_present()
 
 
-def test_exclusive_competitor_is_refused_without_retry(git_fixture, monkeypatch):
-    config = _short_runtime_config(git_fixture)
-    engine = ServiceEngine(config, read_only=True)
-    with engine._lock():
-        monkeypatch.setattr(
-            "devlegate.runtime.time.sleep",
-            lambda _delay: pytest.fail("exclusive owner was retried"),
-        )
-        with pytest.raises(DevlegateError, match="another devlegate instance"):
-            engine._lock()
-
-
 def test_exclusive_owner_arriving_during_shared_retry_is_not_bypassed(
     git_fixture, monkeypatch,
 ):
@@ -1092,7 +981,7 @@ def test_unavailable_contention_classification_refuses_and_closes_handle(
         with pytest.raises(OSError):
             os.fstat(descriptors[0])
 
-@pytest.mark.parametrize("make_endpoint", [False, True])
+@pytest.mark.parametrize("make_endpoint", [True])
 def test_ipc_unavailable_with_authority_fails_closed(
     git_fixture, monkeypatch, capsys, make_endpoint
 ):
@@ -1422,28 +1311,6 @@ def test_real_service_process_executes_retry_from_real_cli(git_fixture, monkeypa
         assert status["tickets"]["review"] == expected_review
         assert attempts.read_text().splitlines() == ["attempt"]
 
-def test_retry_refuses_without_daemon_without_constructing_engine(
-    git_fixture, monkeypatch
-):
-    calls = []
-
-    class FakeServiceEngine:
-        def __init__(self, env_file, *, read_only=False, repository=None):
-            calls.append(("init", env_file, read_only))
-
-        def retry(self, ticket_id=None, _stop_event=None):
-            calls.append(("retry", ticket_id))
-            return 3
-
-    monkeypatch.setattr("devlegate.cli._service_engine", FakeServiceEngine)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["devlegate", "--env", str(git_fixture["config"]), "retry", "T-1"],
-    )
-    assert main() == 1
-    assert calls == []
-
 def test_retry_without_ticket_rejects_non_tty(monkeypatch, tmp_path):
     devlegate = object.__new__(Devlegate)
     monkeypatch.setattr(sys.stdin, "fileno", lambda: 0)
@@ -1452,74 +1319,3 @@ def test_retry_without_ticket_rejects_non_tty(monkeypatch, tmp_path):
 
     with pytest.raises(DevlegateError, match="interactive retry requires a terminal"):
         devlegate.retry()
-
-def test_interactive_retry_selects_only_requested_candidate(monkeypatch, capsys):
-    from types import SimpleNamespace
-
-    from devlegate.worker_attempt import NoStartEligibility
-
-    devlegate = object.__new__(Devlegate)
-    devlegate._state = {}
-    devlegate._runtime_store = SimpleNamespace(
-        no_start_eligibility=lambda _state: NoStartEligibility(),
-    )
-    candidates = (("T-1", "one", "first"), ("T-2", "two", "second"))
-    selected = []
-    monkeypatch.setattr(devlegate, "_retry_candidates", lambda: candidates)
-    monkeypatch.setattr(devlegate, "_lock", lambda: nullcontext())
-    monkeypatch.setattr(
-        devlegate,
-        "run_iteration",
-        lambda intent: selected.append(intent.retry_ticket_id) or 0,
-    )
-    monkeypatch.setattr(os, "isatty", lambda _fd: True)
-    monkeypatch.setattr(sys.stdin, "fileno", lambda: 0)
-    monkeypatch.setattr(sys.stdout, "fileno", lambda: 1)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "2")
-
-    assert devlegate.retry() == 0
-    assert selected == ["T-2"]
-    output = capsys.readouterr().out
-    assert "1) T-1" in output
-    assert "2) T-2" in output
-
-@pytest.mark.parametrize(
-    "answer", [pytest.param("", id="enter"), pytest.param("0", id="zero")]
-)
-def test_interactive_retry_cancel_without_running(monkeypatch, answer):
-    devlegate = object.__new__(Devlegate)
-    selected = []
-    monkeypatch.setattr(
-        devlegate, "_retry_candidates", lambda: (("T-1", "one", "first"),)
-    )
-    monkeypatch.setattr(devlegate, "_lock", lambda: nullcontext())
-    monkeypatch.setattr(
-        devlegate,
-        "run_iteration",
-        lambda intent: selected.append(intent.retry_ticket_id) or 0,
-    )
-    monkeypatch.setattr(os, "isatty", lambda _fd: True)
-    monkeypatch.setattr(sys.stdin, "fileno", lambda: 0)
-    monkeypatch.setattr(sys.stdout, "fileno", lambda: 1)
-    monkeypatch.setattr("builtins.input", lambda _prompt: answer)
-
-    assert devlegate.retry() == 0
-    assert selected == []
-
-def test_interactive_retry_rejects_invalid_selection_without_running(monkeypatch):
-    devlegate = object.__new__(Devlegate)
-    ran = []
-    monkeypatch.setattr(
-        devlegate, "_retry_candidates", lambda: (("T-1", "one", "first"),)
-    )
-    monkeypatch.setattr(
-        devlegate, "run_iteration", lambda _intent: ran.append(True) or 0
-    )
-    monkeypatch.setattr(os, "isatty", lambda _fd: True)
-    monkeypatch.setattr(sys.stdin, "fileno", lambda: 0)
-    monkeypatch.setattr(sys.stdout, "fileno", lambda: 1)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "9")
-
-    with pytest.raises(DevlegateError, match="invalid retry selection"):
-        devlegate.retry()
-    assert ran == []

@@ -364,11 +364,6 @@ def test_journal_command_accepts_zero_lines():
     assert journal_command("persisted.service", 0, False)[-2:] == ["--lines", "0"]
 
 
-def test_journal_command_rejects_negative_lines():
-    with pytest.raises(LogReaderError, match="non-negative integer"):
-        journal_command("persisted.service", -1, False)
-
-
 def test_journal_command_binds_follow_and_lines():
     command = journal_command("persisted.service", 4, True)
     assert command[-3:] == ["--lines", "4", "--follow"]

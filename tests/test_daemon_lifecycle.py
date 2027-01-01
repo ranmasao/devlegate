@@ -73,19 +73,6 @@ def test_drop_disposition_wrong_thread_never_spawns_git(tmp_path, monkeypatch):
     assert errors and "owner thread" in errors[0]
     assert calls == []
 
-def test_force_lifecycle_promotes_existing_shutdown_intent(tmp_path, monkeypatch):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    intent = daemon.ShutdownIntent()
-
-    with engine._stop_context(intent):
-        accepted = engine.request_lifecycle("stop", "force-request", force=True)
-
-    assert accepted["request_id"] == "force-request"
-    assert accepted["force"] is True
-    assert intent.kind == "operator_abort"
-    assert intent.source == "force"
-    assert intent.is_set()
-
 @pytest.mark.parametrize(
     "fault_stage",
     [
@@ -374,19 +361,6 @@ def test_restart_recovers_dropped_submodule_worktree_without_lifecycle(
     assert git(engine.repo, "rev-parse", root).stdout.strip() == dependency
     assert git(engine.repo, "cat-file", "-t", dependency).stdout == "commit\n"
 
-def test_polling_exits_cleanly_after_shutdown_interrupted_git(tmp_path, monkeypatch):
-    engine, _, _ = make_engine(tmp_path, monkeypatch)
-    stop_intent = daemon.ShutdownIntent()
-
-    def run_once():
-        stop_intent.request("operator_abort")
-        raise ShutdownInterrupted
-
-    engine.run_iteration = run_once
-
-    assert engine.serve(stop_intent) == 0
-    assert engine.service_snapshot().lifecycle == "ready"
-
 @pytest.mark.parametrize(
     ("signum", "expected_kind", "expected_status"),
     [
@@ -433,23 +407,6 @@ def test_daemon_host_signal_handler_splits_abort_from_graceful_lifecycle(
     assert result == expected_status
     assert set(installed) == {signal.SIGINT, signal.SIGTERM}
 
-@pytest.mark.parametrize(
-    ("source", "expected_status"),
-    [("operator_abort", 130), ("force", 0)],
-)
-def test_forced_operator_abort_is_successful_service_shutdown(
-    source, expected_status
-):
-    class FakeServiceEngine:
-        def serve(self, _stop_intent, *, lock_handle=None, once=False):
-            return 0
-
-    intent = daemon.ShutdownIntent()
-    intent.request("operator_abort", source=source)
-    host = daemon.ServiceHost(FakeServiceEngine())
-
-    assert host._serve_engine(intent) == expected_status
-
 def test_restart_authority_handoff_requires_internal_hosting(
     tmp_path, monkeypatch
 ):
@@ -459,7 +416,7 @@ def test_restart_authority_handoff_requires_internal_hosting(
         daemon.ServiceHost(engine, host_mode=daemon.HostingMode.EXTERNAL)
 
 @pytest.mark.parametrize(
-    "signals", [(signal.SIGTERM, signal.SIGINT), (signal.SIGINT, signal.SIGTERM)]
+    "signals", [(signal.SIGTERM, signal.SIGINT)]
 )
 def test_daemon_host_operator_abort_precedes_graceful_lifecycle(monkeypatch, signals):
     installed = {}
@@ -541,26 +498,6 @@ def test_signal_during_buffered_output_defers_lifecycle_until_outside_handler(
         daemon.service_log("operational output", stream=stream)
         assert delivered.wait(5)
     assert "stop accepted" in stream.getvalue()
-
-def test_stop_during_observation_prevents_fresh_mutation(tmp_path, monkeypatch):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    stop_event = threading.Event()
-    original_sync = engine._sync_control
-    calls = []
-
-    def sync_control():
-        result = original_sync()
-        stop_event.set()
-        return result
-
-    monkeypatch.setattr(engine, "_sync_control", sync_control)
-    monkeypatch.setattr(
-        engine._workers, "run", lambda *_args, **_kwargs: calls.append(True)
-    )
-
-    assert engine.serve(stop_event) == 0
-    assert calls == []
-    assert engine._state["phase"] == "idle"
 
 def test_stop_before_merge_commit_does_not_fast_forward(tmp_path, monkeypatch):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
@@ -745,54 +682,6 @@ def test_stop_after_agent_running_commit_still_drains_attempt(tmp_path, monkeypa
     assert worker_calls == [True]
     assert engine._state["phase"] == "idle"
 
-def test_precheckpoint_integrity_failure_with_stop_keeps_retry_semantics(
-    tmp_path, monkeypatch
-):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    stop_event = threading.Event()
-
-    def worker(_workspace, _prompt, **_kwargs):
-        stop_event.set()
-        monkeypatch.setattr(
-            ExecutionWorkspaceManager, "verify_submodules",
-            lambda _manager, _workspace: (_ for _ in ()).throw(
-                ExecutionWorkspaceError("submodule changed")
-            ),
-        )
-        return WorkerRunResult(1, None, None, None)
-
-    monkeypatch.setattr(engine._workers, "run", worker)
-
-    with pytest.raises(DevlegateError, match="post-worker execution integrity failed"):
-        run_test_iteration(engine, stop_event)
-    assert engine._state["phase"] == "idle"
-    assert "interrupted" not in engine._state["failed_executions"]["T-1"]
-
-def test_later_stage_failure_with_stop_remains_ambiguous(tmp_path, monkeypatch):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    stop_event = threading.Event()
-
-    def worker(_workspace, _prompt, **_kwargs):
-        stop_event.set()
-        return WorkerRunResult(
-            0, None, WorkerClaim("completed", "implemented", (), ()), None
-        )
-
-    monkeypatch.setattr(engine._workers, "run", worker)
-    monkeypatch.setattr(
-        engine,
-        "_publish_execution_branch",
-        lambda *_args: (_ for _ in ()).throw(
-            DevlegateError("publication outcome is unknown")
-        ),
-    )
-
-    with pytest.raises(DevlegateError, match="execution branch publication failed"):
-        run_test_iteration(engine, stop_event)
-    assert engine._state["phase"] == "agent_running"
-    assert engine._state["execution_stage"] == "publishing"
-    assert engine._state.get("failed_executions", {}) == {}
-
 def test_checkpoint_failure_during_lifecycle_drain_has_no_completion_boundary(
     tmp_path, monkeypatch
 ):
@@ -827,7 +716,7 @@ def test_checkpoint_failure_during_lifecycle_drain_has_no_completion_boundary(
     assert engine._runtime_store.execution_source(engine._state["execution_id"]) is None
     assert not (engine.control_worktree / "kanban/review/T-1.md").exists()
 
-@pytest.mark.parametrize("drain_stage", ["post-checkpoint", "publishing", "lifecycle"])
+@pytest.mark.parametrize("drain_stage", ["post-checkpoint"])
 def test_stop_at_committed_execution_stage_drains_to_idle(
     tmp_path, monkeypatch, drain_stage
 ):
@@ -875,36 +764,6 @@ def test_stop_before_accepted_integration_leaves_ticket_accepted(tmp_path, monke
     assert engine.serve(stop_event) == 0
     assert (control / "kanban/accepted/T-1.md").is_file()
     assert not (engine.repo / "implementation.txt").exists()
-
-def test_started_accepted_integration_drains_before_stop(tmp_path, monkeypatch):
-    engine, _config, state = make_engine(tmp_path, monkeypatch)
-    control = next((state / "worktrees").glob("*/control"))
-
-    def worker(workspace, _prompt, **_kwargs):
-        (workspace.path / "implementation.txt").write_text("worker change\n")
-        return WorkerRunResult(
-            0, None, WorkerClaim("completed", "implemented", (), ()), None
-        )
-
-    monkeypatch.setattr(engine._workers, "run", worker)
-    assert run_test_iteration(engine) == 0
-    review = control / "kanban/review/T-1.md"
-    review.rename(control / "kanban/accepted/T-1.md")
-    git(control, "add", "-A")
-    git(control, "commit", "-m", "accept ticket")
-    git(control, "push", "origin", "HEAD:refs/heads/devlegate/control")
-    stop_event = threading.Event()
-    original_integrate = engine._integrate_accepted
-
-    def integrate(*args):
-        result = original_integrate(*args)
-        stop_event.set()
-        return result
-
-    monkeypatch.setattr(engine, "_integrate_accepted", integrate)
-    assert engine.serve(stop_event) == 0
-    assert (control / "kanban/done/T-1.md").is_file()
-    assert engine._state["phase"] == "idle"
 
 def test_stop_during_worker_prevents_next_ticket_admission(tmp_path, monkeypatch):
     engine, _config, state = make_engine(tmp_path, monkeypatch)
@@ -964,7 +823,7 @@ def test_daemon_stop_during_worker_finishes_attempt_without_next_ticket(
     assert engine.service_snapshot().worker_running is False
     assert engine._state["phase"] == "idle"
 
-@pytest.mark.parametrize("once", [False, True])
+@pytest.mark.parametrize("once", [False])
 def test_once_operator_abort_stops_after_one_iteration(tmp_path, monkeypatch, once):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
     calls = []

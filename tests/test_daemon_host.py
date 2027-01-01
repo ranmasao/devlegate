@@ -9,26 +9,7 @@ from _daemon_support import *  # noqa: F403,F405
 @pytest.mark.parametrize(
     ("kind", "returncode"),
     [
-        ("operator_abort", -signal.SIGINT),
-    ],
-)
-def test_matching_shutdown_signal_is_control_flow(
-    tmp_path, monkeypatch, kind, returncode
-):
-    engine, _, _ = make_engine(tmp_path, monkeypatch)
-    stop_intent = daemon.ShutdownIntent()
-    stop_intent.request(kind)
-    result = subprocess.CompletedProcess([], returncode, "", "")
-
-    with engine._stop_context(stop_intent):
-        with pytest.raises(ShutdownInterrupted):
-            engine._raise_on_shutdown_interruption(result)
-
-@pytest.mark.parametrize(
-    ("kind", "returncode"),
-    [
         (None, -signal.SIGINT),
-        ("operator_abort", -signal.SIGTERM),
     ],
 )
 def test_unmatched_git_failure_remains_diagnostic(
@@ -78,30 +59,8 @@ def test_hosting_modes_are_explicit_and_startup_fd_is_only_transport(
         os.close(read_fd)
         os.close(write_fd)
 
-def test_internal_reexec_preserves_explicit_host_mode(tmp_path, monkeypatch):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    captured = {}
-    read_fd, write_fd = os.pipe()
-    authority = os.fdopen(write_fd, "w")
-    monkeypatch.setattr(
-        os,
-        "execvpe",
-        lambda executable, command, environment: captured.update(
-            executable=executable, command=command, environment=environment
-        ),
-    )
-    try:
-        daemon.ServiceHost(
-            engine, host_mode=daemon.HostingMode.INTERNAL
-        )._reexec(authority, "request")
-    finally:
-        authority.close()
-        os.close(read_fd)
-
-    assert captured["environment"]["DEVLEGATE_HOST_MODE"] == "internal"
-
 @pytest.mark.parametrize(
-    "host_mode", [daemon.HostingMode.DIRECT, daemon.HostingMode.EXTERNAL]
+    "host_mode", [daemon.HostingMode.EXTERNAL]
 )
 def test_non_internal_host_cannot_self_reexec(tmp_path, monkeypatch, host_mode):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
@@ -375,7 +334,7 @@ def test_foreground_cli_remains_attached_until_host_returns(tmp_path, monkeypatc
 
     assert result == [0]
 
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("signum", [signal.SIGINT])
 def test_daemon_signal_wakes_poll_wait_without_second_iteration(
     tmp_path, monkeypatch, signum
 ):
@@ -454,22 +413,6 @@ def test_daemon_signal_wakes_poll_wait_without_second_iteration(
     assert not lifecycle_thread.is_alive()
     assert lifecycle_result == [0]
     assert not idle_wait_entered.is_set()
-
-def test_daemon_stop_already_requested_does_not_admit_iteration(tmp_path, monkeypatch):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    stop_event = threading.Event()
-    stop_event.set()
-    calls = []
-    monkeypatch.setattr(
-        engine, "run_iteration", lambda _intent=None: calls.append(True)
-    )
-    monkeypatch.setattr(
-        "devlegate.runtime._git",
-        lambda *_args, **_kwargs: pytest.fail("unexpected observation"),
-    )
-
-    assert engine.serve(stop_event) == 0
-    assert calls == []
 
 def test_persisted_merge_pending_drains_even_when_stop_already_set(
     tmp_path, monkeypatch

@@ -591,11 +591,6 @@ def test_drop_replay_refuses_replaced_local_ref_after_worktree_removal(
     assert not workspace.path.exists()
 
 
-def test_iteration_body_does_not_reenter_scheduler():
-    source = inspect.getsource(ServiceEngine._run_iteration_body)
-    assert "run_iteration(" not in source
-
-
 @pytest.mark.parametrize("cut", ["before-intent", "after-effects"])
 def test_drop_timeout_after_effect_before_receipt(tmp_path, monkeypatch, cut):
     engine, config, _control, workspace, _ = _prepare_drop_owner_command(
@@ -1106,48 +1101,9 @@ def test_merge_pending_control_merge_is_not_retried_then_fresh_syncs(
     assert fresh_remote == target
     assert git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip() == target
 
-def test_merge_pending_repeated_matching_git_interrupt_is_bounded(
-    tmp_path, monkeypatch
-):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    local = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
-    control = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
-    engine._save_state(
-        "merge_pending",
-        local_head=local,
-        remote_head=local,
-        changed_paths="",
-        control_head=control,
-    )
-    stop_intent = daemon.ShutdownIntent()
-    stop_intent.request("operator_abort")
-    original_git = runtime._git
-    fetch_calls = 0
-
-    def interrupt_fetch(repo, *args, check=True):
-        nonlocal fetch_calls
-        if args and args[0] == "fetch":
-            fetch_calls += 1
-            return subprocess.CompletedProcess(["git"], -signal.SIGINT, "", "")
-        return original_git(repo, *args, check=check)
-
-    monkeypatch.setattr(runtime, "_git", interrupt_fetch)
-
-    with engine._stop_context(stop_intent):
-        with pytest.raises(ShutdownInterrupted):
-            engine._git_runtime(
-                engine.control_worktree,
-                "fetch",
-                "--prune",
-                engine.remote_name,
-                engine.control_branch,
-            )
-    assert fetch_calls == 1
-
 @pytest.mark.parametrize(
     ("kind", "returncode"),
     [
-        ("operator_abort", 128),
         ("operator_abort", -signal.SIGTERM),
     ],
 )

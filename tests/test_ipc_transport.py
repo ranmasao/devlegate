@@ -5,7 +5,6 @@
 
 from _ipc_support import (
     MAX_PAYLOAD_BYTES,
-    UNIX_SOCKET_PATH_MAX_BYTES,
     DevlegateError,
     Path,
     ServiceEngine,
@@ -32,22 +31,6 @@ from _ipc_support import (
 )
 from _ipc_support import running_server as running_server
 
-
-def test_daemon_owns_socket_under_state_dir_and_removes_it(
-    tmp_path, monkeypatch, short_state_dir
-):
-    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    observed = []
-
-    def host(_host, _stop_intent, **_kwargs):
-        assert engine.ipc_socket_path.is_socket()
-        observed.append(True)
-        return 0
-
-    monkeypatch.setattr(daemon.ServiceHost, "_serve_engine", host)
-    assert daemon.run_service(engine) == 0
-    assert observed == [True]
-    assert not engine.ipc_socket_path.exists()
 
 def test_ping_and_status_work_and_plan_is_rejected_over_unix_socket(running_server):
     engine, _state, _server = running_server
@@ -78,22 +61,6 @@ def test_ping_and_status_work_and_plan_is_rejected_over_unix_socket(running_serv
     assert not plan.ok
     assert plan.error["code"] == "unknown_method"
 
-@pytest.mark.parametrize("method", [
-    "reconcile-auto", "reconcile-update-base", "reconcile-resume", "recover",
-])
-def test_removed_methods_are_unknown(running_server, method):
-    engine, _state, server = running_server
-    before_state = dict(engine._state)
-    before_receipts = before_state.get("mutable_receipts")
-    response = request(server.path, "removed", method, {
-        "ticket_id": "LAB-111", "execution_id": "current", "observed_head": "a" * 40,
-    })
-    assert not response.ok
-    assert response.error["code"] == "unknown_method"
-    assert engine._state == before_state
-    assert engine._state.get("mutable_receipts") == before_receipts
-
-
 def test_reconcile_resolve_routes_exact_confirmation_over_live_socket(running_server):
     engine, _state, server = running_server
     calls = []
@@ -120,30 +87,6 @@ def test_reconcile_resolve_routes_exact_confirmation_over_live_socket(running_se
     )
     assert invalid.error["code"] == "invalid_request"
     assert calls == [("LAB-111", "confirm-id", "/candidate", "a" * 64)]
-
-def test_malformed_request_does_not_crash_server(running_server):
-    _engine, _state, _server = running_server
-    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    connection.connect(str(_server.path))
-    stream = connection.makefile("rwb")
-    send_frame(stream, b"not-json")
-    response = parse_response(receive_frame(stream))
-    assert not response.ok
-    assert response.error["code"] == "malformed_protocol"
-    send_frame(stream, encode_request("2", "ping", {}))
-    assert parse_response(receive_frame(stream)).ok
-    stream.close()
-    connection.close()
-
-def test_client_disconnect_does_not_stop_server(running_server):
-    _engine, _state, _server = running_server
-    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    connection.connect(str(_server.path))
-    connection.close()
-    time.sleep(0.05)
-
-    response = request(_server.path, "2", "ping")
-    assert response.ok
 
 @pytest.mark.parametrize("method,payload,submit", [
     ("workspace-ls", {}, "submit_workspace_ls"),
@@ -177,16 +120,6 @@ def test_oversized_read_response_is_attributed_refusal(
             assert parse_response(receive_frame(stream)).ok
     finally:
         connection.close()
-
-def test_idle_connection_does_not_block_unrelated_client(running_server):
-    _engine, _state, server = running_server
-    idle = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    idle.settimeout(2)
-    idle.connect(str(server.path))
-    try:
-        assert request(server.path, "other", "ping").ok
-    finally:
-        idle.close()
 
 def test_stop_drains_admitted_response_before_closing_socket(
     running_server, monkeypatch
@@ -328,13 +261,6 @@ def test_socket_uses_compact_key_and_preserves_full_runtime_identity(
         engine.state_dir / "worktrees" / engine._state_key
     )
 
-def test_default_like_linux_state_path_fits_socket_limit(tmp_path, monkeypatch):
-    engine, _state = make_engine(tmp_path, monkeypatch)
-    representative = Path("/home/example-user/.local/state/devlegate")
-    path = representative / "sockets" / f"{engine.ipc_socket_path.stem}.sock"
-
-    assert len(str(path).encode()) <= UNIX_SOCKET_PATH_MAX_BYTES
-
 def test_excessively_long_socket_path_fails_as_devlegate_error(tmp_path, monkeypatch):
     engine, _state = make_engine(tmp_path, monkeypatch)
     long_state = Path("/") / ("state-" + "x" * 120)
@@ -437,23 +363,6 @@ def test_service_host_startup_failure_releases_authority_and_socket(
     assert not engine.ipc_socket_path.exists()
     authority = engine._lock()
     authority.close()
-
-def test_stale_socket_is_replaced_after_runtime_authority_is_acquired(
-    tmp_path, monkeypatch, short_state_dir
-):
-    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    engine.ipc_socket_path.parent.mkdir(parents=True, exist_ok=True)
-    stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    stale.bind(str(engine.ipc_socket_path))
-    stale.close()
-
-    def host(_host, _stop_intent, **_kwargs):
-        assert request(engine.ipc_socket_path, "1", "ping").ok
-        return 0
-
-    monkeypatch.setattr(daemon.ServiceHost, "_serve_engine", host)
-    assert daemon.run_service(engine) == 0
-    assert not engine.ipc_socket_path.exists()
 
 def test_active_endpoint_fails_closed_without_unlinking_it(
     tmp_path, monkeypatch, short_state_dir

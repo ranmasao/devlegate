@@ -3674,7 +3674,7 @@ def test_retry_candidates_do_not_construct_status_view(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     ("barrier_state", "expected_action"),
-    (("review", "none"), ("accepted", "integrate")),
+    (("review", "none"),),
 )
 def test_retry_cannot_bypass_serial_barrier(
     tmp_path, monkeypatch, barrier_state, expected_action

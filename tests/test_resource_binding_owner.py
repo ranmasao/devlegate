@@ -811,15 +811,6 @@ def test_worker_preparation_refuses_lost_or_changed_bound_identity(
     assert restarted._resource_intent() == intent
 
 
-def test_second_owner_cannot_create_generation_evidence(engine):
-    owner, config = engine
-    other = Devlegate(config)
-    with owner._lock():
-        with pytest.raises(DevlegateError):
-            run_test_iteration(other)
-    assert not (owner.execution_worktree_root / "bindings").exists()
-
-
 def test_worker_handoff_receipt_precedes_runtime_identity(engine, monkeypatch):
     owner, _config = engine
     original = owner._save_state

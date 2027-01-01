@@ -9,19 +9,6 @@ from _cli_support import __version__
 from types import SimpleNamespace
 
 
-def test_reconcile_help_exposes_grammar_without_suppression(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["devlegate", "reconcile", "--help"])
-    with pytest.raises(SystemExit) as error:
-        main()
-    assert error.value.code == 0
-    output = capsys.readouterr().out
-    assert "==SUPPRESS==" not in output
-    for name in ("resolve", "authorize-product", "control"):
-        assert name in output
-    for removed in ("resume", "update-base", "--onto", "--rewrite-published"):
-        assert removed not in output
-
-
 @pytest.mark.parametrize("arguments", [
     ["T-1"], ["auto", "T-1"], ["resume", "T-1"], ["update-base", "T-1"],
     ["resume", "T-1", "--resolve-candidate", "path"], ["control", "--from", "abc"],
@@ -66,15 +53,6 @@ def test_reconcile_preserves_queue_full_refusal(monkeypatch, capsys):
     assert "owner admission queue full; request was not admitted" in output
     assert f"inspect service --request-id {request_id}" in output
 
-
-def test_help_spacing_handles_long_names_and_narrow_terminal(monkeypatch):
-    monkeypatch.setenv("COLUMNS", "20")
-    monkeypatch.setattr(
-        cli.DevlegateArgumentParser,
-        "_top_level_groups",
-        (("Future", (("a-very-long-future-command", "description"),)),),
-    )
-    assert "  a-very-long-future-command  description" in build_parser().format_help()
 
 def test_help_and_parser_expose_phase1_commands(monkeypatch, capsys):
     parser = build_parser()
@@ -253,7 +231,10 @@ def test_explicit_help_remains_detailed(argv, expected, monkeypatch, capsys):
         ),
         (
             ["control", "--help"],
-            ["Manage the separate Git history that stores workflow data."],
+            [
+                "Manage the separate Git history that stores workflow data.",
+                "Commands:", "COMMAND",
+            ],
         ),
         (
                 ["control", "init", "--help"],

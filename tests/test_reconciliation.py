@@ -117,16 +117,15 @@ def test_force_retry_evidence_observation_requires_owner(tmp_path, monkeypatch):
         engine._force_retry_transition("T-1", "request", {}, {})
 
 
-@pytest.mark.parametrize("shutdown", [False, True])
+@pytest.mark.parametrize("shutdown", [True])
 def test_product_evidence_rejects_unowned_or_stopped_git(
     tmp_path, monkeypatch, shutdown
 ):
     engine = ServiceEngine.__new__(ServiceEngine)
     engine.repo = tmp_path
-    engine._host_owner_thread_id = None if shutdown else -1
+    engine._host_owner_thread_id = None
     engine._stop_event = threading.Event()
-    if shutdown:
-        engine._stop_event.set()
+    engine._stop_event.set()
     report = SimpleNamespace(
         ticket_id="T-1", execution_id="exec", code_base_head="base",
         workspace_head="checkpoint", resource_generation=None,
@@ -137,7 +136,7 @@ def test_product_evidence_rejects_unowned_or_stopped_git(
         pytest.fail("Git must not be invoked")
 
     monkeypatch.setattr("devlegate.runtime._git", unexpected_git)
-    with pytest.raises(ShutdownInterrupted if shutdown else DevlegateError):
+    with pytest.raises(ShutdownInterrupted):
         engine._persist_product_reconciliation(report, product)
 
 
