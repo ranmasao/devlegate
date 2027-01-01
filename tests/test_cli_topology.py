@@ -2148,18 +2148,59 @@ def test_real_service_auto_resume_survives_review_barrier_and_reschedules(
         if service.process is not None and service.process.poll() is None:
             service.stop()
 
+@pytest.mark.parametrize(("point", "result"), [
+    ("worker-return", "completed"),
+    ("worker-return", "failed"),
+    ("worker-return", "invalid"),
+    ("worker-return", "absent"),
+    ("worker-settlement", "completed"),
+    ("post-worker", "completed"),
+])
 def test_real_service_durable_worker_return_recovers_without_resume(
-    git_fixture, monkeypatch,
+    git_fixture, monkeypatch, point, result,
 ):
+    """Every accepted ordinary return survives owner loss without a second launch.
+
+    The retirement-hold witness proves independent absence enforcement, but its
+    in-process acknowledgement fault misses SIGKILL at these exact durable cuts.
+    Vary report shape only at first acceptance, then follow one successful report
+    through the remaining pre-checkpoint commits rather than multiplying a matrix.
+    """
     monkeypatch.chdir(git_fixture["working"])
+    witness = git_fixture["tmp"] / "return-witness.jsonl"
+    monkeypatch.setenv("DEVLEGATE_TEST_RETURN_WITNESS", str(witness))
     service, config, engine, attempts = _recovery_execution_service(
-        git_fixture, monkeypatch, "post-worker"
+        git_fixture, monkeypatch, point, result=result,
     )
     try:
         _wait_process_death(service)
         crashed = _disk_state(config)
         old_id = crashed["execution_id"]
-        assert crashed["pending_execution_report"]["execution_id"] == old_id
+        pending = crashed["pending_execution_report"]
+        assert pending["execution_id"] == old_id
+        assert pending["workspace_head"] is None
+        assert pending["process_started"] is True
+        assert pending["conclusion"] == (
+            "completed" if result == "completed" else "failed"
+        )
+        if result in {"absent", "invalid"}:
+            assert pending["worker_claim"] is None and pending["egress_error"]
+        worker = engine._runtime_store.worker_attempt(old_id)
+        assert worker.returncode == (7 if result == "failed" else 0)
+        assert worker.boundary_inode is not None
+        assert worker.settled == (point != "worker-return")
+        assert engine._runtime_store.formation(old_id) is None
+        assert engine._runtime_store.worker_interruption(old_id) is None
+        assert crashed["execution_stage"] == (
+            "post-worker" if point == "post-worker" else "worker-running"
+        )
+        assert git(
+            Path(pending["execution_path"]), "rev-parse", "HEAD",
+        ).stdout.strip() == worker.start
+        reports_dir = engine.control_worktree / "executions/T-1"
+        assert not list(reports_dir.glob("*.json"))
+        assert attempts.read_text().splitlines() == ["attempt"]
+        first_pid = service.process.pid
         monkeypatch.delenv("DEVLEGATE_TEST_CRASH_POINT")
         service.restart()
 
@@ -2167,14 +2208,48 @@ def test_real_service_durable_worker_return_recovers_without_resume(
             state = _disk_state(config)
             return (
                 state["phase"] == "idle"
-                and (engine.control_worktree / "kanban/review/T-1.md").is_file()
+                and len(list(reports_dir.glob("*.json"))) == 1
             )
 
         service.wait_for(resumed)
         assert attempts.read_text().splitlines() == ["attempt"]
-        reports = list((engine.control_worktree / "executions/T-1").glob("*.json"))
+        reports = list(reports_dir.glob("*.json"))
         assert len(reports) == 1
-        assert json.loads(reports[0].read_text())["execution_id"] == old_id
+        published = json.loads(reports[0].read_text())
+        assert published["execution_id"] == old_id
+        # Checkpoint and candidate publication fill only these owner-owned fields;
+        # every byte represented by the prior report (claim, diagnostics and
+        # process facts included) must survive unchanged.
+        assert {key: value for key, value in published.items() if key not in {
+            "workspace_head", "publication_remote", "publication_ref",
+        }} == {key: value for key, value in pending.items() if key != "workspace_head"}
+        assert git(
+            engine.repo, "rev-list", "--count",
+            f"{worker.start}..{published['workspace_head']}",
+        ).stdout.strip() == "1"
+        assert git(
+            engine.repo, "show", f"{published['workspace_head']}:process-worker.txt",
+        ).stdout == "completed\n"
+        assert git(
+            engine.repo, "ls-remote", "origin", published["publication_ref"],
+        ).stdout.split()[0] == published["workspace_head"]
+        final = _disk_state(config)
+        assert final["execution_id"] == old_id
+        if result == "completed":
+            assert (engine.control_worktree / "kanban/review/T-1.md").is_file()
+        else:
+            assert final["failed_executions"]["T-1"]["execution_id"] == old_id
+        events = [json.loads(line) for line in witness.read_text().splitlines()]
+        second_pid = service.process.pid
+        assert first_pid != second_pid
+        assert {event["pid"] for event in events} == {first_pid, second_pid}
+        assert [event for event in events if event["event"] == "worker"] == [
+            {"pid": first_pid, "event": "worker"},
+        ]
+        print(f"return operations {point}/{result}: commits first/reopened =", [
+            sum(event == {"pid": pid, "event": "commit"} for event in events)
+            for pid in (first_pid, second_pid)
+        ], "; supervisor launches = 1/0; child launches = 1")
     finally:
         service.stop()
 

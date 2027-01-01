@@ -328,7 +328,7 @@ def ticket(title="Ticket", body="work", depends=None):
         lines.extend(f'  - "{item}"' for item in depends)
     return "\n".join(lines + ["---", body, ""])
 
-def _worker_script(path):
+def _worker_script(path, *, result="completed"):
     path.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, pathlib, sys, time\n"
@@ -341,10 +341,13 @@ def _worker_script(path):
         "attempts = os.environ.get('DEVLEGATE_TEST_ATTEMPTS')\n"
         "if attempts:\n"
         "    pathlib.Path(attempts).open('a').write('attempt\\n')\n"
-        "print(json.dumps({'type': 'tool_use', 'part': {'type': 'tool', "
+        f"if {result!r} != 'absent':\n"
+        "    print(json.dumps({'type': 'tool_use', 'part': {'type': 'tool', "
         "'tool': 'devlegate_report', 'state': {'status': 'completed', "
-        "'input': {'outcome': 'completed', 'summary': 'process worker', "
+        f"'input': {{'outcome': {'invalid' if result == 'invalid' else 'completed'!r}, "
+        "'summary': 'process worker', "
         "'remaining': [], 'questions': []}}}}), flush=True)\n"
+        f"sys.exit({7 if result == 'failed' else 0})\n"
     )
     path.chmod(0o755)
 
@@ -451,10 +454,10 @@ def _advance_product(git_fixture):
         publisher, "rev-parse", "HEAD"
     ).stdout.strip()
 
-def _recovery_execution_service(git_fixture, monkeypatch, point):
+def _recovery_execution_service(git_fixture, monkeypatch, point, *, result="completed"):
     worker = git_fixture["tmp"] / f"recovery-worker-{point}.py"
     attempts = git_fixture["tmp"] / f"recovery-attempts-{point}.txt"
-    _worker_script(worker)
+    _worker_script(worker, result=result)
     monkeypatch.setenv("DEVLEGATE_TEST_ATTEMPTS", str(attempts))
     monkeypatch.setenv("DEVLEGATE_TEST_CRASH_POINT", point)
     config = _recovery_config(git_fixture)

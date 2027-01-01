@@ -102,6 +102,38 @@ def main() -> int:
             marker.write_text(point or "unknown")
         os.kill(os.getpid(), signal.SIGKILL)
 
+    return_witness = os.environ.get("DEVLEGATE_TEST_RETURN_WITNESS")
+    if return_witness:
+        from devlegate.runtime_store import SQLiteRuntimeStore
+
+        def witness(event):
+            with Path(return_witness).open("a") as stream:
+                stream.write(json.dumps({"pid": os.getpid(), "event": event}) + "\n")
+
+        commit = SQLiteRuntimeStore._commit
+
+        def commit_return(store, connection):
+            commit(store, connection)
+            witness("commit")
+            row = connection.execute(
+                "SELECT state, returncode FROM worker_attempt "
+                "ORDER BY rowid DESC LIMIT 1",
+            ).fetchone()
+            if row is not None and row[1] is not None:
+                if point == "worker-return" and row[0] in {"admitted", "identified"}:
+                    crash()
+                if point == "worker-settlement" and row[0] in {"retired", "fast-exit"}:
+                    crash()
+
+        SQLiteRuntimeStore._commit = commit_return
+        run_worker = engine._workers.run
+
+        def supervise(*run_args, **run_kwargs):
+            witness("worker")
+            return run_worker(*run_args, **run_kwargs)
+
+        engine._workers.run = supervise
+
     if point == "integration_before_settlement":
         original_acknowledge = engine._acknowledge_done
 

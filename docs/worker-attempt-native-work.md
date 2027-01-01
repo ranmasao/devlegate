@@ -167,6 +167,55 @@ Its provider is a loopback HTTP fixture; it proves explicit same-session launch,
 fresh report tools, disjoint old/new event IDs and missing-session refusal without
 external provider requests. These boundaries do not substitute for each other.
 
+### Ordinary return crash-cut audit
+
+The integrated schema-24 return transaction already closes the schema-23 O00 R1
+report-loss window. The owner calls `record_worker_return` for a started, observed
+return with its captured boundary stamp, passing the exact pending report and any
+eligible provider interruption. `_replace` validates the current attempt,
+admission, revision and report identity, then commits the native return and report
+in one transaction. Retirement settlement remains a separate write. Reopen consumes
+that known return through `_recover_known_worker_return`; optional provider
+continuation is selected from its native interruption, not inferred from an
+ordinary failed or missing claim. No new marker, schema or runtime change was
+needed for this audit.
+
+The maintained real-service witness is:
+
+```sh
+./dev test -q -s tests/test_cli_topology.py::test_real_service_durable_worker_return_recovers_without_resume
+```
+
+It SIGKILLs the real owner immediately after the first-return SQLite commit,
+immediately after retirement settlement, or after the remaining `post-worker`
+marker. At first acceptance it covers success, a nonzero process exit, an invalid
+claim and no claim; the later cuts reuse success without a Cartesian matrix.
+Each cut precedes checkpoint formation. The reopened owner retains the exact
+prior report except for its subsequently filled checkpoint/publication fields,
+one execution, one checkpoint and one final published report. The test counts
+supervisor entries independently in **both** owner processes and actual child
+invocations in a shared append-only fixture file. It cannot pass merely because
+the final state happens to match after a relaunch.
+
+Local diagnostic measurements, excluding fixture construction and engine
+construction, count completed `SQLiteRuntimeStore._commit` operations from driver
+instrumentation through observed idle settlement. The original post-worker
+witness measured 9 first-owner + 13 reopened-owner commits before the proof
+extension; after extension it again measured 9 + 13. First-return cuts measured
+7 + 14 for each report shape; settlement measured 8 + 13. Every case measured
+supervisor launches 1 + 0 and one child invocation. These are integrated recovery
+path counts, not a reproduction of the historical schema-23 uninterrupted
+26-commit interval or a claimed 26-to-24 optimization. Runtime writes are unchanged.
+
+The nearest retirement-hold/acknowledgement witnesses in
+`test_worker_retirement.py` remain independent: they prove rolled-back first-return
+evidence stays unknown, exact retirement gates later effects, and replaced or
+contradictory boundaries refuse recovery/RESET/force retry. The native store
+atomicity and provider-continuation owner/reopen witnesses also remain. This
+extends the existing topology case from one to six collected cases (net +5),
+without retiring or merging other tests. Post-worker workspace/submodule integrity
+refusal retains its separate control-recovery witness.
+
 ### Independent process and disposition boundary
 
 The supervisor still serializes its launch gate against drain, refuses concurrent
