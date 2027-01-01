@@ -1,0 +1,32 @@
+{
+  "code_base_head": "de523e0fb46ca43774d7a666b948d1a06ad0bdb7",
+  "conclusion": "completed",
+  "control_head": "93321ef2befcc9aa635db7d9ae4fb336cfc255e1",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-291/d637ee3461544386d7bfc62908876c3522acd27d86b737af25b3ed485aedf7ca",
+  "execution_id": "6cf047e2332340cba089d8cd3e046aa3",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-291/d637ee3461544386d7bfc62908876c3522acd27d86b737af25b3ed485aedf7ca",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-291/6cf047e2332340cba089d8cd3e046aa3",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-291/6cf047e2332340cba089d8cd3e046aa3.md",
+  "report_sha256": "d6b2830992b0603b7e955529d5062a8a7ab8ca7b4b4b22aa9ae1ed600827be19",
+  "resource_generation": "d637ee3461544386d7bfc62908876c3522acd27d86b737af25b3ed485aedf7ca",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-291",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implementation: .github/workflows/ci.yaml retains its original triggers, contents:read default, complete coverage/lint check, coverage-badge artifact and publish-coverage job (including its check-only dependency, branch policy and contents:write permission). Added the existing admission and native-proof jobs with their original job IDs, ubuntu-24.04 isolated runners, 15/20-minute limits, helper invocations and SHA-qualified artifact names. Native proof depends only on admission; check and admission have no dependencies and can run concurrently. Unsupported admission still emits available=false and an explicit summary, but now exits 77, failing the job/run; always() still uploads its evidence. Other failures remain non-successful. Removed .github/workflows/native-capability.yaml. Updated docs/native-capability-proof.md, tests/TEST_BOUNDARIES.md and .devlegate/reviewer.md to require the single workflow's separate successful jobs and actual artifacts rather than a green main check or skipped proof.\n\nInspection findings: the current unmodified helper selects 94 cases, rather than only the historical 72-case cohort: 53 no-start retry, 3 reviewed rework, 11 launch policy, 7 reset, 2 attempt store, 10 retirement, 3 containment, 4 supervisor and 1 force retry. Its production capability probe checks cgroup v2, creation of a delegated child, cgroup.kill and actual child /proc/self/cgroup membership. Existing helper provisions four uniquely named transient services delegated to the runner UID, uses serial shards to avoid fixed-probe-name collisions, checks distinct service roots/membership, and bounds service lifetime and cleanup. No helper, privilege, product or test-cohort changes were needed. Real systemd lifecycle escalation remains a separate opt-in proof. Existing native accounting tests were assessed and retained: they already cover absent-delegation reasons across all four disjoint shards, strict passed-call/clean-teardown accounting, bounded manager refusal/timeout and self-hosted refusal. No tests were added, removed or merged; test collection is unchanged.\n\nValidation executed:\n- ./dev test -q tests/test_native_capability.py tests/test_worker_attempt_store.py \u2014 49 passed in 58.10s.\n- PYTHONPATH=src python3 tools/native_capability.py --collect --output /tmp/opencode/native-ci-consolidation-cohort.json \u2014 exit 0; 94/426 tests collected, 332 deselected, exact parameterized nodes emitted.\n- PYTHONPATH=src python3 tools/native_capability.py --negative-control --output /tmp/opencode/native-ci-consolidation-negative-control \u2014 exit 0, status detected; baseline exit 0 and mutant exit 1 for the existing immutable-key/two-rejection witness. Mutation was `if rejected < 2 and not continued:` to `< 3`; original SHA-256 f4b03f4ab573b9253778a486b62a36f82c25d47b0b43d6feb61c69752a6b98c3, mutant SHA-256 499c975a7b4b6b1da29f98ed184b7ac61bb95acf26fae980adb834e1638c6eba. Product source was not mutated.\n- Configuration-level Python validation via `python3 - <<'PY'` using installed yaml.BaseLoader parsed ci.yaml and asserted workflow name/triggers, exact four job IDs, removal of old workflow, parallel check/admission, native-proof admission dependency/condition, unchanged coverage publication dependency, permissions, runners/timeouts, always-upload artifacts and absence of continue-on-error. Executed the actual admission shell block with only its helper invocation replaced by controlled `(exit 0)`, `(exit 77)` and `(exit 1)`, using bash --noprofile --norc -e -o pipefail and GITHUB_OUTPUT/GITHUB_STEP_SUMMARY=/dev/stdout. Observed respective exits 0/77/1; success emitted available=true, unsupported emitted available=false plus the missing-required-proof summary. All assertions passed. No dependency was added. NanoYAML was initially attempted but does not support GitHub workflow YAML syntax; the available full YAML parser supplied this configuration validation instead.\n- ./dev lint \u2014 passed across src, tests and tools, including final rerun after documentation editing.\n- Change Explorer check(BASE, WORKTREE) \u2014 final result clean, complete=true, has_more=false, no diagnostics. Reviewed cumulative workflow diff: original main/check and badge publication contents are unchanged.\n\nLimitations: no hosted workflow was invoked or monitored, and no new full 94-case hosted kernel proof is claimed. Exact-checkpoint hosted job outcomes/artifacts remain reviewer-owned acceptance evidence. Prior hosted feasibility is assignment-provided context, not a result generated by this worker.",
+    "summary": "Consolidated native admission and proof jobs into the CI workflow and removed the separate experiment workflow. Unsupported admission now fails explicitly while preserving its evidence upload, and acceptance documentation requires successful main, admission and native proof jobs on the exact checkpoint."
+  },
+  "workspace_head": "ded061777d56ed9ec84389f4583574dabfb9b9d5"
+}
