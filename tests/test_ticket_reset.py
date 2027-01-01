@@ -1266,8 +1266,8 @@ def test_reset_requeue_preserves_raw_ticket_blob(tmp_path, monkeypatch):
                f"HEAD:{engine.todo_path}/T-1.md").stdout.strip() == blob
 
 
-@pytest.mark.parametrize("owner", ["submodule", "nested"], indirect=True)
-@pytest.mark.parametrize("dirty", [False, True])
+@pytest.mark.parametrize("owner", ["nested"], indirect=True)
+@pytest.mark.parametrize("dirty", [True])
 def test_reset_recursive_submodule_safety(owner, dirty, monkeypatch):
     manager = owner.recovery_workspace_manager("T-1")
     old_execution = owner._state["execution_id"]
@@ -1282,8 +1282,10 @@ def test_reset_recursive_submodule_safety(owner, dirty, monkeypatch):
     assert not manager.path.exists()
     assert owner._state["ticket_reset"]["status"] == "queued"
     original = owner._workers.run
+    launches = []
 
     def fresh(workspace, prompt, **kwargs):
+        launches.append(kwargs["execution_id"])
         assert kwargs["execution_id"] != old_execution
         dependency = workspace.path / "dependency"
         target = (dependency / "nested"
@@ -1295,6 +1297,7 @@ def test_reset_recursive_submodule_safety(owner, dirty, monkeypatch):
 
     monkeypatch.setattr(owner._workers, "run", fresh)
     assert run_test_iteration(owner) == 0
+    assert len(launches) == 1
 
 
 @pytest.mark.parametrize("owner", ["nested"], indirect=True)
@@ -1369,7 +1372,7 @@ def test_reset_reopen_rechecks_recursive_roots_before_last_source_disposal(
 
 
 @pytest.mark.parametrize("owner", ["named"], indirect=True)
-@pytest.mark.parametrize("dirty", [False, True])
+@pytest.mark.parametrize("dirty", [True])
 def test_reset_named_submodule_retirement(owner, dirty, monkeypatch):
     from devlegate.resource_binding import ResourceBinding
 

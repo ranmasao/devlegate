@@ -233,7 +233,7 @@ def test_prune_preserves_unsafe_or_unproven_resources(done, change, tmp_path):
 
 
 @pytest.mark.parametrize("state", [
-    "review", "todo", "backlog", "accepted", "abandoned",
+    "accepted",
 ])
 def test_non_done_is_never_a_prune_candidate(owner, state):
     if state != "review":

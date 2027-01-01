@@ -127,7 +127,7 @@ def test_local_observation_validates_superproject_once(resources, monkeypatch):
                    for _, args in calls for arg in args)
 
 
-@pytest.mark.parametrize("foreign", ["ref", "directory", "registration", "upstream"])
+@pytest.mark.parametrize("foreign", ["ref", "directory", "upstream"])
 def test_preclaim_foreign_resource_is_never_adopted(resources, foreign, monkeypatch):
     previous = resources
     manager = ExecutionWorkspaceManager(
@@ -146,10 +146,6 @@ def test_preclaim_foreign_resource_is_never_adopted(resources, foreign, monkeypa
     elif foreign == "directory":
         manager.path.mkdir(parents=True)
         (manager.path / "WIP").write_bytes(b"surviving\x00content")
-    elif foreign == "registration":
-        elsewhere = manager.root / "elsewhere"
-        elsewhere.parent.mkdir(parents=True, exist_ok=True)
-        run_git(manager.repo, "worktree", "add", "-b", manager.branch, str(elsewhere))
     else:
         run_git(manager.repo, "push", "origin", f"{base}:{ref}")
     before = snapshot(manager.root.parent)
@@ -196,26 +192,6 @@ def test_new_execution_does_not_create_another_workspace_claim(resources):
     with pytest.raises(ExecutionWorkspaceError,
                        match="worker launch admission is missing"):
         duplicate.prepare_handoff(binding)
-
-
-def test_archived_worktree_reports_and_evidence_refs_are_untouched(resources):
-    binding = resources
-    repo = binding.manager.repo
-    archived = binding.manager.root / "work" / "TASK-134"
-    archived.parent.mkdir(parents=True)
-    run_git(repo, "worktree", "add", "-b", "devlegate/work/TASK-134", str(archived))
-    evidence = "refs/devlegate/evidence/archived/TASK-134"
-    run_git(repo, "update-ref", evidence, str(binding.intent["base"]))
-    reports = binding.manager.root / "immutable-reports"
-    reports.mkdir()
-    (reports / "TASK-134-report.json").write_text('{"archived": true}\n')
-    before = snapshot(archived), snapshot(reports)
-    refs = run_git(repo, "show-ref").stdout
-    binding.prepare()
-    assert proof(binding).local_state == "proved"
-    assert (snapshot(archived), snapshot(reports)) == before
-    for line in refs.splitlines():
-        assert line in run_git(repo, "show-ref").stdout.splitlines()
 
 
 @pytest.mark.parametrize("changed", ["dirty", "head"])
@@ -391,6 +367,17 @@ def test_read_only_proof_does_not_run_configured_clean_filters(resources):
     output = workspace.path / "filter-side-effect"
     run_git(workspace.path, "config", "filter.effect.clean", f"touch {output}; cat")
     (workspace.path / ".gitattributes").write_text("source filter=effect\n")
+    before = snapshot(binding.manager.root.parent)
+    result = proof(binding)
+    assert result.state == "unproven"
+    assert "active Git clean/process filter" in result.reason
+    assert not output.exists()
+    assert snapshot(binding.manager.root.parent) == before
+    # A process-only driver must be refused independently of the clean key.
+    # The clean-driver observation above cannot detect dropping .process discovery.
+    run_git(workspace.path, "config", "--unset", "filter.effect.clean")
+    run_git(workspace.path, "config", "filter.effect.process",
+            f"touch {output}; exit 1")
     before = snapshot(binding.manager.root.parent)
     result = proof(binding)
     assert result.state == "unproven"

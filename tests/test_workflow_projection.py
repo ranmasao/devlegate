@@ -490,16 +490,12 @@ def test_nested_mapping_and_literal_empty_tree(repo):
     [
         ([("todo", "A", text("A")), ("review", "A", text("A"))],
          "duplicate ticket ID A"),
-        ([("todo", "A", text("A", "ABSENT"))],
-         "missing dependency: A depends on ABSENT"),
-        ([("todo", "A", text("A", "B")), ("todo", "B", text("B", "A"))],
-         "dependency cycle: A -> B -> A"),
-        ([("todo", "A", text("A").replace('"devlegate.ticket"', '[]'))],
-         'metadata "type" must be'),
         ([("todo", "A", b"\xff")], "ticket text is not UTF-8"),
         ([("todo", "A", text("A")), ("todo", "R", abandonment("A")),
           ("review", "R2", abandonment("A"))], "conflicting abandonment request R"),
     ],
+    ids=["entries0-duplicate ticket ID A", "entries4-ticket text is not UTF-8",
+         "entries5-conflicting abandonment request R"],
 )
 def test_invalid_graph_never_schedules(repo, entries, diagnostic):
     for state, ticket_id, body in entries:

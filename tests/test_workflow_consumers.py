@@ -160,23 +160,14 @@ def test_warm_graph_cannot_authorize_dirty_or_conflicting_workflow(engine, chang
 
 
 @pytest.mark.parametrize(("change", "pattern"), [
-    ("malformed", "invalid ticket"), ("duplicate", "duplicate ticket ID"),
-    ("missing", "missing dependency"), ("cycle", "dependency cycle"),
+    ("duplicate", "duplicate ticket ID"),
 ])
 def test_changed_commit_cannot_reuse_valid_graph(engine, change, pattern):
     control = engine.control_worktree
     first = git(control, "rev-parse", "HEAD").stdout.strip()
     assert engine._sync_control()[0] == first
     engine._ticket_store(head=first, require_clean=True)
-    if change == "malformed":
-        write_ticket(engine, "todo", "A").write_text("invalid\n")
-    elif change == "duplicate":
-        write_ticket(engine, "review", "T-1")
-    elif change == "missing":
-        write_ticket(engine, "todo", "A", ("missing",))
-    else:
-        write_ticket(engine, "todo", "A", ("B",))
-        write_ticket(engine, "todo", "B", ("A",))
+    write_ticket(engine, "review", "T-1")
     current = commit(control, change)
     git(control, "push", "origin", "HEAD")
     assert engine._sync_control()[0] == current

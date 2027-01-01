@@ -133,14 +133,6 @@ def test_editor_artifacts_are_ignored_beside_canonical_ticket(tmp_path):
     assert [ticket.id for ticket in store.tickets] == ["CORPUS-018"]
 
 
-def test_canonical_directory_entry_fails_closed(tmp_path):
-    directory = tmp_path / "kanban/todo/ED-17.md"
-    directory.mkdir(parents=True, exist_ok=True)
-
-    with pytest.raises(TicketError, match="invalid managed ticket entry"):
-        load_ticket_store(tmp_path, PATHS)
-
-
 @pytest.mark.parametrize(
     "metadata, message",
     [

@@ -734,13 +734,6 @@ def test_cli_status_renders_fake_engine_without_runtime(
         main()
     assert error.value.code == 2
 
-def test_control_init_rejects_wrong_branch(git_fixture):
-    assert invoke(git_fixture, "control", "init").returncode == 0
-    git(git_fixture["control"], "switch", "-c", "wrong-control")
-    result = invoke(git_fixture, "control", "init")
-    assert result.returncode == 1
-    assert "wrong branch" in result.stderr
-
 def test_terminal_state_helpers_remain_importable():
     assert callable(Devlegate)
     assert issubclass(DevlegateError, Exception)

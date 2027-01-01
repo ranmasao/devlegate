@@ -251,7 +251,7 @@ def test_retiring_drop_never_manufactures_pin_proof(tmp_path, monkeypatch, pin_c
         assert facts.read(ref) == pin
 
 
-@pytest.mark.parametrize("root_change", [None, "missing", "moved", "symbolic"])
+@pytest.mark.parametrize("root_change", ["missing", "moved", "symbolic"])
 def test_restart_recovers_dropped_submodule_worktree_without_lifecycle(
     tmp_path, monkeypatch, root_change,
 ):

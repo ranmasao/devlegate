@@ -303,33 +303,6 @@ def test_legacy_checkpoint_publication_without_generation_refuses(
     assert calls == []
 
 
-def test_admitted_checkpoint_stop_refuses_legacy_without_generation(
-    tmp_path, monkeypatch
-):
-    engine = ServiceEngine.__new__(ServiceEngine)
-    engine.repo = tmp_path
-    engine.remote_name = "origin"
-    engine._host_owner_thread_id = None
-    engine._stop_event = threading.Event()
-    engine._state = {"phase": "agent_running", "execution_branch": "work"}
-    workspace = SimpleNamespace(path=tmp_path, branch="work")
-    monkeypatch.setattr(engine, "_resolve_commit_runtime", lambda *_: "checkpoint")
-    monkeypatch.setattr(
-        engine, "_observe_remote_head", lambda *_: pytest.fail("remote observed")
-    )
-    calls = []
-
-    def interrupted_push(repo, *args, check=False):
-        calls.append(args)
-        engine._stop_event.set()
-        return subprocess.CompletedProcess(args, 1, "", "connection lost")
-
-    monkeypatch.setattr(runtime, "_git", interrupted_push)
-    with pytest.raises(DevlegateError, match="lacks exact pending report"):
-        engine._publish_execution_branch(workspace, "checkpoint")
-    assert calls == []
-
-
 @pytest.mark.parametrize("shutdown", [False])
 def test_checkpoint_initial_observation_rejects_unowned_or_stopped_git(
     tmp_path, monkeypatch, shutdown

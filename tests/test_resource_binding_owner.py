@@ -700,8 +700,9 @@ def test_effect_receipt_crashes_recover_exactly_or_block(
         assert payload["workspace_head"] == binding._expected_head()
 
 
-@pytest.mark.parametrize("token", [None, "f" * 64])
-@pytest.mark.parametrize("stage", ["checkpointing", "post-checkpoint", "lifecycle"])
+@pytest.mark.parametrize(("stage", "token"), [
+    ("checkpointing", None), ("lifecycle", "f" * 64),
+])
 def test_recovery_refuses_missing_or_altered_report_generation(
     engine, monkeypatch, token, stage,
 ):

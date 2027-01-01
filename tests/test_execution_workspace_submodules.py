@@ -137,6 +137,9 @@ def test_wrong_submodule_head_is_preserved_and_rejected(
     assert git(dependency, "rev-parse", "HEAD").stdout.strip() == s2
 
 
+@pytest.mark.parametrize(
+    "linked_submodule_fixture", ["vendor/dependency"], indirect=True,
+)
 def test_clean_submodule_execution_worktree_can_be_retired(
     linked_submodule_fixture, monkeypatch,
 ):

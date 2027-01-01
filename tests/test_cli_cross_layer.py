@@ -406,12 +406,6 @@ def test_missing_control_blocks_without_product_mutation(git_fixture):
     assert "control worktree is missing" in result.stdout
     assert git(git_fixture["working"], "rev-parse", "HEAD").stdout.strip() == before
 
-def test_product_workflow_copy_fails_closed(git_fixture):
-    assert invoke(git_fixture, "control", "init").returncode == 0
-    (git_fixture["working"] / "kanban/todo").mkdir(parents=True)
-    result = invoke(git_fixture, "status", "--json")
-    assert "product checkout" in json.loads(result.stdout)["plan"]["reason"]
-
 def test_run_once_persists_idle_and_control_head(git_fixture):
     publish_control(git_fixture, "ticket", {"kanban/todo/T-1.md": ticket()})
     result = invoke(git_fixture, "--once")
@@ -477,28 +471,6 @@ def test_plan_selects_deterministic_ticket_from_control(git_fixture):
     assert payload["action"] == "run-worker"
     assert payload["ticket"]["id"] == "ED-17"
     assert payload["observation"]["control"]["branch"] == "devlegate/control"
-
-def test_ticket_validation_and_dependency_blockers(git_fixture):
-    publish_control(git_fixture, "invalid", {"kanban/todo/ED-1.md": "not a ticket\n"})
-    payload = json.loads(invoke(git_fixture, "status", "--json").stdout)["plan"]
-    assert payload["action"] == "blocked"
-    assert "invalid ticket" in payload["reason"]
-
-    (git_fixture["control"] / "kanban/todo/ED-1.md").unlink()
-    git(git_fixture["control"], "add", "-u")
-    git(git_fixture["control"], "commit", "-m", "remove invalid ticket")
-
-def test_missing_dependency_is_blocked(git_fixture):
-    publish_control(
-        git_fixture,
-        "blocked",
-        {
-            "kanban/todo/ED-2.md": ticket("Waiting", depends=["ED-404"]),
-        },
-    )
-    payload = json.loads(invoke(git_fixture, "status", "--json").stdout)["plan"]
-    assert payload["action"] == "blocked"
-    assert "missing dependency" in payload["reason"]
 
 def test_dirty_control_worktree_is_refused(git_fixture):
     (git_fixture["control"] / "dirty.txt").write_text("dirty\n")

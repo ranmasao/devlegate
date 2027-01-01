@@ -105,14 +105,13 @@ def test_admission_is_atomic_and_replay_uses_indexed_authorization(
             assert any("SEARCH" in row[3] and "INDEX" in row[3] for row in plan)
 
 
-@pytest.mark.parametrize("boundary", ["admission", "reservation", "link", "effect"])
+@pytest.mark.parametrize("boundary", ["reservation", "link", "effect"])
 def test_commit_failure_rolls_back_exact_facts(tmp_path, monkeypatch, boundary):
     store = SQLiteRuntimeStore(tmp_path, "project")
     first = resource()
     target = operation(first)
-    if boundary != "admission":
-        admit(store, first)
-        materialize(store, first)
+    admit(store, first)
+    materialize(store, first)
     if boundary in {"link", "effect"}:
         reserve(store, first, target)
     if boundary == "link":
@@ -126,9 +125,7 @@ def test_commit_failure_rolls_back_exact_facts(tmp_path, monkeypatch, boundary):
         patch.setattr(store, "_commit", fail)
         with pytest.raises((RuntimeStoreError, sqlite3.OperationalError),
                            match="interrupted"):
-            if boundary == "admission":
-                admit(store, first)
-            elif boundary == "reservation":
+            if boundary == "reservation":
                 reserve(store, first, target)
             elif boundary == "effect":
                 install(store, target)

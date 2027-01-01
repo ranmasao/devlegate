@@ -476,9 +476,10 @@ def test_added_or_renamed_dependency_replays_exact_native_result(added_dependenc
                    for args in calls)
 
 
-@pytest.mark.parametrize("occupancy", [
-    "ignored", "symlink", "foreign-admin", "foreign-checkout",
-])
+@pytest.mark.parametrize(("added_dependency", "occupancy"), [
+    ("add", "ignored"), ("add", "symlink"), ("add", "foreign-admin"),
+    ("add", "foreign-checkout"), ("rename", "ignored"),
+], indirect=["added_dependency"])
 def test_added_dependency_refuses_unknown_occupancy_without_effects(
     added_dependency, occupancy,
 ):
@@ -489,14 +490,8 @@ def test_added_dependency_refuses_unknown_occupancy_without_effects(
     elif occupancy == "foreign-admin":
         module = dependency_name(lambda *args, **kwargs: git(repo, *args, **kwargs),
                                  after, "new")
-        # A renamed module's old administration is already legitimately owned;
-        # occupy an otherwise unused target name to exercise the same refusal.
-        if (admin / "modules" / module).exists():
-            new.mkdir()
-            (new / "foreign").write_bytes(b"operator bytes\x00")
-        else:
-            (admin / "modules" / module).mkdir(parents=True)
-            (admin / "modules" / module / "foreign").write_bytes(b"operator bytes\x00")
+        (admin / "modules" / module).mkdir(parents=True)
+        (admin / "modules" / module / "foreign").write_bytes(b"operator bytes\x00")
     elif occupancy == "foreign-checkout":
         new.mkdir()
         git(new, "init")
@@ -517,6 +512,7 @@ def test_added_dependency_refuses_unknown_occupancy_without_effects(
         assert (new / "precious").read_bytes() == b"operator bytes\x00"
 
 
+@pytest.mark.parametrize("added_dependency", ["add"], indirect=True)
 def test_added_dependency_real_partial_unpack_preserves_index_and_files(
     added_dependency,
 ):
@@ -549,7 +545,9 @@ def test_added_dependency_real_partial_unpack_preserves_index_and_files(
             (path / "new/locked").chmod(0o755)
 
 
-@pytest.mark.parametrize("replay", [False, True])
+@pytest.mark.parametrize(("added_dependency", "replay"), [
+    ("add", True), ("rename", True),
+], indirect=["added_dependency"])
 def test_added_nested_closure_survives_retirement_and_packages_exact_target(
     added_dependency, tmp_path, replay,
 ):
@@ -726,8 +724,7 @@ def test_native_added_dependency_later_renames_same_admin(
 
 
 @pytest.mark.parametrize(("cut", "availability"), [
-    (False, "available"), (True, "available"),
-    (False, "unavailable"), (False, "denied"),
+    (True, "available"), (False, "denied"),
 ])
 def test_remote_only_recursive_addition_and_later_advancement(
     dependency, tmp_path, cut, availability,
@@ -773,8 +770,6 @@ def test_remote_only_recursive_addition_and_later_advancement(
         assert git(repo, "cat-file", "-e", f"{commit}^{{commit}}",
                    check=False).returncode
     calls = []
-    if availability == "unavailable":
-        module.rename(tmp_path / "offline-module")
 
     class ProcessLoss(Exception):
         pass

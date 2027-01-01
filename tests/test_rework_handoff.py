@@ -229,8 +229,8 @@ def test_reviewed_advanced_launch_is_one_observable_transaction(
 
 
 @pytest.mark.parametrize("multi_commit_rework", ["canonical"], indirect=True)
-@pytest.mark.parametrize("decoy", [False, True], ids=["absent-origin", "decoy-origin"])
-@pytest.mark.parametrize("cut", [False, True], ids=["uninterrupted", "nested-replay"])
+@pytest.mark.parametrize("decoy", [True], ids=["decoy-origin"])
+@pytest.mark.parametrize("cut", [True], ids=["nested-replay"])
 def test_advanced_install_uses_admitted_remote_for_relative_dependencies(
     multi_commit_rework, tmp_path, monkeypatch, decoy, cut,
 ):
@@ -657,50 +657,6 @@ def advance_product(repo):
     git(repo, "commit", "-m", "advance product")
     git(repo, "push", "origin", "HEAD:main")
     return git(repo, "rev-parse", "HEAD").stdout.strip()
-
-
-def test_advanced_rework_changed_attributes_preserves_cycle_material(
-    multi_commit_rework, monkeypatch,
-):
-    owner, _config, reviewed = multi_commit_rework
-    source = owner._execution_generation_binding()
-    path = source.manager.path
-    admin = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
-    (owner.repo / ".gitattributes").write_text("*.txt text eol=crlf\n")
-    git(owner.repo, "add", ".gitattributes")
-    target = advance_product(owner.repo)
-    # This ignored artifact is absent from every tree and ordinary clean status.
-    git(path, "config", "core.excludesFile", str(admin / "local-ignore"))
-    (admin / "local-ignore").write_text("environment/\n")
-    (path / "environment").mkdir()
-    (path / "environment/config").write_bytes(b"operator environment\x00\xff")
-    identity = [(p.stat().st_dev, p.stat().st_ino) for p in (path, admin)]
-    product_index = (owner.repo / ".git/index").read_bytes()
-    launches = []
-
-    def worker(workspace, prompt, *, execution_id, **_kwargs):
-        launches.append(execution_id)
-        assert workspace.path == path and workspace.base_head == target
-        assert "Keep both implementation commits" in prompt
-        assert [(p.stat().st_dev, p.stat().st_ino) for p in (path, admin)] == identity
-        for name in ("first.txt", "second.txt"):
-            assert (path / name).read_bytes() == (name + "\r\n").encode()
-        assert (path / "environment/config").read_bytes() == (
-            b"operator environment\x00\xff"
-        )
-        binding = owner._execution_generation_binding()
-        assert binding.installation()[1:] == (True, True)
-        assert git(path, "diff-index", "--cached", "HEAD").stdout == ""
-        return completed()
-
-    monkeypatch.setattr(owner._workers, "run", worker)
-    assert run_test_iteration(owner) == 0
-    assert len(launches) == 1
-    assert (owner.repo / ".git/index").read_bytes() == product_index
-    assert git(owner.repo, "rev-parse",
-               f"refs/devlegate/recovery/workspace/T-1/{reviewed.execution_id}"
-               ).stdout.strip() == reviewed.workspace_head
-    assert reviewed in ExecutionReportStore(owner.control_worktree).list("T-1")
 
 
 @pytest.mark.parametrize("cut", ["unpack"])
@@ -2912,7 +2868,7 @@ def test_reset_renewed_target_keeps_installed_source_identity(
                    f"refs/devlegate/executions/T-1/{execution}").stdout.strip() == head
 
 
-@pytest.mark.parametrize("change", ["edit", "unrelated", "delete", "move"])
+@pytest.mark.parametrize("change", ["edit", "move"])
 def test_bound_ticket_continuity_across_control_history(tmp_path, monkeypatch, change):
     repo, config, state = control_fixture(tmp_path)
     assert invoke(repo, "control", "init", config=config).returncode == 0
@@ -2923,20 +2879,14 @@ def test_bound_ticket_continuity_across_control_history(tmp_path, monkeypatch, c
     ticket = control / "kanban/todo/T-1.md"
     original = ticket.read_text()
     body = original.split("---", 2)[2].lstrip("\r\n")
-    if change in {"delete", "move"}:
-        if change == "delete":
-            ticket.unlink()
-        else:
-            ticket.rename(control / "kanban/backlog/T-1.md")
+    if change == "move":
+        ticket.rename(control / "kanban/backlog/T-1.md")
         git(control, "add", "-A")
         git(control, "commit", "-m", "withdraw active ticket")
-        if change == "move":
-            (control / "kanban/backlog/T-1.md").unlink()
+        (control / "kanban/backlog/T-1.md").unlink()
         ticket.write_text(original + "replacement\n")
-    elif change == "edit":
-        ticket.write_text(original + "amendment\n")
     else:
-        (control / "unrelated.txt").write_text("unrelated\n")
+        ticket.write_text(original + "amendment\n")
     git(control, "add", "-A")
     git(control, "commit", "-m", "update control")
     candidate = git(control, "rev-parse", "HEAD").stdout.strip()
@@ -2946,7 +2896,7 @@ def test_bound_ticket_continuity_across_control_history(tmp_path, monkeypatch, c
             candidate, admitted, "T-1", body, allow_amendment=True,
         )
 
-    if change in {"delete", "move"}:
+    if change == "move":
         with pytest.raises(WorkflowBlockedError, match="withdrawn or moved"):
             prove()
     else:

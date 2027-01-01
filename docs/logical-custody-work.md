@@ -192,12 +192,12 @@ branch. With `completed_only=False`, it conditionally checks bindings only when
 at least one report has `resource_generation`; otherwise a matching done ticket,
 registration and published checkpoint can reach `manager.retire` and ref cleanup
 without an exact custody subject. In G2 that branch must refuse unknown resources,
-not acquire custody from a matching SHA. Tests such as
-`test_done_clean_worktree_retires_without_historical_execution_report` and
-`test_done_published_changed_worktree_retires_without_historical_report` manufacture
-unbound manager workspaces; adapt the valid cleanup regressions to real admitted
-subjects and retire expectations of adoption. Missing reports need not preclude
-an independently authorized current retirement, but missing custody does.
+not acquire custody from a matching SHA. This is a historical finding: the
+surviving `test_done_published_changed_worktree_retires_without_historical_report`
+now uses an admitted, settled cleanup subject. The redundant clean-checkpoint
+variant was retired in the P1-C1 test audit. Missing reports need not preclude
+an independently authorized current retirement, but missing custody does; current
+cleanup requires `ResourceBinding` and independently validates its expected head.
 
 The baseline `test_cleanup_eligible_real_git_trace` measurement below reaches
 this older unbound cleanup policy. It measures actual production code, but is

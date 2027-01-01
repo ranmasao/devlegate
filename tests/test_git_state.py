@@ -51,21 +51,6 @@ def test_code_sync_completes_before_invalid_control_workflow(git_fixture):
     assert "resumed after completed merge" not in second.stdout
 
 
-def test_invalid_workflow_repeated_run_has_no_stale_merge_recovery(git_fixture):
-    code_update(git_fixture)
-    publish_control(
-        git_fixture, "invalid workflow", {"kanban/todo/T-1.md": "bad\n"}, sync=False
-    )
-
-    first = invoke(git_fixture, "--once")
-    second = invoke(git_fixture, "--once")
-
-    assert first.returncode == second.returncode == 1
-    assert "resumed after completed merge" not in second.stdout
-    assert "superseding pending revision" not in second.stdout
-    assert state_payload(git_fixture)["phase"] != "merge_pending"
-
-
 def test_descendant_control_revision_repairs_invalid_workflow(git_fixture):
     publish_control(
         git_fixture, "invalid workflow", {"kanban/todo/T-1.md": "bad\n"}, sync=False

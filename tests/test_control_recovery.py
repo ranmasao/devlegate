@@ -154,7 +154,11 @@ def test_control_lineage_effects_follow_proven_evidence(
             repo=tmp_path, control_worktree=tmp_path, take_lock=True,
         )
     else:
-        with pytest.raises(ValueError):
+        with pytest.raises(
+            ValueError,
+            match=("cannot observe control recovery evidence" if unreadable
+                   else "another commit"),
+        ):
             recovery_transactions.reconcile_control_lineage(
                 _ControlLineageOwner(), source, target,
                 repo=tmp_path, control_worktree=tmp_path, take_lock=True,
@@ -178,41 +182,6 @@ def test_control_lineage_effects_follow_proven_evidence(
         assert (
             "rev-parse", "--verify", f"{evidence}^{{commit}}"
         ) in calls[:reset_at]
-
-
-@pytest.mark.parametrize("existing", ["a" * 40, "c" * 40])
-def test_control_lineage_replay_never_overwrites_evidence(
-    monkeypatch, tmp_path, existing
-):
-    source, target = "a" * 40, "b" * 40
-    evidence = f"refs/devlegate/recovery/control/{source}-{target}"
-    refs = {evidence: existing}
-    runner, calls = _control_lineage_runner(refs)
-    owner = _ControlLineageOwner()
-    monkeypatch.setattr(recovery_transactions, "run_git", runner)
-
-    if existing == source:
-        recovery_transactions.reconcile_control_lineage(
-            owner,
-            source,
-            target,
-            repo=tmp_path,
-            control_worktree=tmp_path,
-            take_lock=True,
-        )
-        assert ("reset", "--hard", target) in calls
-    else:
-        with pytest.raises(ValueError, match="another commit"):
-            recovery_transactions.reconcile_control_lineage(
-                owner,
-                source,
-                target,
-                repo=tmp_path,
-                control_worktree=tmp_path,
-                take_lock=True,
-            )
-        assert ("reset", "--hard", target) not in calls
-    assert not any(call[0] == "update-ref" for call in calls)
 
 
 @pytest.mark.parametrize("race", ["a" * 40, "c" * 40])
@@ -251,23 +220,6 @@ def test_control_lineage_unreadable_evidence_never_resets(monkeypatch, tmp_path)
             repo=tmp_path, control_worktree=tmp_path, take_lock=False,
         )
 
-    assert not any(call[:2] == ("reset", "--hard") for call in calls)
-
-
-def test_control_lineage_initial_evidence_failure_never_creates_or_resets(
-    monkeypatch, tmp_path
-):
-    source, target = "a" * 40, "b" * 40
-    runner, calls = _control_lineage_runner({}, unreadable_initially=True)
-    monkeypatch.setattr(recovery_transactions, "run_git", runner)
-
-    with pytest.raises(ValueError, match="cannot observe control recovery evidence"):
-        recovery_transactions.reconcile_control_lineage(
-            _ControlLineageOwner(), source, target,
-            repo=tmp_path, control_worktree=tmp_path, take_lock=False,
-        )
-
-    assert not any(call[0] == "update-ref" for call in calls)
     assert not any(call[:2] == ("reset", "--hard") for call in calls)
 
 

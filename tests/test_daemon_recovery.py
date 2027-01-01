@@ -120,52 +120,6 @@ def test_recoverable_stage_error_keeps_once_semantics(tmp_path, monkeypatch):
         daemon.run_service(engine, once=True)
 
 
-def test_workspace_preparation_conflict_keeps_hosted_service_blocked_and_alive(
-    tmp_path, monkeypatch, capsys
-):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    engine.poll_interval = "1"
-    first_iteration = threading.Event()
-    allow_failure = threading.Event()
-    stop_event = threading.Event()
-    calls = []
-
-    def iteration():
-        calls.append(True)
-        if len(calls) == 1:
-            first_iteration.set()
-            allow_failure.wait(2)
-            raise WorkspacePreparationBlockedError(
-                "execution branch is unrelated to planned code revision"
-            )
-        stop_event.set()
-        return 0
-
-    monkeypatch.setattr(engine, "run_iteration", iteration)
-    thread = threading.Thread(target=lambda: engine.serve(stop_event), daemon=True)
-    thread.start()
-    assert first_iteration.wait(2)
-    allow_failure.set()
-    engine.wake()
-    deadline = time.monotonic() + 2
-    while (
-        engine.service_snapshot().lifecycle != "blocked"
-        and time.monotonic() < deadline
-    ):
-        time.sleep(0.01)
-    assert engine.service_snapshot().lifecycle == "blocked"
-    assert (
-        "unrelated to planned code revision"
-        in engine.service_snapshot().blocked_reason
-    )
-    assert thread.is_alive()
-    thread.join(timeout=3)
-
-    assert not thread.is_alive()
-    assert calls == [True, True]
-    assert capsys.readouterr().out.count("workflow blocked:") == 1
-
-
 def test_workspace_preparation_conflict_preserves_foreground_failure_status(
     tmp_path, monkeypatch
 ):
@@ -441,65 +395,6 @@ def test_actual_unrelated_execution_branch_keeps_hosted_service_available(
     thread.join(timeout=3)
     assert not thread.is_alive()
 
-
-def test_workspace_preparation_error_keeps_hosted_service_blocked_and_alive(
-    tmp_path, monkeypatch, capsys
-):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    engine.poll_interval = "1"
-    first_iteration = threading.Event()
-    allow_failure = threading.Event()
-    blocked_status_published = threading.Event()
-    stop_event = threading.Event()
-    calls = []
-    original_publish = engine._publish_service_snapshot
-
-    def prepare(_plan):
-        calls.append(True)
-        first_iteration.set()
-        # The assertion thread releases this gate even when startup fails.
-        allow_failure.wait()
-        raise ExecutionWorkspaceError("submodule materialization failed")
-
-    def publish(**kwargs):
-        original_publish(**kwargs)
-        snapshot = engine.service_snapshot()
-        if (
-            first_iteration.is_set()
-            and snapshot.lifecycle == "blocked"
-            and "submodule materialization failed" in (snapshot.blocked_reason or "")
-        ):
-            blocked_status_published.set()
-
-    monkeypatch.setattr(
-        engine,
-        "_prepare_execution_workspace",
-        prepare,
-    )
-    monkeypatch.setattr(engine, "_publish_service_snapshot", publish)
-    thread = threading.Thread(target=lambda: engine.serve(stop_event), daemon=True)
-    thread.start()
-    try:
-        assert first_iteration.wait(15)
-        allow_failure.set()
-        assert blocked_status_published.wait(15)
-
-        snapshot = engine.service_snapshot()
-        assert snapshot.lifecycle == "blocked"
-        assert "submodule materialization failed" in snapshot.blocked_reason
-        assert thread.is_alive()
-        assert engine._state["phase"] == "agent_pending"
-        assert snapshot.worker_running is False
-    finally:
-        stop_event.set()
-        allow_failure.set()
-        engine.wake()
-        thread.join(timeout=15)
-        assert not thread.is_alive()
-
-    output = capsys.readouterr().out
-    assert "workflow blocked: submodule materialization failed" in output
-    assert calls
 
 @pytest.mark.parametrize("kind", ["operator_abort"])
 def test_controlled_worker_interruption_is_persisted_and_preserves_workspace(

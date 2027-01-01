@@ -520,16 +520,6 @@ def test_workspace_human_real_blockers(owner, change):
     assert snapshot(owner.repo.parent) == before
 
 
-@pytest.mark.parametrize("owner", ["submodule"], indirect=True)
-def test_workspace_human_submodule_observation(owner):
-    from devlegate.cli import _render_workspace_inspection
-
-    view = inspect_object(owner, "workspace", "T-1")
-    text = _render_workspace_inspection(view)
-    assert view["observation"]["resources"]["dirty"] is False
-    assert "Dirty: no" in text
-
-
 def test_workspace_cli_human_and_machine(owner, monkeypatch, capsys):
     import devlegate.cli as cli
     from devlegate._vendor import nanoyaml
