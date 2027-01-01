@@ -2737,7 +2737,15 @@ def _blocked_reason_text(
 
 def _continuation_text(value: dict[str, object]) -> str:
     due = value.get("due_at_unix")
+    allowance = value.get("kind") == "allowance-exhausted"
+    restoration = value.get("restoration")
+    if not isinstance(restoration, str) or restoration not in {"known", "unknown"}:
+        restoration = "unknown/unverified"
+    if allowance and restoration != "known":
+        due = None
     return (f"Provider continuation: {value.get('state')} — {value.get('reason')}"
+            + (f"; allowance exhausted, restoration {restoration}"
+               if allowance else "")
             + (f"; due {due:.3f} Unix seconds" if type(due) in (int, float) else ""))
 
 

@@ -154,7 +154,8 @@ def no_start_eligibility(connection, state) -> NoStartEligibility:
     if worker is None:
         return NoStartEligibility()
     interruptions = connection.execute(
-        "SELECT i.session_id, i.observed_at, i.kind FROM worker_attempt_interruption i "
+        "SELECT i.session_id, i.observed_at, i.kind, i.reset_at "
+        "FROM worker_attempt_interruption i "
         "JOIN worker_attempt a USING (execution_id, attempt) "
         "WHERE i.execution_id = ? ORDER BY i.attempt DESC", (execution,),
     ).fetchall()
@@ -230,12 +231,29 @@ def no_start_eligibility(connection, state) -> NoStartEligibility:
                                   session_id=interruptions[0][0] if continued else None)
     if not continued:
         return NoStartEligibility(worker, NO_START_HOLD)
-    session, observed, kind = interruptions[0]
+    session, observed, kind, reset_at = interruptions[0]
+    if kind == "allowance-exhausted" and rejected < 2:
+        if reset_at is None:
+            return NoStartEligibility(
+                worker, "provider allowance exhausted; restoration unknown; "
+                "explicit scoped retry required", session_id=session,
+            )
+        due = max(observed + 60, reset_at)
+        return NoStartEligibility(
+            worker, (f"provider allowance exhausted; restoration known; "
+                     f"continuation due at {due:.3f}" if time.time() < due else None),
+            session_id=session, due=due,
+        )
+    # Charge a started continuation to the latest preceding interruption, not
+    # to intervening CLOSED/no-start admissions or another policy's deadlines.
+    # Derive the lifetime budget from immutable history, including manual retries.
     started = connection.execute(
         "SELECT count(*) FROM worker_attempt a WHERE a.execution_id = ? "
-        "AND a.state IN ('identified', 'retired', 'fast-exit') AND a.attempt > "
-        "(SELECT min(attempt) FROM worker_attempt_interruption WHERE execution_id = ?)",
-        (execution, execution),
+        "AND a.state IN ('identified', 'retired', 'fast-exit') AND 'transient' = "
+        "(SELECT i.kind FROM worker_attempt_interruption i "
+        "WHERE i.execution_id = a.execution_id AND i.attempt < a.attempt "
+        "ORDER BY i.attempt DESC LIMIT 1)",
+        (execution,),
     ).fetchone()[0]
     if kind != "transient" or started >= 3 or rejected >= 2:
         return NoStartEligibility(worker, "provider interruption held; automatic "
@@ -426,11 +444,14 @@ def record_interruption(connection, interruption: WorkerInterruption) -> None:
     )
 
 
-def read_interruption(connection, execution_id, attempt):
+def read_interruption(connection, execution_id, attempt=None):
     row = connection.execute(
         "SELECT execution_id, attempt, session_id, kind, observed_at, reset_at, "
         "owner_revision FROM worker_attempt_interruption "
-        "WHERE execution_id = ? AND attempt = ?", (execution_id, attempt),
+        "WHERE execution_id = ? "
+        + ("" if attempt is None else "AND attempt = ? ")
+        + "ORDER BY attempt DESC LIMIT 1",
+        (execution_id,) if attempt is None else (execution_id, attempt),
     ).fetchone()
     return None if row is None else WorkerInterruption(*row)
 
@@ -489,7 +510,7 @@ WORKER_ATTEMPT_SCHEMA = {
         "(state IN ('retired', 'fast-exit') AND EXISTS "
         "(SELECT 1 FROM worker_attempt_interruption i WHERE "
         "i.execution_id = a.execution_id AND i.attempt = a.attempt "
-        "AND i.kind = 'transient'))))) "
+        "AND i.kind IN ('transient', 'allowance-exhausted')))))) "
         "OR NOT EXISTS (SELECT 1 FROM execution e JOIN cycle c USING (cycle_id) "
         "JOIN resource_intent w ON w.cycle_id = e.cycle_id "
         "JOIN resource_custody r ON r.generation = w.generation "

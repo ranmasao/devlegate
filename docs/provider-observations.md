@@ -21,12 +21,19 @@ nonterminal, regardless of report contents.
 For OpenAI, the sanitized TASK-281 observation and the existing inert OpenCode
 1.19.6 HTTP fixture supply HTTP 429 with `error.type=usage_limit_reached`,
 `limit_window_minutes=300`, `resets_at=1798587726` and
-`resets_in_seconds=5526`. Only that explicit limit type plus HTTP 429 and a
-usable structured reset proves temporary allowance exhaustion. Absolute reset
+`resets_in_seconds=5526`. That explicit limit type plus HTTP 429 proves exhausted
+allowance on the attributed terminal OpenAI APIError route. A usable structured
+reset additionally classifies it as `temporary-allowance`; without a usable reset
+it is `allowance-exhausted` with unknown restoration, not a guessed duration. Absolute reset
 hints carry Unix-seconds units; relative hints carry seconds, including zero.
 Each retains its exact field source. A window length or Retry-After header alone
-does not prove an allowance reset. No current-time freshness or shared-pool
-inference is made; a consumer must decide whether any observation is still useful.
+does not prove an allowance reset. Malformed/duplicate/ambiguous optional JSON
+cannot establish exhaustion. A malformed reset field preserves a trustworthy
+explicit type but makes both reset hints unusable. Hints beyond representable UTC
+Unix seconds (year 9999) are unusable. The first-return owner anchors relative
+hints to observation once, uses the later of both hints, and floors continuation
+at 60 seconds after observation. This makes stale/past/immediate hints bounded
+without an early launch. No shared-pool inference is made.
 
 There is **no available supported structured OpenCode-hosted free allowance
 capture**. Big Pickle names, watchdog silence, retries and copied OpenAI quota

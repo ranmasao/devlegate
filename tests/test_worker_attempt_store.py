@@ -269,10 +269,21 @@ def test_known_return_and_report_commit_atomically_without_retry_permission(nati
     assert store.worker_attempt(first.execution_id) == known
 
 
+@pytest.mark.parametrize("kind,delays", [
+    ("transient", (5, 15, 45, None, None, None)),
+    ("allowance-exhausted", (120, 120, 60, None, 120, None)),
+    ("mixed", (120, 120, 120, 5, 15, 45, None, 120, None, None)),
+])
 def test_interrupted_return_is_atomic_immutable_and_has_finite_native_budget(
-    native, monkeypatch,
+    native, monkeypatch, kind, delays,
 ):
-    """Ordinary-return refusal misses the exact exception and its finite budget."""
+    """Ordinary-return refusal misses timed/unknown exact interruption grants.
+
+    The transient budget cannot prove repeated allowance facts each buy one
+    continuation, or that unknown restoration requires a consumed scoped grant.
+    The mixed history proves quota starts neither spend nor reset that budget;
+    a closed admission between fact and START must not hide the charged policy.
+    """
     from devlegate.execution_result import build_execution_report
     from devlegate.runtime import _retry_request_fingerprint
     from devlegate.worker_egress import WorkerRunResult
@@ -280,9 +291,14 @@ def test_interrupted_return_is_atomic_immutable_and_has_finite_native_budget(
     store, subject, connection = native
     clock = [1000.0]
     monkeypatch.setattr("devlegate.worker_attempt.time.time", lambda: clock[0])
-    for number, delay in enumerate((5, 15, 45, None, None, None), 1):
+    number = 0
+    for index, delay in enumerate(delays):
+        number += 1
+        current_kind = ("allowance-exhausted" if index in {0, 1, 2, 7} else
+                        "transient") if kind == "mixed" else kind
+        ordinary = index == len(delays) - 1
         worker = admission(store, subject, attempt=number)
-        if number >= 5:
+        if index and delays[index - 1] is None:
             previous = store.worker_attempt(worker.execution_id)
             grant = NoStartDispatch(
                 worker.execution_id, store.execution(worker.execution_id).cycle_id,
@@ -314,7 +330,9 @@ def test_interrupted_return_is_atomic_immutable_and_has_finite_native_budget(
         ), resource_generation=subject.generation)
         state = {**store.load(), "pending_execution_report": report.as_dict()}
         fact = WorkerInterruption(worker.execution_id, worker.attempt,
-                                  "ses_same", "transient", clock[0], None,
+                                  "ses_same", current_kind, clock[0],
+                                  (clock[0] + delay if delay is not None
+                                   and current_kind == "allowance-exhausted" else None),
                                   store.observe()[1])
         # A fact without a durable first return cannot buy admission.
         with pytest.raises(sqlite3.IntegrityError, match="permission"):
@@ -325,22 +343,22 @@ def test_interrupted_return_is_atomic_immutable_and_has_finite_native_budget(
         connection.rollback()
         store.record_worker_return(state, (worker, 1, (1, 99)),
                                    expected_revision=fact.owner_revision,
-                                   interruption=None if number == 6 else fact)
+                                   interruption=None if ordinary else fact)
         known = store.worker_attempt(worker.execution_id)
         assert read_interruption(connection, worker.execution_id, number) == (
-            None if number == 6 else fact
+            None if ordinary else fact
         )
         with pytest.raises(sqlite3.IntegrityError, match="admission"):
             admit_attempt(connection, admission(store, subject, attempt=number + 1))
         # Return is known but retirement remains an independent barrier.
         retired = transition(connection, known, WorkerAttemptState.RETIRED,
                              store.observe()[1])
-        if number == 6:
+        if ordinary:
             # Earlier interruption facts cannot authorize another launch after
             # a later ordinary return, even after an explicit one-shot retry.
             assert store.no_start_eligibility(store.load()).session_id is None
             with pytest.raises(sqlite3.IntegrityError, match="admission"):
-                admit_attempt(connection, admission(store, subject, attempt=7))
+                admit_attempt(connection, admission(store, subject, attempt=number + 1))
             connection.rollback()
             continue
         reopened = SQLiteRuntimeStore(store.path.parent, "project")
@@ -363,9 +381,18 @@ def test_interrupted_return_is_atomic_immutable_and_has_finite_native_budget(
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
             connection.execute("DELETE FROM worker_attempt_interruption")
         connection.rollback()
+        if kind == "mixed" and index == 3:
+            # A due transient grant survives a no-start/closed receipt without
+            # being charged until a later attempt actually reaches START.
+            number += 1
+            closed = admission(store, subject, attempt=number)
+            admit_attempt(connection, closed)
+            connection.commit()
+            transition(connection, closed, WorkerAttemptState.CLOSED,
+                       store.observe()[1])
     assert connection.execute(
         "SELECT count(*), count(DISTINCT session_id) FROM worker_attempt_interruption",
-    ).fetchone() == (5, 1)
+    ).fetchone() == (len(delays) - 1, 1)
 
 
 def test_revision_read_failure_rolls_back_the_admission_transaction(native):

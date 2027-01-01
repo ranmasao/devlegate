@@ -339,7 +339,8 @@ existing native installation facts. Schema 23 replaces the complete
 [Blackboard file store](blackboard.md) with immutable ticket-scoped notes and an
 execution-bound budget reservation. Current fresh schema 24 adds immutable exact
 worker-attempt interruption observations for same-execution/session transient
-continuation and reserves allowance/reset fields for TASK-245. The return
+and confirmed terminal allowance continuation, using TASK-245's existing reset
+fields without a further schema increment. The return
 transaction and derived scheduling contract are in
 [native worker attempts](worker-attempt-native-work.md#schema-24-exact-session-transient-continuation).
 None of these schemas has a conversion path.

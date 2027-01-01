@@ -10,12 +10,13 @@ not successful hosted delegation evidence.
 
 `tools/native_capability.py` explicitly selects the current kernel families from
 `tests/TEST_BOUNDARIES.md`, including only Linux rows of mixed-provider tests.
-Collection is checked against 92 cases and emitted as exact parameterized node
-IDs. Current per-file counts are 51 no-start retry, 3 reviewed rework, 11 launch policy, 7 reset,
+Collection is checked against 94 cases and emitted as exact parameterized node
+IDs. Current per-file counts are 53 no-start retry, 3 reviewed rework, 11 launch policy, 7 reset,
 2 native attempt store, 10 retirement, 3 containment, 4 supervisor and 1 force
-retry. The historical 72-case cohort is retained. The additional 17 no-start
+retry. The historical 72-case cohort is retained. The additional 19 no-start
 cases prove started exact-session continuation, return/reopen cuts, scoped tools,
-IPC, lifecycle, RESET, blocker waits and actual START-integrity refusal. The three
+IPC, lifecycle, RESET, blocker waits, actual START-integrity refusal and known/unknown
+allowance restoration holds. The three
 reviewed rework cases use delegated containment for predecessor and continued
 workers, including handoff/transfer product drift with dirty WIP. The closed
 admission variant remains independent deterministic proof outside this cohort.
@@ -24,7 +25,7 @@ Every selected case needs a passed call and clean setup/teardown. Any skip,
 failure, missing call, collection drift, duplicate node, scope reuse, escaped
 service membership or leaked service cgroup prevents a native-proof success.
 JSON records exact selected nodes, phase outcomes and skip/failure reasons;
-logs retain pytest's `-rs` reason summaries. Four serial shards of 23 cases run
+logs retain pytest's `-rs` reason summaries. Four serial shards of 24, 24, 23 and 23 cases run
 in parallel, each with its own uniquely named transient service and cgroup.
 There is no xdist within a service: the production capability probe uses a fixed
 child name and must not race another worker in the same scope.
@@ -90,7 +91,7 @@ cgroup v2 (not an installed managed Devlegate runtime), from the exact checkout:
 
 Default uses `systemd-run --user`; each worker receives its own service. Use new
 output directories for each invocation. Inspect `result.json`, all worker JSON
-and logs; require `native_proof: true`, 92 distinct selected/passed cases, no
+and logs; require `native_proof: true`, 94 distinct selected/passed cases, no
 skips, four distinct service roots and `cleaned: true`. Unsupported admission is
 missing native evidence; do not retry with broad privileges or shared writable
 cgroup roots. Hosted mode is restricted to the GitHub-hosted environment and
@@ -105,7 +106,7 @@ For ordinary no-delegation regression and strict accounting:
 ```
 
 The accounting regression points the existing gate at an absent disposable root:
-it observes all 92 real skip decisions/reasons across disjoint shards and
+it observes all 94 real skip decisions/reasons across disjoint shards and
 requires the strict lane to refuse them. It does not mock containment or claim
 kernel success. Isolated pytest accounting examples cover call failure, skip and
 teardown failure separately. Hosted feasibility and successful kernel execution

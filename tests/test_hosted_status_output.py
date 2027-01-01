@@ -433,6 +433,29 @@ def test_hosted_malformed_nested_summary_text_is_unknown(hosted, monkeypatch):
     result, text = render(config, monkeypatch)
     assert result == 0 and "<unknown>" in text
     assert "invalid" not in text and "{'" not in text and '{"' not in text
+    # Existing malformed summaries missed the allowance-specific optional field.
+    # Preserve the blocker and exact machine payload without asserting a deadline
+    # from absent, structural or unsupported restoration evidence.
+    continuation = {
+        "kind": "allowance-exhausted", "state": "held",
+        "reason": "exact retirement must be proved before continuation",
+        "due_at_unix": 1234567890,
+    }
+    payload["continuation"] = continuation
+    for restoration in (None, {"invalid": True}, ["invalid"], "unsupported"):
+        if restoration is not None:
+            continuation["restoration"] = restoration
+        result, text = render(config, monkeypatch)
+        assert result == 0
+        assert "restoration unknown/unverified" in text
+        assert continuation["reason"] in " ".join(text.split())
+        assert "due 1234567890.000 Unix seconds" not in text
+        assert "unsupported" not in text
+        assert "invalid" not in text and "{'" not in text and '{"' not in text
+        for output in ("json", "yaml"):
+            result, text = render(config, monkeypatch, output=output)
+            actual = json.loads(text) if output == "json" else nanoyaml.loads(text)
+            assert result == 0 and actual["continuation"] == continuation
 
 
 def test_hosted_title_context_and_indivisible_detail(hosted, monkeypatch):

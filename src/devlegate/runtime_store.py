@@ -3059,7 +3059,7 @@ class SQLiteRuntimeStore:
         finally:
             connection.close()
 
-    def worker_interruption(self, execution_id: str, attempt: int):
+    def worker_interruption(self, execution_id: str, attempt: int | None = None):
         connection = self._connect(read_only=True)
         try:
             self._validate_schema(connection)

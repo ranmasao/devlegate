@@ -213,6 +213,11 @@ class OpenCodeDecoder:
                             response = parsed["error"]
                 except (ValueError, UnicodeEncodeError, RecursionError):
                     pass
+            if any(key in response and _integer(response[key]) is None
+                   for key in ("resets_at", "resets_in_seconds")):
+                # Preserve explicit exhaustion, but neither optional reset can
+                # establish a deadline when the other is unusable.
+                response = {**response, "resets_at": None, "resets_in_seconds": None}
             error = HarnessError(
                 identity, _identifier(value.get("name")),
                 _integer(data.get("statusCode")),

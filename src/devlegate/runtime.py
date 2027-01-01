@@ -3220,20 +3220,27 @@ class ServiceEngine:
                 or not state.get("execution_id")):
             return None
         eligibility = self._runtime_store.no_start_eligibility(state)
+        fact = self._runtime_store.worker_interruption(str(state["execution_id"]))
+        restoration = {}
+        if fact is not None and fact.kind == "allowance-exhausted":
+            restoration["restoration"] = (
+                "known" if fact.reset_at is not None else "unknown"
+            )
         if eligibility.session_id is not None:
             return {
-                "kind": "transient", "state": "held" if eligibility.reason else "ready",
+                "kind": fact.kind, "state": "held" if eligibility.reason else "ready",
                 "reason": eligibility.reason or "exact-session launch checks pending",
-                "due_at_unix": eligibility.due,
+                "due_at_unix": (fact.reset_at if restoration else eligibility.due),
+                **restoration,
             }
         worker = self._runtime_store.worker_attempt(str(state.get("execution_id")))
         if (worker is not None and not worker.settled
                 and self._runtime_store.worker_interruption(
                     worker.execution_id, worker.attempt,
                 ) is not None):
-            return {"kind": "transient", "state": "retirement-unproven",
+            return {"kind": fact.kind, "state": "retirement-unproven",
                     "reason": "exact retirement must be proved before continuation",
-                    "due_at_unix": None}
+                    "due_at_unix": fact.reset_at, **restoration}
         return None
 
     def _record_worker_identity(
@@ -7023,7 +7030,10 @@ class ServiceEngine:
                     "started", "completed",
                 }
                 or observation.inference is None
-                or observation.inference.kind != InferenceKind.TRANSIENT
+                or observation.inference.kind not in {
+                    InferenceKind.TRANSIENT, InferenceKind.TEMPORARY_ALLOWANCE,
+                    InferenceKind.ALLOWANCE_EXHAUSTED,
+                }
                 or not observation.session_id):
             return None
         # A provider observation cannot excuse changed custody or START.
@@ -7042,9 +7052,13 @@ class ServiceEngine:
                 or workspace.head != worker.start
                 or self._state.get("execution_start_head") != worker.start):
             return None
+        observed_at = time.time()
+        allowance = observation.inference.kind != InferenceKind.TRANSIENT
         return WorkerInterruption(
             worker.execution_id, worker.attempt, observation.session_id,
-            "transient", time.time(), None, self._runtime_store.observe()[1],
+            "allowance-exhausted" if allowance else "transient", observed_at,
+            observation.inference.allowance_due(observed_at) if allowance else None,
+            self._runtime_store.observe()[1],
         )
 
     def _recover_known_worker_return(self) -> None:

@@ -378,7 +378,7 @@ def test_unknown_attribution_and_nested_errors_are_not_terminal_authority(tmp_pa
 
 
 def test_provider_terminal_rules_and_adapter_handoff():
-    """Quota proof needs route + terminal identity + explicit limit + reset.
+    """Exhaustion needs route + terminal identity + explicit limit, not a reset.
 
     The real JSONL attribution witness above does not exercise provider meaning;
     these deterministic variants cover each independent refusal/classification.
@@ -423,9 +423,13 @@ def test_provider_terminal_rules_and_adapter_handoff():
     for body, expected in (
         (None, K.THROTTLE),
         ({"type": "rate_limit_exceeded"}, K.THROTTLE),
-        ({"type": "usage_limit_reached", "limit_window_minutes": 300}, K.UNKNOWN),
-        ({"type": "usage_limit_reached", "resets_in_seconds": "0"}, K.UNKNOWN),
-        ({"type": "usage_limit_reached", "resets_at": False}, K.UNKNOWN),
+        ({"type": "usage_limit_reached", "limit_window_minutes": 300}, K.ALLOWANCE_EXHAUSTED),
+        ({"type": "usage_limit_reached", "resets_in_seconds": "0"}, K.ALLOWANCE_EXHAUSTED),
+        ({"type": "usage_limit_reached", "resets_at": False}, K.ALLOWANCE_EXHAUSTED),
+        ({"type": "usage_limit_reached", "resets_at": False,
+          "resets_in_seconds": 10}, K.ALLOWANCE_EXHAUSTED),
+        ({"type": "usage_limit_reached", "resets_at": 2**63 - 1,
+          "resets_in_seconds": 10}, K.ALLOWANCE_EXHAUSTED),
         ({"type": "usage_limit_reached", "resets_in_seconds": 0}, K.TEMPORARY_ALLOWANCE),
         ({"type": "insufficient_quota"}, K.PERMANENT),
         ({"type": "requests", "code": "insufficient_quota"}, K.PERMANENT),
@@ -470,6 +474,30 @@ def test_provider_terminal_rules_and_adapter_handoff():
     decoder.decode(json.dumps({"type": "error", "sessionID": "first", "error": {}}).encode())
     with pytest.raises(OpenCodeProtocolError, match="conflicting session"):
         decoder.decode(json.dumps({"type": "error", "sessionID": "other", "error": {}}).encode())
+
+
+@pytest.mark.parametrize("hints,expected", [
+    ({"resets_at": 1500}, 1500),
+    ({"resets_in_seconds": 120}, 1120),
+    ({"resets_at": 1500, "resets_in_seconds": 600}, 1600),
+    ({"resets_at": 1500, "resets_in_seconds": 120}, 1500),
+    ({"resets_at": 900}, 1060),
+    ({"resets_at": 0}, 1060),
+    ({"resets_in_seconds": 0}, 1060),
+    ({}, None),
+    ({"resets_in_seconds": 253402300799}, None),
+])
+def test_real_jsonl_allowance_reset_is_anchored_and_never_early(tmp_path, hints, expected):
+    """Pure classification misses observation anchoring and conservative dual hints."""
+    from devlegate.provider_observation import normalize_provider
+
+    frame = {"type": "error", "sessionID": "ses_allowance", "error": {
+        "name": "APIError", "data": {"statusCode": 429, "responseBody": json.dumps({
+            "error": {"type": "usage_limit_reached", **hints},
+        })}}}
+    result = run_jsonl_worker(tmp_path, (json.dumps(frame) + "\n").encode(), returncode=1)
+    assert result.transport_ok and result.observation.last_error.terminal is True
+    assert normalize_provider("openai/inert", result.observation).allowance_due(1000) == expected
 
 
 def test_real_jsonl_duplicate_report_and_truncated_fixture_frame(tmp_path):

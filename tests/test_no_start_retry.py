@@ -701,6 +701,13 @@ def test_return_decision_requires_terminal_attribution_and_no_report_invocation(
             "isRetryable": True,
         },
     }}
+    if mode == "invalid-report":
+        # A poisoned invocation also forbids the new allowance continuation;
+        # the remaining report outcomes exercise the common gate once.
+        error["error"]["data"] = {
+            "statusCode": 429,
+            "responseBody": json.dumps({"error": {"type": "usage_limit_reached"}}),
+        }
     if mode == "missing-session":
         del error["sessionID"]
     transport = None
@@ -742,6 +749,7 @@ def test_return_decision_requires_terminal_attribution_and_no_report_invocation(
     "ipc", "force-stop", "force-restart",
     "reset", "amended", "abandonment", "wait", "missing-session", "wrong-session",
     "moved-start", "return-force-stop", "return-reset",
+    "allowance-known", "allowance-unknown",
 ])
 def test_terminal_transient_retains_subject_and_native_session_after_reopen(
     tmp_path, monkeypatch, short_state_dir, cut,
@@ -781,9 +789,14 @@ print(json.dumps({"type":"step_start", "sessionID":session,
 if not (root / "dirty-wip").exists():
     assert "--session" not in command
     (root / "dirty-wip").write_bytes(b"preserved WIP\\x00")
+    data = {"statusCode":503, "isRetryable":True}
+    if mode.startswith("allowance-"):
+        body = {"type":"usage_limit_reached"}
+        if mode == "allowance-known":
+            body["resets_in_seconds"] = 3600
+        data = {"statusCode":429, "responseBody":json.dumps({"error":body})}
     print(json.dumps({"type":"error", "sessionID":session,
-                      "error":{"name":"APIError", "data":{
-                          "statusCode":503, "isRetryable":True}}}), flush=True)
+                      "error":{"name":"APIError", "data":data}}), flush=True)
     sys.exit(1)
 assert command[command.index("--session") + 1] == session
 config = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
@@ -879,7 +892,9 @@ print(json.dumps({"type":"tool_use", "sessionID":session,
                 run_test_iteration(owner)
         else:
             reason = {"unproven": "retirement is unproven",
-                      "moved-start": "post-worker execution integrity"}.get(
+                      "moved-start": "post-worker execution integrity",
+                      "allowance-known": "allowance exhausted",
+                      "allowance-unknown": "restoration unknown"}.get(
                           cut, "transient provider",
                       )
             with pytest.raises(DevlegateError, match=reason):
@@ -929,7 +944,9 @@ print(json.dumps({"type":"tool_use", "sessionID":session,
         ).session_id is None
         assert len(launches) == 1
         return  # The independent process-loss witnesses own subsequent RESUME.
-    assert fact.session_id == "ses_exact_inert" and fact.kind == "transient"
+    allowance = cut.startswith("allowance-")
+    assert fact.session_id == "ses_exact_inert"
+    assert fact.kind == ("allowance-exhausted" if allowance else "transient")
     if cut in {"after-return", "unproven"}:
         assert not first.settled and first.returncode == 1
         if cut == "unproven":
@@ -946,8 +963,63 @@ print(json.dumps({"type":"tool_use", "sessionID":session,
         assert run_test_iteration(restored) == 0
     assert restored._state["phase"] == "agent_pending"
     eligibility = restored._runtime_store.no_start_eligibility(restored._state)
-    assert eligibility.due == fact.observed_at + 5
+    due = (fact.observed_at + 3600 if cut == "allowance-known" else
+           None if cut == "allowance-unknown" else fact.observed_at + 5)
+    assert eligibility.due == due
     assert len(launches) == 1
+    if allowance:
+        # Config/model change and forced lifecycle cannot release the old subject.
+        # The transient crash matrix independently owns retirement/RESET/egress.
+        config.write_text(config.read_text().replace("openai/inert", "opencode/inert"))
+        restored = Devlegate(config)
+        restored._workers.containment_provider = provider
+        restored.request_lifecycle("restart", "allowance-restart", force=True)
+        restored.require_lifecycle_retirement()
+        restored = Devlegate(config)
+        restored._workers.containment_provider = provider
+        assert restored._runtime_store.worker_interruption(first.execution_id) == fact
+        assert restored._runtime_store.no_start_eligibility(restored._state).due == due
+        with pytest.raises(DevlegateError, match="allowance exhausted"):
+            run_test_iteration(restored)
+        before = restored._runtime_store.observe()
+        view = restored._continuation_view(restored._state)
+        assert view["kind"] == "allowance-exhausted"
+        assert view["restoration"] == ("known" if due else "unknown")
+        text = _render_hosted_status_text(ReadOnlyView(
+            None, "ready", continuation=view,
+        ))
+        assert f"restoration {view['restoration']}" in text
+        assert view["reason"] in " ".join(text.split())
+        assert restored._runtime_store.observe() == before and len(launches) == 1
+        if due is None:
+            with monkeypatch.context() as patches:
+                patches.setattr("devlegate.worker_attempt.time.time",
+                                lambda: fact.observed_at + 100000)
+                with pytest.raises(DevlegateError, match="restoration unknown"):
+                    run_test_iteration(restored)
+            restored.request_lifecycle("stop", "allowance-stop", force=True)
+            restored.require_lifecycle_retirement()
+            restored = Devlegate(config)
+            restored._workers.containment_provider = provider
+            assert "explicit retry" in restored._runtime_store.no_start_eligibility(
+                restored._state,
+            ).reason
+            assert restored._runtime_store.worker_interruption(
+                first.execution_id,
+            ) == fact
+            admit(restored, "unknown-restoration-once")
+        else:
+            intervals = []
+            restored.poll_interval = 600
+            with monkeypatch.context() as patches:
+                patches.setattr("devlegate.worker_attempt.time.time",
+                                lambda: fact.observed_at)
+                patches.setattr(
+                    restored, "_wait_for_service_event",
+                    lambda event, interval: intervals.append(interval) or True,
+                )
+                assert restored.serve(stop_event=threading.Event()) == 0
+            assert intervals == [600] and len(launches) == 1
     if cut == "wait":
         # Budget/store witnesses miss the real owner's interruptible wait bound.
         # Stop at that boundary, without sleeping or letting a second worker run.
@@ -1082,7 +1154,7 @@ print(json.dumps({"type":"tool_use", "sessionID":session,
     # Advance only the scheduling clock, leaving real process clocks unchanged.
     with monkeypatch.context() as patches:
         patches.setattr("devlegate.worker_attempt.time.time",
-                        lambda: fact.observed_at + 6)
+                        lambda: (due + 1 if due is not None else fact.observed_at + 6))
         if cut == "after-admission":
             commit = SQLiteRuntimeStore._commit
 

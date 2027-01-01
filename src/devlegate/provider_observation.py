@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Pure current-route interpretation; no retry, billing or lifecycle authority."""
 
+import math
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
 
 class InferenceKind(StrEnum):
     TEMPORARY_ALLOWANCE = "temporary-allowance"
+    ALLOWANCE_EXHAUSTED = "allowance-exhausted"
     THROTTLE = "throttle"
     TRANSIENT = "transient"
     PERMANENT = "permanent-refusal"
@@ -41,6 +43,20 @@ class ProviderObservation:
     account: str | None = None
     allowance_scope: str | None = None
     reset: tuple[ResetHint, ...] = ()
+
+    def allowance_due(self, observed_at: float) -> float | None:
+        """Anchor relative hints once, before persisting the immutable return fact."""
+        if not self.reset or not math.isfinite(observed_at):
+            return None
+        deadlines = [observed_at + 60]
+        for hint in self.reset:
+            due = (hint.value if hint.unit == "unix-seconds" else
+                   observed_at + hint.value if hint.unit == "seconds" else None)
+            if due is None or not 0 <= due <= 253402300799:
+                return None
+            deadlines.append(due)
+        due = max(deadlines)
+        return due if due <= 253402300799 else None
 
 
 def normalize_provider(
@@ -85,7 +101,7 @@ def normalize_provider(
         if error.status_code != 429:
             return result(InferenceKind.UNKNOWN, "conflicting-allowance-status")
         hints = []
-        if error.resets_at is not None and error.resets_at > 0:
+        if error.resets_at is not None and error.resets_at >= 0:
             hints.append(ResetHint(
                 error.resets_at, "unix-seconds", "response.error.resets_at",
             ))
@@ -93,10 +109,12 @@ def normalize_provider(
             hints.append(ResetHint(
                 error.resets_in_seconds, "seconds", "response.error.resets_in_seconds",
             ))
-        if hints:
+        # Bound deadlines to representable UTC Unix seconds (through year 9999).
+        # An unusable hint cannot be ignored in favor of an earlier valid one.
+        if hints and all(hint.value <= 253402300799 for hint in hints):
             return result(InferenceKind.TEMPORARY_ALLOWANCE,
                           "openai-usage-limit-reset", tuple(hints))
-        return result(InferenceKind.UNKNOWN, "allowance-without-reset")
+        return result(InferenceKind.ALLOWANCE_EXHAUSTED, "allowance-without-reset")
     if error.status_code == 429:
         return result(InferenceKind.THROTTLE, "http-429-without-allowance-proof")
     if (error.status_code in {408, 500, 502, 503, 504}

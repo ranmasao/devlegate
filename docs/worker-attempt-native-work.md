@@ -76,17 +76,17 @@ commit retains neither a guessed report nor a new same-execution launch grant.
 
 Fresh schema 24 adds one immutable child, `worker_attempt_interruption`, keyed by
 the exact `(execution_id, attempt)` FK. Its scalar values are the actually observed
-session ID (not unique across attempts or executions), kind (`transient` or the
-reserved `allowance-exhausted`), finite observed Unix wall time, nullable normalized
-reset wall time, and exact decision owner revision. Allowance/reset columns reserve
-the TASK-245 contract; this implementation writes only transient observations with
-null reset. There is one schema increment, no migration, legacy reader, synthetic
+session ID (not unique across attempts or executions), kind (`transient` or
+`allowance-exhausted`), finite observed Unix wall time, nullable normalized
+reset wall time, and exact decision owner revision. TASK-245 uses the existing
+allowance/reset fields and extends the same native admission predicate to that
+kind, without another schema increment. There is no migration, legacy reader, synthetic
 history, automatic repair, session registry or raw conversation storage. Preserve
 real state and WIP; conversion is a separately authorized quiescent operator task.
 
 `ServiceEngine._eligible_worker_interruption` is the production decision producer.
 It requires a started returned process, complete valid transport, a normalized
-terminal transient CLI provider error attributed to its observed session, unchanged
+terminal transient or confirmed allowance CLI provider error attributed to its observed session, unchanged
 START/current generation/custody and no lifecycle, stall or RESET cancellation.
 `WorkerEgressParser.report_invoked` supplies typed negative report evidence: any
 reserved invocation, including invalid, duplicate, incomplete or blocked claims,
@@ -106,17 +106,29 @@ After positive retirement `_read` and `_recover_no_start` project the same held
 launch or checkpoint and independently proves exact leader/boundary retirement.
 Before the first return commit ordinary process-loss recovery still applies.
 The native admission trigger allows only closed/rejected predecessors or settled
-started predecessors with exact transient facts and matching START/generation.
+started predecessors with exact interruption facts and matching START/generation.
 The fact does not replace owner eligibility, the launch grant, installation,
 workspace, workflow, drain or containment checks. Every launch has a new attempt,
 launch key and containment, with one final report/checkpoint for the execution.
 
 The existing TASK-274 eligibility function derives the latest session, finite
 automatic allowance and due time from native history. The three automatic started
-continuations wait 5/15/45 seconds from the corresponding immutable observations.
+transient continuations wait 5/15/45 seconds from the corresponding immutable
+observations. Each started continuation is charged to its latest preceding
+interruption, across intervening closed/no-start receipts. Allowance continuations
+neither spend nor reset the lifetime transient budget, including after restart.
 Closed/rejected launches do not consume started allowance. Exhaustion retains WIP
 and requires explicit retry; the existing receipt grants one launch and its launch
 key is consumed by native admission, without replenishing automatic allowance.
+Confirmed terminal OpenAI allowance exhaustion instead derives one deadline from
+each immutable interruption. Reliable absolute Unix seconds and relative seconds
+are combined conservatively (never before either), anchored to observation and
+floored at observation plus 60 seconds. Unusable or absent reset hints mean unknown
+restoration: hold until an explicit scoped one-shot retry. Repeated exhaustion
+writes a new observation/deadline; restart, elapsed time with unknown restoration,
+or configuration/model changes cannot release it. This is the bound execution's
+hold, not an account registry, quota counter or provider probe. Silent in-process
+waits remain subject only to the existing watchdog; TASK-286 owns their correction.
 The service's interruptible wait uses the freshly published owner observation to
 shorten its interval only to a future deadline, with its existing floor. An expired
 deadline behind independent workflow refusal uses ordinary wait/wake semantics;
@@ -136,7 +148,8 @@ fresh/fork/fallback conversation is inferred. This preparation seam supplies no
 cross-execution continuation authority; TASK-300 must establish its own completed
 predecessor attribution before opting in. Advisory telemetry remains per launch.
 
-Machine and human status expose derived continuation state, reason and due time
+Machine and human status expose derived continuation kind, state, reason, known or
+unknown allowance restoration and due time
 beside independent workflow/owner blockers. Read-only IPC stays available. A ticket
 amendment or abandonment refusal does not discard WIP or free the bound slot.
 
