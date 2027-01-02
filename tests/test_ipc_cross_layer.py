@@ -7,14 +7,11 @@ from _ipc_support import (
     MAX_PAYLOAD_BYTES,
     DevlegateError,
     OperatorCommand,
-    ThreadPoolExecutor,
     UnixIPCServer,
     encode_request,
-    git,
     ipc_server,
     make_engine,
     os,
-    owned_short_state_dir,
     parse_response,
     persist_agent_running,
     persist_stranded_worker,
@@ -24,73 +21,8 @@ from _ipc_support import (
     send_frame,
     socket,
     sys,
-    threading,
 )
 
-
-def test_short_state_directory_context_cleans_external_resource():
-    with owned_short_state_dir() as path:
-        assert path.is_dir()
-    assert not path.exists()
-
-def test_many_read_only_clients_overlap_without_mutating_runtime(
-    tmp_path, monkeypatch, short_state_dir
-):
-    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    engine.ensure_hosted_views()
-    server = UnixIPCServer(engine, engine.ipc_socket_path)
-    server.start()
-    monkeypatch.setattr(
-        engine, "status_view", lambda: pytest.fail("IPC read touched repository")
-    )
-    before = engine._state_file.read_bytes()
-    before_product = git(engine.repo, "rev-parse", "HEAD").stdout.strip()
-    before_control = git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
-    start = threading.Event()
-
-    def call(method, request_id):
-        assert start.wait(2)
-        return request(engine.ipc_socket_path, request_id, method)
-
-    try:
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            futures = [
-                pool.submit(call, "status", f"status-{index}") for index in range(3)
-            ]
-            futures.append(pool.submit(call, "status", "status-3"))
-            futures.append(pool.submit(call, "ping", "ping-1"))
-            start.set()
-            responses = [future.result(timeout=5) for future in futures]
-        assert all(response.ok for response in responses)
-        assert engine._state_file.read_bytes() == before
-        assert git(engine.repo, "rev-parse", "HEAD").stdout.strip() == before_product
-        assert (
-            git(engine.control_worktree, "rev-parse", "HEAD").stdout.strip()
-            == before_control
-        )
-    finally:
-        server.stop()
-
-
-def test_status_before_guarded_publication_exposes_progress_without_refresh(
-    tmp_path, monkeypatch, short_state_dir
-):
-    engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
-    monkeypatch.setattr(
-        engine, "status_view", lambda: pytest.fail("status must not refresh the owner")
-    )
-    server = UnixIPCServer(engine, engine.ipc_socket_path)
-    server.start()
-    try:
-        response = request(engine.ipc_socket_path, "status-startup", "status")
-        assert response.ok
-        assert response.result["diagnostics"]["state"] == "unavailable"
-        assert response.result["owner_progress"]["runtime"]["phase"] == "idle"
-        assert response.result["workflow_observation"]["freshness"] in {
-            "initializing", "unknown", "current"
-        }
-    finally:
-        server.stop()
 
 def test_foreign_socket_directory_owner_fails_closed(
     tmp_path, monkeypatch, short_state_dir

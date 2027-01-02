@@ -714,7 +714,3 @@ def test_cli_status_renders_fake_engine_without_runtime(
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code == 2
-
-def test_terminal_state_helpers_remain_importable():
-    assert callable(Devlegate)
-    assert issubclass(DevlegateError, Exception)

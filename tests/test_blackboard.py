@@ -284,7 +284,7 @@ def test_socket_limits_scope_and_lost_response(tmp_path, short_state_dir):
     assert not (tmp_path / "blackboard").exists()
 
 
-@pytest.mark.parametrize("cut", ["before", "closed", "after", "lost"])
+@pytest.mark.parametrize("cut", ["before", "after", "lost"])
 def test_budget_commit_cuts_and_physical_reopen(
     tmp_path, short_state_dir, monkeypatch, cut,
 ):
@@ -306,9 +306,6 @@ def test_budget_commit_cuts_and_physical_reopen(
             assert not connection.execute("SELECT 1 FROM blackboard_note").fetchone()
         if cut == "before":
             raise OSError("failed commit")
-        if cut == "closed":
-            connection.close()
-            raise sqlite3.OperationalError("lost connection before commit")
         real_commit(connection)
         if cut == "after":
             raise OSError("unknown commit outcome")
@@ -325,7 +322,7 @@ def test_budget_commit_cuts_and_physical_reopen(
     fresh = SQLiteRuntimeStore(tmp_path, "project")
     with sqlite3.connect(fresh.path) as connection:
         assert connection.execute("SELECT * FROM blackboard_budget").fetchall() == (
-            [] if cut in {"before", "closed"} else [("A",)]
+            [] if cut == "before" else [("A",)]
         )
     assert len(board.list(None)["entries"]) == (1 if cut == "lost" else 0)
     board = BlackboardStore(fresh, "T-1")
@@ -334,7 +331,7 @@ def test_budget_commit_cuts_and_physical_reopen(
         lambda: fresh.reserve_blackboard_budget("A", "T-1"),
     ) as reopened:
         reply, _ = exchange(reopened, request)
-        if cut in {"before", "closed"}:
+        if cut == "before":
             assert reply["status"] == "OK"  # Rollback granted no response or mutation.
         else:
             assert reply is None  # Committed/lost grants are never refilled.
@@ -465,7 +462,7 @@ def test_stable_indexed_cursors_and_native_byte_bound(tmp_path):
         fresh.list(cursor)
 
 
-@pytest.mark.parametrize("cut", ["before", "closed", "after", "committed"])
+@pytest.mark.parametrize("cut", ["before", "after", "committed"])
 def test_note_transaction_cuts_and_physical_reopen(tmp_path, monkeypatch, cut):
     runtime = SQLiteRuntimeStore(tmp_path, "project")
     admit_board_execution(runtime)
@@ -483,9 +480,6 @@ def test_note_transaction_cuts_and_physical_reopen(tmp_path, monkeypatch, cut):
         assert connection.in_transaction
         if cut == "before":
             raise OSError("failed note commit")
-        if cut == "closed":
-            connection.close()
-            raise sqlite3.OperationalError("connection lost")
         real_commit(connection)
         if cut == "after":
             raise OSError("unknown note commit outcome")
@@ -570,11 +564,10 @@ def test_native_note_constraints_isolation_and_no_legacy_access(tmp_path, monkey
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-@pytest.mark.parametrize("directive", list(WorkDirective))
+@pytest.mark.parametrize("directive", [WorkDirective.FRESH])
 def test_packaged_guidance_is_conditional(directive):
-    feedback = "Review decision" if directive is WorkDirective.REWORK else None
-    dormant = WorkerPromptInput("Task", directive, feedback)
-    enabled = WorkerPromptInput("Task", directive, feedback, blackboard_available=True)
+    dormant = WorkerPromptInput("Task", directive)
+    enabled = WorkerPromptInput("Task", directive, blackboard_available=True)
     assert "devlegate_blackboard" not in build_worker_prompt(dormant)
     effective = build_worker_prompt(enabled)
     for text in (

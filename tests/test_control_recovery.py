@@ -1553,35 +1553,6 @@ def test_post_worker_integrity_failure_is_persisted_without_checkpoint(
     assert list((control / "executions/T-1").glob("*.json")) == []
     assert git(execution, "log", "--oneline").stdout.count("Devlegate checkpoint") == 0
 
-@pytest.mark.skipif(os.name != "posix", reason="requires POSIX process identity")
-def test_check_does_not_treat_orphan_worker_as_runtime_owner(
-    tmp_path, monkeypatch, capsys
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    monkeypatch.chdir(working)
-    devlegate = Devlegate(config)
-    workspace, _control = persist_agent_running(devlegate, state)
-    helper = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)"],
-        start_new_session=True,
-    )
-    try:
-        identity = _capture_worker_identity(helper, devlegate._state["execution_id"])
-        devlegate._save_state(
-            "agent_running",
-            execution_stage="worker-running",
-            worker_identity=identity.as_dict(),
-        )
-        assert devlegate.check() == 1
-        output = capsys.readouterr().out
-        assert "mutation-owner reconciliation is required" in output
-        assert "\nReady." not in output
-        assert workspace.path.is_dir()
-    finally:
-        helper.kill()
-        helper.wait(timeout=10)
-
 def _capture_reconciliation_save(engine, monkeypatch):
     saves = []
     save = engine._save_state

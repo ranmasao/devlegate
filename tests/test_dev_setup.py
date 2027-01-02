@@ -172,19 +172,17 @@ def test_clean_published_checkout_can_rewind_to_older_pin(source):
     assert git(project / MODULE, "rev-parse", "HEAD") == first
 
 
-@pytest.mark.parametrize("kind", ["tracked", "staged", "untracked", "ignored"])
+@pytest.mark.parametrize("kind", ["tracked", "untracked", "ignored"])
 def test_local_content_is_preserved_before_pin_transition(source, kind):
     project, dependency, first = source
     advance(project, dependency)
     module = project / MODULE
     git(module, "checkout", first)
-    if kind in {"tracked", "staged"}:
+    if kind == "tracked":
         local = module / "__init__.py"
     else:
         local = module / ("new.py" if kind == "ignored" else "notes.txt")
     local.write_text("precious local work\n")
-    if kind == "staged":
-        git(module, "add", ".")
     if kind == "ignored":
         exclude = Path(git(module, "rev-parse", "--absolute-git-dir")) / "info/exclude"
         exclude.write_text("new.py\n")

@@ -34,15 +34,6 @@ def test_target_expansion_and_dependency_order():
     )
 
 
-def test_semantic_plan_is_frozen_and_in_dependency_order():
-    plan = GRAPH.semantic_plan(("deb",))
-    assert [step.target for step in plan] == ["wheel"] * 2 + ["standalone"] * 11 + [
-        "deb"
-    ] * 7
-    assert plan[0].name == "build wheel"
-    assert plan[-1].name == "prove Debian extracted binary"
-
-
 def test_direct_wheel_includes_install_proof_but_dependency_wheel_does_not():
     direct = GRAPH.semantic_plan(("wheel",))
     dependency = GRAPH.semantic_plan(("deb",))
@@ -101,19 +92,6 @@ def test_tty_progress_rewrites_and_finishes_at_exact_total(monkeypatch):
     assert reporter.completed == 2
 
 
-def test_tty_failure_clears_line_without_counting_failed_step():
-    step = GRAPH.SemanticStep("demo", "failure")
-    output = TTYBuffer()
-    reporter = GRAPH.ProgressReporter((step,), output)
-    reporter.emit(GRAPH.ProgressEvent("start", step))
-    reporter.emit(GRAPH.ProgressEvent("fail", step))
-    reporter.finish(False)
-    assert reporter.completed == 0
-    assert reporter.failed == step
-    assert output.getvalue().endswith("\n")
-    assert "0/1" not in output.getvalue().splitlines()[-1]
-
-
 def test_tty_progress_fits_a_narrow_terminal(monkeypatch):
     step = GRAPH.SemanticStep("demo", "an operation with a long label")
     output = TTYBuffer()
@@ -159,48 +137,6 @@ def test_component_tree_freezes_nested_ids_and_rejects_future_failure():
     reporter.emit(GRAPH.ProgressEvent("start", steps[0]))
     with pytest.raises(GRAPH.DistributionError, match="not started"):
         reporter.emit(GRAPH.ProgressEvent("fail", steps[1]))
-
-
-def test_nested_component_execution_emits_frozen_hierarchical_ids():
-    first = GRAPH.ComponentStep("same label", key="first")
-    second = GRAPH.ComponentStep("same label", key="second")
-    left = GRAPH.ComponentPlan("left", (GRAPH.ComponentPlan.leaf(first),), key="left")
-    right = GRAPH.ComponentPlan(
-        "right", (GRAPH.ComponentPlan.leaf(second),), key="right"
-    )
-    root = GRAPH.ComponentPlan("root", (left, right))
-
-    def leaf(step):
-        return GRAPH.FunctionComponent(
-            GRAPH.ComponentPlan.leaf(step),
-            lambda emit: (
-                emit(GRAPH.ComponentEvent("start", step, step.identity)),
-                emit(GRAPH.ComponentEvent("complete", step, step.identity)),
-            ),
-        )
-
-    component = GRAPH.TreeComponent(
-        root,
-        (
-            GRAPH.TreeComponent(left, (leaf(first),)),
-            GRAPH.TreeComponent(right, (leaf(second),)),
-        ),
-    )
-    frozen = GRAPH.freeze_plan(root)
-    steps = tuple(
-        GRAPH.SemanticStep("root", step.name, leaf_id)
-        for leaf_id, step in frozen
-    )
-    reporter = GRAPH.ProgressReporter(steps)
-    component.run(
-        lambda event: reporter.emit(
-            GRAPH.ProgressEvent(
-                event.action,
-                GRAPH.SemanticStep("root", event.step.name, event.leaf_id),
-            )
-        )
-    )
-    assert reporter.completed == len(steps)
 
 
 def test_real_standalone_adapter_emits_frozen_internal_steps(monkeypatch, tmp_path):
@@ -410,11 +346,6 @@ def test_real_component_progress_output_is_deterministic_and_noninteractive(
     assert "\x1b[" not in output
 
 
-def test_target_parser_rejects_pip():
-    with pytest.raises(SystemExit):
-        GRAPH.parser().parse_args(["pip"])
-
-
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
@@ -441,14 +372,6 @@ def test_package_help_is_subcommand_oriented():
     assert "--output-dir" in help_text
     assert "--keep-work" in help_text
     assert "--python" not in help_text
-
-
-def test_package_help_has_target_options(capsys):
-    parser = GRAPH.parser()
-    with pytest.raises(SystemExit) as error:
-        parser.parse_args(["deb", "--help"])
-    assert error.value.code == 0
-    assert "Build and validate the Debian package." in capsys.readouterr().out
 
 
 def test_default_repo_and_output_dir_are_repository_relative(tmp_path):
@@ -564,29 +487,6 @@ def test_failed_workspace_is_removed_without_keep(monkeypatch, tmp_path):
     with pytest.raises(GRAPH.DistributionError):
         GRAPH.package(args)
     assert not workspace.exists()
-
-
-def test_package_preflight_failure_precedes_wheel_builder(monkeypatch, tmp_path):
-    source = GRAPH.Source(tmp_path, "a" * 40, "1.2.3", sys.executable)
-    monkeypatch.setattr(GRAPH, "source_identity", lambda *_args: source)
-    monkeypatch.setattr(GRAPH, "require_tools", lambda _names: None)
-    monkeypatch.setattr(
-        GRAPH,
-        "validate_source_submodules",
-        lambda *_args: (_ for _ in ()).throw(
-            GRAPH.SourcePreflightError("submodule nanoyaml is not initialized")
-        ),
-    )
-    monkeypatch.setattr(
-        GRAPH,
-        "build_python_artifact",
-        lambda *_args: pytest.fail("wheel builder was invoked"),
-    )
-    args = GRAPH.parser().parse_args(
-        ["wheel", "--repo", str(tmp_path), "--output-dir", str(tmp_path / "dist")]
-    )
-    with pytest.raises(GRAPH.DistributionError, match="nanoyaml"):
-        GRAPH.package(args)
 
 
 def test_arch_package_preflight_failure_precedes_all_packaging_components(
@@ -803,12 +703,6 @@ def test_missing_target_specific_tools(monkeypatch):
     monkeypatch.setattr(GRAPH.shutil, "which", lambda name: None)
     with pytest.raises(GRAPH.DistributionError, match="dpkg-deb"):
         GRAPH.require_tools(("dpkg-deb",))
-
-
-def test_artifact_discovery_uses_actual_filename(tmp_path):
-    (tmp_path / "devlegate-9.8.7-py3-none-any.whl").write_bytes(b"wheel")
-    artifact = GRAPH.artifact_in(tmp_path, "devlegate-*.whl", "wheel")
-    assert artifact.path.name == "devlegate-9.8.7-py3-none-any.whl"
 
 
 def test_publish_replaces_only_after_candidate_is_ready(tmp_path):

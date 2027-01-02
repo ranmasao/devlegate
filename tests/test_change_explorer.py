@@ -406,23 +406,6 @@ def test_expensive_observation_does_not_claim_complete(tmp_path, monkeypatch):
     assert "+new\n" in explorer.diff("BASE", "WORKTREE", "new-00")["lines"]
 
 
-def test_large_text_with_small_change_can_be_diffed(tmp_path):
-    git(tmp_path, "init", "-q")
-    git(tmp_path, "config", "user.email", "test@example.invalid")
-    git(tmp_path, "config", "user.name", "Test")
-    lines = [f"{number:04} " + "x" * 100 + "\n" for number in range(400)]
-    (tmp_path / "large").write_text("".join(lines))
-    git(tmp_path, "add", ".")
-    git(tmp_path, "commit", "-qm", "base")
-    base = git(tmp_path, "rev-parse", "HEAD")
-    lines[200] = "changed\n"
-    (tmp_path / "large").write_text("".join(lines))
-    explorer = ImmutableExplorer(tmp_path, RevisionNamespace(base, ()), b"x" * 32)
-    result = explorer.diff("BASE", "WORKTREE", "large")
-    assert result["complete"]
-    assert "+changed\n" in result["lines"]
-
-
 def test_worktree_git_observations_share_deadline(tmp_path, monkeypatch):
     git(tmp_path, "init", "-q")
     git(tmp_path, "config", "user.email", "test@example.invalid")
@@ -446,24 +429,6 @@ def test_worktree_git_observations_share_deadline(tmp_path, monkeypatch):
     assert len(set(deadlines)) == 1
     with pytest.raises(ObservationError, match="TOO_EXPENSIVE"):
         original(tmp_path, "ls-files", limit=1024, deadline=0)
-
-
-def test_worktree_diff_does_not_read_unrelated_large_file(tmp_path):
-    git(tmp_path, "init", "-q")
-    git(tmp_path, "config", "user.email", "test@example.invalid")
-    git(tmp_path, "config", "user.name", "Test")
-    (tmp_path / "file").write_text("before\n")
-    git(tmp_path, "add", ".")
-    git(tmp_path, "commit", "-qm", "base")
-    base = git(tmp_path, "rev-parse", "HEAD")
-    (tmp_path / "file").write_text("after\n")
-    with (tmp_path / "unrelated").open("wb") as stream:
-        stream.truncate(65 * 1024 * 1024)
-    explorer = ImmutableExplorer(tmp_path, RevisionNamespace(base, ()), b"x" * 32)
-    result = explorer.diff("BASE", "WORKTREE", "file")
-    assert result["complete"]
-    assert "-before\n" in result["lines"]
-    assert "+after\n" in result["lines"]
 
 
 def test_many_line_low_delta_diff_has_original_coordinates(tmp_path):

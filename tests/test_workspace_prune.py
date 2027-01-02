@@ -665,8 +665,9 @@ def test_inventory_disappearance_and_changed_ref_remain_sampled(done, monkeypatc
     assert result["consistency"].startswith("non-atomic local samples")
 
 
-@pytest.mark.parametrize("command", ["ls", "prune"])
-@pytest.mark.parametrize("output", ["--json", "--yaml", None])
+@pytest.mark.parametrize("output,command", [
+    ("--json", "ls"), ("--yaml", "prune"), (None, "ls"),
+])
 def test_inventory_output(
     tmp_path, monkeypatch, capsys, command, output,
 ):

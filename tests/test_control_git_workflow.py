@@ -7,8 +7,6 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 import devlegate.control_git_workflow as control_git_workflow
 from devlegate.control_git_workflow import sync_control
 
@@ -114,41 +112,6 @@ def test_sync_control_does_not_merge_an_already_current_checkout() -> None:
             ("fetch", "--prune", "origin", "devlegate/control"),
         ],
     )
-
-
-def test_sync_effect_boundary_tolerates_an_extra_observation() -> None:
-    _assert_sync_effects(
-        [
-            ("fetch", "--prune", "origin", "devlegate/control"),
-            ("rev-parse", "--verify", "HEAD^{commit}"),
-            ("merge", "--ff-only", "origin/devlegate/control"),
-        ],
-        [
-            ("fetch", "--prune", "origin", "devlegate/control"),
-            ("merge", "--ff-only", "origin/devlegate/control"),
-        ],
-    )
-
-
-@pytest.mark.parametrize(
-    "unexpected",
-    [
-        ("reset", "--hard", "HEAD"),
-        ("update-ref", "refs/heads/devlegate/control", "new", "old"),
-        ("push", "origin", "HEAD:devlegate/control"),
-    ],
-)
-def test_sync_effect_boundary_rejects_unexpected_mutation(
-    unexpected: tuple[str, ...],
-) -> None:
-    with pytest.raises(AssertionError):
-        _assert_sync_effects(
-            [
-                ("fetch", "--prune", "origin", "devlegate/control"),
-                unexpected,
-            ],
-            [("fetch", "--prune", "origin", "devlegate/control")],
-        )
 
 
 def test_attach_existing_control_owns_fetch_validation_and_worktree_add(

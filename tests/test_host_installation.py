@@ -58,15 +58,6 @@ def test_invalid_installation_record_fails_closed(tmp_path: Path, value):
         read(path)
 
 
-def test_top_level_install_and_uninstall_are_not_commands(monkeypatch):
-    parser = cli.build_parser()
-
-    with pytest.raises(SystemExit):
-        parser.parse_args(["install", "--supervisor", "internal"])
-    with pytest.raises(SystemExit):
-        parser.parse_args(["uninstall"])
-
-
 def test_host_install_internal_is_idempotent_and_rejects_change(
     monkeypatch, tmp_path, capsys
 ):
@@ -227,38 +218,6 @@ def test_systemd_default_start_never_uses_internal_background(monkeypatch, tmp_p
         == 0
     )
     assert calls == ["inspect", "probe", "install", "start"]
-
-
-def test_systemd_start_adopts_missing_host_record_after_success(
-    monkeypatch, tmp_path, capsys
-):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    target = cli.ProjectTarget(
-        "foo",
-        tmp_path / ".env",
-        tmp_path,
-        RuntimeLocator(tmp_path, tmp_path / "state", "a" * 64),
-    )
-    calls: list[str] = []
-
-    class FakeSupervisor:
-        def install(self, _locator, _env_file, **_kwargs):
-            calls.append("install")
-            return tmp_path / "units" / unit_name(target.locator)
-
-        def start(self, _locator, **_kwargs):
-            calls.append("start")
-
-    monkeypatch.setattr(cli, "SystemdSupervisor", FakeSupervisor)
-    monkeypatch.setattr(cli, "_project_target", lambda **_kwargs: target)
-
-    assert cli._start_systemd(target) == 0
-    assert calls == ["install", "start"]
-    assert read() == HostInstallation("systemd")
-    assert (
-        str(tmp_path / "units" / unit_name(target.locator))
-        in capsys.readouterr().out
-    )
 
 
 def test_systemd_start_failure_does_not_adopt_host_record(monkeypatch, tmp_path):

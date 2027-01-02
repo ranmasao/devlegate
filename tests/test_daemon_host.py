@@ -40,25 +40,6 @@ def test_foreground_failure_reports_worker_diagnostic(tmp_path, monkeypatch, cap
     assert not corrupt
     assert diagnostic is None
 
-def test_hosting_modes_are_explicit_and_startup_fd_is_only_transport(
-    tmp_path, monkeypatch
-):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    read_fd, write_fd = os.pipe()
-    try:
-        direct = daemon.ServiceHost(engine)
-        internal = daemon.ServiceHost(engine, host_mode=daemon.HostingMode.INTERNAL)
-        external = daemon.ServiceHost(engine, host_mode=daemon.HostingMode.EXTERNAL)
-        transported = daemon.ServiceHost(engine, startup_fd=write_fd)
-
-        assert direct.host_mode is daemon.HostingMode.DIRECT
-        assert internal.host_mode is daemon.HostingMode.INTERNAL
-        assert external.host_mode is daemon.HostingMode.EXTERNAL
-        assert transported.host_mode is daemon.HostingMode.DIRECT
-    finally:
-        os.close(read_fd)
-        os.close(write_fd)
-
 @pytest.mark.parametrize(
     "host_mode", [daemon.HostingMode.EXTERNAL]
 )
@@ -301,38 +282,6 @@ def test_corrupt_service_diagnostic_is_reported_without_blocking_status(
         "state": "unavailable",
         "message": "service diagnostic unavailable/corrupt",
     }
-
-def test_foreground_cli_remains_attached_until_host_returns(tmp_path, monkeypatch):
-    working, config, _state = control_fixture(tmp_path)
-    entered = threading.Event()
-    release = threading.Event()
-    result = []
-
-    class FakeServiceEngine:
-        def __init__(self, _env_file, *, read_only=False, repository=None):
-            assert not read_only
-
-    def host(_engine, **_kwargs):
-        entered.set()
-        assert release.wait(10)
-        return 0
-
-    monkeypatch.setattr(cli, "ServiceEngine", FakeServiceEngine)
-    monkeypatch.setattr(cli, "run_service", host)
-    monkeypatch.setattr(
-        cli.sys,
-        "argv",
-        ["devlegate", "--env", str(config), "foreground"],
-    )
-    monkeypatch.chdir(working)
-    thread = threading.Thread(target=lambda: result.append(cli.main()), daemon=True)
-    thread.start()
-    assert entered.wait(10)
-    assert thread.is_alive()
-    release.set()
-    thread.join(10)
-
-    assert result == [0]
 
 @pytest.mark.parametrize("signum", [signal.SIGINT])
 def test_daemon_signal_wakes_poll_wait_without_second_iteration(

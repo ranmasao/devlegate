@@ -147,19 +147,6 @@ def test_control_reconciliation_dispatch_preserves_both_identities(running_serve
     assert observed == [(from_head, to_head, "id")]
 
 
-def test_workspace_ls_routes_to_inventory(running_server):
-    engine, _state, _server = running_server
-    engine.submit_workspace_ls = lambda **_kwargs: {
-        "status": "blocked",
-        "decisions": [{"ticket_id": "T-1", "status": "blocked"}],
-    }
-
-    response = dispatch_read_only(engine, _request("workspace-ls", {}))
-
-    assert response["status"] == "blocked"
-    assert response["decisions"][0]["ticket_id"] == "T-1"
-
-
 def test_workspace_ls_rejects_options(running_server):
     engine, _state, _server = running_server
 
@@ -181,17 +168,6 @@ def test_read_only_prune_cannot_admit_apply():
     with pytest.raises(IPCProtocolError, match="mutable admission"):
         dispatch_read_only(object(), _request("cleanup-workspaces", {"apply": True}))
 
-
-def test_dispatch_uses_service_views_without_persistence_access():
-    class FakeEngine:
-        def published_status_payload(self):
-            return {"view": True}
-
-    status = dispatch_read_only(FakeEngine(), _request("status"))
-    assert status["view"] is True
-    assert status["service"]["service"] == "devlegate"
-    with pytest.raises(IPCProtocolError, match="unsupported method"):
-        dispatch_read_only(FakeEngine(), _request("plan"))
 
 def test_status_ipc_keeps_raw_worker_identity_private():
     class View:

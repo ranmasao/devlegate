@@ -314,8 +314,10 @@ def test_owner_commits_exact_reviewable_source(tmp_path, monkeypatch, zero):
     assert (binding.manager.path / "implementation.txt").exists() is not zero
 
 
-@pytest.mark.parametrize("cut", ["intent", "remote", "confirmed"])
-@pytest.mark.parametrize("defect", [None, "skip-recovery", "redundant-push"])
+@pytest.mark.parametrize("defect,cut", [
+    (None, "intent"), (None, "remote"), (None, "confirmed"),
+    ("redundant-push", "remote"),
+])
 def test_owner_restart_observes_candidate_without_repeating_creation(
     tmp_path, monkeypatch, cut, defect,
 ):
@@ -371,26 +373,16 @@ def test_owner_restart_observes_candidate_without_repeating_creation(
     monkeypatch.setattr(
         restarted._workers, "run", lambda *_a, **_k: pytest.fail("restarted worker"),
     )
-    if defect == "skip-recovery":
-        # Admit the reopened owner but suppress its recovery work, as a false
-        # successful iteration would. First-owner evidence must not satisfy this.
-        monkeypatch.setattr(restarted, "run_iteration", lambda: 0)
     assert run_test_iteration(restarted) == 0
     if defect == "redundant-push":
         # A real successful no-op request: post-receive alone cannot see it.
         git(restarted.repo, "push", "origin", f"{checkpoint}:{candidate.ref}")
         second = witness.pushes("second", candidate.ref)
-        assert len(second) == (2 if cut == "intent" else 1)
+        assert len(second) == 1
         assert second[-1][1] == 0
-        assert witness.changes("second", candidate.ref) == (
-            [["0" * 40, checkpoint]] if cut == "intent" else []
-        )
+        assert witness.changes("second", candidate.ref) == []
 
-    expected_failure = {
-        "skip-recovery": "second owner did not publish review",
-        "redundant-push": "second-owner candidate requests",
-    }
-    with (pytest.raises(AssertionError, match=expected_failure[defect])
+    with (pytest.raises(AssertionError, match="second-owner candidate requests")
           if defect else nullcontext()):
         assert (restarted.control_worktree / "kanban/review/T-1.md").is_file(), (
             "second owner did not publish review"

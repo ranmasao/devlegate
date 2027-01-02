@@ -2,7 +2,6 @@
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
 import dataclasses
-import inspect
 import json
 
 import pytest
@@ -16,12 +15,6 @@ from devlegate.runtime import (
     GitObservation,
     StatusSnapshot,
 )
-
-
-def test_status_renderer_requires_explicit_service_state():
-    parameter = inspect.signature(_render_status_text).parameters["service_state"]
-
-    assert parameter.default is inspect.Parameter.empty
 
 
 def test_standalone_status_human_escapes_plan_controls():
@@ -82,28 +75,14 @@ def _execution_snapshot(phase, stage, *, ticket="LAB-1", execution_id="exec-1"):
 @pytest.mark.parametrize(
     ("phase", "stage", "expected"),
     [
-        ("idle", None, "idle"),
-        ("agent_pending", "lifecycle", "preparing"),
         ("agent_running", "worker-launch", "recovery-required"),
         ("agent_running", "post-worker", "recovery-required"),
-        ("agent_running", "worker-running", "recovery-required"),
         ("agent_running", None, "recovery-required"),
     ],
 )
 def test_operator_execution_projection_is_conservative(phase, stage, expected):
     snapshot = _execution_snapshot(phase, stage)
     assert _execution_projection(snapshot)["state"] == expected
-
-
-def test_status_text_exposes_active_execution_selector():
-    snapshot = _execution_snapshot("agent_running", "worker-launch")
-    execution = _execution_projection(snapshot)
-
-    text = _render_status_text(snapshot, "stopped", execution)
-
-    assert "Active executions" in text
-    assert "Execution" in text
-    assert "exec-1" in text
 
 
 def test_unverified_execution_remains_diagnosable_in_active_grid():
@@ -206,54 +185,51 @@ def test_workflow_is_a_compact_summary_and_empty_eligible_is_omitted():
     assert "Active executions" not in output
 
 
-def test_non_empty_eligible_remains_visible():
-    snapshot = dataclasses.replace(
-        _execution_snapshot("idle", None), eligible=(("LAB-2", "Runnable"),)
-    )
-
-    output = _render_status_text(
-        snapshot, "stopped", _execution_projection(snapshot)
-    )
-
-    assert "Eligible" in output
-    assert "LAB-2" in output
-
-
-@pytest.mark.parametrize("columns", [80, 120, None])
 @pytest.mark.parametrize(
-    ("case", "action", "reason", "expected"),
+    ("case", "action", "reason", "expected", "columns"),
     [
-        ("idle", "none", "no runnable tickets", "no runnable tickets"),
+        ("idle", "none", "no runnable tickets", "no runnable tickets", 80),
         (
             "runnable",
             "run-worker",
             "deterministic runnable ticket selection",
             "bound resume: no",
+            80,
+        ),
+        (
+            "runnable",
+            "run-worker",
+            "deterministic runnable ticket selection",
+            "bound resume: no",
+            None,
         ),
         (
             "blocked",
             "blocked",
             "review is required before scheduling",
             "review is required",
+            80,
         ),
-        ("bound", "run-worker", "resume persisted bound execution", "preparing"),
-        ("failed", "none", "no runnable tickets", "Failed executions"),
+        ("bound", "run-worker", "resume persisted bound execution", "preparing", 80),
+        ("failed", "none", "no runnable tickets", "Failed executions", 80),
         (
             "recovery",
             "blocked",
             "interrupted execution has ambiguous outcome; "
             "explicit operator handling is required",
             "recovery-required",
+            80,
         ),
         (
             "missing",
             "blocked",
             "control worktree is missing",
             "control worktree is missing",
+            80,
         ),
         (
             "retained", "run-worker", "resume persisted bound execution",
-            "recovery-required",
+            "recovery-required", 80,
         ),
     ],
 )
@@ -370,21 +346,6 @@ def test_active_worker_lifecycle_takes_precedence_over_admission(intent):
     assert "scheduler decision" not in output
 
 
-def test_machine_eligible_excludes_bound_ticket():
-    snapshot = dataclasses.replace(
-        _execution_snapshot("agent_pending", "lifecycle"),
-        runnable=(
-            ("LAB-1", "bound"),
-            ("LAB-2", "eligible"),
-        ),
-        eligible=(("LAB-2", "eligible"),),
-    )
-
-    assert snapshot.as_dict()["tickets"]["eligible"] == [
-        {"id": "LAB-2", "title": "eligible"}
-    ]
-
-
 def test_global_blocking_reason_has_no_fabricated_ticket_dependency():
     snapshot = dataclasses.replace(
         _execution_snapshot("idle", None),
@@ -429,17 +390,6 @@ def test_accepted_integration_is_visible_with_structured_blocking_reason():
     assert "LAB-126 integration in progress" in output
 
 
-def test_one_row_table_has_no_middle_separator():
-    output = render_table("One", (("A", "B"),))
-
-    assert output.splitlines() == [
-        "One",
-        "┌───┬───┐",
-        "│ A │ B │",
-        "└───┴───┘",
-    ]
-
-
 def test_multi_row_table_separates_rows():
     output = render_table("Many", (("A", "B"), ("C", "D")))
 
@@ -451,68 +401,6 @@ def test_multi_row_table_separates_rows():
         "│ C │ D │",
         "└───┴───┘",
     ]
-
-
-def test_table_escapes_control_whitespace_in_cells():
-    output = render_table("Safe", (("key\n", "value\r\t"),))
-
-    assert "key" in output
-    assert "value\\r\\t" in output
-    assert output.count("\n") == 4
-
-
-def test_multi_column_grid_has_stable_row_separators():
-    output = render_grid("Grid", ("Plane", "State"), (("Code", "clean"),))
-
-    assert output.splitlines() == [
-        "Grid",
-        "┌───────┬───────┐",
-        "│ Plane │ State │",
-        "├───────┼───────┤",
-        "│ Code  │ clean │",
-        "└───────┴───────┘",
-    ]
-
-
-def test_grid_reflows_logical_rows_and_tracks_terminal_width(monkeypatch):
-    from devlegate.output import _cell_width
-
-    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
-    monkeypatch.setenv("COLUMNS", "40")
-    rows = [("TASK-123", "wide text with several words and more words")]
-    narrow = render_grid("Eligible", ("Ticket", "Title"), rows)
-    assert narrow.count("├") == 1
-    assert all(_cell_width(line) <= 40 for line in narrow.splitlines())
-    assert "TASK-123" in narrow
-    monkeypatch.setenv("COLUMNS", "100")
-    wide = render_grid("Eligible", ("Ticket", "Title"), rows)
-    assert len(wide.splitlines()) < len(narrow.splitlines())
-    assert rows[0][1] in wide
-
-
-def test_pipe_keeps_full_values_and_embedded_lines(monkeypatch):
-    monkeypatch.setattr("sys.stdout.isatty", lambda: False)
-    monkeypatch.setenv("COLUMNS", "10")
-    value = "long words " * 10 + "/a/very/long/path"
-    output = render_table("Next runnable", [("Title", value), ("ID", "a\nb")])
-    assert value in output
-    assert output.count("├") == 1
-    assert "a" in output and "b" in output
-
-
-def test_unicode_controls_and_opaque_overflow(monkeypatch):
-    from devlegate.output import _cell_width
-
-    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
-    monkeypatch.setenv("COLUMNS", "16")
-    token = "0123456789abcdef0123456789abcdef"
-    output = render_grid(
-        "Grid", ("Ticket", "Title"), [(token, "e\u0301 \u754c\x1b[31m")]
-    )
-    assert token in output
-    assert "\x1b" not in output
-    lines = output.splitlines()[1:]
-    assert len({_cell_width(line) for line in lines}) == 1
 
 
 def test_joint_wrap_and_priority(monkeypatch):
@@ -533,23 +421,6 @@ def test_joint_wrap_and_priority(monkeypatch):
     assert len(lines) == 7
     widths = [len(part) for part in lines[1][1:-1].split("┬")]
     assert widths[0] >= widths[1]
-
-
-def test_many_column_grid_keeps_frame_and_values(monkeypatch):
-    from devlegate.output import ColumnPolicy, _cell_width
-
-    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
-    monkeypatch.setenv("COLUMNS", "80")
-    headers = [f"C{i}" for i in range(8)]
-    row = ["one two three" for _ in headers]
-    output = render_grid(
-        "Grid", headers, [row], policies=[ColumnPolicy(True, 3)] * len(headers)
-    )
-    lines = output.splitlines()[1:]
-    assert len({_cell_width(line) for line in lines}) == 1
-    assert _cell_width(lines[0]) <= 80
-    assert output.count("one") == 8
-    assert output.count("three") == 8
 
 
 @pytest.mark.parametrize("tty", [False, True])

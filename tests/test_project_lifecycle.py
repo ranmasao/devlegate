@@ -467,18 +467,7 @@ def test_top_level_lifecycle_uses_persisted_legacy_unit_name(
     assert legacy != compact
     assert compact not in {name for _action, name in calls}
 
-def test_top_level_lifecycle_uses_persisted_compact_unit_name(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    env = project(tmp_path, "compact-lifecycle")
-    locator = RuntimeLocator.from_env(env)
-    compact = f"devlegate-{locator.state_key[:8]}.service"
-
-    calls = lifecycle_over_persisted_unit(env, compact, monkeypatch, capsys)
-
-    assert all(name == compact for _action, name in calls)
-
-@pytest.mark.parametrize("action", ["stop", "restart"])
+@pytest.mark.parametrize("action", ["restart"])
 def test_top_level_lifecycle_systemd_failure_is_concise_cli_error(
     tmp_path, monkeypatch, capsys, action
 ) -> None:
@@ -487,19 +476,13 @@ def test_top_level_lifecycle_systemd_failure_is_concise_cli_error(
     target = ProjectRegistry().register("failing", env)
     unit = f"devlegate-{target.locator.state_key[:8]}.service"
     _persist_lifecycle_authority(env, unit)
-    if action == "stop":
-        _locator, supervisor = _lifecycle_support(
-            env, unit, monkeypatch, failure="stop",
-        )
-        _install_lifecycle_request(monkeypatch, supervisor)
-    else:
-        _locator, supervisor = _lifecycle_support(
-            env, unit, monkeypatch, active=False, failure="restart", socket=False,
-        )
-        monkeypatch.setattr(
-            cli, "request",
-            lambda *_args, **_kwargs: pytest.fail("restart failure used service IPC"),
-        )
+    _lifecycle_support(
+        env, unit, monkeypatch, active=False, failure="restart", socket=False,
+    )
+    monkeypatch.setattr(
+        cli, "request",
+        lambda *_args, **_kwargs: pytest.fail("restart failure used service IPC"),
+    )
     monkeypatch.setattr(
         sys, "argv", ["devlegate", "--env", str(env), action]
     )

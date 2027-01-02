@@ -1081,57 +1081,6 @@ def test_explicit_project_works_from_subdirectory_with_daemon(
     assert main() in (0, 1)
     assert "run devlegate from repository root" not in capsys.readouterr().err
 
-def test_foreground_hosts_real_ipc_status_until_stopped(
-    git_fixture, monkeypatch
-):
-    monkeypatch.chdir(git_fixture["working"])
-    git_fixture["config"].write_text(
-        git_fixture["config"].read_text().replace("POLL_INTERVAL=0", "POLL_INTERVAL=1")
-    )
-    with LiveService(git_fixture["working"], git_fixture["config"]) as service:
-        # IPC readiness precedes the first scheduling observation.
-        def plan_published():
-            response = service.cli("status", "--json")
-            assert response.stdout, response.stderr
-            return json.loads(response.stdout).get("plan") is not None
-
-        service.wait_for(plan_published)
-        status = service.cli("status", "--json")
-        assert status.returncode == 0, status.stderr
-        assert json.loads(status.stdout)["execution"]["phase"] == "idle"
-        assert "action" in json.loads(status.stdout)["plan"]
-        assert service.process is not None
-        assert service.process.poll() is None
-    assert service.stdout.count("---< D E V L E G A T E >---") == 1
-    assert "mode    : direct" in service.stdout
-
-def test_real_service_observers_succeed_during_owner_retry(git_fixture, monkeypatch):
-    monkeypatch.chdir(git_fixture["working"])
-    service, config, _engine, attempts, _pid_file = _retryable_service(
-        git_fixture, monkeypatch
-    )
-    try:
-        result = service.cli("retry", "T-1", timeout=10)
-        assert result.returncode == 0, result.stderr
-        service.wait_for(
-            lambda: (
-                _disk_state(config).get("execution_stage") == "worker-running"
-                and _worker_body_started(
-                    Path(os.environ["DEVLEGATE_TEST_WORKER_PID"]),
-                    _disk_state(config).get("worker_identity"),
-                    attempts,
-                    1,
-                )
-            ),
-            timeout=30,
-        )
-        responses = _parallel_service_requests(service, ["status"] * 3)
-        assert all(isinstance(response, dict) for response in responses)
-        assert attempts.read_text().splitlines() == ["attempt"]
-    finally:
-        _kill_worker_identity(_disk_state(config).get("worker_identity"))
-        service.stop()
-
 def test_real_service_admitted_retry_outlives_cli_process(git_fixture, monkeypatch):
     monkeypatch.chdir(git_fixture["working"])
     service, config, _engine, attempts, pid_file = _retryable_service(

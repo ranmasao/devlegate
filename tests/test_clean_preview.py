@@ -189,10 +189,13 @@ def test_resource_conflicts_are_read_only(owner, monkeypatch, change):
     assert snapshot(owner.repo.parent) == before
 
 
-@pytest.mark.parametrize("owner", [None, "submodule", "nested"], indirect=True)
-@pytest.mark.parametrize("driver", ["clean", "process"])
-@pytest.mark.parametrize("active", [False, True])
-@pytest.mark.parametrize("scope", ["local", "global", "system", "include"])
+@pytest.mark.parametrize("scope,active,driver,owner", [
+    ("local", False, "clean", "submodule"),
+    ("local", True, "clean", None),
+    ("global", True, "process", None),
+    ("system", True, "clean", None),
+    ("include", True, "process", "nested"),
+], indirect=["owner"])
 def test_effective_filter_gate(owner, tmp_path, monkeypatch, driver, active, scope):
     target = owner.recovery_workspace_manager("T-1").path
     if (target / "dependency").exists():

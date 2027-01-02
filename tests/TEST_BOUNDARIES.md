@@ -92,7 +92,7 @@ current test-case inventory; this map does not prescribe fixed suite counts.
 | --- | --- | --- | --- | --- |
 | Service engine is the sole mutable runtime owner | Direct state/admission and `serve()` tests in the control, daemon, and CLI semantic modules | `test_retry_submission_runs_on_service_owner_thread`; reconcile owner-thread test | Real retry/reconcile CLI tests and recovery receipt tests | KEEP; intentional defense in depth |
 | CLI mutable commands do not construct a mutable engine or write state | CLI monkeypatch tests around `retry`, `reconcile`, and no-service failure | `test_ipc_owner.py` owner handoff tests | `test_real_service_process_executes_retry_from_real_cli`, `test_real_service_owner_reconciles_without_cli_when_lineage_is_safe` | KEEP across layers |
-| Read-only views are stable and do not mutate canonical state | `test_service_snapshot.py`, `test_snapshot.py`, service view tests | IPC view/decoder and many-client tests | `test_foreground_hosts_real_ipc_status_until_stopped`, live-worker observer tests | KEEP; read-only representation and topology are different claims |
+| Read-only views are stable and do not mutate canonical state | `test_service_snapshot.py`, `test_snapshot.py`, service view tests | Published-read owner and IPC view/decoder tests | `test_real_service_many_observers_succeed_while_worker_runs`, healthy-owner startup tests | KEEP; read-only representation and topology are different claims |
 | Matching/stale state is not mutation authority | Direct admission and validation tests in the control semantic modules | Same-ID/distinct-ID/stale request owner tests | `test_real_service_stale_status_cannot_authorize_second_retry` | KEEP cross-layer |
 | Mutable request IDs are idempotent and collision-safe | Direct receipt/state tests | `test_retry_request_receipt_coalesces_duplicates_and_survives_restart`, reconcile equivalent | Real same-ID and receipt-restart tests | KEEP; failure modes differ by boundary |
 | Concurrent mutation is serialized and cannot duplicate work | Direct admission/retry semantics | Owner-thread and concurrent IPC tests | Real concurrent retry tests and observer-during-retry tests | KEEP cross-layer |
@@ -145,7 +145,7 @@ The concurrency matrix is split deliberately:
 | Concurrency claim | IPC/component evidence | Production-topology evidence |
 | --- | --- | --- |
 | Idle/incomplete/malformed clients do not block others | `test_incomplete_frame_does_not_block_unrelated_client`, `test_real_socket_framing_failures_leave_server_usable` in `test_ipc_transport.py` | Real socket is exercised, but no independent service process is required for this transport claim |
-| Many observers and read-only state remain available | `test_many_read_only_clients_overlap_without_mutating_runtime`, client round-trip tests | `test_real_service_many_observers_succeed_while_worker_runs`, `test_real_service_observers_succeed_during_owner_retry` |
+| Many observers and read-only state remain available | `test_published_reads_do_not_observe_repository_during_owner_iteration`, client round-trip tests | `test_real_service_many_observers_succeed_while_worker_runs`, `test_real_service_admitted_retry_outlives_cli_process` |
 | Mutable submission crosses handler to owner thread | `test_retry_submission_runs_on_service_owner_thread`, reconcile owner-thread test | Real CLI retry/reconcile tests prove the same handoff through separate processes |
 | Same request ID executes once; collision is rejected | `test_retry_request_receipt_coalesces_duplicates_and_survives_restart`, reconcile equivalent | `test_real_service_same_request_id_retries_concurrently_once` |
 | Distinct concurrent requests cannot duplicate a worker | Owner/admission tests and concurrency engine tests | `test_real_service_distinct_concurrent_retries_do_not_duplicate_worker` |
@@ -169,9 +169,9 @@ families are bootstrap/component evidence, not service-topology evidence:
 `invoke()` starts a short-lived CLI subprocess, which is useful for command
 boundary and filesystem effects. Unless it starts a persistent service and uses a
 separate client against a live owner, it does not prove service topology.
-`test_foreground_hosts_real_ipc_status_until_stopped` is the explicit runtime
-exception. `test_real_service_*` is the convention for full production service
-topology and is currently truthful.
+`test_service_start_forms_are_idempotent_for_healthy_owner` is a runtime
+exception, using a persistent `LiveService`. `test_real_service_*` is the
+convention for full production service topology and is currently truthful.
 
 ## Supported Paths And Direct Seams
 
@@ -228,8 +228,8 @@ The following tests exercise bootstrap, semantic, or IPC seams:
 - `test_service_host_once_owns_authority_and_socket_lifecycle` checks the canonical
   once-host authority and real socket contract; `test_once_emits_one_startup_identity_block`
   additionally exercises the real CLI entry point.
-- `test_foreground_service_command_constructs_one_service_engine` checks the
-  foreground host construction contract.
+- `test_real_service_graceful_lifecycle_waits_for_active_worker` checks the
+  foreground host construction and attached lifetime through the real CLI process.
 - `test_service_engine_status_and_plan_return_immutable_views` checks the
   canonical engine view contract.
 - `test_cli_status_renders_fake_engine_without_runtime` checks cheap
@@ -243,6 +243,8 @@ lifetime is proved by the `test_real_service_*` families.
 
 The [P1-A deletion record](../docs/test-reduction-p1a.md) records the first audit
 slice's exact case accounting, surviving boundaries and disposable negative controls.
+The [P1-D deletion record](../docs/test-reduction-p1d.md) records the later bounded
+slice, including retained boundary exceptions and its exact collection comparison.
 
 ## Required Proof
 
@@ -296,7 +298,7 @@ not merely successful collection or admission.
 | `test_diagnostics_plugin.py::test_live_opencode_loads_hook` | `DEVLEGATE_LIVE_OPENCODE=1 ./dev test -q -rs tests/test_diagnostics_plugin.py::test_live_opencode_loads_hook`, with OpenCode installed. Local HTTP/TCP cases prove actual plugin loading, diagnostic truncation, large patch omission, retry recovery and final 429/socket-reset observations. The socket-reset case exercises actual harness backoff (roughly 80 s). No external model is used. Hook component tests do not prove OpenCode loading |
 | `test_control_bootstrap_compat.py::test_real_bootstrap_lifecycle[orphan]` | Git supporting native `worktree --orphan`, otherwise `installed Git lacks native worktree --orphan`; run the family with current Git for real bootstrap lifecycle. Other parameter rows remain applicable |
 | `test_resource_binding_owner.py::test_owner_workspace_and_git_common_directory_on_independent_storage` | A writable distinct `/dev/shm` filesystem; reason states missing distinct storage or the allocation error. Run that node to prove custody across independent storage, not merely two paths on one device |
-| POSIX guards in `test_control_recovery.py` (`startup_reconciles_absent_worker_as_process_loss`, `check_does_not_treat_orphan_worker_as_runtime_owner`), `test_daemon_recovery.py::test_sigkill_parent_and_retry_refuses_duplicate_worker`, and process-group families in `test_worker_process.py` | Run those families on POSIX/Linux; process identity/groups require the real OS. Seven guarded worker families cover isolated descendants, natural exit, persistence failure, stubborn groups and uncontained setsid descendants |
+| POSIX guard in `test_control_recovery.py::test_startup_reconciles_absent_worker_as_process_loss`, `test_daemon_recovery.py::test_sigkill_parent_and_retry_refuses_duplicate_worker`, and process-group families in `test_worker_process.py` | Run those families on POSIX/Linux; process identity/groups require the real OS. Seven guarded worker families cover isolated descendants, natural exit, persistence failure, stubborn groups and uncontained setsid descendants |
 | `test_daemon_recovery.py::test_natural_leader_exit_with_live_descendant_blocks_post_worker` | Linux `os.pidfd_open`, otherwise `requires Linux pidfds`; run the node on Linux for real leader/descendant identity and post-worker refusal |
 
 Unavailable opt-in/capability rows are explicit missing boundary proof, not

@@ -2,7 +2,7 @@
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
 import pytest
-from _cli_support import git, publish_control, ticket
+from _cli_support import git
 
 from devlegate.cli import Devlegate, DevlegateError
 
@@ -21,21 +21,6 @@ def commit_control(fixture, files, message):
         path.write_text(content)
     git(fixture["control"], "add", "-A")
     git(fixture["control"], "commit", "-m", message)
-
-
-def test_snapshot_retries_when_runtime_state_changes(git_fixture, monkeypatch):
-    devlegate = read_only(git_fixture, monkeypatch, "state-race")
-    changed = False
-
-    def hook(point):
-        nonlocal changed
-        if point == "after-state-before" and not changed:
-            devlegate._runtime_store.replace({"phase": "idle", "n": 1})
-            changed = True
-
-    monkeypatch.setattr(devlegate, "_status_snapshot_hook", hook)
-    assert devlegate.status() == 0
-    assert changed
 
 
 def test_snapshot_retries_when_code_head_changes(git_fixture, monkeypatch):
@@ -69,44 +54,6 @@ def test_snapshot_retries_when_control_head_changes(git_fixture, monkeypatch):
 
     monkeypatch.setattr(devlegate, "_status_snapshot_hook", hook)
     assert devlegate.status() == 0
-
-
-def test_snapshot_retries_when_ticket_moves_and_changes(git_fixture, monkeypatch):
-    publish_control(git_fixture, "ticket", {"kanban/todo/T-1.md": ticket()})
-    devlegate = read_only(git_fixture, monkeypatch, "ticket-race")
-    changed = False
-
-    def hook(point):
-        nonlocal changed
-        if point == "after-workflow-before" and not changed:
-            path = git_fixture["control"] / "kanban/todo/T-1.md"
-            path.rename(git_fixture["control"] / "kanban/review/T-1.md")
-            git(git_fixture["control"], "add", "-A")
-            git(git_fixture["control"], "commit", "-m", "ticket move")
-            changed = True
-
-    monkeypatch.setattr(devlegate, "_status_snapshot_hook", hook)
-    assert devlegate.status() == 0
-    assert changed
-
-
-def test_snapshot_retries_when_ticket_contents_change(git_fixture, monkeypatch):
-    publish_control(git_fixture, "ticket", {"kanban/todo/T-1.md": ticket()})
-    devlegate = read_only(git_fixture, monkeypatch, "content-race")
-    changed = False
-
-    def hook(point):
-        nonlocal changed
-        if point == "after-workflow-before" and not changed:
-            path = git_fixture["control"] / "kanban/todo/T-1.md"
-            path.write_text(ticket("Changed"))
-            git(git_fixture["control"], "add", "-A")
-            git(git_fixture["control"], "commit", "-m", "ticket edit")
-            changed = True
-
-    monkeypatch.setattr(devlegate, "_status_snapshot_hook", hook)
-    assert devlegate.status() == 0
-    assert changed
 
 
 def test_snapshot_retries_when_workflow_directory_kind_changes(

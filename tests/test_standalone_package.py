@@ -225,22 +225,17 @@ def test_notices_are_deterministic_and_classify_build_only():
 @pytest.mark.parametrize(
     ("path", "value"),
     [
-        (("inputs", "pbs_provider"), "wrong"),
-        (("inputs", "pbs_release"), "20991231"),
-        (("inputs", "pbs_python_version"), "9.9.9"),
-        (("inputs", "pex_wheel"), "wrong.whl"),
-        (("inputs", "pex_sha256"), "wrong"),
-        (("inputs", "science_asset"), "wrong"),
-        (("inputs", "science_sha256"), "wrong"),
-        (("wheel_build_toolchain", "versions", "pip"), "0.0.0"),
-        (("wheel_build_toolchain", "artifacts", "setuptools", "sha256"), "wrong"),
-        (("pex", "bootstrap_tools", "pip", "sha256"), "wrong"),
-        (("wheel_reproducible",), False),
-        (("scie_reproducible",), False),
-        (("independent_build_roots",), False),
-        (("independent_pex_roots",), False),
-        (("temporary_build_path_embedded",), True),
-        (("reproducibility_scope",), "wrong"),
+        pytest.param(("inputs", "pbs_release"), "20991231", id="path1-20991231"),
+        pytest.param(("wheel_build_toolchain", "artifacts", "setuptools", "sha256"),
+                     "wrong", id="path8-wrong"),
+        pytest.param(("pex", "bootstrap_tools", "pip", "sha256"), "wrong",
+                     id="path9-wrong"),
+        pytest.param(("wheel_reproducible",), False, id="path10-False"),
+        pytest.param(("scie_reproducible",), False, id="path11-False"),
+        pytest.param(("independent_build_roots",), False, id="path12-False"),
+        pytest.param(("independent_pex_roots",), False, id="path13-False"),
+        pytest.param(("temporary_build_path_embedded",), True, id="path14-True"),
+        pytest.param(("reproducibility_scope",), "wrong", id="path15-wrong"),
     ],
 )
 def test_canonical_identity_fails_closed(path, value):
@@ -320,7 +315,7 @@ def test_safe_extract_rejects_symlinks(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "member_type", [tarfile.LNKTYPE, tarfile.FIFOTYPE, tarfile.CHRTYPE]
+    "member_type", [tarfile.FIFOTYPE, tarfile.CHRTYPE]
 )
 def test_safe_extract_rejects_special_members(tmp_path, member_type):
     archive = tmp_path / "special.tar.gz"

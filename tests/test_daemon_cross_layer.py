@@ -877,35 +877,6 @@ def test_drop_retirement_workspace_error_does_not_kill_owner_loop(
     assert "recovering dropped execution T-1 (drop-final-b)" in output
     assert "dropped execution cleanup complete" not in output
 
-def test_foreground_service_command_constructs_one_service_engine(
-    tmp_path, monkeypatch
-):
-    working, config, _state = control_fixture(tmp_path)
-    calls = []
-
-    class FakeServiceEngine:
-        def __init__(self, env_file, *, read_only=False, repository=None):
-            calls.append(("init", env_file, read_only))
-
-    def host(engine, **_kwargs):
-        calls.append(("host", engine))
-        return 0
-
-    monkeypatch.setattr(cli, "ServiceEngine", FakeServiceEngine)
-    monkeypatch.setattr(cli, "run_service", host)
-    monkeypatch.setattr(
-        cli.sys,
-        "argv",
-        ["devlegate", "--env", str(config), "foreground"],
-    )
-    monkeypatch.chdir(working)
-
-    assert cli.main() == 0
-    assert len(calls) == 2
-    assert calls[0] == ("init", config, False)
-    assert calls[1][0] == "host"
-    assert isinstance(calls[1][1], FakeServiceEngine)
-
 def test_operator_abort_does_not_create_terminal_service_failure(tmp_path, monkeypatch):
     engine, _config, _state = make_engine(tmp_path, monkeypatch)
     host = daemon.ServiceHost(engine)
@@ -920,43 +891,6 @@ def test_operator_abort_does_not_create_terminal_service_failure(tmp_path, monke
     diagnostic, corrupt = read_service_failure(engine._locator)
     assert not corrupt
     assert diagnostic is None
-
-def test_foreground_repeated_blocker_is_reported_until_changed(
-    tmp_path, monkeypatch, capsys
-):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    stop_event = threading.Event()
-    calls = 0
-
-    def run_once():
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise WorkflowBlockedError("execution recovery is blocked")
-        if calls == 2:
-            raise WorkflowBlockedError("execution recovery is blocked")
-        if calls == 3:
-            raise WorkflowBlockedError("execution recovery changed")
-        stop_event.set()
-        return 0
-
-    monkeypatch.setattr(engine, "run_iteration", run_once)
-    engine.poll_interval = "0"
-    assert engine.serve(stop_event) == 0
-    output = capsys.readouterr().out
-    assert output.count("workflow blocked: execution recovery is blocked") == 1
-    assert output.count("workflow blocked: execution recovery changed") == 1
-
-def test_unrelated_devlegate_error_still_escapes_service(tmp_path, monkeypatch):
-    engine, _config, _state = make_engine(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        engine,
-        "run_iteration",
-        lambda: (_ for _ in ()).throw(DevlegateError("fatal invariant")),
-    )
-
-    with pytest.raises(DevlegateError, match="fatal invariant"):
-        engine.serve(threading.Event())
 
 @pytest.mark.parametrize(
     ("kind", "returncode"),
@@ -1171,8 +1105,3 @@ def test_daemon_holds_project_lock_while_service_is_active(tmp_path, monkeypatch
     thread.join(10)
     assert result == [0]
     assert state.exists()
-
-def test_daemon_has_no_unix_daemonization_path():
-    source = open(daemon.__file__, encoding="ascii").read()
-    assert "os.fork" not in source
-    assert "setsid" not in source

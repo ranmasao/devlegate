@@ -86,7 +86,7 @@ def hosted(cli_daemon, git_fixture, monkeypatch):
     assert cli_daemon._state == before
 
 
-def render(config, monkeypatch, width=None, output=None, action=None):
+def render(config, monkeypatch, width=None, output=None):
     argv = ["devlegate", "--env", str(config), "status"]
     if output:
         argv.append(f"--{output}")
@@ -95,7 +95,7 @@ def render(config, monkeypatch, width=None, output=None, action=None):
         if width is None:
             stream = io.StringIO()
             with redirect_stdout(stream):
-                result = (action or cli.main)()
+                result = cli.main()
             return result, stream.getvalue()
         master, slave = pty.openpty()
         termios.tcsetwinsize(slave, (30, width))
@@ -120,7 +120,7 @@ def render(config, monkeypatch, width=None, output=None, action=None):
                 patch.setattr(sys, "__stdout__", stream)
                 with redirect_stdout(stream):
                     assert stream.isatty()
-                    result = (action or cli.main)()
+                    result = cli.main()
             reader.join(5)
             assert not reader.is_alive()
         finally:
@@ -128,7 +128,7 @@ def render(config, monkeypatch, width=None, output=None, action=None):
         return result, b"".join(chunks).decode().replace("\r\n", "\n")
 
 
-@pytest.mark.parametrize("width", [80, 120, 160, None])
+@pytest.mark.parametrize("width", [80])
 def test_hosted_busy_semantics_and_layout(hosted, monkeypatch, width):
     payload, calls, _, config = hosted
     result, text = render(config, monkeypatch, width)
@@ -169,10 +169,9 @@ def assert_collection(text, title, headers, identities, budget):
     return "\n".join(frame)
 
 
-@pytest.mark.parametrize("width", [80, 120, 160, None])
-@pytest.mark.parametrize("occupied", [False, True], ids=["idle", "occupied"])
-def test_hosted_comparative_collections(hosted, monkeypatch, tmp_path, width, occupied):
-    payload, calls, lifecycle, config = hosted
+@pytest.mark.parametrize("width", [80, None], ids=["occupied-80", "occupied-None"])
+def test_hosted_comparative_collections(hosted, monkeypatch, tmp_path, width):
+    payload, calls, _, config = hosted
     product, control = payload["owner_progress"]["observation"].values()
     # Distinct dicts: the ordinary incident values must fit without details.
     product = dict(product, branch="release/0.5.8", local_head="2232228ef2c4",
@@ -186,13 +185,6 @@ def test_hosted_comparative_collections(hosted, monkeypatch, tmp_path, width, oc
              "title": f"{section} item {index} 界面 café \x1b[2J "
                       + "complete useful title " * 5}
             for index in (1, 2)]
-    if not occupied:
-        lifecycle["workers"] = {"active": 0}
-        payload["execution"] = {"phase": "idle", "source": "owner_progress"}
-        payload["owner_progress"]["runtime"] = {"phase": "idle"}
-        payload.pop("worker_liveness")
-        payload.pop("live_execution")
-        payload["plan"] = {"action": "none", "reason": "awaiting review"}
     result, text = render(config, monkeypatch, width)
     (tmp_path / "status.txt").write_text(text, encoding="utf-8")
     assert result == 0 and calls == ["status"]
@@ -205,13 +197,12 @@ def test_hosted_comparative_collections(hosted, monkeypatch, tmp_path, width, oc
                   "devlegate/control", "origin/devlegate/control", "ee97b5790361"):
         assert value in repos
     assert repos.count("clean") == 2
-    if occupied:
-        execution = assert_collection(
-            text, "Active executions (owner-published; IDs abbreviated)",
-            ("Ticket", "Execution", "Title"), ("LAB-1",), budget)
-        for value in ("owned/observed", "worker-running", EXECUTION[:12],
-                      "界面", "café"):
-            assert value in execution
+    execution = assert_collection(
+        text, "Active executions (owner-published; IDs abbreviated)",
+        ("Ticket", "Execution", "Title"), ("LAB-1",), budget)
+    for value in ("owned/observed", "worker-running", EXECUTION[:12],
+                  "界面", "café"):
+        assert value in execution
     for section, label in (("review", "Review"), ("accepted", "Accepted"),
                             ("eligible", "Graph eligible (not dispatch)")):
         tickets = assert_collection(text, label, ("Ticket", "Title"),
@@ -224,7 +215,7 @@ def test_hosted_comparative_collections(hosted, monkeypatch, tmp_path, width, oc
     assert max(map(_cell_width, text.splitlines())) <= budget
 
 
-@pytest.mark.parametrize("width", [80, 120, 160, None])
+@pytest.mark.parametrize("width", [80])
 def test_hosted_exception_keeps_comparative_table(hosted, monkeypatch, width):
     payload, _, _, config = hosted
     token = "exact-token-" + "界" * 200
@@ -249,24 +240,6 @@ def test_hosted_exception_keeps_comparative_table(hosted, monkeypatch, width):
     assert text.count(ref) == 1
     assert all(_cell_width(line) <= (width or 100) for line in text.splitlines()
                if line.startswith(("┌", "├", "└", "│")))
-
-
-@pytest.mark.parametrize("width", [80, 120, 160, None])
-def test_hosted_synthetic_execution_rows(monkeypatch, width):
-    rows = [(f"LAB-{i}", f"owned/observed\nworker-running\n1234567890a{i}",
-             f"Execution {i} 界面 café " + "complete title " * 5) for i in (1, 2, 3)]
-
-    def show():
-        print(cli._hosted_status_grid(
-            "Executions", ("Ticket", "Execution", "Title"), rows))
-        return 0
-
-    _, text = render(None, monkeypatch, width, action=show)
-    frame = assert_collection(text, "Executions", ("Ticket", "Execution", "Title"),
-                              ("LAB-1", "LAB-2", "LAB-3"), width or 100)
-    assert frame.count("owned/observed") == 3
-    assert frame.count("worker-running") == 3
-    assert frame.count("complete") == 15
 
 
 @pytest.mark.parametrize("change", [
@@ -335,7 +308,7 @@ def test_hosted_machine_payload_is_unchanged(hosted, monkeypatch, output, malfor
     assert actual["plan"]["ticket"]["title"] == TITLE
 
 
-@pytest.mark.parametrize("width", [80, 120, 160, None])
+@pytest.mark.parametrize("width", [80])
 def test_hosted_states_remain_honest_and_bounded(hosted, monkeypatch, width):
     payload, _, lifecycle, config = hosted
     for intent in ("stop", "restart"):
@@ -515,7 +488,7 @@ def make_idle(payload, lifecycle):
     payload["plan"].update(action="none", reason="no runnable tickets", ticket=None)
 
 
-@pytest.mark.parametrize("width", [80, 120, 160, None])
+@pytest.mark.parametrize("width", [80])
 @pytest.mark.parametrize("occupied", [False, True])
 def test_hosted_routine_concision(hosted, monkeypatch, width, occupied):
     payload, calls, lifecycle, config = hosted

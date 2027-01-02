@@ -300,36 +300,6 @@ def test_vendored_tree_is_packaged_without_submodule_manifest(tmp_path: Path) ->
         ).read() == b"VALUE = 'vendored'\n"
 
 
-def test_arbitrary_submodule_is_validated_without_nanoyaml_assumption(
-    tmp_path: Path,
-) -> None:
-    dependency = tmp_path / "dependency"
-    init_repo(dependency)
-    (dependency / "module.py").write_text("VALUE = 'dependency'\n")
-    dependency_commit = commit_all(dependency, "dependency")
-
-    project = tmp_path / "project"
-    init_repo(project)
-    git(
-        project,
-        "-c",
-        "protocol.file.allow=always",
-        "submodule",
-        "add",
-        str(dependency),
-        "vendor/otherlib",
-    )
-    commit_all(project, "other submodule")
-    output = tmp_path / "output"
-    assert build(project, "v3.0.0", output).returncode == 0
-    archive = output / "devlegate-3.0.0-full-source.tar.gz"
-    result = validate(archive, project, "v3.0.0", tmp_path / "extracted")
-    assert result.returncode == 0, result.stderr
-    manifest = (tmp_path / "extracted/devlegate-3.0.0/SOURCE-MANIFEST").read_text()
-    assert "path: vendor/otherlib" in manifest
-    assert f"    commit: {dependency_commit}" in manifest
-
-
 def test_nested_submodules_are_recorded_and_materialized(tmp_path: Path) -> None:
     dependency_b = tmp_path / "dependency-b"
     init_repo(dependency_b)

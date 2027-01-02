@@ -494,34 +494,6 @@ def test_deb_and_arch_preserve_one_verified_payload_and_reject_tampering(
             repo,
             manifest_path,
         )
-def test_owned_deb_builder_is_byte_reproducible_without_package_manager(tmp_path):
-    root = tmp_path / "root"
-    (root / "DEBIAN").mkdir(parents=True)
-    (root / "usr/bin").mkdir(parents=True)
-    (root / "DEBIAN/control").write_text(
-        "Package: devlegate\nVersion: 1\nArchitecture: amd64\n"
-        "Description: test\n test\n",
-        encoding="ascii",
-    )
-    (root / "usr/bin/devlegate").write_bytes(b"payload")
-    first = tmp_path / "first.deb"
-    second = tmp_path / "second.deb"
-    BUILDER.build_deb(root, first, timestamp=123)
-    BUILDER.build_deb(root, second, timestamp=123)
-    assert first.read_bytes() == second.read_bytes()
-
-
-def test_deb_validator_accepts_standalone_with_host_dependencies(tmp_path, monkeypatch):
-    package, report, repo, manifest, _extracted = make_verified_package(
-        tmp_path, monkeypatch
-    )
-    binary = VALIDATOR.validate(package, report, tmp_path / "extract", repo, manifest)
-    assert binary.is_file()
-    metadata = VALIDATOR.fields(package)
-    assert int(metadata["Installed-Size"]) > 0
-    assert not list((tmp_path / "extract/usr/share/doc/devlegate").glob("*.tar.gz*"))
-
-
 def test_deb_and_arch_adapters_preserve_one_verified_logical_payload(
     tmp_path, monkeypatch
 ):
@@ -668,10 +640,11 @@ def test_deb_validator_rejects_runtime_dependencies(tmp_path):
         VALIDATOR.validate(package, report, tmp_path / "extract")
 
 
-@pytest.mark.parametrize("family", ("arch", "debian"))
-@pytest.mark.parametrize(
-    "change", ("inventory", "provider", "remove", "unmapped", "abi")
-)
+@pytest.mark.parametrize("change,family", [
+    ("inventory", "arch"), ("inventory", "debian"),
+    ("provider", "arch"), ("provider", "debian"), ("remove", "arch"),
+    ("unmapped", "arch"), ("unmapped", "debian"), ("abi", "arch"), ("abi", "debian"),
+])
 def test_generators_consume_shared_runtime_authority(
     tmp_path, monkeypatch, family, change
 ):

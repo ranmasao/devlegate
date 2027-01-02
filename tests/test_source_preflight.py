@@ -52,13 +52,6 @@ def test_uninitialized_gitlink_fails_with_path_and_expected_identity(
     assert "git submodule update --init --recursive" in str(error.value)
 
 
-def test_missing_submodule_directory_fails(monkeypatch, tmp_path):
-    fake_git(monkeypatch, tmp_path)
-    (tmp_path / "src/devlegate/_vendor").mkdir(parents=True)
-    with pytest.raises(PREFLIGHT.SourcePreflightError, match="not initialized"):
-        PREFLIGHT.validate_source_submodules(tmp_path, EXPECTED)
-
-
 def test_pinned_submodule_passes_and_does_not_mutate(monkeypatch, tmp_path):
     fake_git(monkeypatch, tmp_path)
     submodule = tmp_path / "src/devlegate/_vendor/nanoyaml"

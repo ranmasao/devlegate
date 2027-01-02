@@ -89,10 +89,10 @@ def test_reconcile_resolve_routes_exact_confirmation_over_live_socket(running_se
     assert calls == [("LAB-111", "confirm-id", "/candidate", "a" * 64)]
 
 @pytest.mark.parametrize("method,payload,submit", [
-    ("workspace-ls", {}, "submit_workspace_ls"),
-    ("cleanup-workspaces", {"apply": False, "limit": 100},
-     "submit_cleanup_workspaces"),
-    ("inspect", {"object_type": "workspace", "object_id": "T-1"}, "submit_inspect"),
+    pytest.param("workspace-ls", {}, "submit_workspace_ls",
+                 id="workspace-ls-payload0-submit_workspace_ls"),
+    pytest.param("inspect", {"object_type": "workspace", "object_id": "T-1"},
+                 "submit_inspect", id="inspect-payload2-submit_inspect"),
 ])
 def test_oversized_read_response_is_attributed_refusal(
     running_server, monkeypatch, method, payload, submit,

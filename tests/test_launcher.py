@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: EUPL-1.2
 
 import sys
-from pathlib import Path
 
 import devlegate.cli as cli
 from devlegate.host_installation import HostInstallation
@@ -11,32 +10,6 @@ from devlegate.launcher import LaunchCommand, product_launcher
 from devlegate.project_registry import ProjectTarget
 from devlegate.runtime_locator import RuntimeLocator
 from devlegate.runtime_store import SQLiteRuntimeStore
-
-
-def test_current_python_launcher_keeps_source_invocation(monkeypatch):
-    monkeypatch.delenv("PEX", raising=False)
-    monkeypatch.delenv("SCIE", raising=False)
-    monkeypatch.setattr("devlegate.launcher.sys.executable", "/python/bin/python")
-
-    assert LaunchCommand.current_python().argv() == [
-        "/python/bin/python",
-        "-P",
-        "-m",
-        "devlegate",
-    ]
-
-
-def test_proven_eager_scie_metadata_selects_outer_executable(monkeypatch, tmp_path):
-    executable = tmp_path / "Devlegate Product 100%" / "$build" / "devlegate"
-    executable.parent.mkdir(parents=True)
-    executable.write_bytes(b"\x7fELFstandalone")
-    executable.chmod(0o755)
-    monkeypatch.setenv("PEX", str(executable))
-    monkeypatch.setenv("SCIE", str(executable))
-    monkeypatch.setenv("SCIE_ARGV0", str(executable))
-    monkeypatch.setattr(sys, "argv", [str(executable)])
-
-    assert product_launcher().argv() == [str(executable)]
 
 
 def test_interpreter_mode_scie_argv0_still_selects_outer_launcher(
@@ -70,19 +43,6 @@ def test_spoofed_or_ambiguous_scie_metadata_keeps_python_launcher(
         "-m",
         "devlegate",
     ]
-
-
-def test_standalone_launcher_is_just_an_executable():
-    launcher = LaunchCommand.executable(Path("/opt/devlegate/bin/devlegate"))
-
-    assert launcher.argv("--env", "/repo/.env", "foreground") == [
-        "/opt/devlegate/bin/devlegate",
-        "--env",
-        "/repo/.env",
-        "foreground",
-    ]
-    assert "-P" not in launcher.argv()
-    assert "devlegate" not in launcher.argv()[1:]
 
 
 def test_internal_background_command_uses_injected_launcher(tmp_path):

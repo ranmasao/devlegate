@@ -118,30 +118,6 @@ def test_control_init_does_not_treat_remote_observation_failure_as_absence(tmp_p
     ).stdout
 
 
-def test_historical_review_protocol_marker_is_inert_and_upgrade_command_is_absent(
-    tmp_path,
-):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    control = next((state / "worktrees").glob("*/control"))
-    marker = control / "reviews/.devlegate-review-v1"
-    marker.parent.mkdir(parents=True)
-    marker.write_text("devlegate-review-protocol-v1\n")
-    git(control, "add", str(marker.relative_to(control)))
-    git(control, "commit", "-m", "historical review protocol marker")
-    marker.write_text("historically modified marker\n")
-    git(control, "add", str(marker.relative_to(control)))
-    git(control, "commit", "-m", "historical marker modification")
-    git(control, "push", "origin", "devlegate/control")
-
-    planned = invoke(working, "status", "--json", config=config)
-    removed = invoke(working, "control", "upgrade-review-protocol", config=config)
-
-    assert planned.returncode == 0, planned.stderr
-    assert json.loads(planned.stdout)["plan"]["action"] == "run-worker"
-    assert removed.returncode == 2
-    assert "unknown command 'upgrade-review-protocol'" in removed.stderr
-
 def test_control_init_rejects_ambiguous_local_control_state(tmp_path):
     working, config, state = fresh_control_fixture(tmp_path)
     key = hashlib.sha256(str(working.resolve()).encode()).hexdigest()

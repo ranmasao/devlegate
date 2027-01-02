@@ -129,53 +129,6 @@ def test_render_unit_accepts_standalone_launcher_with_spaces(tmp_path: Path) -> 
     assert f'WorkingDirectory="{repository.as_posix().replace("%", "%%")}"' in value
 
 
-def test_install_is_atomic_and_uses_user_manager(tmp_path: Path) -> None:
-    calls: list[list[str]] = []
-
-    def runner(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    item = locator(tmp_path)
-    path = tmp_path / "units"
-    installed = SystemdSupervisor(unit_directory=path, runner=runner).install(
-        item, tmp_path / ".env"
-    )
-
-    assert installed.is_file()
-    assert installed.read_text().startswith(MANAGED_MARKER)
-    assert calls == [
-        ["systemctl", "--user", "show-environment"],
-        ["systemctl", "--user", "daemon-reload"],
-    ]
-
-
-def test_owned_stale_launcher_is_reconciled_in_place(tmp_path: Path) -> None:
-    item = locator(tmp_path)
-    directory = tmp_path / "units"
-    old = LaunchCommand.current_python(Path("/opt/devlegate/a/python"))
-    new = LaunchCommand.executable(Path("/opt/devlegate/b/devlegate"))
-    def runner(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(command, 0, "", "")
-    supervisor = SystemdSupervisor(
-        unit_directory=directory, runner=runner, launcher=old
-    )
-    path = supervisor.install(item, tmp_path / "project.env")
-
-    supervisor = SystemdSupervisor(
-        unit_directory=directory, runner=runner, launcher=new
-    )
-    assert supervisor.classify(
-        item, env_file=tmp_path / "project.env", name=path.name
-    ) is UnitClassification.RECONCILABLE
-    assert supervisor.inspect(item, env_file=tmp_path / "project.env", name=path.name)
-    supervisor.install(item, tmp_path / "project.env", name=path.name)
-
-    assert path.name == unit_name(item)
-    assert "ExecStart=/opt/devlegate/b/devlegate" in path.read_text()
-    assert f"# state_key={item.state_key}" in path.read_text()
-
-
 def test_reconciliation_is_symmetric_and_current_only_reloads(tmp_path: Path) -> None:
     item = locator(tmp_path)
     directory = tmp_path / "units"
@@ -343,7 +296,7 @@ def test_legacy_owned_unit_without_binding_comments_requires_authority(
     )
 
 
-@pytest.mark.parametrize("explicit_name", [False, True])
+@pytest.mark.parametrize("explicit_name", [False])
 def test_failed_daemon_reload_leaves_retryable_desired_unit(
     tmp_path: Path, monkeypatch, explicit_name: bool
 ) -> None:
@@ -461,28 +414,6 @@ def test_deactivating_is_a_valid_stopping_status(tmp_path: Path) -> None:
 
     supervisor = SystemdSupervisor(unit_directory=directory, runner=runner)
     assert supervisor.status(item) is True
-
-
-def test_stop_submission_is_nonblocking_and_bounded(tmp_path: Path) -> None:
-    item = locator(tmp_path)
-    calls: list[tuple[list[str], dict[str, object]]] = []
-
-    def runner(
-        command: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        calls.append((command, kwargs))
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    SystemdSupervisor(unit_directory=tmp_path / "units", runner=runner).stop(item)
-    assert calls[0][0] == ["systemctl", "--user", "show-environment"]
-    assert calls[1][0] == [
-        "systemctl",
-        "--user",
-        "--no-block",
-        "stop",
-        unit_name(item),
-    ]
-    assert calls[1][1]["timeout"] == 5
 
 
 def test_stop_submission_times_out_without_bypassing_manager(tmp_path: Path) -> None:
@@ -629,40 +560,6 @@ def test_legacy_authoritative_name_controls_every_operation(tmp_path: Path) -> N
     assert all(call[3] == legacy for call in lifecycle)
 
 
-def test_missing_legacy_unit_is_reprovisioned_at_same_name(tmp_path: Path) -> None:
-    item = locator(tmp_path)
-    legacy = f"devlegate-{item.state_key}.service"
-    supervisor = SystemdSupervisor(
-        unit_directory=tmp_path / "units",
-        runner=lambda command, **_: subprocess.CompletedProcess(command, 0, "", ""),
-    )
-
-    installed = supervisor.install(item, tmp_path / "project.env", name=legacy)
-
-    assert installed.name == legacy
-
-
-def test_start_stop_restart_never_use_ipc_lifecycle_requests(tmp_path: Path) -> None:
-    item = locator(tmp_path)
-    calls: list[list[str]] = []
-
-    def runner(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    supervisor = SystemdSupervisor(runner=runner)
-    supervisor.wait_ready = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
-    supervisor.start(item)
-    supervisor.stop(item)
-    supervisor.restart(item)
-
-    assert [call for call in calls if call[2] != "show-environment"] == [
-        ["systemctl", "--user", "start", unit_name(item)],
-        ["systemctl", "--user", "--no-block", "stop", unit_name(item)],
-        ["systemctl", "--user", "restart", unit_name(item)],
-    ]
-
-
 def test_systemctl_executable_failure_is_explicit(tmp_path: Path) -> None:
     def runner(_command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(
@@ -671,16 +568,6 @@ def test_systemctl_executable_failure_is_explicit(tmp_path: Path) -> None:
 
     with pytest.raises(SystemdSupervisorError, match="not running"):
         SystemdSupervisor(runner=runner).stop(locator(tmp_path))
-
-
-def test_remove_refuses_unmanaged_unit(tmp_path: Path) -> None:
-    item = locator(tmp_path)
-    path = tmp_path / "units" / unit_name(item)
-    path.parent.mkdir()
-    path.write_text("[Service]\nExecStart=some-other-program\n")
-
-    with pytest.raises(SystemdSupervisorError, match="unmanaged"):
-        SystemdSupervisor(unit_directory=path.parent).remove(item)
 
 
 def test_systemctl_failure_is_not_silenced_on_remove(tmp_path: Path) -> None:

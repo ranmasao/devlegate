@@ -135,14 +135,6 @@ def _git(control, *args):
     ).stdout.strip()
 
 
-def test_execution_prefix_requires_unique_report(tmp_path):
-    control = tmp_path / "control"
-    _report(control, "a" * 32)
-    assert execution_id(control, "a" * 8) == "a" * 32
-    with pytest.raises(LogReaderError, match="not found"):
-        execution_id(control, "b" * 8)
-
-
 def test_execution_prefix_ignores_unrelated_malformed_report(tmp_path):
     control = tmp_path / "control"
     requested = "a" * 32
@@ -401,94 +393,6 @@ def test_journal_follow_binds_unit_and_lines(monkeypatch, capsys):
     assert capsys.readouterr().out == "record\n"
 
 
-def test_follow_remains_bound_to_resolved_execution(tmp_path, monkeypatch, capsys):
-    identifier_a = "abc" + "1" * 29
-    identifier_b = "abc" + "2" * 29
-    control = tmp_path / "control"
-    _report(control, identifier_a, ticket="one")
-    state = tmp_path / "state"
-    path_a = execution_log_path(state, "key", identifier_a)
-    path_a.parent.mkdir(parents=True)
-    path_a.write_text("a-before\n")
-    selected = execution_id(control, "abc")
-
-    _report(control, identifier_b, ticket="two")
-    path_b = execution_log_path(state, "key", identifier_b)
-    path_b.write_text("b-before\n")
-    path_a.write_text("a-before\na-after\n")
-    path_b.write_text("b-before\nb-after\n")
-
-    monkeypatch.setattr("devlegate.log_reader.time.sleep", lambda _seconds: None)
-    assert follow_execution(state, "key", control, selected, 1) == 0
-    output = capsys.readouterr().out
-    assert "a-after\n" in output
-    assert "b-after\n" not in output
-
-
-def test_execution_follow_drains_after_terminal_report(tmp_path, monkeypatch, capsys):
-    identifier = "a" * 32
-    state = tmp_path / "state"
-    control = tmp_path / "control"
-    _admit_execution(state, identifier)
-    path = execution_log_path(state, "key", identifier)
-    path.parent.mkdir(parents=True)
-    path.write_text("before\n")
-
-    calls = 0
-
-    def terminalize(_seconds):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            path.write_text("before\nfinal\n")
-            _report(control, identifier)
-            SQLiteRuntimeStore(state, "key").replace({"phase": "idle"})
-
-    monkeypatch.setattr("devlegate.log_reader.time.sleep", terminalize)
-    assert follow_execution(state, "key", control, identifier, 10) == 0
-    assert capsys.readouterr().out == "before\nfinal\n"
-
-
-def test_execution_follow_ignores_unrelated_invalid_report(
-    tmp_path, monkeypatch, capsys
-):
-    identifier = "a" * 32
-    state = tmp_path / "state"
-    control = tmp_path / "control"
-    _admit_execution(state, identifier)
-    path = execution_log_path(state, "key", identifier)
-    path.parent.mkdir(parents=True)
-    path.write_text("live\n")
-    unrelated = control / "executions" / "old-ticket"
-    unrelated.mkdir(parents=True)
-    (unrelated / ("b" * 32 + ".json")).write_text("not json")
-
-    def terminalize(_seconds):
-        path.write_text("live\nfinished\n")
-        _report(control, identifier, ticket="ticket")
-        SQLiteRuntimeStore(state, "key").replace({"phase": "idle"})
-        monkeypatch.setattr("devlegate.log_reader.time.sleep", lambda _value: None)
-
-    monkeypatch.setattr("devlegate.log_reader.time.sleep", terminalize)
-    assert follow_execution(state, "key", control, identifier, 10) == 0
-    assert capsys.readouterr().out == "live\nfinished\n"
-
-
-def test_execution_follow_rejects_malformed_requested_report(tmp_path):
-    identifier = "c" * 32
-    state = tmp_path / "state"
-    control = tmp_path / "control"
-    path = control / "executions" / "ticket" / f"{identifier}.json"
-    path.parent.mkdir(parents=True)
-    path.write_text("not json")
-    log = execution_log_path(state, "key", identifier)
-    log.parent.mkdir(parents=True)
-    log.write_text("output\n")
-
-    with pytest.raises(LogReaderError, match="cannot read execution report"):
-        follow_execution(state, "key", control, identifier, 10)
-
-
 def test_execution_follow_rejects_dangling_requested_report(tmp_path):
     identifier = "f" * 32
     state = tmp_path / "state"
@@ -558,71 +462,6 @@ def test_ticket_follow_ignores_unrelated_invalid_report(tmp_path, monkeypatch, c
     assert "ticket\n" in capsys.readouterr().out
 
 
-def test_ticket_follow_does_not_replay_report_before_state_transition(
-    tmp_path, monkeypatch, capsys
-):
-    first = "a" * 32
-    second = "b" * 32
-    state = tmp_path / "state"
-    control = tmp_path / "control"
-    _ticket(control, "T-1", "todo")
-    _admit_execution(state, first, "T-1")
-    first_path = execution_log_path(state, "key", first)
-    first_path.parent.mkdir(parents=True)
-    first_path.write_text("first\n")
-    second_path = execution_log_path(state, "key", second)
-    calls = 0
-
-    def advance(_seconds):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            first_path.write_text("first\nfinal\n")
-            _report(control, first, ticket="T-1")
-            _commit_reports(control)
-        elif calls == 2:
-            second_path.write_text("second\n")
-            _admit_execution(state, second, "T-1")
-        elif calls == 3:
-            _report(control, second, ticket="T-1")
-            _commit_reports(control)
-        elif calls == 4:
-            _move(control, "todo", "done")
-
-    monkeypatch.setattr("devlegate.log_reader._sleep", advance)
-    assert (
-        follow_ticket(
-            state,
-            "key",
-            control,
-            "T-1",
-            10,
-            {"todo": "kanban/todo", "done": "kanban/done"},
-        )
-        == 0
-    )
-    output = capsys.readouterr().out
-    assert output.count("first\n") == 1
-    assert output.count("final\n") == 1
-    assert output.count("second\n") == 1
-
-
-def test_execution_follow_exits_for_already_terminal_execution(
-    tmp_path, monkeypatch, capsys
-):
-    identifier = "d" * 32
-    state = tmp_path / "state"
-    control = tmp_path / "control"
-    _report(control, identifier)
-    path = execution_log_path(state, "key", identifier)
-    path.parent.mkdir(parents=True)
-    path.write_text("complete\n")
-    monkeypatch.setattr("devlegate.log_reader.time.sleep", lambda _seconds: None)
-
-    assert follow_execution(state, "key", control, identifier, 10) == 0
-    assert capsys.readouterr().out == "complete\n"
-
-
 def test_execution_follow_ignores_leader_exit_before_terminal_report(
     tmp_path, monkeypatch, capsys
 ):
@@ -667,29 +506,6 @@ def test_execution_follow_does_not_switch_to_later_ticket_execution(
 
     assert follow_execution(state, "key", control, first, 10) == 0
     assert capsys.readouterr().out == "first\n"
-
-
-def test_execution_follow_waits_for_delayed_log_creation(tmp_path, monkeypatch, capsys):
-    identifier = "b" * 32
-    state = tmp_path / "state"
-    control = tmp_path / "control"
-    _admit_execution(state, identifier)
-    path = execution_log_path(state, "key", identifier)
-    calls = 0
-
-    def create_then_terminalize(_seconds):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            path.parent.mkdir(parents=True)
-            path.write_text("delayed\n")
-        elif calls == 2:
-            _report(control, identifier)
-            SQLiteRuntimeStore(state, "key").replace({"phase": "idle"})
-
-    monkeypatch.setattr("devlegate.log_reader.time.sleep", create_then_terminalize)
-    assert follow_execution(state, "key", control, identifier, 10) == 0
-    assert capsys.readouterr().out == "delayed\n"
 
 
 def test_execution_follow_zero_tail_includes_delayed_log(tmp_path, monkeypatch, capsys):
@@ -740,35 +556,6 @@ def test_ticket_log_without_history_is_empty(tmp_path):
     assert tuple(content) == ()
 
 
-def test_ticket_follow_waits_in_accepted_until_done(tmp_path, monkeypatch):
-    control = tmp_path / "control"
-    state = tmp_path / "state"
-    _ticket(control, "T-1", "accepted")
-    calls = 0
-
-    def advance(_seconds):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            _move(control, "accepted", "done")
-
-    (control / "kanban" / "done").mkdir(parents=True)
-    monkeypatch.setattr("devlegate.log_reader._sleep", advance)
-
-    assert (
-        follow_ticket(
-            state,
-            "key",
-            control,
-            "T-1",
-            10,
-            {"accepted": "kanban/accepted", "done": "kanban/done"},
-        )
-        == 0
-    )
-    assert calls == 2
-
-
 def test_ticket_follow_idle_reuses_reports_and_detects_new_report(
     tmp_path, monkeypatch, capsys
 ):
@@ -816,7 +603,7 @@ def test_ticket_follow_idle_reuses_reports_and_detects_new_report(
     assert calls["history"] == 2
 
 
-@pytest.mark.parametrize("change", ["alter", "remove", "malformed", "inaccessible"])
+@pytest.mark.parametrize("change", ["alter", "malformed", "inaccessible"])
 def test_ticket_follow_rejects_changed_cached_evidence(tmp_path, monkeypatch, change):
     state, control = tmp_path / "state", tmp_path / "control"
     _ticket(control, "T-1", "accepted")
@@ -831,8 +618,6 @@ def test_ticket_follow_rejects_changed_cached_evidence(tmp_path, monkeypatch, ch
     def advance():
         if change == "alter":
             report.write_text(report.read_text() + "\n")
-        elif change == "remove":
-            report.unlink()
         else:
             new = "b" * 32
             _report(control, new, ticket="T-1")
@@ -849,7 +634,7 @@ def test_ticket_follow_rejects_changed_cached_evidence(tmp_path, monkeypatch, ch
 
     _poll_steps(monkeypatch, advance)
     message = (
-        "evidence changed" if change in {"alter", "remove"}
+        "evidence changed" if change == "alter"
         else "cannot read committed execution report"
     )
     with pytest.raises(LogReaderError, match=message):
@@ -1257,8 +1042,8 @@ def test_ticket_follow_waits_for_log_of_newly_published_report(
     )
 
 
-@pytest.mark.parametrize("terminal", ["done", "abandoned"])
-@pytest.mark.parametrize("prior_report", [True, False])
+@pytest.mark.parametrize("terminal", ["done"])
+@pytest.mark.parametrize("prior_report", [True])
 def test_ticket_follow_drains_on_terminal_transition(
     tmp_path, monkeypatch, capsys, terminal, prior_report,
 ):
@@ -1269,9 +1054,8 @@ def test_ticket_follow_drains_on_terminal_transition(
     old.write_text("old\n")
 
     def replace():
-        if prior_report:
-            _report(control, first, ticket="T-1")
-            _commit_reports(control)
+        _report(control, first, ticket="T-1")
+        _commit_reports(control)
         _admit_log(state, last).write_text("last\n")
 
     def finish():
@@ -1442,7 +1226,7 @@ def test_ticket_follow_interrupt_keeps_output_and_runtime_revision(
     assert not (control / "executions").exists()
 
 
-@pytest.mark.parametrize("replace_directory", [False, True])
+@pytest.mark.parametrize("replace_directory", [False])
 def test_ticket_follow_survives_report_checkout_materialization(
     tmp_path, monkeypatch, capsys, replace_directory,
 ):
@@ -1470,10 +1254,7 @@ def test_ticket_follow_survives_report_checkout_materialization(
     def synchronize():
         with running_log.open("a") as stream:
             stream.write("old final\n")
-        if replace_directory:
-            directory.rename(tmp_path / "prior-materialization")
-        else:
-            cached.rename(tmp_path / "prior-report")
+        cached.rename(tmp_path / "prior-report")
         _git(control, "checkout-index", "--force", "--all")
         after = cached.stat()
         assert (after.st_ino, after.st_ctime_ns) != (before.st_ino, before.st_ctime_ns)

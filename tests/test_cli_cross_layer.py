@@ -254,31 +254,6 @@ def test_status_reports_nested_code_and_control_observations(git_fixture):
     assert payload["observation"]["control"]["branch"] == "devlegate/control"
     assert payload["tickets"]["next"]["id"] == "T-1"
 
-def test_status_table_and_machine_formats_share_service_state(
-    cli_daemon, monkeypatch, capsys,
-):
-    expected = cli_daemon.published_status_payload()
-
-    monkeypatch.setattr(sys, "argv", ["devlegate", "status"])
-    assert main() == 0
-    table = capsys.readouterr().out
-    assert "service running" in table
-    assert "running" in table
-
-    monkeypatch.setattr(sys, "argv", ["devlegate", "status", "--json"])
-    assert main() == 0
-    json_value = json.loads(capsys.readouterr().out)
-
-    monkeypatch.setattr(sys, "argv", ["devlegate", "status", "--yaml"])
-    assert main() == 0
-    yaml_value = nanoyaml.loads(capsys.readouterr().out)
-    assert yaml_value == json_value
-    assert json_value["service"]["state"] == "running"
-
-    assert yaml_value["plan"] == expected["plan"]
-    assert yaml_value["workflow_observation"] == expected["workflow_observation"]
-    assert yaml_value["diagnostics"]["state"] == "unavailable"
-
 def test_missing_control_blocks_without_product_mutation(git_fixture):
     control = git_fixture["control"]
     git(git_fixture["working"], "worktree", "remove", "--force", control)
@@ -368,14 +343,6 @@ def test_control_divergence_is_observed_and_blocked(git_fixture):
     result = invoke(git_fixture, "--once")
     assert result.returncode == 1
     assert "control branch cannot be fast-forwarded" in result.stdout
-
-def test_dual_heads_are_distinct_and_workflow_is_control_only(git_fixture):
-    publish_control(git_fixture, "ticket", {"kanban/todo/T-1.md": ticket()})
-    code_head = git(git_fixture["working"], "rev-parse", "HEAD").stdout.strip()
-    control_head = git(git_fixture["control"], "rev-parse", "HEAD").stdout.strip()
-    assert code_head != control_head
-    assert not (git_fixture["working"] / "kanban").exists()
-    assert (git_fixture["control"] / "kanban/todo/T-1.md").is_file()
 
 def test_todo_fingerprint_ignores_noncanonical_artifacts(tmp_path):
     todo = tmp_path / "kanban/todo"

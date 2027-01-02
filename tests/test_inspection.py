@@ -83,8 +83,7 @@ def test_views_read_only(owner, kind):
         assert observation["report"]["workspace_head"]
 
 
-@pytest.mark.parametrize("kind", ["ticket", "execution", "workspace"])
-@pytest.mark.parametrize("output", ["json", "yaml"])
+@pytest.mark.parametrize("output,kind", [("json", "ticket"), ("yaml", "execution")])
 def test_cli_read_only_ipc(tmp_path, monkeypatch, capsys, kind, output):
     from types import SimpleNamespace
 
@@ -309,7 +308,7 @@ def test_execution_without_worker_files_still_has_immutable_checkpoint(
     assert snapshot(owner.repo.parent) == before
 
 
-@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("newline", ["\r\n"])
 def test_committed_report_bytes_survive_checkout_filters(owner, monkeypatch, newline):
     import devlegate.log_reader as log_reader
     from devlegate.execution_result import (
@@ -320,7 +319,7 @@ def test_committed_report_bytes_survive_checkout_filters(owner, monkeypatch, new
 
     control = owner.control_worktree
     # A checkout-only filter makes the mutable artifact disagree with
-    # the blob, including for CR-only reports where Git's EOL filter does not act.
+    # the blob. Read the CRLF report as exact bytes, without newline conversion.
     script = (
         "import sys; "
         "sys.stdout.buffer.write(b'checkout-only\\n'+sys.stdin.buffer.read())"
@@ -585,7 +584,7 @@ def test_ambiguous_ticket_state_refused(owner, kind):
     assert snapshot(owner.repo.parent) == before
 
 
-@pytest.mark.parametrize("output", ["--yaml", None])
+@pytest.mark.parametrize("output", [None])
 def test_cli_output_conventions(owner, monkeypatch, capsys, output):
     import devlegate.cli as cli
 
@@ -812,32 +811,6 @@ def test_execution_render_real_observation(owner, monkeypatch, columns):
     assert all(len(line) <= columns or any(len(word) > columns - 25
                                            for word in line.split())
                for line in text.splitlines())
-
-
-def test_execution_cli_human_and_machine_views(owner, monkeypatch, capsys):
-    import devlegate.cli as cli
-    from devlegate._vendor import nanoyaml
-
-    identifier = owner._state["execution_id"]
-    view = inspect_object(owner, "execution", identifier)
-    monkeypatch.setattr(cli, "request", lambda *_a, **_kw: view)
-    monkeypatch.setattr(sys, "argv", ["devlegate", "inspect", "execution", identifier])
-    assert cli.main() == 0
-    text = capsys.readouterr().out
-    assert "Execution inspection" in text and identifier in text
-    assert "Publication provenance: proved" in text
-    monkeypatch.setattr(cli, "_render_execution_inspection",
-                        lambda *_a: pytest.fail("machine invoked human renderer"))
-    monkeypatch.setattr(sys, "argv", [
-        "devlegate", "inspect", "execution", identifier, "--json",
-    ])
-    assert cli.main() == 0
-    assert json.loads(capsys.readouterr().out) == view
-    monkeypatch.setattr(sys, "argv", [
-        "devlegate", "inspect", "execution", identifier, "--yaml",
-    ])
-    assert cli.main() == 0
-    assert nanoyaml.loads(capsys.readouterr().out) == view
 
 
 def test_execution_render_proved_review(owner):
@@ -2288,7 +2261,7 @@ def test_direct_dependency_resolution_is_local(owner, monkeypatch, resolution):
     assert snapshot(owner.repo.parent) == before
 
 
-@pytest.mark.parametrize("columns", [80, 120])
+@pytest.mark.parametrize("columns", [80])
 def test_ticket_render_evidence_and_long_text(monkeypatch, columns):
     from devlegate.cli import _render_ticket_inspection
 

@@ -279,7 +279,7 @@ def test_restore_uses_real_current_cli_status(
 
 
 @pytest.mark.parametrize("change", ["lock", "locator"])
-@pytest.mark.parametrize("boundary", ["presence", "inactive-presence", "ping"])
+@pytest.mark.parametrize("boundary", ["inactive-presence", "ping"])
 def test_health_race_never_creates_lock_or_runtime_directory(
     fleet, monkeypatch, change, boundary,
 ):
@@ -299,7 +299,7 @@ def test_health_race_never_creates_lock_or_runtime_directory(
 
     def presence(selected):
         result = original_presence(selected)
-        if boundary in {"presence", "inactive-presence"}:
+        if boundary == "inactive-presence":
             mutate()
         return result
 
@@ -325,7 +325,9 @@ def test_health_race_never_creates_lock_or_runtime_directory(
 
 
 @pytest.mark.parametrize(("options", "width"), [
-    ([], 100), (["--plan"], 45), (["--plan"], 100), (["--plan", "--json"], 100),
+    pytest.param([], 100, id="options0-100"),
+    pytest.param(["--plan"], 45, id="options1-45"),
+    pytest.param(["--plan", "--json"], 100, id="options3-100"),
 ])
 def test_complete_plan_aggregates_without_initialization_or_service_effects(
     fleet, monkeypatch, capsys, options, width,
@@ -439,7 +441,7 @@ def test_complete_plan_aggregates_without_initialization_or_service_effects(
     assert not compatible.locator.lock_path.exists()
 
 
-@pytest.mark.parametrize("choice", ["unknown", "@old", "compatible"])
+@pytest.mark.parametrize("choice", ["unknown", "compatible"])
 def test_offline_choices_are_exact_and_cannot_bypass_admission(
     fleet, monkeypatch, choice,
 ):

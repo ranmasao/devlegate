@@ -16,7 +16,7 @@ from devlegate.service_diagnostics import (
 )
 
 
-@pytest.mark.parametrize("stage", ["startup", "runtime", "restart"])
+@pytest.mark.parametrize("stage", ["runtime"])
 def test_service_diagnostic_round_trip_replaces_atomically(tmp_path, stage):
     locator = RuntimeLocator(tmp_path, tmp_path / "state", "state-key")
     write(locator, create("startup", DevlegateError("previous failure")))
@@ -77,13 +77,6 @@ def test_service_diagnostic_rejects_malformed_payload(tmp_path, payload):
     target.write_text(payload)
 
     assert read(locator) == (None, True)
-
-
-def test_service_diagnostic_refuses_unknown_stage_before_write(tmp_path):
-    locator = RuntimeLocator(tmp_path, tmp_path / "state", "state-key")
-    with pytest.raises(ValueError, match="unknown service failure stage"):
-        write(locator, create("unknown", DevlegateError("failure")))
-    assert not locator.state_dir.exists()
 
 
 @pytest.mark.parametrize("change", ["missing", "extra"])

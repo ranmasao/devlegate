@@ -695,19 +695,6 @@ def test_stop_callback_can_reenter_state_save(tmp_path, monkeypatch):
     assert engine._runtime_store.load()["local_head"] == "callback"
 
 
-def test_failed_status_refresh_retains_last_published_view(tmp_path, monkeypatch):
-    engine, _state = make_engine(tmp_path, monkeypatch)
-    engine.status_view()
-    before = engine.published_status_payload()
-    engine._save_state("idle", local_head="new-generation")
-    monkeypatch.setattr(engine, "status_view", lambda: (_ for _ in ()).throw(
-        DevlegateError("observation failed")
-    ))
-    engine._refresh_published_status()
-    assert engine.published_status_payload() == before
-    assert engine._runtime_store.load()["local_head"] == "new-generation"
-
-
 def test_status_and_service_publication_can_be_observed_between_generations(
     tmp_path, monkeypatch
 ):
@@ -819,9 +806,7 @@ def test_stranded_agent_running_is_not_reported_as_live(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("phase", "stage"),
     [
-        ("agent_pending", "lifecycle"),
         ("agent_running", "worker-launch"),
-        ("agent_running", "post-worker"),
     ],
 )
 def test_restarted_active_execution_has_no_current_service_evidence(

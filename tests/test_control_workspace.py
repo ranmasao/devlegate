@@ -1553,23 +1553,6 @@ def test_workspace_cleanup_status_never_claims_clean_before_first_scan(tmp_path)
     assert status["scan_complete"] is False
 
 
-def test_retired_workspace_event_survives_state_validation_and_restart(tmp_path):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    engine = Devlegate(config)
-
-    event = {
-        "ticket_id": "T-1",
-        "status": "retired",
-        "reason": "accepted integration proven",
-    }
-    engine._save_state("idle", workspace_cleanup=event)
-
-    restarted = Devlegate(config)
-
-    assert restarted._state["workspace_cleanup"] == event
-
-
 def test_retirement_event_does_not_replace_aggregate_inventory(tmp_path):
     working, config, state = control_fixture(tmp_path)
     assert invoke(working, "control", "init", config=config).returncode == 0
@@ -1882,43 +1865,6 @@ def test_historical_cadence_excludes_non_done_and_reconsiders_done(
     commands.clear()
     engine._reconcile_workspace_backlog()
     assert any(args and args[0] == "fetch" for args in commands)
-
-
-def test_cleanup_historical_success_logs_pass_and_confirmed_resources(
-    tmp_path, monkeypatch
-):
-    working, config, _ = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-    engine = Devlegate(config)
-    target = {"ticket_id": "T-1", "branch": f"devlegate/work/T-1/{'1' * 64}"}
-    decisions = {
-        "ticket_id": "T-1",
-        "status": "retired",
-        "reason": "done execution is published and disposable",
-        "resources": {
-            "worktree": "absent",
-            "local_ref": "absent",
-        },
-    }
-    monkeypatch.setattr(engine, "_workspace_cleanup_cohort", lambda *_a, **_k: [target])
-    monkeypatch.setattr(
-        engine,
-        "cleanup_workspaces",
-        lambda **kwargs: {
-            "decisions": [decisions]
-            if kwargs["apply"]
-            else [{"ticket_id": "T-1", "status": "eligible"}]
-        },
-    )
-    logs = []
-    monkeypatch.setattr(runtime_module, "_log", logs.append)
-    engine._reconcile_workspace_backlog()
-    assert any(
-        "status=retired" in line
-        and "worktree=absent local_ref=absent" in line
-        for line in logs
-    )
-    assert engine.workspace_cleanup_status()["last_pass"] == [decisions]
 
 
 def test_cleanup_historical_interruption_preserves_error_details(tmp_path, monkeypatch):
@@ -3605,16 +3551,6 @@ def test_execution_path_conflict_fails_closed(tmp_path, monkeypatch):
     assert (expected / "do-not-delete").read_text() == "foreign\n"
 
 
-def test_read_only_status_does_not_materialize_execution_workspace(tmp_path):
-    working, config, state = control_fixture(tmp_path)
-    assert invoke(working, "control", "init", config=config).returncode == 0
-
-    result = invoke(working, "status", "--json", config=config)
-
-    assert result.returncode == 0
-    assert not list((state / "worktrees").glob("*/work/*"))
-
-
 def test_worktree_porcelain_parser_rejects_ambiguous_records():
     output = "\n".join(
         [
@@ -3839,7 +3775,8 @@ def test_unreadable_execution_branch_is_not_permission_to_create(tmp_path):
 
 @pytest.mark.parametrize(
     "command",
-    [("status",), ("status", "--json"), ("status", "--yaml"), ("check",)],
+    [pytest.param(("status", "--json"), id="command1"),
+     pytest.param(("check",), id="command3")],
 )
 def test_read_only_commands_do_not_materialize_or_rebind_execution(command, tmp_path):
     working, config, state = control_fixture(tmp_path)

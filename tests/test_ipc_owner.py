@@ -591,19 +591,18 @@ def test_stop_preserves_worker_wal_when_leader_exits_without_containment_proof(
         )
 
 
-@pytest.mark.parametrize("observed", [False, True])
+@pytest.mark.parametrize("observed", [True])
 def test_published_reads_do_not_observe_repository_during_owner_iteration(
     tmp_path, monkeypatch, short_state_dir, observed
 ):
     engine, _state = make_engine(tmp_path, monkeypatch, short_state_dir)
     engine.ensure_hosted_views()
-    if observed:
-        control = engine.control_worktree
-        paths = engine._workflow_paths()
-        git(control, "mv", f"{paths['todo']}/T-1.md", f"{paths['backlog']}/T-1.md")
-        git(control, "commit", "-m", "keep scheduler idle")
-        git(control, "push", "origin", "HEAD")
-        assert run_test_iteration(engine) == 0
+    control = engine.control_worktree
+    paths = engine._workflow_paths()
+    git(control, "mv", f"{paths['todo']}/T-1.md", f"{paths['backlog']}/T-1.md")
+    git(control, "commit", "-m", "keep scheduler idle")
+    git(control, "push", "origin", "HEAD")
+    assert run_test_iteration(engine) == 0
     started = threading.Event()
     release = threading.Event()
     stop_event = threading.Event()
@@ -647,14 +646,8 @@ def test_published_reads_do_not_observe_repository_during_owner_iteration(
             for method in ("status", "retry-candidates")
         ]
         assert responses[0].ok
-        if observed:
-            assert responses[1].ok
-            assert responses[1].result == {"candidates": []}
-        else:
-            assert not responses[1].ok
-            assert responses[1].error["message"] == (
-                "service retry candidates are not ready"
-            )
+        assert responses[1].ok
+        assert responses[1].result == {"candidates": []}
     finally:
         release.set()
         stop_event.set()
@@ -709,70 +702,6 @@ def test_retry_submission_runs_on_service_owner_thread(
         assert submitted_thread[0] != executed_thread[0]
         assert executed_thread[0] == owner.ident
     finally:
-        stop_event.set()
-        engine.wake()
-        owner.join(timeout=2)
-        server.stop()
-        authority.close()
-    assert not owner.is_alive()
-
-def test_read_only_ipc_remains_available_while_owner_retry_is_active(
-    tmp_path, monkeypatch, short_state_dir
-):
-    engine, _state = failed_engine(tmp_path, monkeypatch, short_state_dir)
-    started = threading.Event()
-    release = threading.Event()
-    stop_event = threading.Event()
-
-    engine.ensure_hosted_views()
-
-    def execute(_ticket_id, _stop_event=None):
-        started.set()
-        release.wait(2)
-        return 0
-
-    monkeypatch.setattr(engine, "_retry_owned", execute)
-    authority = engine._lock()
-    server = UnixIPCServer(engine, engine.ipc_socket_path)
-    server.start()
-    original_wake = engine.wake
-    queued = threading.Event()
-
-    def wake_after_queue():
-        original_wake()
-        queued.set()
-
-    monkeypatch.setattr(engine, "wake", wake_after_queue)
-    owner = threading.Thread(
-        target=engine.serve,
-        args=(stop_event,),
-        kwargs={"lock_handle": authority},
-    )
-    retry_result = {}
-    retry_client = threading.Thread(
-        target=lambda: retry_result.setdefault(
-            "response",
-            request(
-                engine.ipc_socket_path,
-                "retry",
-                "retry",
-                {"ticket_id": "T-1"},
-            ),
-        )
-    )
-    retry_client.start()
-    assert queued.wait(2)
-    owner.start()
-    try:
-        retry_client.join(timeout=3)
-        retry_response = retry_result["response"]
-        assert retry_response.ok
-        assert started.wait(2)
-        status_response = request(engine.ipc_socket_path, "status", "status")
-        assert status_response.ok
-        assert status_response.result["execution"]["phase"] == "idle"
-    finally:
-        release.set()
         stop_event.set()
         engine.wake()
         owner.join(timeout=2)

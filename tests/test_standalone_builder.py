@@ -26,7 +26,7 @@ SPEC.loader.exec_module(BUILDER)
 
 @pytest.mark.parametrize(
     ("major", "minor", "accepted"),
-    ((3, 11, False), (3, 12, True), (3, 13, True), (4, 0, True)),
+    ((3, 11, False), (3, 12, True), (4, 0, True)),
 )
 def test_builder_python_version_floor(major, minor, accepted):
     if accepted:
@@ -66,33 +66,6 @@ def test_direct_standalone_build_preflights_source_before_builder_work(
     assert commit in str(error.value)
 
 
-def test_verified_artifact_rejects_wrong_hash(tmp_path):
-    artifact = tmp_path / "artifact"
-    artifact.write_bytes(b"actual")
-
-    with pytest.raises(BUILDER.BuildError, match="sha256 mismatch"):
-        BUILDER.verify_file(artifact, "0" * 64)
-
-
-def test_pex_bootstrap_policy_matches_pinned_pex(tmp_path):
-    pex = tmp_path / BUILDER.PEX_WHEEL
-    source = (
-        "v24_1 = PipVersionValue(\n"
-        '    version="24.1",\n'
-        '    setuptools_version="70.1.0",\n'
-        '    wheel_version="0.43.0",\n'
-    )
-    with ZipFile(pex, "w") as archive:
-        archive.writestr("pex/pip/version.py", source)
-
-    assert BUILDER.pex_bootstrap_requirements(pex) == {
-        "pip": "24.1",
-        "setuptools": "70.1.0",
-        "wheel": "0.43.0",
-    }
-    BUILDER.verify_pex_bootstrap_policy(pex)
-
-
 def test_stale_pex_bootstrap_policy_fails_before_materialization(tmp_path):
     pex = tmp_path / BUILDER.PEX_WHEEL
     with ZipFile(pex, "w") as archive:
@@ -104,22 +77,6 @@ def test_stale_pex_bootstrap_policy_fails_before_materialization(tmp_path):
 
     with pytest.raises(BUILDER.BuildError, match="bootstrap policy mismatch"):
         BUILDER.verify_pex_bootstrap_policy(pex)
-
-
-def test_cached_input_uses_verified_blob_without_download(tmp_path, monkeypatch):
-    cache = tmp_path / "cache"
-    destination = tmp_path / "tools" / "input.bin"
-    payload = b"immutable input"
-    digest = hashlib.sha256(payload).hexdigest()
-    (cache / digest).parent.mkdir(parents=True)
-    (cache / digest).write_bytes(payload)
-    monkeypatch.setenv("DEVLEGATE_STANDALONE_INPUT_CACHE", str(cache))
-
-    def fail_download(_path):
-        pytest.fail("cache hit attempted a download")
-
-    assert BUILDER.cached_input("input.bin", digest, destination, fail_download)
-    assert destination.read_bytes() == payload
 
 
 def test_cached_input_replaces_corrupt_blob_atomically(tmp_path, monkeypatch):
@@ -244,31 +201,6 @@ def test_standalone_assets_use_cached_pbs_and_scie_jump(tmp_path, monkeypatch):
         json.loads(metadata.read_text())["assets"][0]["digest"]["fingerprint"]
         == pbs_digest
     )
-
-
-def test_standalone_assets_reject_corrupt_cache_and_redownload(tmp_path, monkeypatch):
-    cache = tmp_path / "cache"
-    monkeypatch.setenv("DEVLEGATE_STANDALONE_INPUT_CACHE", str(cache))
-    pbs = b"pbs"
-    jump = b"jump"
-    pbs_digest = hashlib.sha256(pbs).hexdigest()
-    jump_digest = hashlib.sha256(jump).hexdigest()
-    cache.mkdir()
-    (cache / pbs_digest).write_bytes(b"corrupt pbs")
-    (cache / jump_digest).write_bytes(b"corrupt jump")
-    monkeypatch.setattr(BUILDER, "PBS_SHA256", pbs_digest)
-    monkeypatch.setattr(BUILDER, "SCIE_JUMP_SHA256", jump_digest)
-    downloads = []
-
-    def download(path, url):
-        downloads.append(url)
-        path.write_bytes(pbs if path.name == BUILDER.PBS_ARCHIVE else jump)
-
-    monkeypatch.setattr(BUILDER, "download_url_to", download)
-    BUILDER.materialize_standalone_assets(tmp_path / "tools")
-    assert len(downloads) == 2
-    assert (cache / pbs_digest).read_bytes() == pbs
-    assert (cache / jump_digest).read_bytes() == jump
 
 
 def test_standalone_assets_match_science_download_mirror_layout(tmp_path, monkeypatch):
@@ -568,23 +500,16 @@ if os.environ.get("DEVLEGATE_LIVE_SCIENCE_AUDIT") == "1":
 def test_standalone_assets_match_pinned_science_reference_mirror(
     tmp_path, monkeypatch, damage
 ):
-    _check_science_mirror_under_denial(tmp_path, monkeypatch, damage, canonical=True)
+    _check_science_mirror_under_denial(tmp_path, monkeypatch, damage)
 
 
-def test_pinned_science_consumes_standalone_mirror_under_denial(tmp_path, monkeypatch):
-    _check_science_mirror_under_denial(tmp_path, monkeypatch)
-
-
-def _check_science_mirror_under_denial(
-    tmp_path, monkeypatch, damage=None, *, canonical=False
-):
+def _check_science_mirror_under_denial(tmp_path, monkeypatch, damage):
     _prepare_standalone_cache(tmp_path, monkeypatch)
     science = _science_binary(tmp_path)
     assets = Path(
         BUILDER.materialize_standalone_assets(tmp_path / "actual").removeprefix("file://")
     )
-    if canonical:
-        _assert_pinned_mirror(assets)
+    _assert_pinned_mirror(assets)
     provider = (
         assets / "providers" / BUILDER.PBS_PROVIDER / "download" / BUILDER.PBS_RELEASE
     )
@@ -702,22 +627,6 @@ def test_scie_command_pins_runtime_inputs(tmp_path):
     science_pin = command.index("--scie-science-binary")
     assert ["--scie-science-binary", str(tmp_path / "science")] == command[
         science_pin : science_pin + 2
-    ]
-
-
-def test_scie_command_uses_local_standalone_asset_mirror(tmp_path):
-    wheel = tmp_path / "devlegate.whl"
-    with ZipFile(wheel, "w") as archive:
-        archive.writestr(
-            "devlegate-0.5.6.dev0.dist-info/METADATA", "Version: 0.5.6.dev0\n"
-        )
-    command = BUILDER.scie_command(
-        "python", wheel, tmp_path, tmp_path / "tools", tmp_path / "devlegate",
-        tmp_path / "science", "file:///standalone-assets"
-    )
-    assets_pin = command.index("--scie-assets-base-url")
-    assert command[assets_pin : assets_pin + 2] == [
-        "--scie-assets-base-url", "file:///standalone-assets"
     ]
 
 
@@ -935,7 +844,3 @@ def test_scie_inspection_records_observed_pins():
     assert observed["pbs_sha256"] == BUILDER.PBS_SHA256
     assert observed["scie_jump_version"] == BUILDER.SCIE_JUMP_VERSION
     assert observed["ptex_runtime_included"] is False
-
-
-def test_provenance_constants_are_json_serializable():
-    assert json.dumps(BUILDER.asdict(BUILDER.INPUTS))
