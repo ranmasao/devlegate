@@ -1,0 +1,32 @@
+{
+  "code_base_head": "96effcdc37981afa3cb36461565fdba619e5e073",
+  "conclusion": "completed",
+  "control_head": "d4980322e096ef8ab62739db6870e28a4599ad6b",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-287/892da473c98241ed01637d664e488e93d937e8f76905d2281c904b749ba73884",
+  "execution_id": "2d883838ae2e4874a6db9fec8f714c88",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-287/892da473c98241ed01637d664e488e93d937e8f76905d2281c904b749ba73884",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-287/2d883838ae2e4874a6db9fec8f714c88",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-287/2d883838ae2e4874a6db9fec8f714c88.md",
+  "report_sha256": "8e043eb5b405d03aa43679d85b0e88917f6a1c9fe91b01e32425b61143e6b30e",
+  "resource_generation": "892da473c98241ed01637d664e488e93d937e8f76905d2281c904b749ba73884",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-287",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implemented commands: `devlegate inspect telemetry execution ID`, `devlegate inspect telemetry ticket ID`, and `devlegate inspect telemetry service`, with bounded attempt `--limit`/`--offset` pages. TelemetryStore.inspect uses one read-only SQLite snapshot, zero busy timeout, SQL all-row aggregates and the existing observation deadline/cancellation budget. Details are capped at 50 attempts per page, 10 steps/tools per attempt and 20 model/provider, execution and tool/status groups, with explicit partial indicators. Standalone publication also enforces the existing IPC byte limit. Local admission/cycle/predecessor, active binding and publication-record evidence is separately attributed; canonical reports are not loaded or synthesized. Active attribution requires an active phase and exact admission, excluding idle retained cursors.\n\nRepresentation findings: the existing NanoYAML subset rejects floats. The shared machine projection therefore names integer-millisecond time fields explicitly and represents reported cost as cost_decimal strings. Documented sub-millisecond truncation, nullable category sums with observed-field counts, potentially overlapping tool times, unknown serving identity, optional/lossy collection and non-atomic local context. Missing/unavailable telemetry does not manufacture zero measurements. Actual observed model/provider fields are grouped independently from configured routes; current collection may leave serving identity NULL.\n\nTest assessment: retained existing collection, canonical inspection, request lookup, output, parser and IPC regressions. Before edits, collection across test_worker_telemetry.py, test_inspection.py, test_request_inspection.py, test_output.py and test_cli_parser.py was 236 cases. Added 23 cases in test_telemetry_inspection.py; no tests removed, replaced or semantically merged. New distinct proof covers exact execution/ticket/service filtering and all-row totals, nullable versus zero coverage, independently bounded collections and oversized publication refusal, native successor/reopening identities and stale idle binding, missing/busy/malformed telemetry storage, malformed runtime context independence, strict CLI/IPC selectors, and real CLI JSON/YAML agreement. The IPC witness gates an actual engine worker boundary before report publication, holds the mutation-owner lock, inspects exact active local evidence and verifies unchanged durable filesystem/runtime observations. Human CLI tables are checked at 48 and 120 columns; CLI subprocesses also verify standalone observation after socket shutdown. This is owner-thread/real-socket and independent CLI proof, not an independent service-process or external-provider claim.\n\nFinal validation: `./dev test -q tests/test_telemetry_inspection.py tests/test_worker_telemetry.py tests/test_request_inspection.py tests/test_output.py tests/test_cli_parser.py tests/test_inspection.py tests/test_ipc_dispatch.py tests/test_ipc_protocol.py` \u2014 301 passed in 594.75 seconds. `./dev lint` \u2014 All checks passed across src, tests and tools. Change Explorer `check(BASE, WORKTREE)` \u2014 clean, complete=true, has_more=false, no diagnostics. Updated docs/inspect.md, the collection documentation and test proof/placement maps. Independent hosted CI was not initiated or claimed; that gate belongs to Devlegate's post-session validation/integration lifecycle.",
+    "summary": "Added the separate positional telemetry inspection domain for execution, ticket and local service scopes, with read-only all-row aggregation, bounded attributed details and explicit coverage. Added matching JSON/YAML schemas, responsive human tables, standalone local observation and usage documentation."
+  },
+  "workspace_head": "0a1b5e9ab9f7435ad140b32e27e576445822d53b"
+}
