@@ -1,0 +1,32 @@
+{
+  "code_base_head": "d4d42187850b195583e6dd64107d6657128c826b",
+  "conclusion": "completed",
+  "control_head": "92f9b6fdd0b344e4640d6362d2834e999bbbab65",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-245/a644a24ca7b0d009094fe2bf43fab7b15bf16903d1c9609e653eb55389d61d4b",
+  "execution_id": "52284cc53f5e46d985459ec549516045",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-245/a644a24ca7b0d009094fe2bf43fab7b15bf16903d1c9609e653eb55389d61d4b",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-245/52284cc53f5e46d985459ec549516045",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-245/52284cc53f5e46d985459ec549516045.md",
+  "report_sha256": "f7d508a7de62b47cda1fe1bf951046c3eded64bb53f54115c2bcb9b20da050b7",
+  "resource_generation": "a644a24ca7b0d009094fe2bf43fab7b15bf16903d1c9609e653eb55389d61d4b",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-245",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Corrected both current review findings. tools/native_capability.py EXPECTED is 63; tests/test_native_capability.py now expects 34 no-start rows, with all other family counts unchanged. Documentation records 63 total and shard sizes 16/16/16/15. Relative to BASE, the retained allowance-known-manual parameter adds exactly one native witness (62 -> 63); this rework adds/removes no test cases and weakens no selection or outcome gate. Existing automatic-known and manual-unknown witnesses, CLI/PTY/served-IPC manual-known witness, repeat-refusal assertions, and ordinary-wait no-query assertion are retained.\n\n_publish_workflow_blocker now queries no_start_eligibility only when phase is agent_pending and execution_id is present. Fresh discovery still requires an attributed held session whose reason matches the blocker, then uses existing guarded _retry_candidates and exact _retry_binding. Changed unrelated/unsafe blocker reasons continue to invalidate candidates. Idle/post-worker publication recovery does not query retry authority. Accepted exact manual grants still receive their normal scheduler pass before waiting.\n\nBehavior documented by the retained real witness: ordinary interactive retry previously returned 'devlegate: service error: service retry candidates are not ready' because blocker publication discarded validated discovery. Explicit retry could bind the execution but its wake was cleared by the following wait. The witness now crosses real terminal CLI subprocess discovery, IPC decoding/admission, owner wakeup, native continuation, and renewed terminal exhaustion: one continuation per request in the same execution/session with retained WIP, then a fresh hold rather than a rapid loop. Review feedback reports the operator supplied matching stderr; installed operator artifact identities remain unverified. No provider calls or schema changes.\n\nValidation executed:\n- ./dev test -q tests/test_daemon_recovery.py::test_recovery_blocker_logs_changes_and_resets_after_validation tests/test_native_capability.py::test_current_cohort_is_disjoint_and_no_delegation_cannot_pass \u2014 recovery passed; accounting initially timed out in its existing 30-second child-process bound. Standalone rerun of the accounting node passed (1 passed in 32.75s overall).\n- PYTHONPATH=src python3 tools/native_capability.py --output /tmp/opencode/task245-review-native \u2014 exit 0; actual delegated strict lane reported native_proof=true, selected_count=63, passed=63, skipped=0, failed=0. Includes the real manual-known terminal/IPC continuation with repeat refusal, automatic-known, manual-unknown, retirement/RESET and exact-session native witnesses. Evidence output directory was produced by the tool; an attempted subsequent read of result.json was denied by tool permissions, so the results claimed here are the command's returned summary.\n- ./dev test -q tests/test_daemon_recovery.py tests/test_ipc_owner.py tests/test_ipc_client.py tests/test_cli_ipc.py -k 'not real_service' \u2014 107 passed, 6 deselected in 193.75s. The deselected production-service cases are not claimed as executed.\n- ./dev test -q tests/test_native_capability.py tests/test_no_start_retry.py::test_unsupported_launch_state_without_native_authority_is_not_repaired tests/test_no_start_retry.py::test_return_decision_requires_terminal_attribution_and_no_report_invocation \u2014 final standalone execution: 22 passed in 35.02s. An earlier execution concurrent with lint again hit the accounting child's existing timeout (21 passed, 1 failed); no timeout or oracle was modified. Final serial rerun passed.\n- ./dev lint \u2014 passed across src, tests, tools, including final rerun after final edits.\n- Change Explorer check(BASE, WORKTREE) \u2014 complete clean, no findings or continuation pages, after final edits.\n\nHosted exact-checkpoint CI acceptance remains reviewer-owned; no hosted result is claimed.",
+    "summary": "Scoped blocker retry discovery to bound agent_pending executions while preserving guarded candidate discovery and immediate same-session dispatch for accepted manual retries. Updated strict native cohort accounting and documentation to include the known-deadline manual retry witness."
+  },
+  "workspace_head": "96effcdc37981afa3cb36461565fdba619e5e073"
+}
