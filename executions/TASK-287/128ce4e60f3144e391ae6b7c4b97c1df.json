@@ -1,0 +1,32 @@
+{
+  "code_base_head": "96effcdc37981afa3cb36461565fdba619e5e073",
+  "conclusion": "completed",
+  "control_head": "7536560c28409c6b5535d466caed3d3e77875f90",
+  "egress_error": null,
+  "egress_ok": true,
+  "execution_branch": "devlegate/work/TASK-287/892da473c98241ed01637d664e488e93d937e8f76905d2281c904b749ba73884",
+  "execution_id": "128ce4e60f3144e391ae6b7c4b97c1df",
+  "execution_path": "/home/ranma/.local/state/devlegate/worktrees/152fb81d6b3e50a37e3c9bc909e8c5ea46be263a6e716799c728420c5b697d91/work/TASK-287/892da473c98241ed01637d664e488e93d937e8f76905d2281c904b749ba73884",
+  "process_returncode": 0,
+  "process_started": true,
+  "publication_ref": "refs/heads/devlegate/candidate/TASK-287/128ce4e60f3144e391ae6b7c4b97c1df",
+  "publication_remote": "https://github.com/ranmasao/devlegate",
+  "questions": [],
+  "reason": "valid worker claim",
+  "remaining": [],
+  "report_artifact": "executions/TASK-287/128ce4e60f3144e391ae6b7c4b97c1df.md",
+  "report_sha256": "8305cc256b72d2f95409c1f7fcc897b82460c6e79139c482644c12a7ebbff6ac",
+  "resource_generation": "892da473c98241ed01637d664e488e93d937e8f76905d2281c904b749ba73884",
+  "schema": "devlegate.execution-report.v1",
+  "ticket_id": "TASK-287",
+  "transport_error": null,
+  "transport_ok": true,
+  "worker_claim": {
+    "outcome": "completed",
+    "questions": [],
+    "remaining": [],
+    "report": "Implemented the three current review corrections. SQLiteRuntimeStore.observe_telemetry_context owns one read-only connection, one schema validation inside one transaction, active-binding selection and batched exact admission/publication presence. Busy timeout is zero; deadline/cancellation checks and a SQLite progress handler bound this separate sample. Telemetry remains available when runtime context is unavailable. Child facts are preaggregated by launch and grouped with SQL rather than rescanned per attempt/model/execution. No cache, schema, initialization or owner work was added.\n\nTelemetry inspection validates scoped stored scalar types before aggregate coercion, checks finite numbers and projected UTF-8/JSON-compatible scalars, and returns bounded explicit unavailable reasons. Coverage includes valid-SQLite BLOB session, incompatible token text, infinite timestamp and invalid UTF-8. Actual hosted IPC plus CLI JSON/YAML/default human output and stopped standalone reads exercise the BLOB refusal. Existing exact request inspection remains independently covered.\n\nHuman views now use one row per model/provider, execution and attempt; narrow layouts merge observation columns while retaining identity. Empty child tables are suppressed; execution scope retains session/configured-route, UTC timestamps, category coverage and bounded step/tool details. Machine IDs and units remain exact. A disposable 20-attempt/20-execution T-1 history, one actual model/provider, elapsed=2 seconds each, no steps/tools, inspected through the production store/projection/renderer produced: service width 120: 206 lines, 27,409 UTF-8 bytes, maximum line width 113, four tables; service width 48: 410 lines, 25,474 bytes, maximum width 47, four tables. Ticket output was respectively 27,411 and 25,476 bytes with the same line/table counts. This was an additional one-off measurement, not a snapshot acceptance gate. The maintained history regression asserts structural compactness, preserved displayed identities/categories, absence of empty/per-identity detail grids and terminal width at 48/120 columns.\n\nTest assessment: retained all existing telemetry/store/CLI/IPC witnesses; extended the bounded-detail witness for the single connection/validation transaction boundary, actual locked runtime DB with surviving telemetry, cancellation before and during the snapshot, and realistic compact service/ticket history. Extended malformed-storage and held-owner CLI witnesses. No tests removed or semantically merged; telemetry inspection collection increased from the retained candidate's 23 cases to 27 solely through four distinct malformed-storage parameter cases. Collection of the broader nine-file selection was 362 cases.\n\nFinal successful validation commands:\n- ./dev test -q tests/test_telemetry_inspection.py tests/test_worker_telemetry.py tests/test_runtime_store.py tests/test_request_inspection.py tests/test_output.py \u2014 145 passed in 99.61s.\n- ./dev test -vv tests/test_ipc_dispatch.py tests/test_ipc_protocol.py tests/test_hosted_status_output.py \u2014 103 passed in 99.61s.\n- ./dev test -vv -s -o faulthandler_timeout=15 tests/test_inspection.py::test_current_ticket_ipc_without_git_or_owner_refresh \u2014 1 passed in 32.93s.\n- ./dev test -q tests/test_inspection.py -k 'large_workflow_owner or independent_ticket or expired_read or ticket_does_not_read_mutable or independent_execution or live_worker_inspection or direct_dependency_resolution or ticket_render or workspace_missing_working' \u2014 33 passed, 81 deselected in 208.45s.\n- ./dev lint \u2014 All checks passed across src, tests and tools.\n- Change Explorer check(BASE, WORKTREE) \u2014 clean, complete=true, has_more=false, no diagnostics.\n\nValidation limitations/history: the combined nine-file command (the five-file successful selection above plus tests/test_inspection.py, tests/test_ipc_dispatch.py, tests/test_ipc_protocol.py and tests/test_hosted_status_output.py) exceeded shell limits at both 120s and 600s; these partial runs are not claimed as completed passes. A separate ./dev test -vv -o faulthandler_timeout=90 tests/test_inspection.py exceeded 300s after reporting its first 80 cases passed. The next node passed independently and the final 33 cases passed with the explicit selection above. No failing assertion remained in the final completed selections. Earlier edit-loop failures were an expired-budget exception expectation and an unsupported test-only --table flag; both were corrected and the affected selections passed. Hosted exact-checkpoint CI acceptance is reviewer-owned and was not claimed or initiated by this worker.",
+    "summary": "Replaced per-execution runtime reads with one bounded read-only context snapshot and set-based telemetry aggregates. Added fail-closed validation of malformed retained scalars and compact responsive telemetry history tables with execution-specific detail. Updated inspection documentation and extended existing regression witnesses."
+  },
+  "workspace_head": "b87a1aa4d5b2ae2ae9dbb836da08ab3a3b506b60"
+}
