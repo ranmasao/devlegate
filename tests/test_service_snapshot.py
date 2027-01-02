@@ -506,7 +506,7 @@ def test_service_snapshot_read_does_not_acquire_project_lock(tmp_path, monkeypat
     assert snapshot.lifecycle == "initialized"
 
 
-def test_cleanup_inventory_save_failure_leaves_memory_ahead_of_sqlite(
+def test_cleanup_inventory_save_failure_preserves_owner_observation(
     tmp_path, monkeypatch
 ):
     engine, _state = make_engine(tmp_path, monkeypatch)
@@ -524,8 +524,53 @@ def test_cleanup_inventory_save_failure_leaves_memory_ahead_of_sqlite(
     with pytest.raises(DevlegateError, match="forced failure"):
         engine._publish_workspace_cleanup_inventory()
 
-    assert engine._state["workspace_cleanup"]["status"] == "clean"
+    assert engine._state == before[0]
     assert engine._runtime_store.observe() == before
+
+
+@pytest.mark.parametrize("changed_payload", [False, True])
+def test_ordinary_save_refuses_revision_changed_after_owner_observation(
+    tmp_path, monkeypatch, changed_payload,
+):
+    # Native admission CAS misses ordinary writes; equal payloads additionally
+    # prove that comparing state values cannot substitute for revision admission.
+    engine, _ = make_engine(tmp_path, monkeypatch)
+    engine._save_state("idle", local_head="observed")
+    store = engine._runtime_store
+    original = store.replace
+    newer = []
+
+    def interleave(state, **kwargs):
+        with sqlite3.connect(store.path) as connection:
+            payload = json.loads(connection.execute(
+                "SELECT payload FROM runtime_state WHERE id = 1",
+            ).fetchone()[0])
+            if changed_payload:
+                payload["local_head"] = "newer"
+            connection.execute(
+                "UPDATE runtime_state SET payload = ?, revision = revision + 1",
+                (json.dumps(payload),),
+            )
+        # A diagnostic observation after the interleaving must not promote the
+        # owner's old desired state to the newly observed revision.
+        newer.append(store.observe())
+        engine.published_status_payload()
+        original(state, **kwargs)
+
+    monkeypatch.setattr(store, "replace", interleave)
+    with store.owner_session():
+        with pytest.raises(
+            DevlegateError, match="generation changed before intent commit",
+        ):
+            engine._save_state("idle", local_head="stale desired write")
+        assert store.observe() == newer[0]
+        assert engine._state["local_head"] == "observed"
+        with pytest.raises(DevlegateError, match="restart required"):
+            engine._save_state("idle")
+    restarted = ServiceEngine(engine.env_file)
+    assert restarted._state == newer[0][0]
+    restarted._save_state("idle", local_head="reopened")
+    assert restarted._runtime_store.load()["local_head"] == "reopened"
 
 
 def test_forced_stop_waits_for_inflight_owner_save(tmp_path, monkeypatch):
@@ -909,14 +954,11 @@ def test_accepted_integration_takes_plan_and_status_precedence(tmp_path, monkeyp
 
 def test_status_integration_uses_durable_state_after_failed_save(tmp_path, monkeypatch):
     engine = pending_delivery_engine(tmp_path, monkeypatch)
-    # An owner operation may mutate nested state before a save is attempted.
+    # Even an invalid nested mutation cannot replace native delivery authority.
     engine._state["delivery"]["ticket_id"] = "T-2"
-
-    def fail(*_args, **_kwargs):
-        raise RuntimeStoreError("injected failure")
-
-    monkeypatch.setattr(engine._runtime_store, "replace", fail)
-    with pytest.raises(DevlegateError, match="injected failure"):
+    with pytest.raises(
+        DevlegateError, match="runtime state changed before owner write",
+    ):
         engine._save_state("idle")
     assert engine.published_status_payload()["integration"] == {
         "ticket_id": "T-1", "state": "in-progress",

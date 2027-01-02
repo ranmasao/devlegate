@@ -97,7 +97,8 @@ def test_owner_session_separates_threads_and_read_only_handles(tmp_path):
             errors.append(error)
 
     with store.owner_session():
-        assert store.observe()[1] == "sqlite:1"
+        state, revision = store.observe()
+        assert store.owner_revision(state) == revision == "sqlite:1"
         owner = store._acquire(read_only=True)
         try:
             with pytest.raises(sqlite3.OperationalError, match="readonly"):
@@ -119,6 +120,7 @@ def test_owner_session_separates_threads_and_read_only_handles(tmp_path):
             assert reader.execute(
                 "SELECT revision FROM runtime_state",
             ).fetchone() == (1,)
+            assert store.owner_revision(state) == "sqlite:1"
             with pytest.raises(RuntimeStoreError, match="generation changed"):
                 store.replace({"phase": "idle"}, expected_revision="sqlite:1")
             assert store.observe() == ({"phase": "idle", "other": True}, "sqlite:2")
@@ -173,7 +175,8 @@ def test_owner_session_suspension_preserves_database_identity(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.replace({"phase": "idle"})
     with store.owner_session():
-        assert store.observe()[1] == "sqlite:1"
+        state, revision = store.observe()
+        assert store.owner_revision(state) == revision == "sqlite:1"
         connection = store._acquire(read_only=True)
         store._release(connection)
         with store.suspend_owner_session():
@@ -181,6 +184,9 @@ def test_owner_session_suspension_preserves_database_identity(tmp_path):
                 connection.execute("SELECT 1")
             with store.owner_session():
                 store.replace({"phase": "idle"}, expected_revision="sqlite:1")
+        # Reopening must reconcile, even if a callback committed equal values.
+        assert store.owner_revision(state) == "sqlite:2"
+        with store.suspend_owner_session():
             store.path.rename(tmp_path / "retained.sqlite3")
             replacement = SQLiteRuntimeStore(tmp_path, "checkout")
             replacement.replace({"phase": "idle"})

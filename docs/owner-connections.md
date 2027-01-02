@@ -53,7 +53,70 @@ their independent connections. External read-only handles still use `mode=ro`,
 never initialize missing stores, and retain their existing snapshot boundaries;
 they do not join an owner's write transaction.
 
-## Diagnostic measurements
+## Exact owner revision writes
+
+Ordinary saves and native admission, return, delivery, review, candidate and
+formation writes supply the exact owner-observed revision to the SQLite write
+transaction. The bounded session retains that revision with a reference to the
+engine's existing state object, not another decoded row or an immutable-fact
+cache. A successful coordinator commit advances the binding; status and other
+read-only samples never advance it. The transaction still checks revision,
+closed cycle and each native operation's current custody/identity conditions.
+The duplicate pre-save `open_cycle` and native coordinator observations are gone.
+
+Session entry or physical reopen reconciles the owner against a current snapshot.
+The comparison accepts only its exact committed coordinator (with native worker
+identity/stall fields excluded by the existing persistence representation) or
+the exact native projection loaded on admission. Native worker facts can project
+a different stage without rewriting the coordinator; arbitrary payload changes
+cannot pass this comparison. Cleanup updates are supplied as save fields instead
+of modifying owner state before commit.
+
+Authorized cross-thread force writes still serialize through the existing state
+gate and use their own session. They replace the engine state object, requiring
+the interrupted owner pass to reconcile that exact new observation before its
+next write. No stale-revision refresh/retry is performed. Closing, suspending or
+reopening a handle discards its revision binding, as does a failed write. An
+uncertain write retains the engine's restart requirement. An exact closed-cycle
+reactivation refusal is rolled back and reported without making later ordinary
+recovery uncertain.
+
+### Revision-write diagnostic comparison
+
+The existing profiler commands below reproduce the current call-phase SQL
+observations. The baseline uses the four admitted owner save/native retention
+methods in memory against unchanged SQLite SQL paths; it matches the prior
+connection-retention samples below. It is not a schema-23 prototype comparison.
+
+| Witness | SELECTs before → after | COMMITs | Opens | Schema validations |
+| --- | ---: | ---: | ---: | ---: |
+| Completed worker/checkpoint/review | 604 → 541 | 29 → 29 | 6 → 6 | 6 → 6 |
+| Worker plus exact acceptance | 939 → 836 | 53 → 53 | 8 → 8 | 8 → 8 |
+
+An independent direct-`execute` counter around `run_iteration` measured the fresh
+execution at 596 → 533 SELECTs, 18 → 18 coordinator writes and 51 → 51 total DML
+statements. Its separate acceptance iteration measured 335 → 295 SELECTs,
+14 → 14 coordinator writes and 35 → 35 total DML statements. Schema validation
+counts within those iterations remained four and two, respectively. SQL outside
+the iteration accounts for the different call-phase totals. These are operation
+counts, not elapsed-time or physical-sync guarantees. The disposable direct
+counter and omitted-guard probes are not retained tools or test-count oracles.
+
+```sh
+./dev test -q -s -p tools.sqlite_profile tests/test_control_recovery.py::test_completed_worker_is_checkpointed_published_and_submitted_to_review
+./dev test -q -s -p tools.sqlite_profile tests/test_control_cross_layer.py::test_accepted_ticket_is_fast_forward_integrated_and_completed
+```
+
+The ordinary-save regression interleaves a real SQLite revision change between
+owner observation and commit, both with changed payload and equal payload. It
+requires refusal, preserved newer data, read-only observation isolation and
+reopen before another save. The existing closed-cycle recovery witness now
+asserts the transaction's diagnostic. Omitting either transactional revision
+guard or closed-cycle guard in an in-memory negative control makes the
+corresponding witnesses fail with a missing expected refusal. Existing force,
+RESET, IPC, worker-return and reopen witnesses retain their separate boundaries.
+
+## Historical connection-retention diagnostic measurements
 
 These are in-process `sqlite3.connect` calls, actual full runtime schema
 validations, traced SELECT statements and transaction COMMIT statements. They

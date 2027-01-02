@@ -654,6 +654,10 @@ class RuntimeStoreError(Exception):
     """The local runtime state could not be accessed."""
 
 
+class ClosedCycleError(RuntimeStoreError):
+    """The exact current cycle refused reactivation before commit."""
+
+
 @dataclass(frozen=True)
 class ExecutionAdmission:
     """Original implementation admission; resource custody is independent."""
@@ -938,6 +942,8 @@ class _OwnerConnection:
     read_only: bool = False
     failed: bool = False
     handle_read_only: bool = False
+    owner_state: object = None
+    owner_revision: str | None = None
 
 
 class SQLiteRuntimeStore:
@@ -978,6 +984,9 @@ class SQLiteRuntimeStore:
     def release_owner_connection(self) -> None:
         """End a bounded pass before worker supervision or an owner wait."""
         session = getattr(self._owner_local, "session", None)
+        if session is not None:
+            session.owner_state = None
+            session.owner_revision = None
         if session is not None and (connection := session.connection) is not None:
             session.connection = None
             try:
@@ -986,6 +995,25 @@ class SQLiteRuntimeStore:
                     raise RuntimeStoreError("owner session leaked a transaction")
             finally:
                 connection.close()
+
+    def owner_revision(self, state: dict[str, object]) -> str:
+        """Bind a write to this pass's exact authoritative owner observation.
+
+        Keep only a reference to the owner's existing state, never a second row
+        projection. A serialized cross-thread save replaces that object; reconcile
+        it exactly on this thread before acquiring another revision. Ordinary
+        diagnostic reads deliberately cannot advance this binding.
+        """
+        session = getattr(self._owner_local, "session", None)
+        if (session is not None and session.owner_state is state
+                and session.owner_revision is not None):
+            return session.owner_revision
+        observation = self._read(owner_state=state)
+        revision = observation.revision
+        if session is not None:
+            session.owner_state = state
+            session.owner_revision = revision
+        return revision
 
     @contextmanager
     def suspend_owner_session(self):
@@ -1305,12 +1333,15 @@ class SQLiteRuntimeStore:
 
     def _read(
         self, *, ticket_id: str | None = None, after: tuple[str, ...] = (),
+        owner_state: dict[str, object] | None = None,
     ) -> OperationalObservation:
         if not self._path.exists():
             session = getattr(self._owner_local, "session", None)
             if session is not None and session.identity is not None:
                 session.failed = True
                 raise RuntimeStoreError("owner runtime database disappeared")
+            if owner_state is not None and owner_state != {"phase": "idle"}:
+                raise RuntimeStoreError("runtime state changed before owner write")
             return OperationalObservation({"phase": "idle"}, "missing", None, None)
         connection = None
         try:
@@ -1321,6 +1352,8 @@ class SQLiteRuntimeStore:
                 "SELECT payload, revision FROM runtime_state WHERE id = 1"
             ).fetchone()
             if row is None:
+                if owner_state is not None and owner_state != {"phase": "idle"}:
+                    raise RuntimeStoreError("runtime state changed before owner write")
                 return OperationalObservation({"phase": "idle"}, "missing", None, None)
             payload, revision = row
             if (
@@ -1344,6 +1377,14 @@ class SQLiteRuntimeStore:
             pending = self.pending_delivery(connection)
             if pending is not None:
                 state["delivery"] = pending
+            # Native worker facts project stage/identity without rewriting the
+            # coordinator. The owner may hold either its exact last committed
+            # coordinator or the exact current projection loaded on admission.
+            owner_matches = (
+                owner_state is not None
+                and self._coordinator_state(owner_state) | {"worker_identity": None}
+                == state | {"worker_identity": None}
+            )
             execution_id = state.get("execution_id")
             if state.get("worker_identity") is not None:
                 raise RuntimeStoreError(
@@ -1401,6 +1442,8 @@ class SQLiteRuntimeStore:
                         "SELECT closed FROM cycle WHERE cycle_id = ?",
                         (admission.cycle_id,),
                     ).fetchone()[0])
+            if owner_state is not None and not owner_matches and state != owner_state:
+                raise RuntimeStoreError("runtime state changed before owner write")
             return OperationalObservation(
                 state, f"sqlite:{revision}", admission, closed,
                 () if ticket_id is None else self._ticket_log_admissions(
@@ -2686,6 +2729,13 @@ class SQLiteRuntimeStore:
         finally:
             self._release(connection)
 
+    @staticmethod
+    def _coordinator_state(state):
+        return {key: value for key, value in state.items()
+                if (key != "worker_identity" or value is None) and (
+                    key != "execution_interruption_kind" or value != "worker_stalled"
+                )}
+
     def _replace(
         self, state: dict[str, object], *, expected_revision: str | None = None,
         admission: AdmissionRequest | None = None, close: tuple[str, ...] = (),
@@ -2706,13 +2756,9 @@ class SQLiteRuntimeStore:
     ) -> dict[str, object] | None:
         if "accepted_integration" in state:
             raise RuntimeStoreError("obsolete accepted integration aggregate")
-        payload = json.dumps({key: value for key, value in state.items()
-                              if key != "delivery" and (
-                                  key != "worker_identity" or value is None
-                              ) and (
-                                  key != "execution_interruption_kind"
-                                  or value != "worker_stalled"
-                              )}, sort_keys=True)
+        payload = json.dumps({key: value for key, value
+                              in self._coordinator_state(state).items()
+                              if key != "delivery"}, sort_keys=True)
         connection = None
         exceptional = True
         try:
@@ -2910,7 +2956,7 @@ class SQLiteRuntimeStore:
                     "WHERE e.execution_id = ?", (state.get("execution_id"),),
                 ).fetchone() == (1,)
             ):
-                raise RuntimeStoreError("active execution cannot use a closed cycle")
+                raise ClosedCycleError("active execution cannot use a closed cycle")
             if row is None:
                 connection.execute(
                     "INSERT INTO runtime_state (id, payload, revision) "
@@ -2931,8 +2977,16 @@ class SQLiteRuntimeStore:
                     projected["delivery"] = pending
             self._commit(connection)
             exceptional = False
+            session = getattr(self._owner_local, "session", None)
+            if session is not None:
+                session.owner_state = projected if projected is not None else state
+                session.owner_revision = f"sqlite:{revision}"
             return projected
         except Exception as error:
+            session = getattr(self._owner_local, "session", None)
+            if session is not None:
+                session.owner_state = None
+                session.owner_revision = None
             if connection is not None:
                 connection.rollback()
             if isinstance(error, RuntimeStoreError):

@@ -573,7 +573,9 @@ def test_done_ack_failure_recovers_exact_cycle_and_reopen_is_fresh(
     assert observation.state.get("delivery") is None
     assert observation.admission == admitted
     before = restarted._runtime_store.observe()
-    with pytest.raises(DevlegateError, match="closed implementation cycle"):
+    with pytest.raises(
+        DevlegateError, match="active execution cannot use a closed cycle",
+    ):
         restarted._save_state("agent_pending")
     assert restarted._runtime_store.observe() == before
     git(control, "mv", "kanban/done/T-1.md", "kanban/todo/T-1.md")

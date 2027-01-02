@@ -399,6 +399,8 @@ def test_force_retry_holds_unstamped_empty_linux_boundary_until_actual_retiremen
     admit_bound_worker(
         binding, workspace.head, launch_id, provider.launch_evidence(launch_id),
     )
+    # This fixture admitted directly through the native store, outside the engine.
+    engine._state = engine._load_state()
     boundary = provider.create(launch_id)
     process = boundary.spawn(
         [sys.executable, "-c", "import pathlib,sys; sys.stdin.read(); "

@@ -216,6 +216,7 @@ from devlegate.runtime_state_validation import (
 )
 from devlegate.runtime_store import (
     AdmissionRequest,
+    ClosedCycleError,
     DeliveryUpdate,
     ExecutionAdmission,
     ReportPublication,
@@ -2975,7 +2976,7 @@ class ServiceEngine:
                     completed_only=True,
                 )
                 command.admission_result = result
-                self._state["workspace_cleanup"] = {
+                cleanup = {
                     "status": "applied",
                     "limit": int(command.onto),
                     "decisions": result.get("decisions", []),
@@ -2993,7 +2994,7 @@ class ServiceEngine:
                     updated[command.request_id] = {**receipt, "result": result}
                 self._save_state(
                     str(self._state["phase"]), mutable_receipts=updated,
-                    workspace_cleanup=self._state["workspace_cleanup"],
+                    workspace_cleanup=cleanup,
                 )
                 return
             command.admission_result = self._operator_ack(
@@ -4121,23 +4122,19 @@ class ServiceEngine:
         if admitted is None and state.get("execution_id") is not None:
             admitted = self._execution_admission(str(state["execution_id"]))
         self._validate_admission_binding(state, admitted, resource)
-        if (phase in {"agent_pending", "agent_running"}
-                and admission is None and admitted is not None):
-            cycle = self._runtime_store.open_cycle(admitted.ticket_id)
-            if cycle is None or cycle.cycle_id != admitted.cycle_id:
-                raise DevlegateError("cannot reactivate a closed implementation cycle")
         try:
+            revision = self._runtime_store.owner_revision(self._state)
+            if (expected_store_revision is not None
+                    and revision != expected_store_revision):
+                raise RuntimeStoreError(
+                    "runtime state generation changed before operational commit"
+                )
             if worker_return is not None or worker_admission is not None:
                 if (admission is not None or reserve_resource is not None
                         or close_cycles or release_resources or cancel_resources
                         or publications or dispositions or delivery_update is not None):
                     raise RuntimeStoreError(
                         "worker boundary is a separate owner transaction",
-                    )
-                persisted, revision = self._runtime_store.observe()
-                if persisted != self._state:
-                    raise RuntimeStoreError(
-                        "runtime state changed before worker boundary",
                     )
                 if worker_admission is not None:
                     if worker_return is not None:
@@ -4155,16 +4152,6 @@ class ServiceEngine:
             elif (admission is not None or reserve_resource is not None
                     or close_cycles or release_resources or cancel_resources
                     or publications or dispositions or delivery_update is not None):
-                persisted, revision = self._runtime_store.observe()
-                if persisted != self._state:
-                    raise RuntimeStoreError(
-                        "runtime state changed before operational transaction"
-                    )
-                if (expected_store_revision is not None
-                        and revision != expected_store_revision):
-                    raise RuntimeStoreError(
-                        "runtime state generation changed before operational commit"
-                    )
                 if delivery_update is not None:
                     if (admission is not None or reserve_resource is not None
                             or close_cycles or release_resources or cancel_resources
@@ -4206,18 +4193,12 @@ class ServiceEngine:
                         cancel_resources=cancel_resources,
                         cycle_discard=cycle_discard,
                     )
-            elif expected_store_revision is None:
-                self._runtime_store.replace(
-                    state, publications=publications, dispositions=dispositions,
-                )
             else:
-                if publications or dispositions:
-                    raise RuntimeStoreError(
-                        "relation settlement requires the exact observed revision"
-                    )
                 self._runtime_store.replace(
-                    state, expected_revision=expected_store_revision,
+                    state, expected_revision=revision,
                 )
+        except ClosedCycleError as error:
+            raise DevlegateError(str(error)) from error
         except RuntimeStoreError as error:
             self._state_write_uncertain = True
             raise DevlegateError(str(error)) from error
@@ -6317,7 +6298,7 @@ class ServiceEngine:
             _log(f"workspace cleanup historical pass interrupted: {reason}")
             self._publish_workspace_cleanup_inventory()
             if not isinstance(self._state.get("workspace_cleanup"), dict):
-                self._state["workspace_cleanup"] = {
+                cleanup = {
                     "status": "blocked",
                     "scan_complete": False,
                     "decisions": [
@@ -6330,7 +6311,7 @@ class ServiceEngine:
                 }
                 self._save_state(
                     str(self._state["phase"]),
-                    workspace_cleanup=self._state["workspace_cleanup"],
+                    workspace_cleanup=cleanup,
                     workspace_cleanup_cursor=self._state.get(
                         "workspace_cleanup_cursor"
                     ),
@@ -6339,11 +6320,12 @@ class ServiceEngine:
             return
         decisions = result.get("decisions", [])
         processed = [item["identity"] for item in decisions if "identity" in item]
+        cursor = self._state.get("workspace_cleanup_cursor")
         if processed:
             slot = processed[-1]["branch"].removeprefix(
                 "devlegate/work/",
             )
-            self._state["workspace_cleanup_cursor"] = slot
+            cursor = slot
         for decision in decisions:
             if isinstance(decision, dict) and decision.get("status") == "retired":
                 _log_cleanup_decision("historical", decision)
@@ -6356,10 +6338,10 @@ class ServiceEngine:
                 )
             ):
                 _log_cleanup_decision("historical", decision)
-        self._publish_workspace_cleanup_inventory(decisions)
+        self._publish_workspace_cleanup_inventory(decisions, cursor=cursor)
 
     def _publish_workspace_cleanup_inventory(
-        self, last_decisions: list[object] | None = None
+        self, last_decisions: list[object] | None = None, *, cursor: str | None = None,
     ) -> None:
         """Publish a complete owner-side view after a bounded mutation pass.
 
@@ -6440,10 +6422,12 @@ class ServiceEngine:
                 ],
             }
         if cleanup != previous:
-            self._state["workspace_cleanup"] = cleanup
             self._save_state(
                 str(self._state["phase"]),
-                workspace_cleanup_cursor=self._state.get("workspace_cleanup_cursor"),
+                workspace_cleanup_cursor=(
+                    cursor if cursor is not None
+                    else self._state.get("workspace_cleanup_cursor")
+                ),
                 workspace_cleanup=cleanup,
             )
         old_decisions = (
@@ -7734,11 +7718,7 @@ class ServiceEngine:
                     "runtime state write outcome uncertain; restart required"
                 )
             try:
-                persisted, revision = self._runtime_store.observe()
-                if persisted != self._state:
-                    raise RuntimeStoreError(
-                        "runtime state changed before review observation settlement"
-                    )
+                revision = self._runtime_store.owner_revision(self._state)
                 self._runtime_store.replace(
                     self._state, expected_revision=revision,
                     dispositions=() if disposition is None else (disposition,),
@@ -7757,11 +7737,7 @@ class ServiceEngine:
                     "runtime state write outcome uncertain; restart required"
                 )
             try:
-                persisted, revision = self._runtime_store.observe()
-                if persisted != self._state:
-                    raise RuntimeStoreError(
-                        "runtime state changed before candidate settlement"
-                    )
+                revision = self._runtime_store.owner_revision(self._state)
                 self._runtime_store.advance_candidate(
                     self._state, update, source=source, expected_revision=revision,
                 )
@@ -8855,8 +8831,7 @@ class ServiceEngine:
         # consumed by `devlegate clean`; the next owner pass may still have a
         # large backlog after this integration. Persist it now: the next owner
         # transaction must observe the same durable state it holds in memory.
-        self._state["workspace_cleanup_event"] = cleanup
-        self._save_state(str(self._state["phase"]))
+        self._save_state(str(self._state["phase"]), workspace_cleanup_event=cleanup)
 
     def _require_report_generation(
         self, report: ExecutionReport, manager: ExecutionWorkspaceManager
@@ -11483,11 +11458,7 @@ class ServiceEngine:
                 raise RuntimeStoreError(
                     "runtime state write outcome uncertain; restart required"
                 )
-            persisted, revision = self._runtime_store.observe()
-            if persisted != self._state:
-                raise RuntimeStoreError(
-                    "runtime state changed before aggregate formation"
-                )
+            revision = self._runtime_store.owner_revision(self._state)
             if (formation.purpose == "force" and formation.stage == "admitted"
                     and self._stop_before_admission()
                     and self._runtime_store.formation(formation.execution_id) is None):
