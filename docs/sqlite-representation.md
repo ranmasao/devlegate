@@ -89,8 +89,12 @@ coordinator progress, then commits once. Rollback includes inserted suffix rows.
 `_validate_schema` compares operational declarations exactly, including triggers;
 foreign keys are enabled on every production connection. Workflow observations
 have their own derived-data transaction and lifetime; they grant no mutation
-authority. Read-only connections use `mode=ro`, never initialize missing stores,
-and bracket multirelation projections in a read transaction.
+authority. External read-only connections use `mode=ro`, never initialize missing
+stores, and bracket multirelation projections in a read transaction. The ordinary
+serialized owner route retains one validated connection per bounded pass;
+owner-helper reads enforce `query_only` and their own snapshot lifetime. See
+[owner connections](owner-connections.md) for admission, worker suspension,
+independent-reader boundaries and measured costs.
 
 ## Field → consumer / lifetime / authority / disposition
 

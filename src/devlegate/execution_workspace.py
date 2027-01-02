@@ -9,6 +9,10 @@ import dataclasses
 import re
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from devlegate.runtime_store import SQLiteRuntimeStore
 
 from devlegate.git import (
     GitAncestryError,
@@ -73,7 +77,9 @@ class ExecutionWorkspaceManager:
     """Materialize one deterministic worktree without owning worker changes."""
 
     def __init__(
-        self, repo: Path, root: Path, ticket_id: str, *, runner: GitRunner | None = None
+        self, repo: Path, root: Path, ticket_id: str, *,
+        runner: GitRunner | None = None,
+        runtime_store: SQLiteRuntimeStore | None = None,
     ) -> None:
         if not is_canonical_ticket_name(f"{ticket_id}.md"):
             raise ExecutionWorkspaceError(
@@ -88,6 +94,7 @@ class ExecutionWorkspaceManager:
         # Standalone inspection remains available, while service callers inject
         # their owner- and shutdown-aware Git capability.
         self._runner = _default_git_runner if runner is None else runner
+        self.runtime_store = runtime_store
 
     def unbound_namespace_present(self, registrations) -> bool:
         """An empty ticket container is not a checkout; unknown slots are occupied."""

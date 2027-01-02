@@ -313,11 +313,19 @@ def test_known_report_survives_retirement_hold_scheduler_and_owner_reopen(
             # A contradictory live member is not permission to signal. A known
             # dead leader and saved report do not override the provider's actual
             # recursive membership observation or authorize cleanup of a live tool.
+            import select
+
             other = boundaries[0].spawn(
-                [sys.executable, "-c", "import time; time.sleep(60)"],
-                start_new_session=True,
+                [sys.executable, "-c",
+                 "import time; print('contained', flush=True); time.sleep(60)"],
+                start_new_session=True, stdout=subprocess.PIPE, text=True,
             )
             try:
+                # spawn returns before the trampoline joins the cgroup. Exec's
+                # ready byte follows that actual attachment, before owner recovery.
+                assert select.select([other.stdout], [], [], 5)[0]
+                assert other.stdout.readline() == "contained\n"
+                assert provider.observe(attempt.containment_id) == "matching-live"
                 with pytest.raises(
                     DevlegateError, match="known worker return held pending retirement",
                 ):
@@ -328,6 +336,7 @@ def test_known_report_survives_retirement_hold_scheduler_and_owner_reopen(
             finally:
                 other.terminate()
                 other.wait(timeout=3)
+                other.stdout.close()
         if provider_kind == "deterministic" and commit_cut is None:
             store_type = type(resumed._runtime_store)
             commit_settlement = store_type._commit

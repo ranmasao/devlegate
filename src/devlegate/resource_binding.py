@@ -219,6 +219,13 @@ class ResourceBinding:
     @staticmethod
     def store(manager: ExecutionWorkspaceManager) -> SQLiteRuntimeStore:
         """The existing project database beside worktrees/<state-key>."""
+        if manager.runtime_store is not None:
+            expected = manager.root.parent.parent / f"{manager.root.name}.sqlite3"
+            if manager.runtime_store.path.absolute() != expected.absolute():
+                raise ExecutionWorkspaceError(
+                    "resource runtime database identity differs",
+                )
+            return manager.runtime_store
         return SQLiteRuntimeStore(manager.root.parent.parent, manager.root.name)
 
     def authorization(self, *, reserved: bool = False) -> ResourceAuthorization:

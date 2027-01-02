@@ -295,6 +295,11 @@ def _save(owner, intent, *, release_resources=(), cancel_resources=(), **fields)
 
 
 def admit(owner, ticket_id):
+    with owner._runtime_store.owner_session():
+        return _admit(owner, ticket_id)
+
+
+def _admit(owner, ticket_id):
     owner._assert_repository_owner()
     if not isinstance(ticket_id, str) or not is_canonical_ticket_name(
         f"{ticket_id}.md"
@@ -633,6 +638,7 @@ class ResetStop:
 def _manager(owner, ticket_id):
     return ExecutionWorkspaceManager(
         owner.repo, owner.execution_worktree_root, ticket_id, runner=owner._git_runtime,
+        runtime_store=owner._runtime_store,
     )
 
 
@@ -706,6 +712,11 @@ def _namespace_absent(owner, manager):
 
 
 def advance(owner):
+    with owner._runtime_store.owner_session():
+        return _advance(owner)
+
+
+def _advance(owner):
     """Advance durable stages; any uncertain effect holds the scheduler closed."""
     from devlegate.runtime_state_validation import DevlegateError
 

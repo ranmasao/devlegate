@@ -1213,6 +1213,11 @@ def test_real_service_many_observers_succeed_while_worker_runs(
             for status in statuses
         )
         assert all(isinstance(status["plan"]["action"], str) for status in statuses)
+        # Disk and owner progress are separate samples. Wait for the owner's
+        # publication before checking its human-readable worker stage.
+        service.wait_for(lambda: ipc_request(
+            service.locator.socket_path, "status",
+        )["execution"].get("stage") == "worker-running")
         human = service.cli("status")
         assert human.returncode == 0, human.stderr
         assert "owned/observed" in human.stdout

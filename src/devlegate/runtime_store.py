@@ -10,6 +10,7 @@ import json
 import os
 import secrets
 import sqlite3
+import threading
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -929,6 +930,16 @@ class RuntimeStore(Protocol):
     ) -> None: ...
 
 
+@dataclass
+class _OwnerConnection:
+    connection: sqlite3.Connection | None = None
+    identity: tuple[int, int] | None = None
+    borrowed: bool = False
+    read_only: bool = False
+    failed: bool = False
+    handle_read_only: bool = False
+
+
 class SQLiteRuntimeStore:
     """Owner transactions for operational state and immutable admission facts.
 
@@ -943,6 +954,146 @@ class SQLiteRuntimeStore:
         self.state_dir = state_dir
         self._path = state_dir / f"{state_key}.sqlite3"
         self._state_key = state_key
+        self._owner_local = threading.local()
+
+    @contextmanager
+    def owner_session(self):
+        """Retain a validated handle for one serialized owner operation.
+
+        This is connection lifetime only. Helpers still own their transactions;
+        external readers and other threads always open independent handles.
+        """
+        if getattr(self._owner_local, "session", None) is not None:
+            yield
+            return
+        self._owner_local.session = _OwnerConnection()
+        try:
+            yield
+        finally:
+            try:
+                self.release_owner_connection()
+            finally:
+                self._owner_local.session = None
+
+    def release_owner_connection(self) -> None:
+        """End a bounded pass before worker supervision or an owner wait."""
+        session = getattr(self._owner_local, "session", None)
+        if session is not None and (connection := session.connection) is not None:
+            session.connection = None
+            try:
+                if connection.in_transaction:
+                    connection.rollback()
+                    raise RuntimeStoreError("owner session leaked a transaction")
+            finally:
+                connection.close()
+
+    @contextmanager
+    def suspend_owner_session(self):
+        """Keep worker lifetime and its callbacks outside the retained pass."""
+        session = getattr(self._owner_local, "session", None)
+        self.release_owner_connection()
+        self._owner_local.session = None
+        try:
+            yield
+        finally:
+            self._owner_local.session = session
+
+    def _acquire(self, *, read_only: bool) -> sqlite3.Connection:
+        session = getattr(self._owner_local, "session", None)
+        if session is None:
+            return self._connect(read_only=read_only)
+        if session.failed or session.borrowed:
+            raise RuntimeStoreError("owner connection is not transaction-free")
+        connection = session.connection
+        if connection is not None and session.handle_read_only and not read_only:
+            # Only a writer may reopen with write authority. Read-first admission
+            # never creates or initializes a database, even inside an owner pass.
+            self.release_owner_connection()
+            connection = None
+        if connection is None:
+            before = self.path.stat() if self.path.exists() else None
+            if session.identity is not None and (before is None or (
+                before.st_dev, before.st_ino
+            ) != session.identity):
+                session.failed = True
+                raise RuntimeStoreError("owner runtime database was replaced")
+            try:
+                connection = self._connect(read_only=read_only)
+                if read_only:
+                    self._validate_schema(connection)
+                else:
+                    self._initialize_schema(connection)
+                metadata = self.path.stat()
+                if before is not None and (before.st_dev, before.st_ino) != (
+                    metadata.st_dev, metadata.st_ino
+                ):
+                    raise RuntimeStoreError(
+                        "owner runtime database changed during admission",
+                    )
+                session.identity = (metadata.st_dev, metadata.st_ino)
+            except BaseException:
+                session.failed = True
+                if connection is not None:
+                    connection.close()
+                raise
+            session.connection = connection
+            session.handle_read_only = read_only
+        try:
+            metadata = self.path.stat()
+            if (metadata.st_dev, metadata.st_ino) != session.identity:
+                raise RuntimeStoreError("owner runtime database was replaced")
+            if connection.in_transaction:
+                raise RuntimeStoreError(
+                    "owner connection has an unfinished transaction",
+                )
+        except BaseException:
+            session.failed = True
+            raise
+        # A borrowed read is still enforced read-only and cannot join a writer
+        # transaction. Its explicit snapshot is rolled back at method exit.
+        connection.execute(f"PRAGMA query_only = {int(read_only)}")
+        session.borrowed = True
+        session.read_only = read_only
+        return connection
+
+    def _release(
+        self, connection: sqlite3.Connection, *, exceptional: bool = False,
+    ) -> None:
+        session = getattr(self._owner_local, "session", None)
+        if session is None or connection is not session.connection:
+            connection.close()
+            return
+        try:
+            if connection.in_transaction:
+                connection.rollback()
+                if not session.read_only and not exceptional:
+                    session.failed = True
+                    raise RuntimeStoreError("owner helper leaked a transaction")
+        finally:
+            session.borrowed = False
+            connection.execute("PRAGMA query_only = OFF")
+
+    @contextmanager
+    def _connection(self, *, read_only: bool):
+        """Own this borrow's outcome, independently of any ambient exception."""
+        connection = self._acquire(read_only=read_only)
+        try:
+            yield connection
+        except BaseException:
+            self._release(connection, exceptional=True)
+            raise
+        else:
+            self._release(connection)
+
+    def _validate_connection(self, connection: sqlite3.Connection) -> None:
+        session = getattr(self._owner_local, "session", None)
+        if session is None or connection is not session.connection:
+            self._validate_schema(connection)
+
+    def _initialize_connection(self, connection: sqlite3.Connection) -> None:
+        session = getattr(self._owner_local, "session", None)
+        if session is None or connection is not session.connection:
+            self._initialize_schema(connection)
 
     @property
     def path(self) -> Path:
@@ -1011,6 +1162,7 @@ class SQLiteRuntimeStore:
                 connection.close()
 
     def _connect(self, *, read_only: bool, timeout: float = 5) -> sqlite3.Connection:
+        connection = None
         try:
             if read_only:
                 connection = sqlite3.connect(
@@ -1018,22 +1170,28 @@ class SQLiteRuntimeStore:
                 )
             else:
                 self.state_dir.mkdir(parents=True, exist_ok=True)
-                connection = sqlite3.connect(self._path, timeout=5)
+                connection = sqlite3.connect(self._path, timeout=timeout)
                 os.chmod(self._path, 0o600)
+            connection.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
+            connection.execute("PRAGMA foreign_keys = ON")
+            if not read_only:
+                connection.execute("PRAGMA journal_mode = WAL")
+                connection.execute("PRAGMA synchronous = FULL")
+                for suffix in ("-wal", "-shm"):
+                    sidecar = Path(f"{self._path}{suffix}")
+                    if sidecar.exists():
+                        os.chmod(sidecar, 0o600)
+            return connection
         except sqlite3.Error as error:
+            if connection is not None:
+                connection.close()
             raise RuntimeStoreError(
                 f"cannot open runtime database {self._path}: {error}"
             ) from error
-        connection.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
-        connection.execute("PRAGMA foreign_keys = ON")
-        if not read_only:
-            connection.execute("PRAGMA journal_mode = WAL")
-            connection.execute("PRAGMA synchronous = FULL")
-            for suffix in ("-wal", "-shm"):
-                sidecar = Path(f"{self._path}{suffix}")
-                if sidecar.exists():
-                    os.chmod(sidecar, 0o600)
-        return connection
+        except BaseException:
+            if connection is not None:
+                connection.close()
+            raise
 
     @staticmethod
     def _validate_schema(connection: sqlite3.Connection) -> None:
@@ -1149,11 +1307,15 @@ class SQLiteRuntimeStore:
         self, *, ticket_id: str | None = None, after: tuple[str, ...] = (),
     ) -> OperationalObservation:
         if not self._path.exists():
+            session = getattr(self._owner_local, "session", None)
+            if session is not None and session.identity is not None:
+                session.failed = True
+                raise RuntimeStoreError("owner runtime database disappeared")
             return OperationalObservation({"phase": "idle"}, "missing", None, None)
         connection = None
         try:
-            connection = self._connect(read_only=True)
-            self._validate_schema(connection)
+            connection = self._acquire(read_only=True)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             row = connection.execute(
                 "SELECT payload, revision FROM runtime_state WHERE id = 1"
@@ -1253,7 +1415,7 @@ class SQLiteRuntimeStore:
             ) from error
         finally:
             if connection is not None:
-                connection.close()
+                self._release(connection)
 
     def load(self) -> object:
         return self._read().state
@@ -1586,13 +1748,13 @@ class SQLiteRuntimeStore:
 
     def resource_for_operation(self, attempt: str) -> ResourceSubject:
         """Project an operation's target assignment over its existing workspace."""
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             return self._operation_subject(connection, attempt)
         finally:
-            connection.close()
+            self._release(connection)
 
     def _operation_subject(self, connection, attempt):
         from dataclasses import replace
@@ -1620,9 +1782,9 @@ class SQLiteRuntimeStore:
     def _read_resources(
         self, clause: str, parameters: tuple[object, ...],
     ) -> tuple[ResourceSubject, ...]:
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             rows = connection.execute(
                 f"SELECT * FROM resource_intent WHERE {clause}", parameters,
@@ -1633,7 +1795,7 @@ class SQLiteRuntimeStore:
                 f"cannot read resource authorization: {error}"
             ) from error
         finally:
-            connection.close()
+            self._release(connection)
 
     def resource_for_generation(self, generation: str) -> ResourceSubject:
         """Exact primary-key lookup; neither files nor receipts can supply authority."""
@@ -1644,13 +1806,13 @@ class SQLiteRuntimeStore:
 
     def resource_for_execution(self, execution_id: str) -> ResourceSubject:
         """Resolve an execution's workspace through its actual cycle admission."""
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             return self._execution_subject(connection, execution_id)
         finally:
-            connection.close()
+            self._release(connection)
 
     def _execution_subject(self, connection, execution_id):
         row = connection.execute(
@@ -1680,9 +1842,9 @@ class SQLiteRuntimeStore:
         """Inspection coordinates for the latest actual cycle, including closure."""
         if not self.path.exists():
             return None
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             row = connection.execute(
                 "SELECT r.* FROM resource_intent r JOIN cycle c USING (cycle_id) "
@@ -1690,7 +1852,7 @@ class SQLiteRuntimeStore:
             ).fetchone()
             return None if row is None else self._resource_subject(connection, row)
         finally:
-            connection.close()
+            self._release(connection)
 
     def settle(
         self, state: dict[str, object], execution_ids: tuple[str, ...], *,
@@ -1735,11 +1897,15 @@ class SQLiteRuntimeStore:
     def find_execution(self, execution_id: str) -> ExecutionAdmission | None:
         """Exact optional lookup for distinguishing pre-relation settled history."""
         if not self._path.exists():
+            session = getattr(self._owner_local, "session", None)
+            if session is not None and session.identity is not None:
+                session.failed = True
+                raise RuntimeStoreError("owner runtime database disappeared")
             return None
         connection = None
         try:
-            connection = self._connect(read_only=True)
-            self._validate_schema(connection)
+            connection = self._acquire(read_only=True)
+            self._validate_connection(connection)
             return self._admission(connection, execution_id)
         except sqlite3.Error as error:
             raise RuntimeStoreError(
@@ -1747,16 +1913,16 @@ class SQLiteRuntimeStore:
             ) from error
         finally:
             if connection is not None:
-                connection.close()
+                self._release(connection)
 
     def open_cycle(self, ticket_id: str) -> ExecutionAdmission | None:
         """Pin a target's current cycle for an independently authorized disposition.
 
         This observation does not authorize implementation continuation or effects.
         """
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             row = connection.execute(
                 "SELECT latest_execution_id FROM cycle WHERE ticket_id = ? "
@@ -1768,7 +1934,7 @@ class SQLiteRuntimeStore:
                 f"cannot read implementation cycle: {error}"
             ) from error
         finally:
-            connection.close()
+            self._release(connection)
 
     # Match the candidate retirement triggers before selecting bounded replay work.
     # A retained source is not an outstanding external effect. In particular it
@@ -1787,9 +1953,9 @@ class SQLiteRuntimeStore:
 
     def candidate_consumers_settled(self, creating_execution: str) -> bool:
         """Native cycle eligibility; operation-specific dependencies still gate IO."""
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return connection.execute(
                 "SELECT 1 FROM candidate k WHERE k.creating_execution = ? "
                 "AND NOT EXISTS (" + self._UNSETTLED_CANDIDATE_CONSUMERS + ")",
@@ -1800,7 +1966,7 @@ class SQLiteRuntimeStore:
                 f"cannot read candidate consumers: {error}",
             ) from error
         finally:
-            connection.close()
+            self._release(connection)
 
     def pending_discard_candidates(
         self, *, held_tickets: tuple[str, ...] = (),
@@ -1808,9 +1974,9 @@ class SQLiteRuntimeStore:
         """Bounded eligible effects, including deferred RESET/ABANDONMENT release."""
         if not self._path.exists():
             return ()
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             held = (
                 "AND discarded.ticket_id NOT IN ("
                 + ", ".join("?" for _ in held_tickets) + ") "
@@ -1834,7 +2000,7 @@ class SQLiteRuntimeStore:
                 f"cannot read pending discarded candidates: {error}",
             ) from error
         finally:
-            connection.close()
+            self._release(connection)
 
     @staticmethod
     def _admit(connection: sqlite3.Connection, request: AdmissionRequest) -> None:
@@ -2068,27 +2234,27 @@ class SQLiteRuntimeStore:
     ) -> ReportPublication | None:
         if not self._path.exists():
             return None
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             row = connection.execute(
                 f"SELECT {self._PUBLICATION_COLUMNS} FROM report_publication "
                 "WHERE execution_id = ?", (execution_id,),
             ).fetchone()
             return None if row is None else ReportPublication(*row)
         finally:
-            connection.close()
+            self._release(connection)
 
     def publication(self, execution_id: str) -> ReportPublication | None:
         return self._read_publication(execution_id)
 
     def formation(self, execution_id: str) -> Formation | None:
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return self._formation(connection, execution_id)
         finally:
-            connection.close()
+            self._release(connection)
 
     @staticmethod
     def _formation(connection, execution_id):
@@ -2103,14 +2269,14 @@ class SQLiteRuntimeStore:
         self, execution_id: str,
     ) -> tuple[Formation | None, WorkerAttempt | None]:
         """One snapshot for the local workspace's formation and worker boundary."""
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             return (self._formation(connection, execution_id),
                     read_attempt(connection, execution_id))
         finally:
-            connection.close()
+            self._release(connection)
 
     def advance_formation(self, state, formation: Formation, *, expected_revision):
         self._replace(state, expected_revision=expected_revision, formation=formation)
@@ -2126,18 +2292,17 @@ class SQLiteRuntimeStore:
         )
 
     def transfer_scratch(self, attempt):
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return self._transfer_scratch(connection, attempt)
         finally:
-            connection.close()
+            self._release(connection)
 
     def record_transfer_scratch(self, scratch: TransferScratch, *, expected_revision):
         """Reserve scratch or seal cleanup without copying installation facts."""
-        connection = self._connect(read_only=False)
-        try:
-            self._validate_schema(connection)
+        with self._connection(read_only=False) as connection:
+            self._validate_connection(connection)
             connection.execute("BEGIN IMMEDIATE")
             revision = connection.execute(
                 "SELECT revision FROM runtime_state WHERE id = 1",
@@ -2186,8 +2351,6 @@ class SQLiteRuntimeStore:
                     (scratch.disposition, scratch.attempt),
                 )
             self._commit(connection)
-        finally:
-            connection.close()
 
     @staticmethod
     def _transfer_fact(connection, attempt, kind):
@@ -2221,18 +2384,17 @@ class SQLiteRuntimeStore:
                 "unmerged": unmerged}
 
     def transfer_fact(self, attempt, kind):
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return self._transfer_fact(connection, attempt, kind)
         finally:
-            connection.close()
+            self._release(connection)
 
     def record_transfer_fact(self, attempt, kind, fact, *, expected_revision):
         """Publish one aggregate observation/decision under existing owner authority."""
-        connection = self._connect(read_only=False)
-        try:
-            self._validate_schema(connection)
+        with self._connection(read_only=False) as connection:
+            self._validate_connection(connection)
             connection.execute("BEGIN IMMEDIATE")
             revision = connection.execute(
                 "SELECT revision FROM runtime_state WHERE id = 1",
@@ -2292,15 +2454,13 @@ class SQLiteRuntimeStore:
             else:
                 raise RuntimeStoreError("unknown aggregate transfer fact")
             self._commit(connection)
-        finally:
-            connection.close()
 
     def candidate(self, creating_execution: str) -> Candidate | None:
         if not self.path.exists():
             return None
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             row = connection.execute(
                 "SELECT creating_execution, checkpoint, ref, confirmed, "
                 "retirement_kind, retirement_control, absent FROM candidate "
@@ -2308,14 +2468,14 @@ class SQLiteRuntimeStore:
             ).fetchone()
             return None if row is None else Candidate(*row)
         finally:
-            connection.close()
+            self._release(connection)
 
     def execution_source(self, execution_id: str) -> ExecutionSource | None:
         if not self.path.exists():
             return None
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             row = connection.execute(
                 "SELECT execution_id, checkpoint, effective_base, candidate_execution, "
                 "product_ref, product_tip, validation_execution FROM execution_source "
@@ -2323,13 +2483,13 @@ class SQLiteRuntimeStore:
             ).fetchone()
             return None if row is None else ExecutionSource(*row)
         finally:
-            connection.close()
+            self._release(connection)
 
     def cycle_candidates(self, execution_id: str) -> tuple[str, ...]:
         """Retained candidates consumed by one exact cycle, including intermediates."""
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return tuple(row[0] for row in connection.execute(
                 "SELECT DISTINCT s.candidate_execution FROM execution_source s "
                 "JOIN execution e ON e.execution_id = s.execution_id "
@@ -2338,7 +2498,7 @@ class SQLiteRuntimeStore:
                 "ORDER BY s.candidate_execution", (execution_id,),
             ))
         finally:
-            connection.close()
+            self._release(connection)
 
     def advance_candidate(
         self, state: dict[str, object], update: CandidateUpdate | None, *,
@@ -2430,9 +2590,9 @@ class SQLiteRuntimeStore:
         """Publications of the open cycle in exact admission order."""
         if not self._path.exists():
             return ()
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             cycle = connection.execute(
                 "SELECT latest_execution_id FROM cycle WHERE ticket_id = ? "
@@ -2448,14 +2608,14 @@ class SQLiteRuntimeStore:
                 f"cannot read live report publications: {error}"
             ) from error
         finally:
-            connection.close()
+            self._release(connection)
 
     def disposition(self, execution_id: str) -> ReviewDisposition | None:
         if not self._path.exists():
             return None
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             row = connection.execute(
                 f"SELECT {self._DISPOSITION_COLUMNS} FROM review_disposition "
@@ -2463,15 +2623,15 @@ class SQLiteRuntimeStore:
             ).fetchone()
             return None if row is None else self._read_disposition(connection, row)
         finally:
-            connection.close()
+            self._release(connection)
 
     def review_observation(self, execution_id: str) -> tuple[str, str] | None:
         """The last proved pre-decision boundary, not a reviewer disposition."""
         if not self._path.exists():
             return None
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return connection.execute(
                 "SELECT verified_through, review_spec_blob FROM review_observation "
                 "WHERE execution_id = ?", (execution_id,),
@@ -2481,7 +2641,7 @@ class SQLiteRuntimeStore:
                 f"cannot read review observation: {error}"
             ) from error
         finally:
-            connection.close()
+            self._release(connection)
 
     def live_review_subjects(
         self,
@@ -2493,9 +2653,9 @@ class SQLiteRuntimeStore:
         """
         if not self._path.exists():
             return ()
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             cycles = connection.execute(
                 "SELECT ticket_id, latest_execution_id FROM cycle "
@@ -2524,7 +2684,7 @@ class SQLiteRuntimeStore:
                 f"cannot read live review subjects: {error}"
             ) from error
         finally:
-            connection.close()
+            self._release(connection)
 
     def _replace(
         self, state: dict[str, object], *, expected_revision: str | None = None,
@@ -2554,9 +2714,10 @@ class SQLiteRuntimeStore:
                                   or value != "worker_stalled"
                               )}, sort_keys=True)
         connection = None
+        exceptional = True
         try:
-            connection = self._connect(read_only=False)
-            self._initialize_schema(connection)
+            connection = self._acquire(read_only=False)
+            self._initialize_connection(connection)
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT revision FROM runtime_state WHERE id = 1"
@@ -2769,6 +2930,7 @@ class SQLiteRuntimeStore:
                 if pending is not None:
                     projected["delivery"] = pending
             self._commit(connection)
+            exceptional = False
             return projected
         except Exception as error:
             if connection is not None:
@@ -2780,7 +2942,7 @@ class SQLiteRuntimeStore:
             ) from error
         finally:
             if connection is not None:
-                connection.close()
+                self._release(connection, exceptional=exceptional)
 
     @staticmethod
     def _record_resource(
@@ -2832,9 +2994,9 @@ class SQLiteRuntimeStore:
 
     def custody(self, generation: str) -> tuple[str, str | None]:
         """Exact current/pending/historical fact; never infer it from admission."""
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             row = connection.execute(
                 "SELECT role, installed_head FROM resource_custody "
                 "WHERE generation = ?",
@@ -2844,12 +3006,12 @@ class SQLiteRuntimeStore:
                 raise RuntimeStoreError("resource has no logical custody subject")
             return row
         finally:
-            connection.close()
+            self._release(connection)
 
     def live_resources_for_ticket(self, ticket_id: str) -> tuple[ResourceSubject, ...]:
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             rows = connection.execute(
                 "SELECT r.* FROM resource_custody c INDEXED BY resource_custody_live "
@@ -2859,7 +3021,7 @@ class SQLiteRuntimeStore:
             ).fetchall()
             return tuple(self._resource_subject(connection, row) for row in rows)
         finally:
-            connection.close()
+            self._release(connection)
 
     @staticmethod
     def _record_installation_intent(connection, resource, admission):
@@ -2911,9 +3073,9 @@ class SQLiteRuntimeStore:
     def installation(
         self, attempt: str, *, current: bool = False,
     ) -> tuple[str | None, bool, bool]:
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             scope = (
                 "AND EXISTS (SELECT 1 FROM resource_intent r "
                 "JOIN cycle c USING (cycle_id) "
@@ -2936,12 +3098,12 @@ class SQLiteRuntimeStore:
                 )
             return row[0], bool(row[1]), bool(row[2])
         finally:
-            connection.close()
+            self._release(connection)
 
     def pending_installation(self, generation: str) -> bool:
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             row = connection.execute(
                 "SELECT i.settled FROM workspace_installation i "
                 "JOIN resource_custody s USING (generation) "
@@ -2950,13 +3112,13 @@ class SQLiteRuntimeStore:
             ).fetchone()
             return row is not None and not row[0]
         finally:
-            connection.close()
+            self._release(connection)
 
     def pending_application(self, generation: str) -> PendingApplication | None:
         """Latest admitted, unsettled effect; this grants no disposal permission."""
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             row = connection.execute(
                 "SELECT attempt, source_execution, checkpoint, candidate, execution_id "
                 "FROM workspace_installation WHERE generation = ? "
@@ -2966,7 +3128,7 @@ class SQLiteRuntimeStore:
             ).fetchone()
             return PendingApplication(*row) if row is not None else None
         finally:
-            connection.close()
+            self._release(connection)
 
     def reserve_blackboard_budget(self, execution_id: str, ticket_id: str) -> bool:
         """Commit one grant before any response or note effect, never replay a grant.
@@ -2976,9 +3138,10 @@ class SQLiteRuntimeStore:
         either rollback (no response was permitted) or a spent immutable row.
         """
         connection = None
+        exceptional = True
         try:
-            connection = self._connect(read_only=False)
-            self._validate_schema(connection)
+            connection = self._acquire(read_only=False)
+            self._validate_connection(connection)
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT s.payload FROM runtime_state s, execution e "
@@ -2995,12 +3158,15 @@ class SQLiteRuntimeStore:
                 "SELECT 1 FROM blackboard_budget WHERE execution_id = ?",
                 (execution_id,),
             ).fetchone() is not None:
+                connection.rollback()
+                exceptional = False
                 return False
             connection.execute(
                 "INSERT INTO blackboard_budget (execution_id) VALUES (?)",
                 (execution_id,),
             )
             self._commit(connection)
+            exceptional = False
             return True
         except Exception as error:
             if connection is not None:
@@ -3012,7 +3178,7 @@ class SQLiteRuntimeStore:
         finally:
             if connection is not None:
                 try:
-                    connection.close()
+                    self._release(connection, exceptional=exceptional)
                 except sqlite3.Error as error:
                     raise RuntimeStoreError("blackboard budget unavailable") from error
 
@@ -3104,9 +3270,9 @@ class SQLiteRuntimeStore:
             return note
 
     def worker_admitted(self, execution_id: str) -> bool:
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             row = connection.execute(
                 "SELECT EXISTS (SELECT 1 FROM worker_attempt w "
                 "WHERE w.execution_id = a.execution_id) "
@@ -3117,7 +3283,7 @@ class SQLiteRuntimeStore:
                 raise RuntimeStoreError("worker admission has no execution permission")
             return bool(row[0])
         finally:
-            connection.close()
+            self._release(connection)
 
     def workspace_head_sources(
         self, execution_id: str,
@@ -3127,9 +3293,9 @@ class SQLiteRuntimeStore:
         Admissions in a cycle are serialized. Unlaunched ordinary admissions
         produce no head evidence and need no journal or resource reconstruction.
         """
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return tuple(connection.execute(
                 "SELECT e.execution_id, CASE WHEN i.settled = 1 THEN i.candidate "
                 "ELSE i.checkpoint END FROM execution e "
@@ -3142,73 +3308,75 @@ class SQLiteRuntimeStore:
                 "ORDER BY e.rowid DESC", (execution_id,),
             ).fetchall())
         finally:
-            connection.close()
+            self._release(connection)
 
     def worker_attempt(self, execution_id: str) -> WorkerAttempt | None:
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return read_attempt(connection, execution_id)
         finally:
-            connection.close()
+            self._release(connection)
 
     def worker_interruption(self, execution_id: str, attempt: int | None = None):
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return read_interruption(connection, execution_id, attempt)
         finally:
-            connection.close()
+            self._release(connection)
 
     def worker_started(self, execution_id: str) -> bool:
         """Exact native history, independent of pending/running coordinator phase."""
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return bool(connection.execute(
                 "SELECT EXISTS (SELECT 1 FROM worker_attempt WHERE execution_id = ? "
                 "AND (state IN ('identified', 'retired', 'fast-exit') "
                 "OR boundary_inode IS NOT NULL))", (execution_id,),
             ).fetchone()[0])
         finally:
-            connection.close()
+            self._release(connection)
 
     def no_start_eligibility(self, state):
         from devlegate.worker_attempt import no_start_eligibility
 
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN")
             return no_start_eligibility(connection, state)
         finally:
-            connection.close()
+            self._release(connection)
 
     @contextmanager
     def pin_facts(self, *, read_only=False):
         """Share one schema validation and connection for a bounded pin operation."""
-        connection = self._connect(read_only=read_only)
+        connection = self._acquire(read_only=read_only)
+        exceptional = True
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             def subject(execution, installation):
                 return (self._operation_subject(connection, installation)
                         if installation else
                         self._execution_subject(connection, execution))
 
             yield PinFacts(connection, self._commit, subject)
+            exceptional = False
         except (sqlite3.Error, PinError) as error:
             connection.rollback()
             raise RuntimeStoreError(f"cannot prove pin effect: {error}") from error
         finally:
-            connection.close()
+            self._release(connection, exceptional=exceptional)
 
     def worker_stall(self, execution_id: str, attempt: int) -> WorkerStall | None:
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             return read_stall(connection, execution_id, attempt)
         finally:
-            connection.close()
+            self._release(connection)
 
     def admit_worker_attempt(
         self, state: dict[str, object], admission: WorkerAttempt, *,
@@ -3233,25 +3401,26 @@ class SQLiteRuntimeStore:
         self._worker_effect(record_stall, stall)
 
     def _worker_effect(self, effect, *args, **kwargs):
-        connection = self._connect(read_only=False)
+        connection = self._acquire(read_only=False)
+        exceptional = True
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             result = effect(connection, *args, **kwargs)
             self._commit(connection)
+            exceptional = False
             return result
         except (sqlite3.Error, WorkerAttemptError) as error:
             connection.rollback()
             raise RuntimeStoreError(f"cannot record worker effect: {error}") from error
         finally:
-            connection.close()
+            self._release(connection, exceptional=exceptional)
 
     def record_installation(
         self, attempt: str, candidate: str, *, applied: bool,
         expected_revision: str, settled: bool = False, application=None,
     ) -> None:
-        connection = self._connect(read_only=False)
-        try:
-            self._validate_schema(connection)
+        with self._connection(read_only=False) as connection:
+            self._validate_connection(connection)
             connection.execute("BEGIN IMMEDIATE")
             revision = connection.execute(
                 "SELECT revision FROM runtime_state WHERE id = 1",
@@ -3324,8 +3493,6 @@ class SQLiteRuntimeStore:
                     (candidate, applied, settled, attempt),
                 )
             self._commit(connection)
-        finally:
-            connection.close()
 
     def installation_application(self, attempt: str):
         from devlegate.workspace_application import (
@@ -3333,9 +3500,9 @@ class SQLiteRuntimeStore:
             DependencyIdentity,
         )
 
-        connection = self._connect(read_only=True)
+        connection = self._acquire(read_only=True)
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             row = connection.execute(
                 "SELECT application_policy FROM workspace_installation "
                 "WHERE attempt = ?", (attempt,),
@@ -3349,16 +3516,17 @@ class SQLiteRuntimeStore:
             return ApplicationIdentity(row[0], tuple(DependencyIdentity(*fact)
                                                     for fact in dependencies))
         finally:
-            connection.close()
+            self._release(connection)
 
     def retire_custody(
         self, generation: str, *, execution_id: str, settled: bool,
         expected_revision: str,
     ) -> None:
         """Retain retirement authority until independently admitted effects settle."""
-        connection = self._connect(read_only=False)
+        connection = self._acquire(read_only=False)
+        exceptional = True
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN IMMEDIATE")
             revision = connection.execute(
                 "SELECT revision FROM runtime_state WHERE id = 1",
@@ -3406,13 +3574,14 @@ class SQLiteRuntimeStore:
                     (generation,),
                 )
             self._commit(connection)
+            exceptional = False
         except sqlite3.Error as error:
             connection.rollback()
             raise RuntimeStoreError(
                 f"cannot retire resource custody: {error}"
             ) from error
         finally:
-            connection.close()
+            self._release(connection, exceptional=exceptional)
 
     def settle_custody(
         self, generation: str, head: str, *,
@@ -3423,9 +3592,10 @@ class SQLiteRuntimeStore:
         Git effects precede this transaction. A lost acknowledgement is replayed
         by reading this exact subject, not by repeating filesystem effects.
         """
-        connection = self._connect(read_only=False)
+        connection = self._acquire(read_only=False)
+        exceptional = True
         try:
-            self._validate_schema(connection)
+            self._validate_connection(connection)
             connection.execute("BEGIN IMMEDIATE")
             revision = connection.execute(
                 "SELECT revision FROM runtime_state WHERE id = 1",
@@ -3440,6 +3610,8 @@ class SQLiteRuntimeStore:
                 "WHERE generation = ?", (generation,),
             ).fetchone()
             if row == ('current', head):
+                connection.rollback()
+                exceptional = False
                 return
             if row != ('preparing', None):
                 raise RuntimeStoreError(
@@ -3450,13 +3622,14 @@ class SQLiteRuntimeStore:
                 "WHERE generation = ?", (head, generation),
             )
             self._commit(connection)
+            exceptional = False
         except sqlite3.Error as error:
             connection.rollback()
             raise RuntimeStoreError(
                 f"cannot settle resource custody: {error}"
             ) from error
         finally:
-            connection.close()
+            self._release(connection, exceptional=exceptional)
 
     @staticmethod
     def _link_resource(

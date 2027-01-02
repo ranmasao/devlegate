@@ -715,12 +715,15 @@ def test_retry_request_receipt_coalesces_duplicates_and_survives_restart(
     engine, _state = failed_engine(tmp_path, monkeypatch, short_state_dir)
     expected = engine._retry_binding("T-1")
     started = threading.Event()
+    dispatched_twice = threading.Event()
     release = threading.Event()
     executions = []
 
     def execute(ticket_id, _stop_event=None):
         executions.append(ticket_id)
         started.set()
+        if len(executions) == 2:
+            dispatched_twice.set()
         assert release.wait(5)
         return 0
 
@@ -774,6 +777,7 @@ def test_retry_request_receipt_coalesces_duplicates_and_survives_restart(
         different_client.join(3)
         assert not different_client.is_alive()
         assert different[0].ok
+        assert dispatched_twice.wait(2)
         assert executions == ["T-1", "T-1"]
     finally:
         release.set()

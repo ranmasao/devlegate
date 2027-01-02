@@ -2312,6 +2312,10 @@ def test_workspace_missing_working_evidence_remains_inspectable(owner, change):
     path.unlink()
     if change == "symlink-report":
         path.symlink_to(owner.repo / ".git/config")
+    # Establish SQLite's read-side WAL housekeeping before the byte-exact
+    # inspection boundary, as in test_views_read_only. A final owner close may
+    # checkpoint/remove the WAL; a mode=ro observer can recreate an empty one.
+    owner._runtime_store.observe()
     before = snapshot(owner.repo.parent)
     view = inspect_object(owner, "workspace", "T-1")
     assert view["observation"]["ticket"]["id"] == "T-1"

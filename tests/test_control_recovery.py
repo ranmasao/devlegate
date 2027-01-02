@@ -408,7 +408,7 @@ def test_published_lifecycle_settles_when_fact_acquisition_fails(
                 def fail_connect(*_args, **_kwargs):
                     raise sqlite3.OperationalError("injected database open failure")
 
-                patch.setattr(sqlite3, "connect", fail_connect)
+                patch.setattr(devlegate._runtime_store, "_acquire", fail_connect)
                 observe(head)
             pytest.fail("database open failure was not raised")
         observe(head)

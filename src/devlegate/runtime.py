@@ -1029,7 +1029,8 @@ class ServiceEngine:
                 raise DevlegateError(
                     "runtime state write outcome uncertain; restart required"
                 )
-            self._record_forced_lifecycle_abort_locked()
+            with self._runtime_store.owner_session():
+                self._record_forced_lifecycle_abort_locked()
 
     def _record_forced_lifecycle_abort_locked(self) -> None:
         if self._state.get("phase") == "agent_running" and self._state.get(
@@ -2926,6 +2927,10 @@ class ServiceEngine:
         return [candidates[key] for key in keys[:limit]]
 
     def _admit_operator_command(self, command: OperatorCommand) -> None:
+        with self._runtime_store.owner_session():
+            self._admit_operator_command_in_session(command)
+
+    def _admit_operator_command_in_session(self, command: OperatorCommand) -> None:
         recording = False
         try:
             with self._operator_command_lock:
@@ -3289,7 +3294,8 @@ class ServiceEngine:
     def _record_worker_effect(self, effect, *args, **kwargs):
         """An uncertain native owner write grants no further effect permission."""
         try:
-            return effect(*args, **kwargs)
+            with self._runtime_store.owner_session():
+                return effect(*args, **kwargs)
         except (ExecutionWorkspaceError, RuntimeStoreError, OSError):
             self._state_write_uncertain = True
             raise
@@ -3484,7 +3490,7 @@ class ServiceEngine:
 
         self._assert_repository_owner()
         if self._runtime_store.path.exists():
-            connection = self._runtime_store._connect(read_only=True)
+            connection = self._runtime_store._acquire(read_only=True)
             try:
                 available = connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' "
@@ -3497,7 +3503,7 @@ class ServiceEngine:
                     if graph is not None:
                         return WorkflowProjection(head, graph)
             finally:
-                connection.close()
+                self._runtime_store._release(connection)
         raise WorkflowBlockedError(
             "current committed workflow observation is unavailable or stale"
         )
@@ -3884,7 +3890,7 @@ class ServiceEngine:
             raise DevlegateError("resource generation execution mismatch")
         manager = ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root, subject.authorization.ticket_id,
-            runner=self._git_runtime,
+            runner=self._git_runtime, runtime_store=self._runtime_store,
         )
         return ResourceBinding.from_subject(manager, subject).intent
 
@@ -3942,13 +3948,13 @@ class ServiceEngine:
 
         admission = self._execution_admission(execution_id)
         path = self.control_worktree / self.todo_path / f"{admission.ticket_id}.md"
-        connection = self._runtime_store._connect(read_only=True)
+        connection = self._runtime_store._acquire(read_only=True)
         try:
             content = workflow_index.specification(
                 connection, admission.admitted_spec_blob,
             )
         finally:
-            connection.close()
+            self._runtime_store._release(connection)
         if content is not None:
             return bind_ticket_content(path, "todo", content)
         return WorkflowProjectionCache(
@@ -3979,7 +3985,7 @@ class ServiceEngine:
     ) -> None:
         if getattr(self._state_write_active, "saving", False):
             raise DevlegateError("reentrant runtime state save")
-        with self._state_write_lock:
+        with self._state_write_lock, self._runtime_store.owner_session():
             if self._state_write_uncertain:
                 raise DevlegateError(
                     "runtime state write outcome uncertain; restart required"
@@ -4316,12 +4322,9 @@ class ServiceEngine:
             from . import workflow_index
 
             self._assert_repository_owner()
-            connection = self._runtime_store._connect(read_only=False)
-            try:
+            with self._runtime_store._connection(read_only=False) as connection:
                 workflow_index.initialize(connection)
                 workflow_index.mark_unknown(connection)
-            finally:
-                connection.close()
             raise WorkflowBlockedError(str(error)) from error
 
     def _observe_workflow_index(self, head: str) -> None:
@@ -4329,26 +4332,20 @@ class ServiceEngine:
         from . import workflow_index
 
         self._assert_repository_owner()
-        connection = self._runtime_store._connect(read_only=False)
-        try:
+        with self._runtime_store._connection(read_only=False) as connection:
             workflow_index.initialize(connection)
             workflow_index.observe(
                 connection, self.control_worktree, self._workflow_paths(), head,
                 assemble_graph=False,
             )
-        finally:
-            connection.close()
 
     def _mark_workflow_index_unknown(self) -> None:
         from . import workflow_index
 
         self._assert_repository_owner()
-        connection = self._runtime_store._connect(read_only=False)
-        try:
+        with self._runtime_store._connection(read_only=False) as connection:
             workflow_index.initialize(connection)
             workflow_index.mark_unknown(connection)
-        finally:
-            connection.close()
 
     def _observe_published_workflow_index(self, head: str) -> None:
         """Refresh diagnostics after settlement without changing effect authority.
@@ -4366,6 +4363,16 @@ class ServiceEngine:
 
     def run_iteration(self, intent: IterationIntent | None = None) -> int:
         """Execute exactly one scheduler iteration under host authority."""
+        if self.read_only:
+            raise DevlegateError("read-only engine cannot run an owner iteration")
+        with self._runtime_store.owner_session():
+            return self._run_iteration(intent)
+
+    def _run_worker(self, *args, **kwargs):
+        with self._runtime_store.suspend_owner_session():
+            return self._workers.run(*args, **kwargs)
+
+    def _run_iteration(self, intent: IterationIntent | None) -> int:
         from devlegate.ticket_reset import active as reset_active
         from devlegate.ticket_reset import advance as advance_ticket_reset
 
@@ -5453,7 +5460,7 @@ class ServiceEngine:
             if not pending_agent_execution:
                 resource_manager = ExecutionWorkspaceManager(
                     self.repo, self.execution_worktree_root, selected_ticket.id,
-                    runner=self._git_runtime,
+                    runner=self._git_runtime, runtime_store=self._runtime_store,
                 )
                 ticket_blob = self._git_runtime(
                     self.control_worktree, "rev-parse",
@@ -5929,7 +5936,7 @@ class ServiceEngine:
             with self._snapshot_lock:
                 self._watchdog_view = (execution_id, activity)
             try:
-                worker_run = self._workers.run(
+                worker_run = self._run_worker(
                     workspace,
                     rendered.text,
                     execution_id=execution_id,
@@ -6818,6 +6825,7 @@ class ServiceEngine:
             manager = ExecutionWorkspaceManager(
                 self.repo, self.execution_worktree_root,
                 str(self._bound_ticket_id(state) or ""), runner=observe,
+                runtime_store=self._runtime_store,
             )
             binding = ResourceBinding(manager, intent)
             if intent.get("execution_id") != state.get("execution_id"):
@@ -6880,6 +6888,7 @@ class ServiceEngine:
         manager = ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root,
             admission.ticket_id, runner=self._git_runtime,
+            runtime_store=self._runtime_store,
         )
         return ResourceBinding(manager, intent)
 
@@ -8899,7 +8908,8 @@ class ServiceEngine:
             if ticket is None or ticket.state != "done":
                 raise WorkflowBlockedError("ticket is not durably done")
         manager = ExecutionWorkspaceManager(
-            self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
+            self.repo, self.execution_worktree_root, ticket_id,
+            runner=self._git_runtime, runtime_store=self._runtime_store,
         )
         binding = ResourceBinding.for_execution(manager, report.execution_id)
         expected_path = Path(report.execution_path).absolute()
@@ -9023,7 +9033,7 @@ class ServiceEngine:
                 self.repo,
                 self.execution_worktree_root,
                 ticket_id,
-                runner=self._git_runtime,
+                runner=self._git_runtime, runtime_store=self._runtime_store,
             )
             subject = self._runtime_store.resource_for_generation(
                 branch.rsplit("/", 1)[-1],
@@ -9072,6 +9082,7 @@ class ServiceEngine:
             manager = ExecutionWorkspaceManager(
                 self.repo, self.execution_worktree_root,
                 subject.authorization.ticket_id, runner=self._git_runtime,
+                runtime_store=self._runtime_store,
             )
             binding = ResourceBinding.from_subject(manager, subject)
             if manager.branch != branch or binding.custody()[0] != "retiring":
@@ -9149,7 +9160,7 @@ class ServiceEngine:
             self.repo,
             self.execution_worktree_root,
             branch.removeprefix("devlegate/work/").partition("/")[0],
-            runner=self._git_runtime,
+            runner=self._git_runtime, runtime_store=self._runtime_store,
         )
         if report is not None:
             custody = ResourceBinding.for_execution(manager, report.execution_id)
@@ -9659,7 +9670,8 @@ class ServiceEngine:
         ticket_id = target["ticket_id"]
         expected_head = target["head"]
         manager = ExecutionWorkspaceManager(
-            self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
+            self.repo, self.execution_worktree_root, ticket_id,
+            runner=self._git_runtime, runtime_store=self._runtime_store,
         )
         try:
             subject = self._runtime_store.resource_for_generation(
@@ -9705,7 +9717,7 @@ class ServiceEngine:
             )
             report_manager = ExecutionWorkspaceManager(
                 self.repo, self.execution_worktree_root, ticket_id,
-                runner=self._git_runtime,
+                runner=self._git_runtime, runtime_store=self._runtime_store,
             )
             resource = ResourceBinding.for_execution(
                 report_manager, report.execution_id,
@@ -9927,7 +9939,7 @@ class ServiceEngine:
                 self.repo,
                 self.execution_worktree_root,
                 ticket_id,
-                runner=self._git_runtime,
+                runner=self._git_runtime, runtime_store=self._runtime_store,
             )
             ticket = tickets.get(ticket_id)
             if historical and ticket is not None and ticket.state != "done":
@@ -11290,7 +11302,7 @@ class ServiceEngine:
         if report.resource_generation is not None:
             manager = ExecutionWorkspaceManager(
                 self.repo, self.execution_worktree_root, report.ticket_id,
-                runner=self._git_runtime,
+                runner=self._git_runtime, runtime_store=self._runtime_store,
             )
             binding = ResourceBinding.for_execution(manager, report.execution_id)
             if binding.intent["generation"] != report.resource_generation:
@@ -12139,6 +12151,12 @@ class ServiceEngine:
 
     def _dispatch_operator_command(
         self, command: OperatorCommand, stop_event: threading.Event | None
+    ) -> int:
+        with self._runtime_store.owner_session():
+            return self._dispatch_operator_command_in_session(command, stop_event)
+
+    def _dispatch_operator_command_in_session(
+        self, command: OperatorCommand, stop_event: threading.Event | None,
     ) -> int:
         if command.method == "abandonment-recover":
             self._recover_abandonment_owned(command)
@@ -13055,7 +13073,7 @@ class ServiceEngine:
                 ))
                 self._publish_service_snapshot(lifecycle="worker", worker_running=True)
                 try:
-                    run = self._workers.run(
+                    run = self._run_worker(
                         workspace, analysis_prompt(request.body, workspace.manifest_id)
                         + str(self._state.get("abandonment_feedback") or ""),
                         execution_id=value["execution_id"],
@@ -13443,7 +13461,7 @@ class ServiceEngine:
         workspace = analysis["workspace"]
         manager = ExecutionWorkspaceManager(
             self.repo, self.execution_worktree_root, admission["target_id"],
-            runner=self._git_runtime,
+            runner=self._git_runtime, runtime_store=self._runtime_store,
         )
         if resources["generation"] is not None:
             ResourceBinding.for_generation(
@@ -14742,7 +14760,8 @@ class ServiceEngine:
     def recovery_workspace_manager(self, ticket_id: str):
         """Provide the workspace capability without exposing the coordinator."""
         manager = ExecutionWorkspaceManager(
-            self.repo, self.execution_worktree_root, ticket_id, runner=self._git_runtime
+            self.repo, self.execution_worktree_root, ticket_id,
+            runner=self._git_runtime, runtime_store=self._runtime_store,
         )
         cycle = self._runtime_store.open_cycle(ticket_id)
         if cycle is not None:

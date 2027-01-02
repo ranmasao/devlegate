@@ -26,19 +26,167 @@ def test_sqlite_store_missing_state_is_idle_without_creating_database(tmp_path):
     assert store.load() == {"phase": "idle"}
     assert store.observe() == ({"phase": "idle"}, "missing")
     assert not store.path.exists()
+    # An owner scope does not turn a read into startup/write admission.
+    missing = SQLiteRuntimeStore(tmp_path / "absent", "checkout")
+    with missing.owner_session(), pytest.raises(RuntimeStoreError, match="cannot open"):
+        missing.open_cycle("T-1")
+    assert not missing.state_dir.exists()
+    with sqlite3.connect(store.path) as connection:
+        connection.execute("PRAGMA user_version = 0")
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    with store.owner_session(), pytest.raises(RuntimeStoreError, match="version: 0"):
+        store.open_cycle("T-1")
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
 
 
-def test_sqlite_store_round_trip_and_revisions(tmp_path):
+def test_sqlite_store_round_trip_and_revisions(tmp_path, monkeypatch):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
     assert store.path.suffix == ".sqlite3"
 
-    store.replace({"phase": "idle", "handled_remote_head": "abc"})
-    assert store.load()["handled_remote_head"] == "abc"
+    opens = []
+    validations = []
+    connect = store._connect
+    validate = store._validate_schema
+
+    def opened(**kwargs):
+        connection = connect(**kwargs)
+        opens.append(connection)
+        return connection
+
+    def validated(connection):
+        validations.append(connection)
+        validate(connection)
+
+    monkeypatch.setattr(store, "_connect", opened)
+    monkeypatch.setattr(SQLiteRuntimeStore, "_validate_schema", staticmethod(validated))
+    with store.owner_session():
+        store.replace({"phase": "idle", "handled_remote_head": "abc"})
+        assert store.load()["handled_remote_head"] == "abc"
+        assert store.observe()[1] == "sqlite:1"
+        assert store.observe()[1] == "sqlite:1"
+        store.replace({"phase": "idle", "handled_remote_head": "abc"})
+        assert store.observe()[1] == "sqlite:2"
+        assert len(opens) == len(validations) == 1
+        assert not opens[0].in_transaction
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opens[0].execute("SELECT 1")
+    with store.owner_session():
+        assert store.observe()[1] == "sqlite:2"
+        assert len(opens) == len(validations) == 2
+        # A read-first pass has only read authority until an explicit writer.
+        store.replace({"phase": "idle"}, expected_revision="sqlite:2")
+        assert store.observe()[1] == "sqlite:3"
+    assert len(opens) == len(validations) == 3
+
+
+def test_owner_session_separates_threads_and_read_only_handles(tmp_path):
+    # The revision witness above misses same-store access from force/reader threads.
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    store.replace({"phase": "idle"})
+    observations = []
+    errors = []
+
+    def other_thread():
+        try:
+            observations.append(store.observe())
+            with store.owner_session():
+                store.replace({"phase": "idle", "other": True},
+                              expected_revision="sqlite:1")
+        except BaseException as error:
+            errors.append(error)
+
+    with store.owner_session():
+        assert store.observe()[1] == "sqlite:1"
+        owner = store._acquire(read_only=True)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                owner.execute("DELETE FROM runtime_state")
+        finally:
+            store._release(owner)
+        reader = store._connect(read_only=True)
+        try:
+            reader.execute("BEGIN")
+            assert reader.execute(
+                "SELECT revision FROM runtime_state",
+            ).fetchone() == (1,)
+            thread = threading.Thread(target=other_thread)
+            thread.start()
+            thread.join(5)
+            assert not thread.is_alive()
+            assert not errors
+            assert observations == [({"phase": "idle"}, "sqlite:1")]
+            assert reader.execute(
+                "SELECT revision FROM runtime_state",
+            ).fetchone() == (1,)
+            with pytest.raises(RuntimeStoreError, match="generation changed"):
+                store.replace({"phase": "idle"}, expected_revision="sqlite:1")
+            assert store.observe() == ({"phase": "idle", "other": True}, "sqlite:2")
+        finally:
+            reader.close()
+
+
+def test_owner_session_rolls_back_exceptions_and_refuses_leaked_transactions(
+    tmp_path, monkeypatch,
+):
+    # Independent-close tests cannot detect a transaction retained for the next helper.
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    store.replace({"phase": "idle"})
+    with store.owner_session():
+        try:
+            with store._connection(read_only=False) as connection:
+                connection.execute("UPDATE runtime_state SET revision = 99")
+                raise OSError("effect failed")
+        except OSError:
+            pass
+        assert store.observe()[1] == "sqlite:1"
+        monkeypatch.setattr(store, "_commit", lambda _connection: None)
+        try:
+            raise OSError("unrelated outer handler")
+        except OSError:
+            # Ambient exception state is not the borrowed helper's outcome.
+            with pytest.raises(RuntimeStoreError, match="leaked a transaction"):
+                store.replace({"phase": "idle", "uncommitted": True})
+        with pytest.raises(RuntimeStoreError, match="not transaction-free"):
+            store.replace({"phase": "idle"})
     assert store.observe()[1] == "sqlite:1"
+
+
+def test_owner_session_refuses_replaced_database_and_revalidates_reopen(tmp_path):
+    # Schema fixtures miss replacement after an already validated handle was retained.
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    store.replace({"phase": "idle"})
+    with store.owner_session():
+        assert store.observe()[1] == "sqlite:1"
+        store.path.rename(tmp_path / "retained.sqlite3")
+        store.path.write_bytes(b"not a SQLite database")
+        with pytest.raises(RuntimeStoreError, match="replaced"):
+            store.observe()
+        with pytest.raises(RuntimeStoreError, match="not transaction-free"):
+            store.replace({"phase": "idle"})
+    with store.owner_session(), pytest.raises(RuntimeStoreError, match="database"):
+        store.observe()
+
+
+def test_owner_session_suspension_preserves_database_identity(tmp_path):
+    # The retained-handle witness misses callbacks that own a separate short pass.
+    store = SQLiteRuntimeStore(tmp_path, "checkout")
+    store.replace({"phase": "idle"})
+    with store.owner_session():
+        assert store.observe()[1] == "sqlite:1"
+        connection = store._acquire(read_only=True)
+        store._release(connection)
+        with store.suspend_owner_session():
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                connection.execute("SELECT 1")
+            with store.owner_session():
+                store.replace({"phase": "idle"}, expected_revision="sqlite:1")
+            store.path.rename(tmp_path / "retained.sqlite3")
+            replacement = SQLiteRuntimeStore(tmp_path, "checkout")
+            replacement.replace({"phase": "idle"})
+        with pytest.raises(RuntimeStoreError, match="replaced"):
+            store.observe()
     assert store.observe()[1] == "sqlite:1"
-    store.replace({"phase": "idle", "handled_remote_head": "abc"})
-    assert store.observe()[1] == "sqlite:2"
 
 
 def test_sqlite_store_configures_schema_and_pragmas(tmp_path):
