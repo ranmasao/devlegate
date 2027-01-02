@@ -4,6 +4,10 @@
 "depends_on": ["TASK-285"]
 ---
 
+## Reopened 2027-01-02 — operator retry during known allowance hold
+
+Self-hosted operator reports ordinary manual retry unavailable while a known restoration deadline is pending (e.g. user purchases additional provider quota). Existing integrated automatic continuation is valuable and must remain. Exact observed CLI error not yet captured: reproduce using disposable hosted CLI/IPC and inert provider; trace discovery, decoding, admission and wakeup rather than assume a specific cause. Current native witness for known allowance checks waiting then automatic due; unknown-restoration manual case is not sufficient. The contract already requires scoped explicit retry before the deadline. Fix the regression only: ordinary interactive retry and explicit retry T must offer/authorize exactly one same execution/session/WIP continuation immediately when operator requests it, independent of known/unknown deadline; never use force, reset or new execution, never bypass retirement/RESET/revision/identity safety, no rapid retry if provider refuses again. An accepted request wakes the waiting owner. Preserve existing deadline calculation (60-second lower bound from observation, no additional grace for a future hint), budget and hold semantics, no new schema or provider calls. Prefer extension of existing real served IPC/CLI and native continuation witnesses; keep both automatic-known and manual-unknown distinct where necessary, avoid duplicating crash matrices. If current source already succeeds, obtain real representative proof and identify the actual deployment/CLI mismatch rather than make speculative changes. Record precise behavior; exact hosted CI reviewer-owned.
+
 ## Milestone
 OpenCode adapter epic, temporary provider allowance policy; 0.5.8. Uses TASK-285's schema and exact continuation seam; no further schema increment. A12 audit product 452b7150, control b0be2558.
 

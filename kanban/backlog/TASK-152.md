@@ -7,6 +7,10 @@
 
 Planning reference: `docs/architecture/deep-audit-program-2026-12-27.md`. Frozen audit product c2e5de4d716dcaddaf1b680d1f3e399c21219a98; observed TASK-266 integrated baseline 8c97d9def8730d48dd898f9ed5ffee5bdf752508 (schema 21). Rebaseline at admission. A07 owner evidence and A09 D008 distinguish documented exclusive writer assumptions from enforcement; process containment proves lifetime rather than filesystem confinement. TASK-213 owns policy on external managed-worktree writers; code-navigation tool TASK-275 must remain read-only scoped to assigned checkout, not bypass role capabilities or import/execute project code. Deferred, no extra prerequisite imposed.
 
+## Incremental delivery decision — 2027-01-02
+
+TASK-312 (service-owned tool IPC), TASK-313 (generation-owned private temporary filesystem view), and TASK-314 (managed Git/control/state isolation for implementation workers) are separately scheduled after the current operational-proportionality refactor. Their integrated guarantees are prerequisites/evidence, not work to repeat in this residual ticket. The remainder (general host filesystem, credentials, process/network and role-specific policies) remains deferred pending concrete requirements and curator scheduling. Preserve original threat model and acceptance objectives below as the long-term program; refine residual scope before admission. Do not make any of those first three deliverables contingent on the residual epic.
+
 ## Milestone
 Defense-in-depth for the Devlegate worker/control boundary. **Deferred by curator decision on 2026-11-07. Keep in backlog until explicitly scheduled.** Do not make TASK-151 (abandonment workflow) contingent on completing this ticket or on Landlock ABI 6.
 
