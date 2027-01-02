@@ -49,7 +49,7 @@ def test_current_cohort_is_disjoint_and_no_delegation_cannot_pass(tmp_path):
         reports.extend(skipped)
     assert len(set(nodes)) == len(nodes) == len(reports) == native_capability.EXPECTED
     assert Counter(n.split("::")[0] for n in nodes) == {
-        "tests/test_no_start_retry.py": 33,
+        "tests/test_no_start_retry.py": 34,
         "tests/test_rework_handoff.py": 3,
         "tests/test_launch_policy_evidence.py": 9,
         "tests/test_ticket_reset.py": 6,

@@ -124,11 +124,15 @@ Confirmed terminal OpenAI allowance exhaustion instead derives one deadline from
 each immutable interruption. Reliable absolute Unix seconds and relative seconds
 are combined conservatively (never before either), anchored to observation and
 floored at observation plus 60 seconds. Unusable or absent reset hints mean unknown
-restoration: hold until an explicit scoped one-shot retry. Repeated exhaustion
-writes a new observation/deadline; restart, elapsed time with unknown restoration,
-or configuration/model changes cannot release it. This is the bound execution's
-hold, not an account registry, quota counter or provider probe. Silent in-process
-waits remain subject only to the existing watchdog; TASK-286 owns their correction.
+restoration: hold until an explicit scoped one-shot retry. Ordinary interactive
+`retry` and explicit `retry T` can authorize that same one-shot continuation before
+a known deadline too. Admission wakes the owner and schedules a normal pass
+immediately, retaining the exact execution/session/WIP and all independent gates.
+Repeated exhaustion writes a new observation/deadline; restart, elapsed time with
+unknown restoration, or configuration/model changes cannot release it. This is the
+bound execution's hold, not an account registry, quota counter or provider probe.
+Silent in-process waits remain subject only to the existing watchdog; TASK-286
+owns their correction.
 The service's interruptible wait uses the freshly published owner observation to
 shorten its interval only to a future deadline, with its existing floor. An expired
 deadline behind independent workflow refusal uses ordinary wait/wake semantics;
@@ -166,6 +170,23 @@ Run the installed CLI seam independently with
 Its provider is a loopback HTTP fixture; it proves explicit same-session launch,
 fresh report tools, disjoint old/new event IDs and missing-session refusal without
 external provider requests. These boundaries do not substitute for each other.
+
+The `allowance-known-manual` owner/reopen case extends this native witness with
+independent CLI processes, a real terminal for interactive selection, served IPC,
+and the real owner's interruptible wait. The reproduced interactive failure was
+`devlegate: service error: service retry candidates are not ready`: the service
+blocker handler discarded discovery already validated by its scheduler. Explicit
+target discovery could still bind the execution, but an accepted retry's wake was
+cleared by the following wait, delaying dispatch until the next polling interval.
+The handler now retains discovery for the identical validated blocked plan. A
+newly returned bound `agent_pending` hold obtains fresh guarded discovery, since
+its pre-launch plan cannot describe the new interruption. Idle and post-worker
+recovery blockers do not query retry authority. An accepted exact grant receives its normal
+scheduler pass before waiting again.
+The witness checks one launch per request, a fresh hold after another terminal
+429, and one final report/checkpoint in the same execution. This reproduces a
+source defect with an inert provider. The operator subsequently supplied the same
+stderr; the operator's installed CLI/service artifact identities remain unverified.
 
 ### Ordinary return crash-cut audit
 

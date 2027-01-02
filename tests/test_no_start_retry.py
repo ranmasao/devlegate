@@ -4,8 +4,12 @@
 """Retained-execution retry authority at real owner/IPC/SQLite boundaries."""
 
 import dataclasses
+import errno
 import json
+import os
+import pty
 import sqlite3
+import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -716,7 +720,7 @@ def test_return_decision_requires_terminal_attribution_and_no_report_invocation(
     "ipc", "force-stop", "force-restart",
     "reset", "amended", "abandonment", "wait", "missing-session", "wrong-session",
     "moved-start", "return-force-stop", "return-reset",
-    "allowance-known", "allowance-unknown",
+    "allowance-known", "allowance-unknown", "allowance-known-manual",
 ])
 def test_terminal_transient_retains_subject_and_native_session_after_reopen(
     tmp_path, monkeypatch, short_state_dir, cut,
@@ -753,13 +757,19 @@ if (root / "dirty-wip").exists():
         session = "ses_unexpected"
 print(json.dumps({"type":"step_start", "sessionID":session,
                   "part":{"type":"step-start", "id":"part_new"}}), flush=True)
-if not (root / "dirty-wip").exists():
-    assert "--session" not in command
-    (root / "dirty-wip").write_bytes(b"preserved WIP\\x00")
+fresh = not (root / "dirty-wip").exists()
+refuse_again = (mode == "allowance-known-manual" and not fresh
+                and not (root / "retry-refused").exists())
+if fresh or refuse_again:
+    if fresh:
+        assert "--session" not in command
+        (root / "dirty-wip").write_bytes(b"preserved WIP\\x00")
+    else:
+        (root / "retry-refused").write_text("allowance still exhausted")
     data = {"statusCode":503, "isRetryable":True}
     if mode.startswith("allowance-"):
         body = {"type":"usage_limit_reached"}
-        if mode == "allowance-known":
+        if mode.startswith("allowance-known"):
             body["resets_in_seconds"] = 3600
         data = {"statusCode":429, "responseBody":json.dumps({"error":body})}
     print(json.dumps({"type":"error", "sessionID":session,
@@ -861,6 +871,7 @@ print(json.dumps({"type":"tool_use", "sessionID":session,
             reason = {"unproven": "retirement is unproven",
                       "moved-start": "post-worker execution integrity",
                       "allowance-known": "allowance exhausted",
+                      "allowance-known-manual": "allowance exhausted",
                       "allowance-unknown": "restoration unknown"}.get(
                           cut, "transient provider",
                       )
@@ -930,11 +941,120 @@ print(json.dumps({"type":"tool_use", "sessionID":session,
         assert run_test_iteration(restored) == 0
     assert restored._state["phase"] == "agent_pending"
     eligibility = restored._runtime_store.no_start_eligibility(restored._state)
-    due = (fact.observed_at + 3600 if cut == "allowance-known" else
+    due = (fact.observed_at + 3600 if cut.startswith("allowance-known") else
            None if cut == "allowance-unknown" else fact.observed_at + 5)
     assert eligibility.due == due
     assert len(launches) == 1
-    if allowance:
+    if cut == "allowance-known-manual":
+        # The automatic-known and manual-unknown witnesses miss CLI discovery,
+        # decoding, and wakeup before a known deadline. A second terminal 429
+        # must consume the grant and hold again, rather than launch in a loop.
+        restored.poll_interval = 600
+        waits = [threading.Event() for _ in range(3)]
+        intervals = []
+        stop = threading.Event()
+        wait = restored._wait_for_service_event
+
+        def waiting(event, interval):
+            intervals.append(interval)
+            waits[len(intervals) - 1].set()
+            return wait(event, interval)
+
+        with monkeypatch.context() as patches:
+            patches.setattr("devlegate.worker_attempt.time.time",
+                            lambda: fact.observed_at + 1)
+            patches.setattr(restored, "_wait_for_service_event", waiting)
+            restored.ensure_hosted_views()
+            authority = restored._lock()
+            server = UnixIPCServer(restored, restored.ipc_socket_path)
+            server.start()
+            with ThreadPoolExecutor(max_workers=1) as owners:
+                serving = owners.submit(restored.serve, stop, lock_handle=authority)
+                try:
+                    assert waits[0].wait(15)
+                    from devlegate.ipc_client import decode_retry_candidates
+
+                    response = request(
+                        server.path, "manual-candidates", "retry-candidates",
+                    )
+                    # A real terminal makes the ordinary no-argument CLI select
+                    # its candidate through production discovery and decoding.
+                    master, slave = pty.openpty()
+                    try:
+                        os.write(master, b"1\n")
+                        result = subprocess.run(
+                            [sys.executable, "-m", "devlegate", "--env", str(config),
+                             "retry"], cwd=repo, stdin=slave, stdout=slave,
+                            stderr=subprocess.PIPE, timeout=20,
+                            env={**os.environ,
+                                 "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
+                                 "XDG_CONFIG_HOME": str(repo / ".registry-config")},
+                        )
+                        os.close(slave)
+                        slave = None
+                        chunks = []
+                        while True:
+                            try:
+                                chunk = os.read(master, 65536)
+                            except OSError as error:
+                                if error.errno == errno.EIO:
+                                    break
+                                raise
+                            if not chunk:
+                                break
+                            chunks.append(chunk)
+                        output = b"".join(chunks).decode()
+                        assert result.returncode == 0, (output, result.stderr)
+                        assert "Retry candidates" in output
+                        assert "restoration known" in output
+                        assert "retry accepted: T-1" in output
+                    finally:
+                        if slave is not None:
+                            os.close(slave)
+                        os.close(master)
+                    assert response.ok, response.error
+                    candidates = decode_retry_candidates(response.result)
+                    assert len(candidates) == 1
+                    assert candidates[0]["id"] == "T-1"
+                    assert candidates[0]["kind"] == "provider-continuation"
+                    assert candidates[0]["expected_execution"] == first.execution_id
+                    assert "restoration known" in candidates[0]["reason"]
+                    assert waits[1].wait(15)
+                    repeated = restored._runtime_store.worker_interruption(
+                        first.execution_id,
+                    )
+                    assert repeated.attempt == first.attempt + 1
+                    assert repeated.kind == "allowance-exhausted"
+                    assert repeated.observed_at == fact.observed_at + 1
+                    held_again = restored._runtime_store.no_start_eligibility(
+                        restored._state,
+                    )
+                    assert held_again.grant is None
+                    assert held_again.due == repeated.observed_at + 3600
+                    assert len(launches) == 2
+                    assert restored._runtime_store.formation(first.execution_id) is None
+                    repeated_candidates = request(
+                        server.path, "reheld-candidates", "retry-candidates",
+                    )
+                    assert repeated_candidates.ok, repeated_candidates.error
+                    assert decode_retry_candidates(repeated_candidates.result) == (
+                        {**candidates[0], "reason": held_again.reason},
+                    )
+                    result = invoke(repo, "retry", "T-1", config=config)
+                    assert result.returncode == 0, result.stderr
+                    assert "retry accepted: T-1" in result.stdout
+                    assert waits[2].wait(20)
+                    assert intervals == [600, 600, 600]
+                finally:
+                    stop.set()
+                    restored.wake()
+                    try:
+                        serving.result(10)
+                    finally:
+                        server.stop()
+                        authority.close()
+        assert len(launches) == 3
+    if allowance and cut != "allowance-known-manual":
         # Config/model change and forced lifecycle cannot release the old subject.
         # The transient crash matrix independently owns retirement/RESET/egress.
         config.write_text(config.read_text().replace("openai/inert", "opencode/inert"))
@@ -1136,14 +1256,16 @@ print(json.dumps({"type":"tool_use", "sessionID":session,
             patches.setattr(SQLiteRuntimeStore, "_commit", admitted)
             with pytest.raises(OwnerLost):
                 run_test_iteration(restored)
-        else:
+        elif cut != "allowance-known-manual":
             assert run_test_iteration(restored) == (
                 1 if cut in {"missing-session", "wrong-session"} else 0
             )
     second = restored._runtime_store.worker_attempt(first.execution_id)
     assert second.execution_id == first.execution_id
     assert second.generation == first.generation and second.start == first.start
-    assert second.attempt == first.attempt + 1
+    assert second.attempt == first.attempt + (
+        2 if cut == "allowance-known-manual" else 1
+    )
     assert second.launch_id != first.launch_id
     assert second.containment_id != first.containment_id
     if cut == "after-admission":
@@ -1154,7 +1276,8 @@ print(json.dumps({"type":"tool_use", "sessionID":session,
         assert len(launches) == 1
         assert reopened._runtime_store.formation(first.execution_id) is None
         return
-    assert len(launches) == 2 and launches[0][2] != launches[1][2]
+    assert len(launches) == (3 if cut == "allowance-known-manual" else 2)
+    assert len({launch[2] for launch in launches}) == len(launches)
     if cut in {"missing-session", "wrong-session"}:
         # A decoder refusal alone misses the owner's failed-checkpoint exit:
         # retain WIP and ordinary retry, without inventing a fresh conversation.

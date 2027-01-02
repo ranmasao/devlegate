@@ -67,7 +67,7 @@ FAMILIES = {
         "force_retry_holds_unstamped_empty_linux_boundary_until_actual_retirement",
     ),
 }
-EXPECTED = 62
+EXPECTED = 63
 WITNESS = ("tests/test_worker_attempt_store.py::"
            "test_closed_admission_and_failed_launch_retry_have_distinct_immutable_keys")
 

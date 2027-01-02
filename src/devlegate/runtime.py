@@ -12322,6 +12322,13 @@ class ServiceEngine:
                             lifecycle="blocked" if workflow_blocked else "ready"
                         )
                     return status
+                if (operator_command is not None and not status
+                        and operator_command.no_start_dispatch is not None):
+                    # The accepted exact grant needs a normal scheduler pass now.
+                    # Waiting below clears wake(), which would otherwise defer
+                    # this operator-requested continuation until the poll/deadline.
+                    # A returned refusal has no command and takes the usual hold.
+                    continue
                 if (
                     not status and not workflow_blocked
                     and self._state.get("phase") == "agent_running"
@@ -12391,8 +12398,33 @@ class ServiceEngine:
                         "; bound execution workspace is unsafe: " + workspace.reason
                     )
         with self._snapshot_lock:
-            self._published_plan = ExecutionPlan("blocked", message)
-            self._published_retry_candidates = None
+            plan = self._published_plan
+        if plan is None or plan.action != "blocked" or plan.reason != message:
+            candidates = None
+            # Only a bound prelaunch hold can need fresh continuation discovery.
+            # Idle and post-worker recovery blockers have no retry subject here.
+            held = (self._runtime_store.no_start_eligibility(self._state)
+                    if self._state.get("phase") == "agent_pending"
+                    and self._state.get("execution_id") else None)
+            if (held is not None and held.session_id is not None
+                    and held.reason == message):
+                # A worker just returned: the pre-launch plan cannot describe its
+                # new hold. Reuse guarded discovery before publishing candidates.
+                try:
+                    candidates = tuple(
+                        {"id": ticket, "title": title, "reason": reason,
+                         "kind": "provider-continuation", **self._retry_binding(ticket)}
+                        for ticket, title, reason in self._retry_candidates()
+                        if ticket == self._bound_ticket_id() and reason == message
+                    )
+                except (DevlegateError, OSError):
+                    pass
+            with self._snapshot_lock:
+                self._published_plan = ExecutionPlan("blocked", message)
+                self._published_retry_candidates = candidates
+        # Otherwise retain the identical validated blocked plan and discovery.
+        # Different refusals (including unsafe workspace) invalidate candidates;
+        # display never substitutes for fresh retry admission.
         self._publish_service_snapshot(
             lifecycle="blocked", worker_running=False, blocked_reason=message,
         )
