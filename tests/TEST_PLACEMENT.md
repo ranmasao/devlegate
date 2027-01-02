@@ -23,6 +23,8 @@ process, transport, or recovery boundary is part of the claim.
 - Worker execution-log ownership and handoff: `test_worker_logging.py`
 - Advisory worker telemetry, decoded JSONL and independent SQLite retention:
   `test_worker_telemetry.py`
+- Read-only telemetry scope totals, coverage, bounded CLI tables and independent
+  inspection IPC: `test_telemetry_inspection.py`
 - Remaining worker boundary and inline configuration: `test_worker_protocol.py`
 - Native capability-lane selection and strict outcome accounting:
   `test_native_capability.py` (tooling proof, not successful kernel delegation)

@@ -1512,10 +1512,20 @@ class ServiceEngine:
             )
         raise DevlegateError("unsupported inspection object type")
 
+    def submit_telemetry_inspect(self, scope, identity=None, *, limit=20, offset=0):
+        from devlegate.telemetry_inspection import validate_selector
+
+        validate_selector(scope, identity, limit, offset)
+        return self._independent_read("telemetry", {
+            "scope": scope, "identity": identity, "limit": limit, "offset": offset,
+        })
+
     def _independent_read(
         self, object_type, object_id, *, include_prompt=False, exact=False, limit=10000,
     ):
-        if object_type in ("inventory", "ticket", "execution", "workspace"):
+        if object_type in (
+            "inventory", "ticket", "execution", "workspace", "telemetry",
+        ):
             from devlegate.change_explorer import (
                 ObservationError,
                 ObservationExpired,
@@ -1543,18 +1553,25 @@ class ServiceEngine:
                 observation_timeout()
                 if self._service_shutdown.is_set():
                     raise DevlegateError("service is shutting down")
-                result = (
-                    local_workspace_inventory(self, limit=limit)
-                    if object_type == "inventory"
-                    else (inspect_committed_ticket(self, object_id) if exact
-                          else self._inspect_current_ticket(object_id))
-                    if object_type == "ticket"
-                    else inspect_local_workspace(self, object_id)
-                    if object_type == "workspace"
-                    else inspect_committed_execution(
-                        self, object_id, include_prompt=include_prompt,
+                if object_type == "telemetry":
+                    from devlegate.telemetry_inspection import inspect_telemetry
+
+                    result = inspect_telemetry(
+                        self.state_dir, self._state_key, **object_id,
                     )
-                )
+                else:
+                    result = (
+                        local_workspace_inventory(self, limit=limit)
+                        if object_type == "inventory"
+                        else (inspect_committed_ticket(self, object_id) if exact
+                              else self._inspect_current_ticket(object_id))
+                        if object_type == "ticket"
+                        else inspect_local_workspace(self, object_id)
+                        if object_type == "workspace"
+                        else inspect_committed_execution(
+                            self, object_id, include_prompt=include_prompt,
+                        )
+                    )
                 observation_timeout()
                 return result
             except (ObservationError, ObservationExpired, ValueError,

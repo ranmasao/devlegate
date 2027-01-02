@@ -788,6 +788,189 @@ def _render_request_inspection(result: dict) -> str:
                        width=width)
 
 
+def _render_telemetry_inspection(result: dict) -> str:
+    from datetime import UTC, datetime
+
+    observation = result["observation"]
+    width = (shutil.get_terminal_size(fallback=(80, 24)).columns
+             if sys.stdout.isatty() else 120)
+
+    def value(item):
+        if item is None:
+            return "unavailable"
+        return str(item)
+
+    def short(item):
+        return str(item)[:12] if item else "unavailable"
+
+    def grid(title, headers, rows):
+        rows = [tuple(value(cell) for cell in row) for row in rows]
+        if width < 80 and len(headers) > 2:
+            # Keep each identity on its own row; merge observation columns,
+            # rather than expanding every row into repeated field/value lists.
+            rows = [(row[0], "\n".join(row[1:])) for row in rows]
+            headers = (headers[0], "Observation")
+        cell_width = max(1, (width - 3 * len(headers) - 1) // len(headers))
+        rows = [tuple("\n".join(textwrap.fill(
+            line, cell_width, break_long_words=True, break_on_hyphens=False,
+        ) for line in _display(cell).splitlines()) for cell in row) for row in rows]
+        return render_grid(
+            "\n".join(textwrap.wrap(title, width)), headers, rows,
+            policies=[ColumnPolicy(wrap=True) for _ in headers], width=width,
+        )
+
+    def duration(ms):
+        if ms is None:
+            return "unavailable"
+        seconds = ms / 1000
+        if seconds < 60:
+            return f"{seconds:g}s"
+        minutes, seconds = divmod(seconds, 60)
+        hours, minutes = divmod(int(minutes), 60)
+        return (f"{hours}h " if hours else "") + f"{minutes}m {seconds:g}s"
+
+    def measured(data):
+        return (f"{data['attempts']} attempts; {duration(data['elapsed_ms'])}\n"
+                f"steps {data['steps']}; tools {data['tools']}\n"
+                f"in {value(data['input'])}; out {value(data['output'])}")
+
+    def categories(data):
+        return "\n".join(
+            f"{label}: {value(data[key])} ({data[name + '_observed']}/{data['steps']})"
+            for label, name, key in (
+                ("Input", "input", "input"), ("Output", "output", "output"),
+                ("Reasoning", "reasoning", "reasoning"),
+                ("Cache read", "cache_read", "cache_read"),
+                ("Cache write", "cache_write", "cache_write"),
+                ("Cost", "cost", "cost_decimal"),
+            )
+        )
+
+    def rendered():
+        return "\n".join(
+            line if line.startswith(("│", "┌", "├", "└")) else
+            "\n".join(textwrap.wrap(line, width=width))
+            for line in "\n\n".join(lines).splitlines()
+        )
+
+    lines = [f"Local telemetry: {result['scope']} "
+             f"{short(result['identity']) if result['identity'] else ''}"
+             f"— {observation['state']} (advisory; IDs abbreviated)",
+             "Retained observations only; unobserved launches unknown. "
+             "Reports not loaded. Unfinished elapsed is a lower bound."]
+    if observation["state"] == "unavailable":
+        lines.append(grid("Unavailable", ("Reason",), [(observation["reason"],)]))
+        return rendered()
+
+    totals = observation["totals"]
+    lines.append(grid("Observed totals", ("Measure", "Observation"), [
+        ("Executions / attempts", f"{totals['executions']} / {totals['attempts']}"),
+        ("Elapsed / steps / tools", f"{duration(totals['elapsed_ms'])} / "
+         f"{totals['steps']} / {totals['tools']}"),
+        ("Tool time (may overlap)", f"{duration(totals['tool_time_ms'])}; "
+         f"{totals['tool_time_observed']}/{totals['tools']} timed"),
+        ("Coverage", f"partial attempts {totals['partial_attempts']}; "
+         f"lost {totals['lost']}; write failures {totals['write_failures']}; "
+         f"missing identities {totals['identity_missing']}"),
+        ("Tokens / cost (observed steps)", categories(totals)),
+    ]))
+    if observation["models"]:
+        lines.append(grid("Actual model/provider attribution",
+                          ("Model / provider", "Measurements", "Tokens / cost"), [
+            (f"{value(row['observed_model'])}\n{value(row['observed_provider'])}",
+             measured(row["totals"]), categories(row["totals"]))
+            for row in observation["models"]
+        ]))
+    if observation["models_partial"]:
+        lines.append("Model/provider detail partial (first 20 groups); "
+                     "totals include all groups.")
+    evidence = result.get("local_execution_evidence", {})
+    contexts = {row["execution"]: row for row in evidence.get("executions", [])}
+    if observation["executions"]:
+        lines.append(grid("Observed executions", ("Execution / ticket", "Measurements",
+                                                  "Local history"), [
+            (f"{short(row['execution'])}\n{row['ticket']}", measured(row["totals"]),
+             f"cycle {short(contexts.get(row['execution'], {}).get('cycle'))}\n"
+             "previous "
+             f"{short(contexts.get(row['execution'], {}).get('predecessor'))}\n"
+             f"active {value(contexts.get(row['execution'], {}).get('active'))}")
+            for row in observation["executions"]
+        ]))
+    if observation["executions_partial"]:
+        lines.append("Execution summary partial (most recent 20); "
+                     "scope totals include all executions.")
+    if observation["tools"]:
+        lines.append(grid("Observed tools (times may overlap)",
+                          ("Tool / status", "Count / time"), [
+            (f"{value(row['name'])} / {row['status']}",
+             f"{row['count']} / {duration(row['time_ms'])}")
+            for row in observation["tools"]
+        ]))
+    if observation["tools_partial"]:
+        lines.append("Tool summary partial (first 20 groups); "
+                     "totals include all tools.")
+    if evidence.get("state") == "unavailable":
+        lines.append(grid("Local execution evidence unavailable", ("Reason",),
+                          [(evidence["reason"],)]))
+    if observation["attempts"]:
+        lines.append(grid("Native attempts (newest first)",
+                          ("Attempt / execution", "Attribution / outcome",
+                           "Measurements"), [
+            (f"{short(row['launch'])}\n{short(row['execution'])}",
+             f"{value(row['observed_model'])} / {value(row['observed_provider'])}\n"
+             f"{value(row['outcome'])}; partial {row['partial']}",
+             measured(row["totals"])) for row in observation["attempts"]
+        ]))
+    for row in observation["attempts"] if result["scope"] == "execution" else []:
+        def timestamp(ms):
+            if ms is None:
+                return "unavailable"
+            try:
+                return datetime.fromtimestamp(ms / 1000, UTC).isoformat(
+                    timespec="seconds",
+                )
+            except (ValueError, OverflowError, OSError):
+                return f"{ms} Unix ms (outside calendar range)"
+
+        context = contexts.get(row["execution"], {})
+        lines.append(grid("Native attempt " + short(row["launch"]),
+                          ("Field", "Observation"), [
+            ("Execution / ticket", short(row["execution"]) + " / " + row["ticket"]),
+            ("Started / ended (UTC)", timestamp(row["started_unix_ms"])
+              + " / " + timestamp(row["ended_unix_ms"])),
+            ("Session", short(row["session"])),
+            ("Actual model / provider", value(row["observed_model"])
+             + " / " + value(row["observed_provider"])),
+            ("Configured route (not serving identity)", value(row["configured_model"])
+             + " / " + value(row["configured_provider"])),
+            ("Local report record", context.get("local_report_publication")),
+            ("Tokens / cost (observed steps)", categories(row["totals"])),
+        ]))
+        if row["steps"]:
+            lines.append(grid("Steps", ("Step", "Token categories"), [
+                (short(step["identity"]),
+                 f"in {value(step['input'])}; out {value(step['output'])}; "
+                 f"reasoning {value(step['reasoning'])}; "
+                 f"cache read {value(step['cache_read'])}; "
+                 f"cache write {value(step['cache_write'])}") for step in row["steps"]
+            ]))
+        if row["tools"]:
+            lines.append(grid("Tool details", ("Tool / status", "Time"), [
+                (f"{value(tool['name'])} / {tool['status']}",
+                 duration(tool["duration_ms"])) for tool in row["tools"]
+            ]))
+        if row["steps_partial"] or row["tools_partial"]:
+            lines.append("Attempt details partial (first 10 steps/tools); "
+                         "measurements include all rows.")
+    page = observation["page"]
+    if page["partial"]:
+        lines.append(grid("Partial attempt details", ("Field", "Value"), [
+            ("Offset", page["offset"]), ("Next --offset", page["next_offset"]),
+            ("Totals", "All retained rows; pages are separate live snapshots"),
+        ]))
+    return rendered()
+
+
 def _inspect_daemon(env_file: Path, args) -> int:
     try:
         locator = RuntimeLocator.from_env(env_file)
@@ -795,6 +978,19 @@ def _inspect_daemon(env_file: Path, args) -> int:
             "object_type": args.object_type,
             "object_id": getattr(args, "object_id", None),
         }
+        if args.object_type == "telemetry":
+            from devlegate.telemetry_inspection import validate_selector
+
+            try:
+                validate_selector(
+                    args.telemetry_scope, getattr(args, "object_id", None),
+                    args.limit, args.offset,
+                )
+            except ValueError as error:
+                raise DevlegateError(str(error)) from error
+            payload = {"object_type": "telemetry", "scope": args.telemetry_scope,
+                       "identity": getattr(args, "object_id", None),
+                       "limit": args.limit, "offset": args.offset}
         if getattr(args, "prompt", False):
             payload["include_prompt"] = True
         if getattr(args, "exact", False):
@@ -808,24 +1004,34 @@ def _inspect_daemon(env_file: Path, args) -> int:
         try:
             result = request(locator.socket_path, "inspect", payload)
         except IPCClientError as error:
-            if args.object_type != "service" or error.application:
+            if args.object_type == "telemetry" and not error.application:
+                from devlegate.telemetry_inspection import inspect_telemetry
+
+                result = inspect_telemetry(
+                    locator.state_dir, locator.state_key, args.telemetry_scope,
+                    getattr(args, "object_id", None), args.limit, args.offset,
+                )
+            elif args.object_type != "service" or error.application:
                 raise
-            result = {
-                "schema": "devlegate.inspect-request.v1", "object_type": "service",
-                "request_id": args.request_id,
-                "receipt": SQLiteRuntimeStore(
-                    locator.state_dir, locator.state_key,
-                ).observe_request_receipt(args.request_id),
-                "live_progress": {"state": "unavailable"},
-                "samples_atomic": False, "informational": True,
-                "mutation_authorized": False,
-            }
+            else:
+                result = {
+                    "schema": "devlegate.inspect-request.v1", "object_type": "service",
+                    "request_id": args.request_id,
+                    "receipt": SQLiteRuntimeStore(
+                        locator.state_dir, locator.state_key,
+                    ).observe_request_receipt(args.request_id),
+                    "live_progress": {"state": "unavailable"},
+                    "samples_atomic": False, "informational": True,
+                    "mutation_authorized": False,
+                }
     except (RuntimeLocatorError, IPCClientError) as error:
         raise DevlegateError(str(error)) from error
     if args.output_format != "table":
         emit(result, args.output_format, "")
         return 0
-    if args.object_type == "ticket" and isinstance(result.get("observation"), dict):
+    if args.object_type == "telemetry":
+        text = _render_telemetry_inspection(result)
+    elif args.object_type == "ticket" and isinstance(result.get("observation"), dict):
         text = _render_ticket_inspection(result)
     elif (args.object_type == "execution"
           and isinstance(result.get("observation"), dict)):
@@ -3644,6 +3850,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     service_inspect.add_argument("--request-id", required=True)
     add_output_arguments(service_inspect)
+    telemetry = inspect_commands.add_parser(
+        "telemetry", help="inspect local measured evidence",
+    )
+    add_output_arguments(telemetry)
+    telemetry_scopes = telemetry.add_subparsers(dest="telemetry_scope", required=True)
+    for scope in ("execution", "ticket", "service"):
+        scope_parser = telemetry_scopes.add_parser(scope)
+        if scope != "service":
+            scope_parser.add_argument("object_id")
+        scope_parser.add_argument("--limit", type=int, default=20,
+                                  help="attempt detail page size (1–50)")
+        scope_parser.add_argument("--offset", type=int, default=0,
+                                  help="attempt detail offset (0–100000)")
+        add_output_arguments(scope_parser)
     abandonment_recover = commands.add_parser(
         "abandonment-recover",
         help="resolve an exact uncertain abandonment analyst or publication",

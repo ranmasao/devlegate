@@ -8,6 +8,9 @@ devlegate inspect ticket "$TICKET_ID" --json
 devlegate inspect execution "$EXECUTION_ID" --json
 devlegate inspect workspace "$TICKET_ID" --json
 devlegate inspect service --request-id "$REQUEST_ID" --json
+devlegate inspect telemetry execution "$EXECUTION_ID" --json
+devlegate inspect telemetry ticket "$TICKET_ID" --yaml
+devlegate inspect telemetry service
 devlegate status --json
 ```
 
@@ -85,6 +88,98 @@ can be unknown. The mutable client allows seven seconds per response delivery;
 read-only calls retain their independent two-second budget. A lost-response
 retransmission can only join existing exact evidence, never enqueue a new intent
 in a replacement owner. None of these budgets promises operation completion.
+
+## Telemetry
+
+Telemetry is a separate positional inspection domain:
+
+```sh
+devlegate inspect telemetry execution "$EXECUTION_ID"
+devlegate inspect telemetry ticket "$TICKET_ID" --json
+devlegate inspect telemetry service --yaml
+devlegate inspect telemetry ticket "$TICKET_ID" --limit 10 --offset 10
+```
+
+Execution and ticket scopes require one exact ID (1–256 ASCII letters, digits,
+underscores or hyphens, beginning with a letter or digit). Service takes no ID;
+it covers only the selected local project's observed launches. The order is
+`inspect telemetry <scope> [identity]`. There are no `--telemetry` flags on
+canonical inspections, alternate selector orders, remote queries or external
+software requirements. `inspect service --request-id R` remains the independent
+exact request lookup described above.
+
+`devlegate.inspect-telemetry.v1` includes `scope`, exact `identity`, local `project`,
+`observation`, `coverage`, and separately sampled `local_execution_evidence`.
+Human output abbreviates execution, launch, cycle and session IDs to 12 characters;
+JSON/YAML retain exact IDs. Responsive history tables keep one row per model,
+execution or attempt; narrow terminals merge observation columns while retaining
+the identity column. Ticket and service views show compact aggregate/recent
+summaries; execution scope adds session/configured-route, UTC start/end and bounded
+step/tool detail. Empty detail tables are omitted. Human durations use seconds,
+minutes or hours; machine units remain exact. All three views include:
+
+* Scope totals over **all retained matching rows**, independent of the detail
+  page: observed execution/attempt counts, sampled elapsed time, logical step/tool
+  counts, tool-time sums and coverage/loss counters.
+* Separate input, output, reasoning, cache-read and cache-write totals and the
+  number of steps supplying each category. NULL means unavailable; an observed
+  zero remains zero. Tool time includes only supplied ordered time pairs, with a
+  separate count of tools supplying time, and can overlap other tool time.
+* Totals grouped by actual observed model/provider, including an explicit NULL
+  group when serving identity was not observed. Configured routes remain separately
+  labelled on native attempts and never stand in for observed serving identity.
+* Separately attributed execution summaries and native launch attempts, including
+  failed, unfinished and resumed launches. A resumed launch is another attempt
+  under the same execution; a same-cycle successor has its own execution and
+  predecessor; a reopening has a distinct cycle. Local admission cycle/predecessor
+  evidence is shown where retained, without guessing a retry/rework cause or
+  ordering separate cycles by their IDs. An idle retained cursor is not active.
+
+Times in machine output use integer milliseconds (`started_unix_ms`,
+`ended_unix_ms`, `elapsed_ms`, `duration_ms`/`tool_time_ms`). Conversion from stored
+seconds discards sub-millisecond fractions; unfinished elapsed is the last
+collected lower bound, never a subtraction from the current wall clock. Reported
+step cost and its sum use `cost_decimal` strings to preserve decimal representation
+in the project's integer-only YAML subset. No currency, billing or quota inference
+is made. Per-category `*_observed` counts attribute coverage independently of sums.
+
+Attempt details are newest-first with default `--limit 20`, maximum 50, and
+`--offset` from 0 to 100000. `observation.page` reports the selected bounds,
+`partial` and `next_offset`; pass that offset to continue. Pages are independent
+live snapshots and may shift during collection. Each attempt includes at most ten
+steps and ten tools, with explicit `steps_partial`/`tools_partial` flags. Model,
+tool-name/status and execution summaries include at most twenty groups, each with
+an explicit partial flag; these are bounded summaries, not complete inventories.
+All-row totals still include omitted details. The existing IPC byte limit also
+applies to standalone telemetry results; an oversized result is explicitly
+unavailable, and a smaller attempt limit may make it readable.
+
+`observation.state` distinguishes `observed`, `partial` (unfinished attempts or
+retained loss/identity gaps), `missing` (no retained matching attempts), and
+`unavailable` (for example a missing, busy or malformed database). Missing rows
+never prove no launch: collection is optional and lossy, and launches can fail to
+leave even a loss marker. `coverage.complete_launch_history` is therefore false
+and `unobserved_launches` is unknown, not zero. Unavailable observations do not
+fabricate zero totals. Missing fields remain NULL even on otherwise observed rows.
+Incompatible retained scalar types, nonfinite measurements and undecodable text
+are explicitly unavailable rather than coerced to measured zero or serving identity.
+
+The service reads the separate telemetry database in one read-only SQLite snapshot
+on the existing independent inspection route and within its admission/deadline and
+IPC limits. It does not enqueue mutation-owner work. If IPC is unavailable, the CLI
+can read the same local evidence directly, without starting a service, initializing
+databases, or acquiring owner mutation locks. Local admission/publication and active
+binding facts use one separately bounded read-only runtime snapshot and one schema
+validation, with no SQLite busy wait. Telemetry and runtime context remain separate
+samples: `samples_atomic: false`. Unavailable runtime context preserves good telemetry.
+A missing local report
+publication record is not proof of no canonical report; `canonical_report` is always
+`not_loaded`. An exact supervisor-attributed local launch can be shown before any
+report is committed. It neither synthesizes a report nor substitutes for ordinary
+execution inspection. Telemetry and local context unavailability are independent,
+and neither changes normal status, canonical inspection results, workflow status,
+execution authorization, or exit behavior. See [collection semantics and
+retention](worker-telemetry.md) for what these measurements can establish.
 
 ## Ticket
 

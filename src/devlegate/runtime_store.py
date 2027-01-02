@@ -1010,11 +1010,11 @@ class SQLiteRuntimeStore:
             if connection is not None:
                 connection.close()
 
-    def _connect(self, *, read_only: bool) -> sqlite3.Connection:
+    def _connect(self, *, read_only: bool, timeout: float = 5) -> sqlite3.Connection:
         try:
             if read_only:
                 connection = sqlite3.connect(
-                    f"file:{self._path}?mode=ro", uri=True, timeout=5
+                    f"file:{self._path}?mode=ro", uri=True, timeout=timeout
                 )
             else:
                 self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -1024,7 +1024,7 @@ class SQLiteRuntimeStore:
             raise RuntimeStoreError(
                 f"cannot open runtime database {self._path}: {error}"
             ) from error
-        connection.execute("PRAGMA busy_timeout = 5000")
+        connection.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
         connection.execute("PRAGMA foreign_keys = ON")
         if not read_only:
             connection.execute("PRAGMA journal_mode = WAL")
@@ -1264,6 +1264,99 @@ class SQLiteRuntimeStore:
 
     def observe_operation(self) -> OperationalObservation:
         return self._read()
+
+    def observe_telemetry_context(self, executions, *, scope, identity=None):
+        """One bounded advisory snapshot, independent of the telemetry sample.
+
+        Only exact admissions/publication presence and the active binding are
+        projected. No coordinator inventory, report or mutation lock is loaded.
+        """
+        import time
+
+        from devlegate.change_explorer import (
+            ObservationExpired,
+            observation_budget,
+            observation_timeout,
+        )
+
+        if len(executions) > 71:
+            raise ValueError("telemetry context bound exceeded")
+        context = {"state": "missing", "active_execution": None, "executions": []}
+        if not self._path.exists():
+            return context
+        budget = observation_budget.get()
+        try:
+            timeout = observation_timeout()
+        except ObservationExpired as error:
+            raise RuntimeStoreError(
+                "runtime telemetry context observation cancelled or expired"
+            ) from error
+        if timeout <= 0 or (budget is not None and budget[1]()):
+            raise RuntimeStoreError(
+                "runtime telemetry context observation cancelled or expired"
+            )
+        deadline = time.monotonic() + timeout
+
+        def expired():
+            return time.monotonic() >= deadline or (budget is not None and budget[1]())
+
+        connection = self._connect(read_only=True, timeout=0)
+        try:
+            connection.set_progress_handler(expired, 1000)
+            connection.execute("BEGIN")
+            self._validate_schema(connection)
+            active = connection.execute(
+                "SELECT e.execution_id, c.ticket_id FROM runtime_state r "
+                "JOIN execution e ON e.execution_id=json_extract(r.payload, "
+                "'$.execution_id') JOIN cycle c USING (cycle_id) WHERE r.id=1 "
+                "AND json_extract(r.payload, '$.phase') IN "
+                "('agent_pending', 'agent_running')",
+            ).fetchone()
+            if active:
+                for item in active:
+                    if not isinstance(item, str):
+                        raise ValueError("malformed active telemetry context")
+                    item.encode("utf-8")
+            context["state"] = "observed"
+            if active and (scope == "service" or identity == active[
+                    1 if scope == "ticket" else 0]):
+                context["active_execution"] = active[0]
+            if executions:
+                rows = connection.execute(
+                    "WITH selected(execution_id) AS (VALUES "
+                    + ", ".join("(?)" for _ in executions) + ") "
+                    "SELECT s.execution_id, c.ticket_id, e.cycle_id, "
+                    "e.predecessor_id, p.execution_id FROM selected s "
+                    "LEFT JOIN execution e USING (execution_id) "
+                    "LEFT JOIN cycle c USING (cycle_id) "
+                    "LEFT JOIN report_publication p ON p.execution_id=e.execution_id",
+                    tuple(executions),
+                )
+                for execution, ticket, cycle, predecessor, publication in rows:
+                    for item in (execution, ticket, cycle, predecessor, publication):
+                        if item is not None:
+                            if not isinstance(item, str):
+                                raise ValueError("malformed runtime telemetry context")
+                            item.encode("utf-8")
+                    context["executions"].append({
+                        "execution": execution, "ticket": ticket, "cycle": cycle,
+                        "predecessor": predecessor,
+                        "active": execution == context["active_execution"],
+                        "admission": "observed" if cycle else "missing",
+                        "local_report_publication": "observed" if publication
+                        else "missing",
+                    })
+            if expired():
+                raise RuntimeStoreError(
+                    "runtime telemetry context cancelled or expired"
+                )
+            return context
+        except sqlite3.Error as error:
+            raise RuntimeStoreError(
+                f"runtime telemetry context unavailable: {error}"
+            ) from error
+        finally:
+            connection.close()
 
     def observe_published_status(
         self, repo: Path, paths: Mapping[str, str],

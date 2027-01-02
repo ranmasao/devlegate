@@ -13,8 +13,9 @@ as partial observations. Each resumed native launch has its own launch key.
 The separate database is `STATE_DIR/telemetry/workers.sqlite3`, under the existing
 external local state directory, outside Git and the authoritative runtime database
 and WAL. Its `attempt`, `step` and `tool` tables are written only by the telemetry
-sink. There is no runtime schema change, migration, historical import, exporter,
-inspect command or additional service. Runtime and supervisor results never read
+sink. There is no runtime schema change, migration, historical import, exporter
+or additional service. The separate [telemetry inspection domain](inspect.md#telemetry)
+reads these observations. Runtime and supervisor results never read
 this store to make decisions. A worker `report_status` is its semantic claim, not
 review acceptance or integrated delivery.
 
@@ -31,8 +32,9 @@ selects indexed attributed scopes (multiple supplied filters are conjunctive).
 The default page is 100 rows, maximum 1,000, with offsets bounded at 100,000.
 Readers open SQLite in `mode=ro`, do not create schemas, and return detached scalar
 row dictionaries. An absent, busy or unreadable database raises an observation
-error; it is not an empty/zero observation. These internal methods are the later
-inspect slice's read seam and require no running service.
+error; it is not an empty/zero observation. `inspect` reads one scoped snapshot
+with SQL totals and bounded attempt, model, execution and child details. These
+read methods require no running service.
 
 ## Interpretation and limits
 

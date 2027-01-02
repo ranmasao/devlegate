@@ -134,6 +134,20 @@ def dispatch_read_only(engine: object, request: IPCRequest) -> dict[str, object]
     if request.method == "inspect":
         from devlegate.inspection import validate_identity
 
+        if request.payload.get("object_type") == "telemetry":
+            from devlegate.telemetry_inspection import validate_selector
+
+            if set(request.payload) != {
+                "object_type", "scope", "identity", "limit", "offset",
+            }:
+                raise IPCProtocolError("invalid_request", "invalid telemetry fields")
+            options = {key: value for key, value in request.payload.items()
+                       if key != "object_type"}
+            try:
+                validate_selector(**options)
+            except ValueError as error:
+                raise IPCProtocolError("invalid_request", str(error)) from error
+            return engine.submit_telemetry_inspect(**options)
         if request.payload.get("object_type") == "service":
             request_id = request.payload.get("request_id")
             if set(request.payload) != {"object_type", "request_id"}:
@@ -652,7 +666,7 @@ class UnixIPCServer:
                     token = None
                     if ((request.method == "inspect"
                             and request.payload.get("object_type") in {
-                                "ticket", "execution", "workspace",
+                                "ticket", "execution", "workspace", "telemetry",
                             }) or request.method == "workspace-ls"
                             or (request.method == "cleanup-workspaces"
                                 and request.payload.get("apply", False) is False)):

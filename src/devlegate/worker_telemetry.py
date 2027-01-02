@@ -4,6 +4,7 @@
 """Local, lossy observations. Nothing in this module grants workflow authority."""
 
 import dataclasses
+import math
 import queue
 import sqlite3
 import threading
@@ -87,6 +88,65 @@ CREATE TABLE IF NOT EXISTS tool (
 """
 
 
+def _validate_inspection_rows(connection, where, values):
+    """Reject incompatible retained scalars before SQLite can coerce aggregates.
+
+    Affinity and CHECK constraints alone do not reject BLOBs, numeric text or
+    infinity. Validate the entire selected scope, not only its displayed page.
+    """
+    columns = {
+        "attempt": {
+            "text": "launch project ticket execution generation session "
+                    "configured_harness configured_model configured_provider "
+                    "configured_variant observed_harness observed_model "
+                    "observed_provider observed_variant outcome report_status "
+                    "provider_kind error_name source",
+            "number": "started ended elapsed",
+            "integer": "partial returncode report_valid process_started "
+                       "return_observed "
+                       "transport_ok error_status lost write_failures identity_missing",
+        },
+        "step": {
+            "text": "launch identity message finish_identity source semantics",
+            "number": "cost",
+            "integer": "start_ms end_ms input output reasoning cache_read cache_write",
+        },
+        "tool": {
+            "text": "launch identity step name status source",
+            "integer": "start_ms end_ms duration_ms",
+        },
+    }
+    for table, kinds in columns.items():
+        invalid = []
+        for kind, names in kinds.items():
+            for name in names.split():
+                allowed = {"text": "'text'", "integer": "'integer'",
+                           "number": "'integer', 'real'"}[kind]
+                invalid.append(f"({name} IS NOT NULL AND typeof({name}) "
+                               f"NOT IN ({allowed}))")
+                if kind == "number":
+                    invalid.append(f"abs({name}) > 1.7976931348623157e308")
+        nonnegative = {
+            "attempt": "elapsed lost write_failures identity_missing",
+            "step": "input output reasoning cache_read cache_write cost",
+            "tool": "duration_ms",
+        }[table]
+        invalid.extend(f"{name} < 0" for name in nonnegative.split())
+        if table == "attempt":
+            invalid.extend(f"{name} NOT IN (0, 1)" for name in (
+                "partial", "report_valid", "process_started", "return_observed",
+                "transport_ok",
+            ))
+            invalid.append("launch IS NULL")
+        predicate = (where if table == "attempt" else
+                     "launch IN (SELECT launch FROM attempt WHERE " + where + ")")
+        if connection.execute(
+            f"SELECT 1 FROM {table} WHERE ({predicate}) AND ("
+            + " OR ".join(invalid) + ") LIMIT 1", values,
+        ).fetchone():
+            raise ValueError(f"malformed retained telemetry {table} values")
+
+
 class TelemetryStore:
     """Independent SQLite storage; readers never create or migrate a database."""
 
@@ -140,6 +200,136 @@ class TelemetryStore:
         with closing(sqlite3.connect(uri, uri=True, timeout=0)) as connection:
             connection.row_factory = sqlite3.Row
             return tuple(dict(row) for row in connection.execute(sql, values))
+
+    def inspect(self, *, project: str, scope: str, identity: str | None,
+                limit: int = 20, offset: int = 0) -> dict:
+        """One read-only snapshot; all-row totals and bounded details."""
+        from devlegate.change_explorer import observation_budget, observation_timeout
+
+        if scope not in {"execution", "ticket", "service"}:
+            raise ValueError("unsupported telemetry scope")
+        if not 1 <= limit <= 50 or not 0 <= offset <= 100_000:
+            raise ValueError("telemetry read bound exceeded")
+        where, values = "project=?", (project,)
+        if scope != "service":
+            where += f" AND {scope}=?"
+            values += (identity,)
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0)) as connection:
+            budget = observation_budget.get()
+            deadline = time.monotonic() + observation_timeout()
+            connection.set_progress_handler(
+                lambda: time.monotonic() >= deadline
+                or (budget is not None and budget[1]()), 1000,
+            )
+            connection.row_factory = sqlite3.Row
+            connection.execute("BEGIN")
+            _validate_inspection_rows(connection, where, values)
+
+            def rows(sql, args=values):
+                result = [dict(row) for row in connection.execute(sql, args)]
+                for row in result:
+                    for item in row.values():
+                        if isinstance(item, bytes) or (
+                            isinstance(item, float) and not math.isfinite(item)
+                        ):
+                            raise ValueError("malformed retained telemetry projection")
+                        if isinstance(item, str):
+                            item.encode("utf-8")
+                return result
+
+            # Preaggregate children by launch before joining; no fanout and no
+            # per-attempt/per-group aggregate scans. NULL measures stay NULL.
+            categories = ("input", "output", "reasoning", "cache_read",
+                          "cache_write", "cost")
+            facts = (
+                "WITH a AS (SELECT * FROM attempt WHERE " + where + "), "
+                "s AS (SELECT launch, COUNT(*) AS steps, " + ", ".join(
+                    f"SUM({name}) AS {name}, COUNT({name}) AS {name}_observed"
+                    for name in categories
+                ) + " FROM step WHERE launch IN (SELECT launch FROM a) "
+                "GROUP BY launch), t AS (SELECT launch, COUNT(*) AS tools, "
+                "SUM(duration_ms) AS tool_time_ms, "
+                "COUNT(duration_ms) AS tool_time_observed FROM tool "
+                "WHERE launch IN (SELECT launch FROM a) GROUP BY launch), "
+                "facts AS (SELECT a.*, s.*, t.* FROM a LEFT JOIN s USING (launch) "
+                "LEFT JOIN t USING (launch)) "
+            )
+
+            def grouped(keys="", suffix=""):
+                return rows(facts + "SELECT " + (keys + ", " if keys else "")
+                    + "COUNT(*) AS attempts, "
+                    "COUNT(DISTINCT execution) AS executions, "
+                    "SUM(elapsed) AS elapsed_seconds, "
+                    "SUM(partial) AS partial_attempts, "
+                    "SUM(lost) AS lost, SUM(write_failures) AS write_failures, "
+                    "SUM(identity_missing) AS identity_missing, "
+                    "COALESCE(SUM(steps), 0) AS steps, " + ", ".join(
+                        f"SUM({name}) AS {name}, "
+                        f"COALESCE(SUM({name}_observed), 0) AS {name}_observed"
+                        for name in categories
+                    ) + ", COALESCE(SUM(tools), 0) AS tools, "
+                    "SUM(tool_time_ms) AS tool_time_ms, "
+                    "COALESCE(SUM(tool_time_observed), 0) AS tool_time_observed "
+                    "FROM facts " + suffix)
+
+            summary = grouped()[0]
+            attempts = rows("SELECT * FROM attempt WHERE " + where
+                            + " ORDER BY started DESC, launch DESC LIMIT ? OFFSET ?",
+                            (*values, limit, offset))
+            attempt_totals = {row.pop("launch"): row for row in grouped(
+                "launch", "GROUP BY launch ORDER BY MAX(started) DESC, launch DESC "
+                f"LIMIT {limit} OFFSET {offset}",
+            )}
+            for attempt in attempts:
+                launch = (attempt["launch"],)
+                attempt["totals"] = attempt_totals[attempt["launch"]]
+                for table in ("step", "tool"):
+                    detail = rows(f"SELECT * FROM {table} WHERE launch=? "
+                                  "ORDER BY rowid LIMIT 11", launch)
+                    attempt[table + "s"] = detail[:10]
+                    attempt[table + "s_partial"] = len(detail) > 10
+            models = grouped(
+                "observed_model, observed_provider",
+                "GROUP BY observed_model, observed_provider "
+                "ORDER BY observed_model, observed_provider LIMIT 21",
+            )
+            for model in models[:20]:
+                model["totals"] = {key: model[key] for key in summary}
+                for key in summary.keys() - {"attempts", "elapsed_seconds"}:
+                    model.pop(key)
+            executions = grouped(
+                "execution, ticket, MAX(started) AS started",
+                "GROUP BY execution, ticket "
+                "ORDER BY started DESC, execution DESC LIMIT 21",
+            )
+            for execution in executions[:20]:
+                execution["totals"] = {key: execution[key] for key in summary}
+                for key in summary.keys() - {"attempts"}:
+                    execution.pop(key)
+            tools = rows(
+                "SELECT name, status, COUNT(*) AS count, SUM(duration_ms) AS time_ms, "
+                "COUNT(duration_ms) AS time_observed FROM tool WHERE launch IN "
+                "(SELECT launch FROM attempt WHERE " + where + ") "
+                "GROUP BY name, status ORDER BY name, status LIMIT 21",
+            )
+            return {
+                "state": ("missing" if not summary["attempts"] else "partial"
+                          if any(summary[key] for key in (
+                              "partial_attempts", "lost", "write_failures",
+                              "identity_missing",
+                          )) else "observed"),
+                "totals": summary, "models": models[:20],
+                "models_partial": len(models) > 20,
+                "tools": tools[:20], "tools_partial": len(tools) > 20,
+                "executions": executions[:20],
+                "executions_partial": len(executions) > 20,
+                "attempts": attempts,
+                "page": {"limit": limit, "offset": offset,
+                         "next_offset": offset + limit
+                         if offset + limit < summary["attempts"] else None,
+                         "partial": len(attempts) < summary["attempts"]},
+            }
 
 
 class AttemptTelemetry:
