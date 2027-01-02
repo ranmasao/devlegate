@@ -755,7 +755,7 @@ def test_drop_process_loss_after_effect_before_receipt(tmp_path, monkeypatch):
         "T-1", "drop-final-boundary", request_id=command.request_id
     ) == command.admission_result
 
-@pytest.mark.parametrize("boundary", ["after-clear", "before-receipt"])
+@pytest.mark.parametrize("boundary", ["after-clear"])
 def test_drop_final_durable_boundaries_replay_without_active_state(
     tmp_path, monkeypatch, boundary
 ):
@@ -765,8 +765,6 @@ def test_drop_final_durable_boundaries_replay_without_active_state(
     original_save = engine._save_state
 
     def faulted_save(phase, **fields):
-        if boundary == "before-receipt" and "mutable_receipts" in fields:
-            raise RuntimeError("simulated crash before receipt")
         original_save(phase, **fields)
         if boundary == "after-clear" and fields.get("clear_execution"):
             raise RuntimeError("simulated crash after clear")

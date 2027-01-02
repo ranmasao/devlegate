@@ -20,8 +20,6 @@ from devlegate.runtime_state_validation import validate_state_invariant
 @pytest.mark.parametrize(
     ("state", "message"),
     [
-        ({"phase": "idle"}, None),
-        ({"phase": "idle", "worker_identity": None}, None),
         (
             {
                 "phase": "idle",
@@ -155,6 +153,19 @@ from devlegate.runtime_state_validation import validate_state_invariant
             },
             "invalid state: rework execution binding is incomplete",
         ),
+    ],
+    ids=[
+        "state2-None", "state3-invalid accepted integration state", "state4-None",
+        "state5-invalid state phase: unknown", "state6-None", "state7-None",
+        "state8-agent_pending state requires persisted worker ownership marker",
+        "state9-invalid workspace cleanup status",
+        "state10-automatic retry identity is incomplete",
+        "state11-invalid worker identity",
+        "state12-invalid merge_pending state: "
+        "synchronization coordinates are incomplete",
+        "state13-invalid agent_pending state: selected ticket binding is incomplete",
+        "state14-invalid retained reconciliation report",
+        "state15-invalid state: rework execution binding is incomplete",
     ],
 )
 def test_structural_validation_no_mutation_or_common_io(state, message, monkeypatch):

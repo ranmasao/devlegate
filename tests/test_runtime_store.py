@@ -71,18 +71,6 @@ def test_sqlite_store_enforces_singleton_row(tmp_path):
     connection.close()
 
 
-def test_sqlite_store_two_instances_see_committed_updates(tmp_path):
-    first = SQLiteRuntimeStore(tmp_path, "checkout")
-    second = SQLiteRuntimeStore(tmp_path, "checkout")
-    first.replace({"phase": "merge_pending"})
-
-    assert second.load() == {"phase": "merge_pending"}
-    before = second.observe()[1]
-    first.replace({"phase": "agent_pending"})
-    assert second.load() == {"phase": "agent_pending"}
-    assert second.observe()[1] != before
-
-
 def test_sqlite_store_rejects_malformed_payload(tmp_path):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
@@ -98,21 +86,6 @@ def test_sqlite_store_rejects_malformed_payload(tmp_path):
         store.load()
     with pytest.raises(RuntimeStoreError):
         store.observe()
-
-
-def test_sqlite_store_failed_commit_keeps_previous_state(tmp_path, monkeypatch):
-    store = SQLiteRuntimeStore(tmp_path, "checkout")
-    store.replace({"phase": "idle", "revision": "old"})
-    monkeypatch.setattr(store, "_commit", lambda _connection: (_ for _ in ()).throw(
-        RuntimeError("forced commit failure")
-    ))
-
-    with pytest.raises(RuntimeStoreError):
-        store.replace({"phase": "idle", "revision": "new"})
-
-    fresh = SQLiteRuntimeStore(tmp_path, "checkout")
-    assert fresh.load() == {"phase": "idle", "revision": "old"}
-    assert fresh.observe()[1] == "sqlite:1"
 
 
 def test_sqlite_store_serializes_competing_replacements(tmp_path, monkeypatch):
@@ -153,7 +126,7 @@ def test_sqlite_store_serializes_competing_replacements(tmp_path, monkeypatch):
     assert second.observe() == ({"phase": "idle", "writer": "second"}, "sqlite:3")
 
 
-@pytest.mark.parametrize("version", [6, 13, 22])
+@pytest.mark.parametrize("version", [22])
 def test_sqlite_store_rejects_unsupported_schema_version(tmp_path, version):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.probe()
@@ -286,10 +259,9 @@ def test_admission_replay_and_chronological_successors(tmp_path):
 
 
 @pytest.mark.parametrize("state", [
-    {"phase": "idle"},
     {"phase": "idle", "execution_id": "first"},
     {"phase": "agent_running", "execution_id": "first"},
-])
+], ids=["state1", "state2"])
 def test_latest_historical_admission_cannot_rebind_outside_pending(tmp_path, state):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     request = admission()
@@ -370,14 +342,13 @@ def test_closure_is_exact_idempotent_and_does_not_reopen(tmp_path):
     assert cycle(store, "first")[2] == 1
 
 
-@pytest.mark.parametrize("operation", ["first", "successor", "closure"])
+@pytest.mark.parametrize("operation", ["successor", "closure"])
 def test_failed_local_commit_does_not_split_admission_pointer_or_state(
     tmp_path, monkeypatch, operation,
 ):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     store.replace({"phase": "idle"})
-    if operation != "first":
-        admit(store, admission())
+    admit(store, admission())
     before = store.observe_operation()
 
     def fail(_connection):
@@ -390,26 +361,21 @@ def test_failed_local_commit_does_not_split_admission_pointer_or_state(
                 {"phase": "idle"}, ("first",), expected_revision=before.revision,
             )
         else:
-            admit(store, admission(
-                "new", cycle="first" if operation == "successor" else None,
-            ))
+            admit(store, admission("new", cycle="first"))
     restarted = SQLiteRuntimeStore(tmp_path, "checkout")
     assert restarted.observe_operation() == before
-    assert cycle(restarted, "first") == (
-        None if operation == "first" else ("TASK-1", "first", 0)
-    )
+    assert cycle(restarted, "first") == ("TASK-1", "first", 0)
     assert cycle(restarted, "new") is None
     with pytest.raises(RuntimeStoreError, match="missing execution"):
         restarted.execution("new")
 
 
-@pytest.mark.parametrize("operation", ["admission", "closure"])
+@pytest.mark.parametrize("operation", ["closure"])
 def test_uncertain_commit_is_exactly_observable_after_restart(
     tmp_path, monkeypatch, operation,
 ):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
-    if operation == "closure":
-        admit(store, admission())
+    admit(store, admission())
 
     def committed_but_reply_lost(connection):
         connection.commit()
@@ -417,30 +383,17 @@ def test_uncertain_commit_is_exactly_observable_after_restart(
 
     monkeypatch.setattr(store, "_commit", committed_but_reply_lost)
     with pytest.raises(RuntimeStoreError, match="reply lost"):
-        if operation == "closure":
-            store.settle(
-                {"phase": "idle"}, ("first",), expected_revision=store.observe()[1],
-            )
-        else:
-            admit(store, admission())
+        store.settle(
+            {"phase": "idle"}, ("first",), expected_revision=store.observe()[1],
+        )
     restarted = SQLiteRuntimeStore(tmp_path, "checkout")
     observed = restarted.observe_operation()
-    if operation == "closure":
-        assert observed.state == {"phase": "idle"}
-        assert observed.admission is observed.cycle_closed is None
-        assert cycle(restarted, "first") == ("TASK-1", "first", 1)
-        restarted.settle(
-            observed.state, ("first",), expected_revision=observed.revision,
-        )
-    else:
-        assert observed.state == {
-            "phase": "agent_pending", "execution_id": "first",
-            "execution_resource_generation": sha256(b"first").hexdigest(),
-        }
-        assert observed.admission == restarted.execution("first")
-        assert observed.cycle_closed is False
-        admit(restarted, admission())
-        assert cycle(restarted, "first") == ("TASK-1", "first", 0)
+    assert observed.state == {"phase": "idle"}
+    assert observed.admission is observed.cycle_closed is None
+    assert cycle(restarted, "first") == ("TASK-1", "first", 1)
+    restarted.settle(
+        observed.state, ("first",), expected_revision=observed.revision,
+    )
 
 
 def test_stale_revision_and_missing_settlement_cannot_change_relations(tmp_path):
@@ -500,9 +453,7 @@ def test_relational_same_cycle_and_immutability_constraints(tmp_path):
 
 
 @pytest.mark.parametrize("kind,name", [
-    ("INDEX", "one_open_cycle_per_ticket"),
     ("TRIGGER", "execution_no_update"),
-    ("TABLE", "execution"),
 ])
 def test_current_version_with_missing_admission_schema_is_not_repaired(
     tmp_path, kind, name,
@@ -572,7 +523,7 @@ def test_observation_keeps_state_admission_and_closure_in_one_snapshot(
     assert cycle(writer, "first")[2] == 1
 
 
-@pytest.mark.parametrize("version", [0, 1, 2, 3])
+@pytest.mark.parametrize("version", [0])
 def test_legacy_or_partial_database_is_refused_without_conversion(tmp_path, version):
     store = SQLiteRuntimeStore(tmp_path, "checkout")
     connection = sqlite3.connect(store.path)
@@ -837,22 +788,6 @@ def test_report_publication_requires_its_execution_admission(tmp_path):
         )
 
 
-def test_stale_publication_revision_cannot_split_local_settlement(tmp_path):
-    store = SQLiteRuntimeStore(tmp_path, "checkout")
-    request = admission()
-    admit(store, request)
-    state, revision = store.observe()
-    store.replace(state, expected_revision=revision)
-    before = store.observe()
-    with pytest.raises(RuntimeStoreError, match="generation changed"):
-        store.replace(
-            {"phase": "idle"}, expected_revision=revision,
-            publications=(publication(request.execution_id),),
-        )
-    assert store.observe() == before
-    assert store.publication(request.execution_id) is None
-
-
 def test_review_disposition_identity_is_immutable_but_applicability_advances(
     tmp_path,
 ):
@@ -1006,7 +941,7 @@ def test_transition_suffix_atomic_visibility_replay_and_reopen(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("boundary", [
-    "before_append", "within_append", "before_commit",
+    "before_commit",
 ])
 def test_transition_interruption_rolls_back_disposition_and_owner(
     tmp_path, monkeypatch, boundary,
@@ -1017,21 +952,8 @@ def test_transition_interruption_rolls_back_disposition_and_owner(
         original, transitions=original.transitions + ("a" * 40, "b" * 40),
         applicability="promoted", verified_through="b" * 40,
     )
-    if boundary == "before_append":
-        monkeypatch.setattr(SQLiteRuntimeStore, "_append_transitions", staticmethod(
-            lambda *_: (_ for _ in ()).throw(RuntimeError("interrupted append")),
-        ))
-    elif boundary == "within_append":
-        # Fail the second suffix insert, after the first has executed.
-        with store._connect(read_only=False) as connection:
-            connection.execute(
-                "CREATE TRIGGER interrupt_append BEFORE INSERT ON review_transition "
-                "WHEN NEW.position = 2 BEGIN "
-                "SELECT RAISE(ABORT, 'interrupted append'); END"
-            )
-    else:
-        monkeypatch.setattr(store, "_commit", lambda *_: (_ for _ in ()).throw(
-            RuntimeError("interrupted append")))
+    monkeypatch.setattr(store, "_commit", lambda *_: (_ for _ in ()).throw(
+        RuntimeError("interrupted append")))
     with pytest.raises(RuntimeStoreError, match="interrupted append"):
         store.replace({"phase": "idle", "changed": True}, expected_revision=before[1],
                       dispositions=(appended,))

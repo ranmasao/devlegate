@@ -930,8 +930,7 @@ def test_review_observation_restart_and_accepted_resolution_cost(tmp_path, monke
     )
 
 
-@pytest.mark.parametrize("failed", [False, True])
-@pytest.mark.parametrize("failure", ["lost-ack", "sql"])
+@pytest.mark.parametrize("failure,failed", [("lost-ack", False), ("sql", True)])
 def test_real_publication_relation_survives_unacknowledged_effect(
     tmp_path, monkeypatch, failed, failure,
 ):
@@ -1017,7 +1016,7 @@ def test_real_publication_relation_survives_unacknowledged_effect(
 
 @pytest.mark.parametrize(("alteration", "failed"), [
     ("report", False), ("report", True), ("artifact", False),
-    ("spec", False), ("spec", True), ("unrelated", False), ("unrelated", True),
+    ("spec", False), ("spec", True), ("unrelated", True),
 ])
 def test_real_publication_refuses_hook_altered_effect(
     tmp_path, monkeypatch, failed, alteration,

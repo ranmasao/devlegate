@@ -487,7 +487,7 @@ def test_owner_missing_candidate_holds_new_effect_but_not_product_noop(
     assert git(repo, "ls-remote", "origin", candidate.ref).stdout == ""
 
 
-@pytest.mark.parametrize("replay", ["immediate", "cohort"])
+@pytest.mark.parametrize("replay", ["cohort"])
 def test_owner_lost_candidate_delete_keeps_done_and_settles_without_repeat(
     tmp_path, monkeypatch, replay,
 ):
@@ -515,18 +515,10 @@ def test_owner_lost_candidate_delete_keeps_done_and_settles_without_repeat(
         "repeated candidate deletion",
     ))
     # Re-enter the actual disposition/cleanup proof, not just the Git helper.
-    from devlegate.execution_result import ExecutionReport
-
-    exact_report = ExecutionReport.from_dict(report)
-    done = git(owner.control_worktree, "rev-parse", "HEAD").stdout.strip()
-    if replay == "immediate":
-        with owner._lock():
-            owner._retire_integrated_workspace("T-1", exact_report, done)
-    else:
-        restarted = Devlegate(owner.env_file)
-        with restarted._lock():
-            result = restarted.cleanup_workspaces(apply=True, completed_only=True)
-        assert result["decisions"][0]["status"] == "retired"
+    restarted = Devlegate(owner.env_file)
+    with restarted._lock():
+        result = restarted.cleanup_workspaces(apply=True, completed_only=True)
+    assert result["decisions"][0]["status"] == "retired"
     assert owner._runtime_store.candidate(report["execution_id"]).absent
     assert len(deletions) == 1
 

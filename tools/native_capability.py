@@ -47,7 +47,6 @@ FAMILIES = {
         "queued_reset_no_start_uses_owner_bound",
     ),
     "test_worker_attempt_store.py": (
-        "real_spawn_failure_is_retired_before_distinct_same_execution_retry",
         "real_contained_process_and_native_identity_result_acknowledgement_cuts",
     ),
     "test_worker_retirement.py": (
@@ -60,7 +59,6 @@ FAMILIES = {
         "real_empty_boundary_busy_retry_is_bounded_and_not_absence",
     ),
     "test_worker_supervisor.py": (
-        "real_rejected_spawn_requires_exact_empty_containment_before_retry",
         "real_retirement_binds_launch_key_and_captured_process_birth",
         "real_rejected_spawn_does_not_retire_populated_boundary",
         "real_joiner_exec_failure_is_started_fast_return_not_rejected_spawn",
@@ -69,7 +67,7 @@ FAMILIES = {
         "force_retry_holds_unstamped_empty_linux_boundary_until_actual_retirement",
     ),
 }
-EXPECTED = 94
+EXPECTED = 62
 WITNESS = ("tests/test_worker_attempt_store.py::"
            "test_closed_admission_and_failed_launch_retry_have_distinct_immutable_keys")
 

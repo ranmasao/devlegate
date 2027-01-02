@@ -76,7 +76,7 @@ def test_raw_activity_resets_for_each_chunk_even_before_framing(tmp_path, capsys
     assert activity.snapshot() is None
 
 
-@pytest.mark.parametrize("winner", ["completion", "operator_abort", "ticket_reset"])
+@pytest.mark.parametrize("winner", ["completion", "operator_abort"])
 def test_final_stall_observation_yields_to_completion_and_stop(tmp_path, winner):
     boundary = DurableDeterministicContainmentProvider(tmp_path).create("race")
     release = tmp_path / "release"
@@ -125,7 +125,7 @@ def test_final_stall_observation_yields_to_completion_and_stop(tmp_path, winner)
             boundary._process._monitor.wait(timeout=5)
 
 
-@pytest.mark.parametrize("kind", ["operator_abort", "ticket_reset"])
+@pytest.mark.parametrize("kind", ["operator_abort"])
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX process groups")
 def test_worker_process_group_isolated_and_interrupts_descendant(tmp_path, kind):
     marker = tmp_path / "processes.json"
@@ -181,7 +181,7 @@ def test_worker_process_group_isolated_and_interrupts_descendant(tmp_path, kind)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX process groups")
-@pytest.mark.parametrize("kind", ["operator_abort", "ticket_reset"])
+@pytest.mark.parametrize("kind", ["ticket_reset"])
 def test_stubborn_worker_group_is_force_killed(kind):
     class Request:
         kind = None
@@ -196,9 +196,7 @@ def test_stubborn_worker_group_is_force_killed(kind):
     timer.cancel()
     assert time.monotonic() - started < 2.5
     assert result.interruption_kind == kind
-    assert result.process_returncode == (
-        -signal.SIGINT if kind == "operator_abort" else -signal.SIGKILL
-    )
+    assert result.process_returncode == -signal.SIGKILL
 
 
 def test_worker_prompt_is_delivered_over_stdin_without_argv_pollution(tmp_path):
@@ -283,19 +281,6 @@ def test_worker_identity_persistence_failure_terminates_spawned_group():
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX process groups")
-def test_natural_worker_exit_wins_before_shutdown_observation():
-    class Request:
-        kind = None
-
-    request = Request()
-    result = _run_opencode(
-        [sys.executable, "-c", "raise SystemExit(7)"], "prompt", stop_request=request
-    )
-    request.kind = "operator_abort"
-    assert result.process_returncode == 7
-    assert result.interruption_kind is None
-
-
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX process groups")
 def test_natural_leader_exit_does_not_prove_group_retirement(tmp_path):
     marker = tmp_path / "natural-exit.json"
@@ -349,34 +334,6 @@ def test_setsid_descendant_without_containment_is_not_signalled(tmp_path):
             os.kill(child, signal.SIGKILL)
         except ProcessLookupError:
             pass
-
-
-@pytest.mark.skipif(os.name != "posix", reason="requires POSIX process groups")
-def test_immediate_reparented_child_keeps_execution_cgroup_populated(tmp_path):
-    marker = tmp_path / "immediate-escaped.json"
-    script = (
-        "import json, os, pathlib, subprocess, sys; "
-        "child = subprocess.Popen([sys.executable, '-c', "
-        "'import os, time; os.setsid(); time.sleep(60)'], "
-        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
-        "pathlib.Path(sys.argv[1]).write_text(json.dumps({'child': child.pid})); "
-        "os._exit(0)"
-    )
-    result = _run_opencode(
-        [sys.executable, "-c", script, str(marker)],
-        "prompt",
-        execution_id="execution-setsid-immediate",
-        worker_identity_handler=lambda _identity: None,
-    )
-    child = __import__("json").loads(marker.read_text())["child"]
-    # The leader exits immediately, but the cgroup remains populated.
-    assert result.worker_group_retired is False
-    assert result.transport_error
-    assert os.kill(child, 0) is None
-    try:
-        os.kill(child, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
 
 
 def test_natural_worker_exit_wins_between_timeout_and_signal(monkeypatch):

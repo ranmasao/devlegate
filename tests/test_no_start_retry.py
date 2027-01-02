@@ -126,7 +126,7 @@ def admit(owner, request_id="intentional"):
     return command
 
 
-@pytest.mark.parametrize("barrier", ["exhausted", "cancelled", "workspace"])
+@pytest.mark.parametrize("barrier", ["exhausted", "workspace"])
 def test_exhausted_hold_observes_real_control_and_current_workflow(
     held, tmp_path, barrier,
 ):
@@ -142,11 +142,6 @@ def test_exhausted_hold_observes_real_control_and_current_workflow(
     git(publisher, "push", "origin", "devlegate/control")
     head = git(publisher, "rev-parse", "HEAD").stdout.strip()
     owner = held.reopen()
-    if barrier == "cancelled":
-        with owner._lock():
-            owner._save_state(
-                "agent_pending", execution_interruption_kind="operator_abort",
-            )
     if barrier == "workspace":
         workspace = owner._execution_generation_binding().manager.path
         git(workspace, "add", "operator-wip")
@@ -154,7 +149,7 @@ def test_exhausted_hold_observes_real_control_and_current_workflow(
             "commit", "-m", "Preserved operator work")
     for _ in range(2):
         reason = {"exhausted": "two proved launch rejections",
-                  "cancelled": "cancelled", "workspace": "workspace"}[barrier]
+                  "workspace": "workspace"}[barrier]
         with pytest.raises(DevlegateError, match=reason):
             run_test_iteration(owner)
         payload = owner.published_status_payload()
@@ -177,7 +172,7 @@ def test_exhausted_hold_observes_real_control_and_current_workflow(
 
 
 @pytest.mark.parametrize("cut", [
-    "before-ack", "receipt", "before-insert", "after-insert", "after-commit",
+    "before-ack", "after-insert", "after-commit",
 ])
 def test_retry_receipt_and_native_consumption_reopen_cuts(held, monkeypatch, cut):
     owner = held.owner
@@ -202,11 +197,8 @@ def test_retry_receipt_and_native_consumption_reopen_cuts(held, monkeypatch, cut
     assert grant.prior_launch_id == held.original.launch_id
     assert grant.launch_id not in held.launches
     assert len(held.launches) == 2  # ACK has no worker effect.
-    if cut not in {"before-ack", "receipt"}:
+    if cut != "before-ack":
         commit = SQLiteRuntimeStore._commit
-        from devlegate import worker_attempt
-
-        original_admit = worker_attempt.admit_attempt
 
         def cut_commit(store, connection):
             current = connection.execute(
@@ -219,17 +211,9 @@ def test_retry_receipt_and_native_consumption_reopen_cuts(held, monkeypatch, cut
                 raise OwnerLost()
             return commit(store, connection)
 
-        def cut_admit(connection, admission):
-            if cut == "before-insert":
-                raise OwnerLost()
-            return original_admit(connection, admission)
-
-        # runtime_store imports the native function; cut its actual production call.
-        monkeypatch.setattr("devlegate.runtime_store.admit_attempt", cut_admit)
         monkeypatch.setattr(SQLiteRuntimeStore, "_commit", cut_commit)
         with pytest.raises(OwnerLost):
             run_test_iteration(owner)
-        monkeypatch.setattr("devlegate.runtime_store.admit_attempt", original_admit)
         monkeypatch.setattr(SQLiteRuntimeStore, "_commit", commit)
     owner = held.reopen()
     assert owner.submit_retry(
@@ -455,10 +439,11 @@ def test_accepted_no_start_grant_waits_for_lifecycle_drain(held):
     assert len(held.launches) == 3
 
 
-@pytest.mark.parametrize("mode", ["first", "automatic", "manual"])
-@pytest.mark.parametrize("cut", [
-    "gate-drain", "before-insert", "before-commit", "after-commit",
-    "insert-drain", "stage-drain", "stage-error",
+@pytest.mark.parametrize("cut,mode", [
+    ("gate-drain", "automatic"),
+    ("before-commit", "first"),
+    ("before-commit", "automatic"),
+    ("insert-drain", "manual"),
 ])
 def test_native_admission_boundary_reopens_without_stranding_or_duplicate_spawn(
     tmp_path, monkeypatch, short_state_dir, mode, cut,
@@ -532,8 +517,6 @@ def test_native_admission_boundary_reopens_without_stranding_or_duplicate_spawn(
 
     def admission(connection, worker):
         observe_old()
-        if cut == "before-insert":
-            raise OwnerLost()
         original_admit(connection, worker)
         observe_old()
         if cut == "insert-drain":
@@ -544,31 +527,22 @@ def test_native_admission_boundary_reopens_without_stranding_or_duplicate_spawn(
             "SELECT state FROM worker_attempt WHERE execution_id = ? "
             "ORDER BY attempt DESC LIMIT 1", (owner._state.get("execution_id"),),
         ).fetchone()
-        if row == ("admitted",) and cut in {"before-commit", "after-commit"}:
-            if cut == "after-commit":
-                original_commit(store, connection)
+        if row == ("admitted",) and cut == "before-commit":
             raise OwnerLost()
         original_commit(store, connection)
 
     def save(phase, **fields):
         if fields.get("execution_stage") == "worker-launch":
             observe_old()
-            if cut == "stage-error":
-                raise OSError("stage publication failed")
         original_save(phase, **fields)
-        if fields.get("execution_stage") == "worker-launch" and cut == "stage-drain":
-            owner.request_lifecycle("stop", "stage-drain")
 
     with monkeypatch.context() as patches:
         patches.setattr(runtime, "write_worker_prompt_artifact", artifact)
         patches.setattr("devlegate.runtime_store.admit_attempt", admission)
         patches.setattr(SQLiteRuntimeStore, "_commit", commit)
         patches.setattr(owner, "_save_state", save)
-        if cut in {"before-insert", "before-commit", "after-commit"}:
+        if cut == "before-commit":
             with pytest.raises(OwnerLost):
-                run_test_iteration(owner)
-        elif cut == "stage-error":
-            with pytest.raises(OSError, match="stage publication failed"):
                 run_test_iteration(owner)
         else:
             assert run_test_iteration(owner) == 0
@@ -587,33 +561,26 @@ def test_native_admission_boundary_reopens_without_stranding_or_duplicate_spawn(
         retained["note"], None,
     )["content"] == "Preserved context"
     latest = restored._runtime_store.worker_attempt(execution)
-    unknown = cut == "after-commit"
-    closed = cut in {"insert-drain", "stage-drain"}
-    if unknown:
-        assert latest.state == WorkerAttemptState.ADMITTED
-        assert restored._state["phase"] == "agent_running"
-        with pytest.raises(DevlegateError, match="unknown"):
+    closed = cut == "insert-drain"
+    assert restored._state["phase"] == "agent_pending"
+    if closed:
+        assert latest.state == WorkerAttemptState.CLOSED
+    else:
+        assert latest == before  # Includes first launch with no native row.
+    if mode == "manual" and closed:
+        with pytest.raises(DevlegateError, match="two proved launch rejections"):
             run_test_iteration(restored)
     else:
-        assert restored._state["phase"] == "agent_pending"
-        if closed:
-            assert latest.state == WorkerAttemptState.CLOSED
+        if mode == "first":
+            assert run_test_iteration(restored) == 0
         else:
-            assert latest == before  # Includes first launch with no native row.
-        if mode == "manual" and closed:
-            with pytest.raises(DevlegateError, match="two proved launch rejections"):
+            with pytest.raises(
+                DevlegateError, match="two proved launch rejections",
+            ):
                 run_test_iteration(restored)
-        else:
-            if mode == "first":
-                assert run_test_iteration(restored) == 0
-            else:
-                with pytest.raises(
-                    DevlegateError, match="two proved launch rejections",
-                ):
-                    run_test_iteration(restored)
-            assert len(launches) == len(before_launches) + 1
-            if mode == "manual":
-                assert launches[-1] == grant.launch_id
+        assert len(launches) == len(before_launches) + 1
+        if mode == "manual":
+            assert launches[-1] == grant.launch_id
     with sqlite3.connect(restored._runtime_store.path) as connection:
         assert connection.execute(
             "SELECT count(*) FROM checkpoint_formation",

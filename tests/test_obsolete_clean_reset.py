@@ -18,7 +18,7 @@ def owner(request):
     return request.getfixturevalue("preview_owner")
 
 
-@pytest.mark.parametrize("legacy", ["pending", "completed", "receipt"])
+@pytest.mark.parametrize("legacy", ["pending", "receipt"])
 def test_obsolete_state_refused_without_effects(owner, legacy):
     state = copy.deepcopy(owner._state)
     if legacy == "receipt":

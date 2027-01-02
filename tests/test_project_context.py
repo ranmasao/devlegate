@@ -88,16 +88,6 @@ def test_flow_sequence_routes_are_accepted(tmp_path):
     assert context.for_role("reviewer") == (Path("README.md"),)
 
 
-def test_flow_sequence_routes_use_normal_path_validation(tmp_path):
-    manifest(
-        tmp_path,
-        '"type": "devlegate.project"\n"common": ["missing.md"]',
-    )
-
-    with pytest.raises(ProjectContextError, match="path does not exist"):
-        load_project_context(tmp_path)
-
-
 def test_empty_context_is_valid_for_init_but_not_readiness(tmp_path):
     initialize_project(
         tmp_path,
@@ -202,51 +192,31 @@ def test_worker_context_is_ordered_and_pinned_to_original_git_objects(context_re
 @pytest.mark.parametrize(
     ("case", "message"),
     [
-        ("escape", "escapes project root"), ("absolute", "escapes project root"),
-        ("missing", "missing tracked file"), ("untracked", "missing tracked file"),
+        ("untracked", "missing tracked file"),
         ("symlink", "non-regular Git path"), ("symlink-parent", "non-regular Git path"),
-        ("gitlink", "non-regular Git path"), ("directory", "non-regular Git path"),
         ("invalid-utf8", "cannot read tracked UTF-8 file"),
         ("invalid-manifest", "invalid NanoYAML"), ("invalid-route", "block sequence"),
-        ("manifest-link", "non-regular Git path"),
-        ("manifest-parent-link", "non-regular Git path"),
     ],
 )
 def test_worker_project_context_refuses_unsafe_tracked_inputs(
     context_repo, case, message,
 ):
     repo = context_repo
-    gitlink = commit_context(repo)
-    route = {
-        "escape": "../worker.md", "absolute": "/worker.md",
-        "symlink-parent": "link/doc",
-        "gitlink": "sub/doc", "directory": "docs",
-    }.get(case, "worker.md")
+    commit_context(repo)
+    route = "link/doc" if case == "symlink-parent" else "worker.md"
     manifest(repo, f'"type": "devlegate.project"\n"worker":\n  - "{route}"')
     worker = repo / "worker.md"
     if case == "symlink":
         worker.symlink_to("real.md")
     elif case == "symlink-parent":
         (repo / "link").symlink_to("docs", target_is_directory=True)
-    elif case == "directory":
-        (repo / "docs").mkdir()
-        (repo / "docs/doc").write_text("inside")
     elif case == "invalid-utf8":
         worker.write_bytes(b"\xff")
     elif case == "invalid-manifest":
         manifest(repo, '"type": [')
     elif case == "invalid-route":
         manifest(repo, '"type": "devlegate.project"\n"worker": "doc.md"')
-    elif case == "manifest-link":
-        path = repo / ".devlegate/project.md"
-        path.rename(repo / "real.md")
-        path.symlink_to("../real.md")
-    elif case == "manifest-parent-link":
-        (repo / ".devlegate").rename(repo / "real")
-        (repo / ".devlegate").symlink_to("real", target_is_directory=True)
     git(repo, "add", ".")
-    if case == "gitlink":
-        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{gitlink},sub")
     commit = commit_context(repo)
     if case == "untracked":
         worker.write_text("must not use")

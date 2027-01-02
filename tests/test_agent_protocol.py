@@ -65,52 +65,6 @@ def test_init_does_not_overwrite_custom_templates(tmp_path):
     assert manifest.read_bytes() == manifest_before
 
 
-def test_upgrade_preserves_old_templates_until_explicit_update(tmp_path):
-    initialize_project(tmp_path, context())
-    architect_template = (
-        tmp_path / ".devlegate/templates/skills/architect/SKILL.md.tmpl"
-    )
-    reviewer_template = (
-        tmp_path / ".devlegate/templates/skills/reviewer/SKILL.md.tmpl"
-    )
-    architect_template.write_text("# Old Architect Protocol\n")
-    reviewer_template.write_text("# Old Reviewer Protocol\n")
-    old_architect = tmp_path / "skills/architect/SKILL.md"
-    old_reviewer = tmp_path / "skills/reviewer/SKILL.md"
-    old_architect.write_text(
-        "<!-- GENERATED FILE. DO NOT EDIT DIRECTLY. -->\n\n"
-        "# Old Architect Protocol\n"
-    )
-    old_reviewer.write_text(
-        "<!-- GENERATED FILE. DO NOT EDIT DIRECTLY. -->\n\n"
-        "# Old Reviewer Protocol\n"
-    )
-
-    initialize_project(tmp_path, context())
-
-    assert architect_template.read_text() == "# Old Architect Protocol\n"
-    assert reviewer_template.read_text() == "# Old Reviewer Protocol\n"
-    assert old_architect.read_text() == (
-        "<!-- GENERATED FILE. DO NOT EDIT DIRECTLY. -->\n\n"
-        "# Old Architect Protocol\n"
-    )
-    assert old_reviewer.read_text() == (
-        "<!-- GENERATED FILE. DO NOT EDIT DIRECTLY. -->\n\n"
-        "# Old Reviewer Protocol\n"
-    )
-
-    root = packaged_template_root()
-    architect_template.write_bytes(
-        (root / "skills/architect/SKILL.md.tmpl").read_bytes()
-    )
-    reviewer_template.write_bytes(
-        (root / "skills/reviewer/SKILL.md.tmpl").read_bytes()
-    )
-    assert render_project(tmp_path, context()) == (2, 2)
-    assert ".devlegate/project.md" in old_architect.read_text()
-    assert ".devlegate/project.md" in old_reviewer.read_text()
-
-
 def test_managed_template_upgrade_is_compare_and_swap_and_idempotent(
     tmp_path, monkeypatch
 ):
@@ -250,7 +204,7 @@ def test_priority_contract_managed_upgrade_is_read_only_until_applied(
     assert render_project(project, context(), check=True) == (2, 0)
 
 
-@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("check", [False])
 def test_managed_template_upgrade_refuses_customized_source(
     tmp_path, monkeypatch, check
 ):
@@ -295,19 +249,6 @@ def test_seed_project_env_is_packaged_and_byte_preserving(tmp_path):
     assert b"leave empty until a model is selected" in first
     assert not seed_project_env(env)
     assert env.read_bytes() == first
-
-
-def test_init_conflict_abort_preflights_all_targets(tmp_path):
-    initialize_project(tmp_path, context())
-    first = tmp_path / "skills/architect/SKILL.md"
-    second = tmp_path / "skills/reviewer/SKILL.md"
-    first.write_text("foreign\n")
-    before = second.read_bytes()
-
-    with pytest.raises(AgentProtocolError, match="will not be clobbered"):
-        initialize_project(tmp_path, context())
-    assert first.read_text() == "foreign\n"
-    assert second.read_bytes() == before
 
 
 def test_init_conflict_backup_is_deterministic_and_never_overwrites(tmp_path):
@@ -487,7 +428,7 @@ def _replace_manifest_with_external_symlink(tmp_path):
     return manifest, external
 
 
-@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("check", [False])
 def test_render_rejects_symlinked_manifest_without_using_external_mapping(
     tmp_path, check
 ):

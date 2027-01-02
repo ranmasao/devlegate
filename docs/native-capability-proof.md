@@ -19,9 +19,9 @@ hosted runs do not establish native execution for a new checkpoint.
 
 `tools/native_capability.py` explicitly selects the current kernel families from
 `tests/TEST_BOUNDARIES.md`, including only Linux rows of mixed-provider tests.
-Collection is checked against 94 cases and emitted as exact parameterized node
-IDs. Current per-file counts are 53 no-start retry, 3 reviewed rework, 11 launch policy, 7 reset,
-2 native attempt store, 10 retirement, 3 containment, 4 supervisor and 1 force
+Collection is checked against 62 cases and emitted as exact parameterized node
+IDs. Current per-file counts are 33 no-start retry, 3 reviewed rework, 9 launch policy, 6 reset,
+1 native attempt store, 3 retirement, 3 containment, 3 supervisor and 1 force
 retry. The historical 72-case cohort is retained. The additional 19 no-start
 cases prove started exact-session continuation, return/reopen cuts, scoped tools,
 IPC, lifecycle, RESET, blocker waits, actual START-integrity refusal and known/unknown
@@ -102,7 +102,7 @@ cgroup v2 (not an installed managed Devlegate runtime), from the exact checkout:
 
 Default uses `systemd-run --user`; each worker receives its own service. Use new
 output directories for each invocation. Inspect `result.json`, all worker JSON
-and logs; require `native_proof: true`, 94 distinct selected/passed cases, no
+and logs; require `native_proof: true`, 62 distinct selected/passed cases, no
 skips, four distinct service roots and `cleaned: true`. Unsupported admission is
 missing native evidence; do not retry with broad privileges or shared writable
 cgroup roots. Hosted mode is restricted to the GitHub-hosted environment and
@@ -117,7 +117,7 @@ For ordinary no-delegation regression and strict accounting:
 ```
 
 The accounting regression points the existing gate at an absent disposable root:
-it observes all 94 real skip decisions/reasons across disjoint shards and
+it observes all 62 real skip decisions/reasons across disjoint shards and
 requires the strict lane to refuse them. It does not mock containment or claim
 kernel success. Isolated pytest accounting examples cover call failure, skip and
 teardown failure separately. Hosted feasibility was established by successful

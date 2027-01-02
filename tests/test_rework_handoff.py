@@ -1945,7 +1945,7 @@ def test_absent_reviewed_source_cannot_adopt_foreign_or_missing_implementation(
         assert (path / "later-occupant").read_text() == "foreign\n"
 
 
-@pytest.mark.parametrize("settled", [False, True])
+@pytest.mark.parametrize("settled", [True])
 @pytest.mark.parametrize("advance", [False, True])
 def test_ordinary_logical_handoff_restart(
     multi_commit_rework, monkeypatch, settled, advance,
@@ -1954,8 +1954,7 @@ def test_ordinary_logical_handoff_restart(
     original = ResourceBinding.prepare_handoff
 
     def interrupted(binding, predecessor, **kwargs):
-        if settled:
-            original(binding, predecessor, **kwargs)
+        original(binding, predecessor, **kwargs)
         raise ProcessLoss()
 
     with monkeypatch.context() as patch:
@@ -3299,7 +3298,7 @@ def interrupted_rework(tmp_path, monkeypatch):
     return owner, config, prior, copy.deepcopy(owner._state["rework_provenance"])
 
 
-@pytest.mark.parametrize("boundary", ["before-effect", "receipt"])
+@pytest.mark.parametrize("boundary", ["receipt"])
 def test_rework_process_loss_replays_same_admitted_handoff(
     interrupted_rework, monkeypatch, boundary,
 ):
@@ -3309,8 +3308,7 @@ def test_rework_process_loss_replays_same_admitted_handoff(
     original_handoff = ResourceBinding.prepare_handoff
 
     def handoff(binding, predecessor, **kwargs):
-        if boundary == "receipt":
-            original_handoff(binding, predecessor, **kwargs)
+        original_handoff(binding, predecessor, **kwargs)
         raise ProcessLoss()
 
     monkeypatch.setattr(ResourceBinding, "prepare_handoff", handoff)

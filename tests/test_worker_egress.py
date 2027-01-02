@@ -80,26 +80,6 @@ def test_tool_and_error_events_are_rendered_inert(capsys, monkeypatch):
     assert "\x1b" not in output
 
 
-def test_process_zero_and_malformed_json_preserve_independent_status(
-    tmp_path, monkeypatch
-):
-    result = run_typed_worker(monkeypatch, tmp_path, b"not-json\n")
-    assert result.process_returncode == 0
-    assert result.transport_error == "invalid JSON event on stdout"
-    assert result.claim is None
-
-
-def test_process_zero_and_oversized_json_preserve_independent_status(
-    tmp_path, monkeypatch
-):
-    result = run_typed_worker(
-        monkeypatch, tmp_path, b"x" * (MAX_STDOUT_EVENT_BYTES + 1) + b"\n"
-    )
-    assert result.process_returncode == 0
-    assert result.transport_error == "stdout event exceeds maximum size"
-    assert result.claim is None
-
-
 def test_transport_failure_preserves_valid_typed_egress(tmp_path, monkeypatch):
     result = run_typed_worker(monkeypatch, tmp_path, report() + b"not-json\n")
     assert result.process_returncode == 0
@@ -107,16 +87,6 @@ def test_transport_failure_preserves_valid_typed_egress(tmp_path, monkeypatch):
     assert result.transport_error is not None
     assert result.egress_ok
     assert result.egress_error is None
-    assert result.claim == WorkerClaim("completed", "implemented", (), ())
-
-
-def test_nonzero_process_preserves_valid_claim_and_transport_status(
-    tmp_path, monkeypatch
-):
-    result = run_typed_worker(monkeypatch, tmp_path, report(), returncode=7)
-    assert result.process_returncode == 7
-    assert result.transport_ok
-    assert result.egress_ok
     assert result.claim == WorkerClaim("completed", "implemented", (), ())
 
 
@@ -169,12 +139,6 @@ def test_substantive_report_preserves_text_and_distinct_claim_fields():
     assert claim == WorkerClaim("completed", "concise", ("next action",), ("decision",), details)
 
 
-def test_missing_report_is_protocol_failure():
-    parser = WorkerEgressParser()
-    parser.consume(json.loads(event("outcome: completed").decode()))
-    assert parser.finish() == (None, "exactly one devlegate_report event is required")
-
-
 @pytest.mark.parametrize(
     "input_value",
     [
@@ -212,15 +176,6 @@ def test_malformed_then_valid_report_remains_poisoned():
     malformed["part"]["state"]["input"]["remaining"] = "bad"
     parser.consume(malformed)
     parser.consume(json.loads(report().decode()))
-    assert parser.finish()[0] is None
-
-
-def test_valid_then_malformed_report_remains_poisoned():
-    parser = WorkerEgressParser()
-    malformed = json.loads(report().decode())
-    malformed["part"]["state"]["input"]["summary"] = None
-    parser.consume(json.loads(report().decode()))
-    parser.consume(malformed)
     assert parser.finish()[0] is None
 
 

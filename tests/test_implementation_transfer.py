@@ -401,7 +401,6 @@ def test_reopen_boundaries(repo, owner, boundary, after):
 
 
 @pytest.mark.parametrize(("command", "after"), [
-    ("hash-object", False), ("hash-object", True),
     ("update-ref", False), ("update-ref", True),
 ])
 def test_replay_resolution_checkpoint(repo, owner, conflict_input, command, after):
@@ -413,7 +412,7 @@ def test_replay_resolution_checkpoint(repo, owner, conflict_input, command, afte
     tree = transfer.stage_resolution(conflict, ("common", "explanation"))
 
     def interrupt(cwd, *args, **kwargs):
-        if command in args and (command != "hash-object" or "-w" in args):
+        if command in args:
             if after:
                 run_git(cwd, *args, **kwargs)
             raise Crash

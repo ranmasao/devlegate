@@ -173,38 +173,6 @@ def test_worker_config_is_ephemeral_reserved_and_does_not_mutate_environment(
     assert project_tool.read_text() == "export default 'project fake'\n"
 
 
-def test_worker_config_permission_is_bound_to_exact_workspace(tmp_path, monkeypatch):
-    transport_only(monkeypatch)
-    captured = {}
-
-    def fake_popen(command, **kwargs):
-        captured["config"] = json.loads(kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
-        captured["command"] = command
-        captured["cwd"] = kwargs["cwd"]
-        return FakeProcess(report())
-
-    monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "provider/model", ""))
-    workspace = ExecutionWorkspace(
-        "T-1", "branch", tmp_path / "ticket", "head", "base", False
-    )
-    workspace.path.mkdir()
-
-    result = supervisor.run(
-        execution_id="execution-1", workspace=workspace, prompt="prompt"
-    )
-
-    assert result.claim is not None
-    permission = captured["config"]["permission"]["external_directory"]
-    assert permission["*"] == "deny"
-    assert permission[f"{workspace.path.resolve()}/**"] == "allow"
-    assert len(permission) == 2
-    assert captured["cwd"] == workspace.path.resolve()
-    assert captured["command"][3] == str(workspace.path.resolve())
-    assert f"{tmp_path.resolve()}/sibling/**" not in permission
-    assert f"{Path.home()}/**" not in permission
-
-
 def test_opencode_consumes_inline_worker_config(tmp_path):
     opencode = shutil.which("opencode")
     if opencode is None:

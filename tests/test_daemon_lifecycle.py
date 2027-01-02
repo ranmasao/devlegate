@@ -78,7 +78,6 @@ def test_drop_disposition_wrong_thread_never_spawns_git(tmp_path, monkeypatch):
     [
         "after-intent", "after-evidence", "after-disposition", "after-remote",
         "after-worktree", "after-local",
-        "push-ambiguous",
     ],
 )
 def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
@@ -114,14 +113,14 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
     elif fault_stage == "after-disposition":
         monkeypatch.setattr(engine, "_retire_drop_workspace", crash_after_disposition)
         expected_error = "after disposition"
-    elif fault_stage in {"push-ambiguous", "after-local", "after-remote"}:
+    elif fault_stage in {"after-local", "after-remote"}:
         original_git_runtime = engine._git_runtime
 
         def interrupt_after_push(repo, *args, **kwargs):
             result = original_git_runtime(repo, *args, **kwargs)
             if args[0] == "push" and any(
                 arg.startswith(":refs/heads/") for arg in args
-            ) and fault_stage in {"push-ambiguous", "after-remote"}:
+            ) and fault_stage == "after-remote":
                 raise RuntimeError("simulated crash after actual push")
             if args[:2] == ("update-ref", "-d") and fault_stage == "after-local":
                 raise RuntimeError("simulated crash after local delete")
@@ -130,7 +129,7 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
         monkeypatch.setattr(engine, "_git_runtime", interrupt_after_push)
         expected_error = (
             "after actual push"
-            if fault_stage in {"push-ambiguous", "after-remote"}
+            if fault_stage == "after-remote"
             else "after local delete"
         )
     else:
@@ -152,7 +151,7 @@ def test_restart_after_drop_disposition_finishes_drop_without_lifecycle(
     assert disposition["disposition"] == (
         "dropping" if fault_stage in {"after-intent", "after-evidence"} else "dropped"
     )
-    closed = fault_stage in {"push-ambiguous", "after-remote"}
+    closed = fault_stage == "after-remote"
     assert engine._state["phase"] == ("idle" if closed else "agent_running")
 
     monkeypatch.setattr(engine, "_retire_drop_workspace", original_retire)

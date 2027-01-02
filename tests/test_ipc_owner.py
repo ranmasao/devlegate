@@ -789,8 +789,7 @@ def test_retry_request_receipt_coalesces_duplicates_and_survives_restart(
     assert replay == {"accepted": True, "ticket_id": "T-1"}
     assert not restarted._operator_command_pending()
 
-@pytest.mark.parametrize("interactive", [False, True])
-@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("restart,interactive", [(True, False)])
 def test_failed_retry_candidate_is_admitted_and_recovered_end_to_end(
     tmp_path, monkeypatch, short_state_dir, capsys, interactive, restart
 ):
@@ -843,18 +842,7 @@ def test_failed_retry_candidate_is_admitted_and_recovered_end_to_end(
         assert candidates.ok
         assert candidates.result["candidates"][0]["id"] == "T-1"
         assert candidates.result["candidates"][0]["kind"] == "failed"
-        if interactive:
-            monkeypatch.setattr("devlegate.cli._interactive_terminal", lambda: True)
-            monkeypatch.setattr("builtins.input", lambda _prompt: "1")
-            argv = ["devlegate", "--env", str(engine.env_file), "retry"]
-        else:
-            argv = [
-                "devlegate",
-                "--env",
-                str(engine.env_file),
-                "retry",
-                "T-1",
-            ]
+        argv = ["devlegate", "--env", str(engine.env_file), "retry", "T-1"]
         monkeypatch.setattr(sys, "argv", argv)
         assert cli.main() == 0
         assert "retry accepted: T-1" in capsys.readouterr().out

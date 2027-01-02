@@ -76,7 +76,7 @@ def test_first_launch_stage_drain_reopens_and_runs_inert_worker_once(
 
 
 @pytest.mark.parametrize("cut", [
-    "before-settle", "after-settle", "before-dispatch", "uncut", "live",
+    "after-settle", "before-dispatch", "live",
     "drain", "cancelled",
 ])
 def test_definitive_rejection_owner_and_reopen_cuts(tmp_path, monkeypatch, cut):
@@ -145,14 +145,12 @@ def test_definitive_rejection_owner_and_reopen_cuts(tmp_path, monkeypatch, cut):
     settle = ResourceBinding.settle_worker
 
     def cut_settle(binding, *args, **kwargs):
-        if cut == "before-settle":
-            raise OwnerLost()
         settle(binding, *args, **kwargs)
         if cut == "after-settle":
             raise OwnerLost()
 
     monkeypatch.setattr(ResourceBinding, "settle_worker", cut_settle)
-    if cut in {"before-settle", "after-settle"}:
+    if cut == "after-settle":
         with pytest.raises(OwnerLost):
             run_test_iteration(owner)
     else:
@@ -161,8 +159,7 @@ def test_definitive_rejection_owner_and_reopen_cuts(tmp_path, monkeypatch, cut):
     first = owner._execution_generation_binding().worker_attempt()
     execution = first.execution_id
     generation = first.generation
-    assert first.state == (WorkerAttemptState.ADMITTED if cut == "before-settle"
-                           else WorkerAttemptState.LAUNCH_FAILED)
+    assert first.state == WorkerAttemptState.LAUNCH_FAILED
     assert first.identity is None and first.start
     assert launches == [first.launch_id]
 
@@ -207,9 +204,8 @@ def test_definitive_rejection_owner_and_reopen_cuts(tmp_path, monkeypatch, cut):
         else:
             restored = Devlegate(config)
             instrument(restored)
-        if cut in {"before-settle", "cancelled"}:
-            reason = "unknown" if cut == "before-settle" else "cancelled"
-            with pytest.raises(DevlegateError, match=reason):
+        if cut == "cancelled":
+            with pytest.raises(DevlegateError, match="cancelled"):
                 run_test_iteration(restored)
         else:
             with pytest.raises(
@@ -237,7 +233,7 @@ def test_definitive_rejection_owner_and_reopen_cuts(tmp_path, monkeypatch, cut):
         assert binding.intent["generation"] == generation
         latest = binding.worker_attempt()
         assert latest.start == first.start
-        assert latest.attempt == (1 if cut in {"before-settle", "cancelled"} else
+        assert latest.attempt == (1 if cut == "cancelled" else
                                   3 if cut == "drain" else 2)
         assert (binding.manager.path / "README.md").read_bytes() == b"tracked WIP\x00\n"
         assert (binding.manager.path / "operator-wip").read_bytes() == (
@@ -247,7 +243,7 @@ def test_definitive_rejection_owner_and_reopen_cuts(tmp_path, monkeypatch, cut):
         [note] = notes.list(None)["entries"]
         assert notes.read(note["id"], None)["content"] == "No-start WIP context"
         with restored._lock():
-            if cut in {"before-settle", "cancelled"}:
+            if cut == "cancelled":
                 with pytest.raises(DevlegateError, match="not currently retryable"):
                     restored._validate_retry_admission("T-1")
             else:

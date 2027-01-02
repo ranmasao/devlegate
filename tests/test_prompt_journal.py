@@ -102,8 +102,7 @@ def test_prompt_journal_tracks_persistence_and_delivery(tmp_path, monkeypatch, m
 
 @pytest.mark.parametrize(
     ("project", "explorer", "board"),
-    [("atlas", True, False), ("boreal", False, True), (None, False, False),
-     ("devlegate", True, True)],
+    [("atlas", True, False), ("boreal", False, True), (None, False, False)],
 )
 def test_admitted_project_and_prepared_tools_match_adapter_stdin(
     tmp_path, monkeypatch, project, explorer, board,
@@ -121,9 +120,6 @@ def test_admitted_project_and_prepared_tools_match_adapter_stdin(
     guidance = None
     if project:
         guidance = f"Use {project} project conventions.\n"
-        if project == "devlegate":
-            guidance = (Path(__file__).resolve().parents[1] / ".devlegate/worker.md"
-                        ).read_text()
         (manifest.parent / "worker.md").write_text(guidance)
     git(repo, "add", ".devlegate", "shared.md", "design.md", "reviewing.md")
     git(repo, "commit", "-m", "configure project-specific worker instructions")

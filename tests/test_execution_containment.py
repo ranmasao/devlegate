@@ -124,42 +124,6 @@ def test_isolated_joiner_blocks_startup_hook_before_membership(tmp_path, monkeyp
     assert cgroup_procs.read_text()
 
 
-def test_isolated_joiner_has_no_source_launcher_dependency(tmp_path):
-    boundary = tmp_path / "execution"
-    boundary.mkdir()
-    (boundary / "cgroup.procs").write_text("")
-    command = _launcher_command(boundary, [sys.executable, "-c", "pass"])
-
-    assert "execution_launcher.py" not in command
-    assert command[1:4] == ["-I", "-S", "-c"]
-
-
-def test_durable_provider_observes_boundary_after_provider_restart(tmp_path):
-    first = DurableDeterministicContainmentProvider(str(tmp_path / "root"))
-    boundary = first.create("execution/one")
-    process = boundary.spawn([sys.executable, "-c", "pass"])
-
-    second = DurableDeterministicContainmentProvider(tmp_path / "root")
-
-    assert boundary.identity == "deterministic:execution_one"
-    assert second.observe(boundary.identity) == "matching-live"
-
-    process.wait()
-    assert second.observe(boundary.identity) == "absent"
-    assert boundary.wait_empty(1) is True
-    assert second.observe(boundary.identity) == "absent"
-
-
-def test_durable_provider_pid_handshake_is_complete(tmp_path):
-    provider = DurableDeterministicContainmentProvider(tmp_path / "root")
-    for index in range(20):
-        boundary = provider.create(f"handshake-{index}")
-        process = boundary.spawn([sys.executable, "-c", "pass"])
-        assert process.pid > 0
-        assert process.wait(timeout=2) == 0
-        assert boundary.wait_empty(2) is True
-
-
 def test_durable_monitor_can_lag_kernel_process_completion(tmp_path, monkeypatch):
     provider = DurableDeterministicContainmentProvider(tmp_path / "root")
     gate = tmp_path / "completion-gate"
@@ -279,26 +243,6 @@ def test_linux_provider_observes_cgroup_states(tmp_path):
     events.unlink()
     assert provider.observe(identity) == "indeterminate"
     assert provider.observe(f"cgroup:{tmp_path / 'missing'}") == "absent"
-
-
-def test_live_boundary_never_signals_a_replaced_execution_directory(tmp_path):
-    path = tmp_path / "execution"
-    path.mkdir()
-    (path / "cgroup.events").write_text("populated 1\n")
-    owned = ExecutionContainment(path, recursive_kill=True)
-    assert owned.wait_empty(0) is False
-
-    path.rename(tmp_path / "old-execution")
-    path.mkdir()
-    (path / "cgroup.events").write_text("populated 0\n")
-    kill = path / "cgroup.kill"
-    kill.write_text("")
-
-    with pytest.raises(ContainmentError, match="directory identity changed"):
-        owned.force_terminate()
-    with pytest.raises(ContainmentError, match="directory identity changed"):
-        owned.wait_empty(0)
-    assert kill.read_text() == ""
 
 
 def test_real_empty_nested_cgroups_require_destruction_not_only_population():

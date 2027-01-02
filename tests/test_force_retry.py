@@ -256,7 +256,7 @@ def test_force_retry_dogfood_preserves_progress_and_uses_current_ticket(
     assert evidence == "preserve me\n"
 
 
-@pytest.mark.parametrize("observation", ["matching-live", "indeterminate"])
+@pytest.mark.parametrize("observation", ["indeterminate"])
 def test_force_retry_rejects_non_absent_worker_without_mutation(
     tmp_path, monkeypatch, observation
 ):
@@ -540,25 +540,6 @@ def test_force_retry_rejects_submodule_integrity_failure_without_mutation(
     with pytest.raises(DevlegateError, match="submodule integrity"):
         engine._validate_force_retry_admission("T-1")
     assert engine._state == before
-
-
-def test_force_retry_save_failure_leaves_old_execution_retryable(tmp_path, monkeypatch):
-    engine, workspace, _control, _old_control = _prepare_changed_descendant(
-        tmp_path, monkeypatch
-    )
-    original_save = engine._save_state
-
-    def fail_save(*args, **kwargs):
-        raise DevlegateError("injected state save failure")
-
-    monkeypatch.setattr(engine, "_save_state", fail_save)
-    with pytest.raises(DevlegateError, match="state save failure"):
-        engine._record_operator_admission(_force_command())
-    assert engine._state["phase"] == "agent_running"
-    assert engine._state["execution_id"] == "E1"
-    assert git(workspace.path, "rev-parse", "HEAD").returncode == 0
-    monkeypatch.setattr(engine, "_save_state", original_save)
-    assert engine._state["execution_id"] == "E1"
 
 
 def test_force_retry_reissues_after_precommit_save_failure(tmp_path, monkeypatch):

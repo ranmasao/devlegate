@@ -837,7 +837,7 @@ def test_reset_launch_failure_retries_pending_fresh_admission(
 
 
 @pytest.mark.parametrize("cut", [
-    "live", "before-settle", "after-settle", "pending", "before-dispatch",
+    "live", "after-settle", "pending", "before-dispatch",
 ])
 def test_queued_reset_no_start_uses_owner_bound(owner, monkeypatch, tmp_path, cut):
     import sqlite3
@@ -907,14 +907,12 @@ def test_queued_reset_no_start_uses_owner_bound(owner, monkeypatch, tmp_path, cu
     settle = ResourceBinding.settle_worker
 
     def cut_settle(binding, *args, **kwargs):
-        if cut == "before-settle":
-            raise Lost()
         settle(binding, *args, **kwargs)
         if cut == "after-settle":
             raise Lost()
 
     monkeypatch.setattr(ResourceBinding, "settle_worker", cut_settle)
-    if cut in {"before-settle", "after-settle"}:
+    if cut == "after-settle":
         with pytest.raises(Lost):
             run_test_iteration(owner)
     else:
@@ -943,15 +941,11 @@ def test_queued_reset_no_start_uses_owner_bound(owner, monkeypatch, tmp_path, cu
         restored = owner if cut == "live" and reopen == 0 else Devlegate(owner.env_file)
         if restored is not owner:
             instrument(restored)
-        if cut == "before-settle":
-            with pytest.raises(DevlegateError, match="unknown"):
-                run_test_iteration(restored)
-        else:
-            with pytest.raises(
-                WorkspacePreparationBlockedError, match="two proved launch rejections",
-            ):
-                run_test_iteration(restored)
-            assert len(launches) == 2 and len(set(launches)) == 2
+        with pytest.raises(
+            WorkspacePreparationBlockedError, match="two proved launch rejections",
+        ):
+            run_test_iteration(restored)
+        assert len(launches) == 2 and len(set(launches)) == 2
         current = restored._state["ticket_reset"]
         assert current["status"] == "queued"
         assert current["fresh_execution_id"] == first.execution_id

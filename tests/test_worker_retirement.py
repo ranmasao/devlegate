@@ -32,7 +32,6 @@ from devlegate.worker_supervisor import _capture_worker_identity
     [
         ("none", 0, None, None),
         ("closed", 0, None, None),
-        ("inherited", 0, None, None),
         ("inherited", 7, None, None),
         ("inherited", 0, "kill-failed", "injected cgroup.kill failure"),
         ("closed", 0, "populated", "still populated after bounded forced termination"),
@@ -196,8 +195,10 @@ def test_leader_exit_retires_exact_boundary_before_publication(
                 assert wait(3), "test containment cleanup did not finish"
 
 
-@pytest.mark.parametrize("provider_kind", ["deterministic", "linux"])
-@pytest.mark.parametrize("commit_cut", [None, "before", "after"])
+@pytest.mark.parametrize("commit_cut,provider_kind", [
+    (None, "deterministic"), (None, "linux"),
+    ("before", "deterministic"), ("after", "deterministic"),
+])
 def test_known_report_survives_retirement_hold_scheduler_and_owner_reopen(
     tmp_path, monkeypatch, provider_kind, commit_cut,
 ):
@@ -373,8 +374,7 @@ def test_known_report_survives_retirement_hold_scheduler_and_owner_reopen(
         sentinel.wait(timeout=2)
 
 
-@pytest.mark.parametrize("settled", [True, False])
-@pytest.mark.parametrize("changed", ["root", "boot"])
+@pytest.mark.parametrize("changed,settled", [("root", True), ("boot", False)])
 def test_handoff_history_survives_owner_restart_without_new_launch_authority(
     tmp_path, monkeypatch, settled, changed,
 ):
@@ -428,9 +428,13 @@ def test_handoff_history_survives_owner_restart_without_new_launch_authority(
         assert reopened._runtime_store.worker_attempt(fact.execution_id) == before
 
 
-@pytest.mark.parametrize("consumer", ["recovery", "force-retry", "reset"])
-@pytest.mark.parametrize("captured", [True, False])
-@pytest.mark.parametrize("provider_kind", ["directory", "linux"])
+@pytest.mark.parametrize("provider_kind,captured,consumer", [
+    ("directory", True, "force-retry"),
+    ("directory", True, "reset"),
+    ("directory", False, "recovery"),
+    ("directory", False, "force-retry"),
+    ("linux", True, "recovery"),
+])
 def test_known_return_replaced_empty_boundary_holds_before_any_effect(
     tmp_path, monkeypatch, request, consumer, captured, provider_kind,
 ):

@@ -181,18 +181,16 @@ active connection and bounded request/response buffers; idle or partial clients
 do not stop supervision. Owner extraction still has its independent source-I/O
 and producer deadlines. A channel failure interrupts and retires the worker.
 
-`EvidenceSocket` accepts only the same four read fields as `EvidencePipe`, one
-request per connection. Its default quotas match the pipe quotas below.
+`EvidenceSocket` accepts only `manifest_id`, `artifact_id`, `offset` and `length`,
+one request per connection, using the existing length-prefixed IPC framing.
 Malformed requests, unauthorized IDs and excessive ranges are refused and
 consume quotas. It never unlinks a preexisting endpoint on admission, and only
 removes its own endpoint on close. There is no generic filesystem or Git API.
 
-`EvidencePipe` uses the existing length-prefixed IPC framing but has no service
-method dispatcher: the only request fields are `manifest_id`, `artifact_id`,
-`offset` and `length`. The repository-owner thread serves each request and
-retains its Git capability. Defaults are a 4 KiB maximum request, 1 MiB maximum
+The channel has no service method dispatcher. The repository-owner thread serves
+each request and retains its Git capability. Defaults are a 4 KiB maximum request, 1 MiB maximum
 encoded response, 8,192 total requests, 2 GiB total encoded responses, 30-second
-pipe I/O deadlines and a 600-second session deadline. Invalid reads consume
+socket I/O deadlines and a 600-second session deadline. Invalid reads consume
 quotas. Stalled/oversized frames and exhausted budgets close the session. No
 response history is accumulated.
 

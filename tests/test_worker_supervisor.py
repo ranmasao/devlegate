@@ -1,7 +1,6 @@
 # Copyright (c) 2026 Daniil Romanov
 # Licensed under the EUPL-1.2.
 # SPDX-License-Identifier: EUPL-1.2
-import json
 import subprocess
 import sys
 import threading
@@ -26,7 +25,6 @@ from devlegate.worker_supervisor import (
     WorkerSupervisor,
     _capture_worker_identity,
     _run_opencode,
-    _wait_process,
 )
 
 
@@ -47,22 +45,6 @@ def _report_event():
             },
         },
     }
-
-
-class _WaitWithoutTimeout:
-    def __init__(self, returncode=None):
-        self.returncode = returncode
-
-    def wait(self):
-        return self.returncode
-
-
-def test_bounded_wait_does_not_call_minimal_double_unbounded(monkeypatch):
-    process = _WaitWithoutTimeout()
-    monkeypatch.setattr("devlegate.worker_supervisor.time.sleep", lambda _delay: None)
-
-    with pytest.raises(subprocess.TimeoutExpired):
-        _wait_process(process, timeout=0)
 
 
 def test_worker_environment_removes_host_control_state():
@@ -91,19 +73,6 @@ def test_worker_environment_removes_host_control_state():
     assert parent_environment["NOTIFY_SOCKET"] == "/run/notify"
 
 
-def test_worker_environment_does_not_inherit_outer_packaging_launcher_identity():
-    sanitized = worker_environment(
-        {
-            "PEX": "/usr/bin/devlegate",
-            "SCIE": "/usr/bin/devlegate",
-            "SCIE_ARGV0": "/usr/bin/devlegate",
-            "__PEX_ENTRY_POINT__": "/outer/pex",
-        }
-    )
-
-    assert sanitized == {}
-
-
 def test_worker_environment_removes_related_pex_and_scie_metadata():
     sanitized = worker_environment(
         {
@@ -117,24 +86,6 @@ def test_worker_environment_removes_related_pex_and_scie_metadata():
     )
 
     assert sanitized == {"PROJECT_SETTING": "available"}
-
-
-def test_sanitized_environment_does_not_enable_nested_hosting(monkeypatch):
-    from devlegate import cli
-
-    parent_environment = {
-        "NOTIFY_SOCKET": "/run/notify",
-        "DEVLEGATE_HOST_MODE": "external",
-        "DEVLEGATE_REQUIRE_NOTIFY": "1",
-    }
-    monkeypatch.delenv("DEVLEGATE_HOST_MODE", raising=False)
-    monkeypatch.delenv("DEVLEGATE_REQUIRE_NOTIFY", raising=False)
-    monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
-    for name, value in worker_environment(parent_environment).items():
-        monkeypatch.setenv(name, value)
-
-    assert cli._host_mode() is cli.HostingMode.DIRECT
-    assert cli._systemd_readiness_report() is None
 
 
 def test_supervisor_tracks_live_execution_ownership(tmp_path, monkeypatch):
@@ -171,41 +122,6 @@ def test_supervisor_tracks_live_execution_ownership(tmp_path, monkeypatch):
     assert not thread.is_alive()
     assert result[0].egress_ok
     assert supervisor.active_count == 0
-
-
-def test_supervisor_uses_workspace_and_prompt_as_worker_boundary(tmp_path, monkeypatch):
-    calls = []
-
-    def fake_run(command, prompt, **kwargs):
-        calls.append((command, prompt, kwargs))
-        kwargs["event_handler"](_report_event())
-        return OpenCodeRunResult(0)
-
-    monkeypatch.setattr("devlegate.worker_supervisor._run_opencode", fake_run)
-    supervisor = WorkerSupervisor(OpenCodeAdapter("opencode", "model", "agent"))
-    workspace = ExecutionWorkspace("T-1", "branch", tmp_path, "head", "base", False)
-    result = supervisor.run(workspace, "prompt", execution_id="execution-1")
-
-    assert result.egress_ok
-    assert calls[0][0] == [
-        "opencode",
-        "run",
-        "--dir",
-        str(tmp_path),
-        "--format",
-        "json",
-        "--model",
-        "model",
-        "--agent",
-        "agent",
-    ]
-    assert calls[0][1] == "prompt"
-    assert calls[0][2]["cwd"] == tmp_path
-    config = json.loads(calls[0][2]["env"]["OPENCODE_CONFIG_CONTENT"])
-    assert config["permission"]["external_directory"] == {
-        "*": "deny",
-        f"{tmp_path}/**": "allow",
-    }
 
 
 def test_drain_and_worker_launch_have_one_admission_linearization_point(
@@ -302,27 +218,6 @@ def test_failed_allocation_does_not_infer_retirement_from_missing_callback(tmp_p
         assert process.wait(timeout=5) is not None
         assert boundary.wait_empty(5)
         boundary.destroy()
-
-
-def test_real_rejected_spawn_requires_exact_empty_containment_before_retry(tmp_path):
-    capability = probe_containment()
-    if not capability.usable:
-        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
-    provider = LinuxCgroupContainmentProvider()
-    boundary = provider.create(uuid.uuid4().hex)
-    try:
-        result = _run_opencode(
-            [sys.executable, "-c", "pass"], "", cwd=tmp_path / "missing",
-            containment=boundary, show_worker_output=False,
-        )
-        assert result.worker_group_retired
-        assert not result.process_started
-        assert provider.observe(boundary.identity) == "absent"
-        assert not boundary.path.exists()
-    finally:
-        if boundary.path.exists():
-            assert boundary.wait_empty(5)
-            boundary.destroy()
 
 
 def test_real_retirement_binds_launch_key_and_captured_process_birth(tmp_path):

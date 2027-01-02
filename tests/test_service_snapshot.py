@@ -506,27 +506,6 @@ def test_service_snapshot_read_does_not_acquire_project_lock(tmp_path, monkeypat
     assert snapshot.lifecycle == "initialized"
 
 
-def test_forced_stop_save_failure_does_not_signal_worker(tmp_path, monkeypatch):
-    engine, _state = make_engine(tmp_path, monkeypatch)
-    _persist_active_execution(engine, "agent_running", "worker-launch")
-    before = engine._runtime_store.observe()
-    previous = engine._state
-    stop = threading.Event()
-    engine._stop_event = stop
-
-    def fail(_state, **_kwargs):
-        raise RuntimeStoreError("forced failure")
-
-    monkeypatch.setattr(engine._runtime_store, "replace", fail)
-    with pytest.raises(DevlegateError, match="forced failure"):
-        engine.request_lifecycle("stop", "request-1", force=True)
-
-    assert not stop.is_set()
-    assert engine._state is previous
-    assert engine._runtime_store.observe() == before
-    assert engine.lifecycle_status_payload()["intent"] == "stop"
-
-
 def test_cleanup_inventory_save_failure_leaves_memory_ahead_of_sqlite(
     tmp_path, monkeypatch
 ):

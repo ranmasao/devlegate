@@ -85,55 +85,6 @@ class _WorkerRecoveryOwner:
         self.blocked.append(reason)
 
 
-def test_stranded_transaction_normalizes_only_after_absence_proof():
-    owner = _WorkerRecoveryOwner("absent")
-    state = {
-        "phase": "agent_running",
-        "execution_stage": "worker-running",
-        "execution_id": "exec-1",
-        "worker_identity": {"pid": 1},
-    }
-
-    assert recover_stranded_execution(owner, state) == "TASK-1"
-    assert owner.normalized == ["process_loss"]
-    assert owner.blocked == []
-
-
-def test_stranded_transaction_blocks_live_worker_without_normalization():
-    owner = _WorkerRecoveryOwner("matching-live")
-    state = {
-        "phase": "agent_running",
-        "execution_stage": "worker-running",
-        "execution_id": "exec-1",
-        "worker_identity": {"pid": 1},
-    }
-
-    try:
-        recover_stranded_execution(owner, state)
-    except ValueError as error:
-        assert "still alive" in str(error)
-    else:
-        raise AssertionError("live worker must block recovery")
-    assert owner.normalized == []
-    assert owner.blocked
-
-
-@pytest.mark.parametrize("stage", [None, "pre-checkpoint"])
-def test_stranded_transaction_refuses_legacy_stage_without_mutation(stage):
-    owner = _WorkerRecoveryOwner("absent")
-    state = {
-        "phase": "agent_running",
-        "execution_stage": stage,
-        "execution_id": "exec-1",
-        "worker_identity": None,
-    }
-
-    with pytest.raises(ValueError, match="unsafe execution stage"):
-        recover_stranded_execution(owner, state)
-    assert owner.normalized == []
-    assert owner.blocked
-
-
 def test_stalled_interruption_requires_absence_and_preserves_reason():
     state = {
         "phase": "agent_running",

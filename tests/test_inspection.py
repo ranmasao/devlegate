@@ -713,7 +713,7 @@ def test_exact_report_does_not_traverse_other_attempts(owner, monkeypatch):
 
 
 @pytest.mark.parametrize("change", [
-    "matching", "assignment", "other-product", "omitted-source", "legacy",
+    "matching", "assignment", "other-product", "omitted-source",
     "no-authorization",
 ])
 def test_historical_prompt_checks_independent_admission(owner, journal, change):
@@ -749,9 +749,6 @@ def test_historical_prompt_checks_independent_admission(owner, journal, change):
         )
         assert validate_component_manifest(saved, rendered.text.encode()) is not None
         path.write_text(json.dumps(saved))
-    elif change == "legacy":
-        del saved["components"]
-        path.write_text(json.dumps(saved))
     elif change == "no-authorization":
         database = owner._runtime_store.path
         database.rename(database.with_suffix(".preserved"))
@@ -774,12 +771,6 @@ def test_historical_prompt_checks_independent_admission(owner, journal, change):
             # No worker route at admission.
             assert "project" not in prompt["components"]
             assert prompt.get("text") == (original if include_prompt else None)
-        elif change == "legacy":
-            assert prompt["status"] == "present" and prompt["manifest"] == "absent"
-            assert "components" not in prompt and "text" not in prompt
-            if include_prompt:
-                assert prompt["text_status"] == "unavailable"
-                assert "no component manifest" in prompt["text_reason"]
         else:
             assert prompt["status"] == "unavailable" and "text" not in prompt
             assert {

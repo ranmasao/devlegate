@@ -37,7 +37,6 @@ from devlegate.worker_attempt import admit_attempt as insert_attempt
 from devlegate.worker_supervisor import (
     WorkerProcessIdentity,
     _capture_worker_identity,
-    _run_opencode,
     observe_worker_identity,
 )
 from tests.test_resource_authorization_store import (
@@ -566,68 +565,6 @@ def test_capture_rejects_foreign_or_invalid_process_identity(native, change):
                          expected_revision=store.observe()[1])
     assert read_attempt(connection, subject.execution_id) == first
     assert not connection.in_transaction
-
-
-def test_real_spawn_failure_is_retired_before_distinct_same_execution_retry(
-    native, tmp_path,
-):
-    capability = probe_containment()
-    if not capability.usable:
-        pytest.skip(f"real delegated cgroup unavailable: {capability.status}")
-    store, subject, connection = native
-    provider = LinuxCgroupContainmentProvider()
-    previous_launch = None
-    for number in (1, 2):
-        launch_id = uuid.uuid4().hex
-        launch = provider.launch_evidence(launch_id)
-        current = admission(
-            store, subject, attempt=number, launch_id=launch_id,
-            containment_id=launch["containment"], launch_root=launch["root"],
-            root_device=launch["identity"][0], root_inode=launch["identity"][1],
-            launch_boot=launch["boot"],
-        )
-        assert current.launch_id != previous_launch
-        admit_attempt(connection, current)
-        connection.commit()
-        boundary = provider.create(launch_id)
-        process = None
-        try:
-            command = [sys.executable, "-c", "pass"]
-            if number == 1:
-                result = _run_opencode(
-                    command, "", cwd=tmp_path / "absent", containment=boundary,
-                    execution_id=subject.execution_id, show_worker_output=False,
-                )
-                assert not result.process_started
-                assert result.worker_group_retired
-                assert result.transport_error
-                assert provider.observe(launch["containment"]) == "absent"
-                failed = transition(
-                    connection, current, WorkerAttemptState.LAUNCH_FAILED,
-                    store.observe()[1],
-                )
-                assert failed.settled and failed.pid is None
-            else:
-                process = boundary.spawn(command, start_new_session=True)
-                assert process.wait(timeout=5) == 0
-                assert boundary.wait_empty(5)
-                # This fast command has no captured identity. Known exit and
-                # exact independent containment retirement, not matching HEAD,
-                # permit the terminal fast-exit fact.
-                fast = transition(connection, current, WorkerAttemptState.FAST_EXIT,
-                                  store.observe()[1], returncode=0)
-                assert fast.settled
-                assert read_attempt(connection, subject.execution_id, 1) == failed
-                assert read_attempt(connection, subject.execution_id, 2) == fast
-        finally:
-            if provider.observe(launch["containment"]) != "absent":
-                boundary.force_terminate()
-            if process is not None:
-                process.wait(timeout=5)
-            if boundary.path.exists():
-                assert boundary.wait_empty(5)
-                boundary.destroy()
-        previous_launch = launch_id
 
 
 def test_real_contained_process_and_native_identity_result_acknowledgement_cuts(

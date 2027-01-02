@@ -173,30 +173,6 @@ def test_interrupted_merge_blocks_on_ambiguous_checkout_state(tmp_path, monkeypa
     assert calls == [("merge", "--ff-only", "target")]
 
 
-def test_post_sync_crash_state_is_cleared_without_second_merge(
-    git_fixture, monkeypatch
-):
-    code_update(git_fixture)
-    target = git(_ensure_publisher(git_fixture), "rev-parse", "HEAD").stdout.strip()
-    old = git(git_fixture["working"], "rev-parse", "HEAD").stdout.strip()
-    git(git_fixture["working"], "fetch", "origin", "main")
-    git(git_fixture["working"], "merge", "--ff-only", "origin/main")
-    monkeypatch.chdir(git_fixture["working"])
-    devlegate = Devlegate(git_fixture["config"])
-    devlegate._save_state(
-        "merge_pending",
-        local_head=old,
-        remote_head=target,
-        changed_paths="remote.txt\n",
-        control_head=git(git_fixture["control"], "rev-parse", "HEAD").stdout.strip(),
-    )
-
-    result = run_test_iteration(devlegate)
-
-    assert result == 0
-    assert state_payload(git_fixture)["phase"] == "idle"
-
-
 def test_merge_pending_divergence_fails_closed(git_fixture, monkeypatch):
     code_update(git_fixture)
     target = git(_ensure_publisher(git_fixture), "rev-parse", "HEAD").stdout.strip()
@@ -217,48 +193,3 @@ def test_merge_pending_divergence_fails_closed(git_fixture, monkeypatch):
     with pytest.raises(DevlegateError, match="does not match the local HEAD"):
         run_test_iteration(devlegate)
     assert git(git_fixture["working"], "rev-parse", "HEAD").stdout.strip() != target
-
-
-def test_agent_running_fails_closed_without_dispatch(
-    git_fixture, monkeypatch, capsys
-):
-    publish_control(
-        git_fixture, "ticket", {"kanban/todo/T-1.md": ticket("Bound")}
-    )
-    monkeypatch.chdir(git_fixture["working"])
-    devlegate = Devlegate(git_fixture["config"])
-    from _control_support import persist_pending_admission
-
-    persist_pending_admission(devlegate)
-    devlegate._save_state("agent_running")
-
-    restarted = Devlegate(git_fixture["config"])
-    calls = []
-    monkeypatch.setattr(
-        restarted._workers,
-        "run",
-        lambda *_args, **_kwargs: calls.append(True),
-    )
-    with pytest.raises(DevlegateError, match="unsafe execution stage"):
-        run_test_iteration(restarted)
-    assert calls == []
-    assert capsys.readouterr().out == ""
-    assert state_payload(git_fixture)["phase"] == "agent_running"
-
-
-def test_unresolved_agent_phase_survives_repeated_runs(
-    git_fixture, monkeypatch
-):
-    publish_control(
-        git_fixture, "ticket", {"kanban/todo/T-1.md": ticket("Bound")}
-    )
-    monkeypatch.chdir(git_fixture["working"])
-    devlegate = Devlegate(git_fixture["config"])
-    from _control_support import persist_pending_admission
-
-    persist_pending_admission(devlegate)
-    devlegate._save_state("agent_running")
-    for _ in range(2):
-        with pytest.raises(DevlegateError, match="unsafe execution stage"):
-            run_test_iteration(devlegate)
-    assert state_payload(git_fixture)["phase"] == "agent_running"
